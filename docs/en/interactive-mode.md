@@ -23,6 +23,8 @@ The TUI provides:
 
 When a message is queued during a turn, Savfox copies its local images into the Savfox home directory. Moving or editing the originals leaves the queued message intact. Discarding an unsent draft releases its copies. Sent images remain available to session history.
 
+Set `tui.max_conversation_width = 96` to wrap the conversation, transcript, and prompt at 96 columns. The setting accepts 20–65,535 columns. A narrower terminal uses its available width. Omit the setting to use the full terminal width.
+
 ## Session Management
 
 ### Resume

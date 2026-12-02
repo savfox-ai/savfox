@@ -468,6 +468,11 @@ pub struct Tui {
     #[serde(default)]
     pub experimental_mode: Option<ModeKind>,
 
+    /// Maximum width of the conversation and prompt in terminal columns. Unset uses the available width.
+    #[serde(default, deserialize_with = "deserialize_max_conversation_width")]
+    #[schemars(range(min = 20, max = 65535))]
+    pub max_conversation_width: Option<u16>,
+
     /// Controls whether the TUI uses the terminal's alternate screen buffer.
     ///
     /// - `auto` (default): Disable alternate screen in Zellij, enable elsewhere.
@@ -478,6 +483,18 @@ pub struct Tui {
     /// scrollback in terminal multiplexers like Zellij that follow the xterm spec.
     #[serde(default)]
     pub alternate_screen: AltScreenMode,
+}
+
+fn deserialize_max_conversation_width<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<u16>, D::Error> {
+    let width = Option::<u16>::deserialize(d)?;
+    if width.is_some_and(|width| width < 20) {
+        return Err(D::Error::custom(
+            "tui.max_conversation_width must be at least 20 columns",
+        ));
+    }
+    Ok(width)
 }
 
 const fn default_true() -> bool {
