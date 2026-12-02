@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -91,7 +92,7 @@ impl ResponsesWebsocketConnection {
             )
             .await
             {
-                let _ = ws_stream.close(None).await;
+                // A peer that stopped reading may never accept a close frame.
                 *guard = None;
                 let _ = tx_event.send(Err(err)).await;
             }
@@ -259,22 +260,21 @@ async fn run_websocket_response_stream(
     );
 
     let request_start = Instant::now();
-    let result = ws_stream
-        .send(Message::Text(request_text.into()))
-        .await
-        .map_err(|err| ApiError::Stream(format!("failed to send websocket request: {err}")));
-
+    let result = upload_request(ws_stream, request_text, idle_timeout).await;
     if let Some(t) = telemetry.as_ref() {
         t.on_ws_request(request_start.elapsed(), result.as_ref().err());
     }
-
-    result?;
+    let mut early = result?;
 
     loop {
         let poll_start = Instant::now();
-        let response = tokio::time::timeout(idle_timeout, ws_stream.next())
-            .await
-            .map_err(|_| ApiError::Stream("idle timeout waiting for websocket".into()));
+        let response = if let Some(message) = early.pop_front() {
+            Ok(Some(Ok(message)))
+        } else {
+            tokio::time::timeout(idle_timeout, ws_stream.next())
+                .await
+                .map_err(|_| ApiError::Stream("idle timeout waiting for websocket".into()))
+        };
         if let Some(t) = telemetry.as_ref() {
             t.on_ws_event(&response, poll_start.elapsed());
         }
@@ -320,24 +320,158 @@ async fn run_websocket_response_stream(
             Message::Binary(_) => {
                 return Err(ApiError::Stream("unexpected binary websocket event".into()));
             }
-            Message::Ping(payload)
-                if ws_stream
-                    .send(Message::Pong(payload.clone()))
+            Message::Ping(_) => {
+                // Tungstenite queues a pong when reading the ping.
+                tokio::time::timeout(idle_timeout, ws_stream.flush())
                     .await
-                    .is_err() =>
-            {
-                return Err(ApiError::Stream("websocket ping failed".into()));
+                    .map_err(|_| ApiError::Stream("timed out sending websocket pong".into()))?
+                    .map_err(|err| ApiError::Stream(err.to_string()))?;
             }
-            Message::Ping(_) => {}
-            Message::Pong(_) => {}
-            Message::Close(_) => {
-                return Err(ApiError::Stream(
-                    "websocket closed by server before response.completed".into(),
-                ));
-            }
+            Message::Close(frame) => return Err(closed_by_peer(frame)),
             _ => {}
         }
     }
 
     Ok(())
+}
+
+fn closed_by_peer(frame: Option<tokio_tungstenite::tungstenite::protocol::CloseFrame>) -> ApiError {
+    let detail = frame.map(|frame| format!(" ({frame})")).unwrap_or_default();
+    ApiError::Stream(format!(
+        "websocket closed by server before response.completed{detail}"
+    ))
+}
+
+async fn upload_request<S>(
+    ws: &mut WebSocketStream<S>,
+    text: String,
+    timeout: Duration,
+) -> Result<VecDeque<Message>, ApiError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    const MAX_EARLY_EVENTS: usize = 32;
+    const MAX_EARLY_BYTES: usize = 1024 * 1024;
+    let (mut writer, mut reader) = ws.split();
+    let send = writer.send(Message::Text(text.into()));
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(send, deadline);
+
+    let mut early = VecDeque::new();
+    let mut bytes = 0;
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut deadline => return Err(ApiError::Stream("timed out uploading websocket request".into())),
+            incoming = reader.next() => match incoming {
+                Some(Ok(Message::Close(frame))) => return Err(closed_by_peer(frame)),
+                None => return Err(closed_by_peer(None)),
+                Some(Err(err)) => return Err(ApiError::Stream(err.to_string())),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
+                    // The reader queues the automatic pong. Poll the upload on the next iteration.
+                }
+                Some(Ok(msg)) => {
+                    if let Message::Text(text) = &msg
+                        && let Ok(event) = serde_json::from_str::<ResponsesStreamEvent>(text)
+                        && matches!(event.kind.as_str(), "error" | "response.failed")
+                        && let Err(err) = process_responses_event(event)
+                    {
+                        return Err(err.into_api_error());
+                    }
+                    if early.len() == MAX_EARLY_EVENTS || msg.len() > MAX_EARLY_BYTES - bytes {
+                        return Err(ApiError::Stream("too many websocket events during upload".into()));
+                    }
+                    bytes += msg.len();
+                    early.push_back(msg);
+                }
+            },
+            result = &mut send => {
+                result.map_err(|err| ApiError::Stream(format!("failed to send websocket request: {err}")))?;
+                return Ok(early);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role, frame::coding::CloseCode};
+
+    async fn pair() -> (
+        WebSocketStream<tokio::io::DuplexStream>,
+        WebSocketStream<tokio::io::DuplexStream>,
+    ) {
+        let (client, server) = tokio::io::duplex(256);
+        tokio::join!(
+            WebSocketStream::from_raw_socket(client, Role::Client, None),
+            WebSocketStream::from_raw_socket(server, Role::Server, None)
+        )
+    }
+
+    #[tokio::test]
+    async fn rejection_and_timeout_are_visible_while_upload_is_blocked() {
+        let (mut client, mut server) = pair().await;
+        let (error, _) = tokio::join!(
+            upload_request(&mut client, "x".repeat(65536), Duration::from_secs(3)),
+            async {
+                server
+                    .send(Message::Close(Some(CloseFrame {
+                        code: CloseCode::Policy,
+                        reason: "server declined".into(),
+                    })))
+                    .await
+                    .unwrap();
+            }
+        );
+        assert!(error.unwrap_err().to_string().contains("server declined"));
+        let (mut client, _server) = pair().await;
+        assert!(
+            upload_request(&mut client, "x".repeat(65536), Duration::from_millis(30))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("timed out uploading")
+        );
+    }
+
+    #[tokio::test]
+    async fn early_data_is_bounded_and_ping_is_answered() {
+        let (mut client, mut server) = pair().await;
+        let (result, ()) = tokio::join!(
+            upload_request(&mut client, "x".repeat(65536), Duration::from_secs(3)),
+            async {
+                for _ in 0..33 {
+                    server.send(Message::Text("{}".into())).await.unwrap();
+                }
+            }
+        );
+        assert!(result.unwrap_err().to_string().contains("too many"));
+        let (mut client, mut server) = pair().await;
+        let exchange = async {
+            tokio::join!(
+                async {
+                    let early =
+                        upload_request(&mut client, "x".repeat(65536), Duration::from_secs(3))
+                            .await
+                            .unwrap();
+                    assert_eq!(early, [Message::Text("early".into())]);
+                    client.flush().await.unwrap();
+                },
+                async {
+                    server.send(Message::Ping(vec![7].into())).await.unwrap();
+                    server.send(Message::Text("early".into())).await.unwrap();
+                    while let Some(Ok(frame)) = server.next().await {
+                        if frame == Message::Pong(vec![7].into()) {
+                            return;
+                        }
+                    }
+                    panic!("missing pong");
+                }
+            )
+        };
+        tokio::time::timeout(Duration::from_secs(4), exchange)
+            .await
+            .unwrap();
+    }
 }
