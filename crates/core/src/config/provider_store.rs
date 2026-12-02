@@ -352,34 +352,27 @@ pub fn provider_env_key_for_store(
     }
 }
 
-/// Update provider store files with freshly fetched remote models.
-///
-/// For each store file whose `provider_id` matches `target_provider_id`
-/// (canonicalized), the `models` and `models_fetched_at`
-/// fields are overwritten with the supplied data.
+/// Refresh the store for the connection used for discovery, if it exists.
+/// Other accounts on the same provider can have a different model entitlement.
 pub fn update_provider_store_models(
     savfox_home: &Path,
-    target_provider_id: &str,
+    account_id: &str,
     models: &[Value],
 ) -> std::io::Result<()> {
-    let canonical = crate::canonical_provider_id(target_provider_id);
-    let now = Utc::now();
-    for listed in list_provider_store_files(savfox_home) {
-        let file_canonical = crate::canonical_provider_id(&listed.provider_id);
-        if file_canonical != canonical {
-            continue;
-        }
-        let account_id = listed.account_id().to_owned();
-        let lock = provider_store_lock(&account_id);
-        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        // Re-load under the lock so a concurrent auth/models update isn't
-        // clobbered by stale data captured during `list_provider_store_files`.
-        let mut file = load_provider_store_file(savfox_home, &account_id);
-        file.models = models.to_vec();
-        file.models_fetched_at = Some(now);
-        save_provider_store_file(savfox_home, &account_id, &file)?;
+    let lock = provider_store_lock(account_id);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let source = match std::fs::File::open(provider_store_path(savfox_home, account_id)) {
+        Ok(source) => source,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    let mut file: ProviderStoreFile = serde_json::from_reader(source)?;
+    if !file.account_id().eq_ignore_ascii_case(account_id) {
+        return Ok(());
     }
-    Ok(())
+    file.models = models.to_vec();
+    file.models_fetched_at = Some(Utc::now());
+    save_provider_store_file(savfox_home, account_id, &file)
 }
 
 pub fn persist_provider_connection(

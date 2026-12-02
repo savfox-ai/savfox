@@ -41,11 +41,26 @@ pub enum RefreshStrategy {
     OnlineIfUncached,
 }
 
+#[derive(Debug)]
+struct CatalogEntry {
+    account: String,
+    info: ModelInfo,
+}
+
+impl CatalogEntry {
+    fn matches(&self, account: &str, model: &str) -> bool {
+        self.account.eq_ignore_ascii_case(account)
+            && (self.info.slug == model
+                || crate::request_model_for_provider(&self.info.slug, account)
+                    == crate::request_model_for_provider(model, account))
+    }
+}
+
 /// Coordinates remote model discovery plus cached metadata on disk.
 #[derive(Debug)]
 pub struct ModelsManager {
     savfox_home: PathBuf,
-    remote_models: RwLock<Vec<ModelInfo>>,
+    remote_models: RwLock<Vec<CatalogEntry>>,
     auth_manager: Arc<AuthManager>,
     etag: RwLock<Option<String>>,
     cache_manager: ModelsCacheManager,
@@ -83,8 +98,7 @@ impl ModelsManager {
         {
             error!("failed to refresh available models: {err}");
         }
-        let remote_models = self.get_remote_models(config).await;
-        self.build_available_models(remote_models)
+        self.build_available_models(&self.remote_models.read().await, &config.model_provider_id)
     }
 
     /// List collaboration mode presets.
@@ -98,8 +112,8 @@ impl ModelsManager {
     ///
     /// Returns an error if the internal lock cannot be acquired.
     pub fn try_list_models(&self, config: &Config) -> Result<Vec<ModelPreset>, TryLockError> {
-        let remote_models = self.try_get_remote_models(config)?;
-        Ok(self.build_available_models(remote_models))
+        let catalog = self.remote_models.try_read()?;
+        Ok(self.build_available_models(&catalog, &config.model_provider_id))
     }
 
     // todo(aibrahim): should be visible to core only and sent on session_configured event
@@ -118,18 +132,10 @@ impl ModelsManager {
         if let Some(model) = model.as_ref() {
             return Ok(model.clone());
         }
-        if let Err(err) = self
-            .refresh_available_models(config, refresh_strategy)
+        self.list_models(config, refresh_strategy)
             .await
-        {
-            error!("failed to refresh available models: {err}");
-        }
-        let remote_models = self.get_remote_models(config).await;
-        let available = self.build_available_models(remote_models);
-        available
-            .iter()
+            .into_iter()
             .find(|model| model.is_default)
-            .or_else(|| available.first())
             .map(|model| model.slug.clone())
             .ok_or_else(|| {
                 SavfoxError::Fatal(
@@ -143,11 +149,7 @@ impl ModelsManager {
     // todo(aibrahim): look if we can tighten it to pub(crate)
     /// Look up model metadata, applying remote overrides and config adjustments.
     pub async fn get_model_info(&self, model: &str, config: &Config) -> ModelInfo {
-        let remote = self
-            .get_remote_models(config)
-            .await
-            .into_iter()
-            .find(|m| m.slug == model);
+        let remote = Self::catalog_model(&self.remote_models.read().await, model, config);
         let model = if let Some(remote) = remote {
             remote
         } else {
@@ -167,13 +169,25 @@ impl ModelsManager {
         model: &str,
         config: &Config,
     ) -> Result<Option<ModelInfo>, TryLockError> {
-        let model = self
-            .remote_models
-            .try_read()?
+        let catalog = self.remote_models.try_read()?;
+        let found = Self::catalog_model(&catalog, model, config).or_else(|| {
+            // The picker also previews fully qualified entries from other accounts.
+            catalog
+                .iter()
+                .find(|entry| entry.info.slug == model && model.contains('/'))
+                .map(|entry| entry.info.clone())
+        });
+        Ok(found.map(|info| model_info::with_config_overrides(info, config)))
+    }
+
+    fn catalog_model(catalog: &[CatalogEntry], model: &str, config: &Config) -> Option<ModelInfo> {
+        let entry = catalog
             .iter()
-            .find(|candidate| candidate.slug == model)
-            .cloned();
-        Ok(model.map(|model| model_info::with_config_overrides(model, config)))
+            .find(|entry| entry.matches(&config.model_provider_id, model))?;
+        let mut info = entry.info.clone();
+        // Capability lookup must preserve the caller's model identifier on the wire.
+        info.slug = model.to_owned();
+        Some(info)
     }
 
     /// Refresh models if the provided ETag differs from the cached ETag.
@@ -206,9 +220,9 @@ impl ModelsManager {
             // stores are local catalog data and must remain available in
             // offline or locked-down configurations.
             if self.try_load_cache().await {
-                self.merge_from_provider_store(false).await;
+                self.merge_from_provider_store().await;
             } else {
-                self.replace_from_provider_store(false).await;
+                self.replace_from_provider_store(None).await;
             }
             return Ok(());
         }
@@ -218,25 +232,28 @@ impl ModelsManager {
                 // The remote cache and per-account provider stores are independent
                 // catalog sources. Keep both when they are available.
                 if self.try_load_cache().await {
-                    self.merge_from_provider_store(false).await;
+                    self.merge_from_provider_store().await;
                 } else {
-                    self.replace_from_provider_store(false).await;
+                    self.replace_from_provider_store(None).await;
                 }
                 Ok(())
             }
             RefreshStrategy::OnlineIfUncached => {
                 // Try cache first, then fresh provider store, then online.
                 if self.try_load_cache().await {
-                    self.merge_from_provider_store(false).await;
+                    self.merge_from_provider_store().await;
                     return Ok(());
                 }
-                if self.replace_from_provider_store(true).await {
+                if self
+                    .replace_from_provider_store(Some(&config.model_provider_id))
+                    .await
+                {
                     return Ok(());
                 }
                 if let Err(err) = self.fetch_and_update_models(config).await {
                     debug!("remote fetch failed, falling back to provider store: {err}");
                 }
-                self.merge_from_provider_store(false).await;
+                self.merge_from_provider_store().await;
                 Ok(())
             }
             RefreshStrategy::Online => {
@@ -244,7 +261,7 @@ impl ModelsManager {
                 if let Err(err) = self.fetch_and_update_models(config).await {
                     debug!("remote fetch failed, falling back to provider store: {err}");
                 }
-                self.merge_from_provider_store(false).await;
+                self.merge_from_provider_store().await;
                 Ok(())
             }
         }
@@ -342,41 +359,53 @@ impl ModelsManager {
 
     /// Replace the cached remote models.
     async fn apply_remote_models(&self, models: Vec<ModelInfo>) {
-        *self.remote_models.write().await = models;
+        *self.remote_models.write().await = models
+            .into_iter()
+            .map(|info| CatalogEntry {
+                account: self.provider.id.clone(),
+                info,
+            })
+            .collect();
     }
 
     /// Load models from provider store files (`~/.savfox/models/*.json`).
     ///
-    /// When `require_fresh` is `true`, only returns models from store files
-    /// whose `models_fetched_at` is within `DEFAULT_MODEL_CACHE_TTL`.
+    /// A fresh store can satisfy automatic discovery only for its own account.
+    /// Keep all other accounts visible in the picker, including offline entries.
     fn load_models_from_provider_store(
         savfox_home: &std::path::Path,
-        require_fresh: bool,
-    ) -> Vec<ModelInfo> {
+        fresh_account: Option<&str>,
+    ) -> Vec<CatalogEntry> {
         use crate::config::provider_store::list_provider_store_files;
 
-        let files = list_provider_store_files(savfox_home);
+        let mut files = list_provider_store_files(savfox_home);
+        files.sort_by(|a, b| a.account_id().cmp(b.account_id()));
         let mut all_models = Vec::new();
-
+        let now = chrono::Utc::now();
+        let ttl = chrono::Duration::from_std(DEFAULT_MODEL_CACHE_TTL).unwrap_or_default();
+        let mut satisfied = fresh_account.is_none();
         for file in files {
-            if require_fresh {
-                let fetched_at = match file.models_fetched_at {
-                    Some(ts) => ts,
-                    None => continue,
-                };
-                let age = chrono::Utc::now().signed_duration_since(fetched_at);
-                let ttl = chrono::Duration::from_std(DEFAULT_MODEL_CACHE_TTL).unwrap_or_default();
-                if age > ttl {
-                    continue;
-                }
-            }
-            for model_value in &file.models {
-                if let Some(model_info) = Self::model_info_from_provider_store(&file, model_value) {
-                    all_models.push(model_info);
-                }
+            let before = all_models.len();
+            all_models.extend(
+                file.models
+                    .iter()
+                    .filter_map(|value| Self::model_info_from_provider_store(&file, value))
+                    .map(|info| CatalogEntry {
+                        account: file.account_id().into(),
+                        info,
+                    }),
+            );
+            if all_models.len() > before
+                && fresh_account
+                    .is_some_and(|account| file.account_id().eq_ignore_ascii_case(account))
+                && file
+                    .models_fetched_at
+                    .is_some_and(|time| now.signed_duration_since(time) <= ttl)
+            {
+                satisfied = true;
             }
         }
-        all_models
+        if satisfied { all_models } else { Vec::new() }
     }
 
     /// Convert the provider connection format (`id` / `model_slug`) into the
@@ -399,6 +428,16 @@ impl ModelsManager {
                     .filter(|value| !value.is_empty())
                     .map(str::to_owned)
             })?;
+        let account = file.account_id();
+        // Keep native namespaced IDs intact (for example anthropic/model on OpenRouter).
+        // Rebind simple provider IDs from imports to the account that owns the record.
+        let slug = match crate::parse_provider_prefixed_model(&slug) {
+            Some((prefix, wire)) if prefix.eq_ignore_ascii_case(&file.provider_id) => {
+                format!("{account}/{wire}")
+            }
+            Some(_) => slug,
+            None => format!("{account}/{slug}"),
+        };
         model.insert("slug".to_owned(), Value::String(slug.clone()));
 
         if !model
@@ -472,22 +511,23 @@ impl ModelsManager {
     }
 
     /// Replace the in-memory catalog with provider store entries.
-    async fn replace_from_provider_store(&self, require_fresh: bool) -> bool {
-        let models = Self::load_models_from_provider_store(&self.savfox_home, require_fresh);
+    async fn replace_from_provider_store(&self, fresh_account: Option<&str>) -> bool {
+        let models = Self::load_models_from_provider_store(&self.savfox_home, fresh_account);
         if models.is_empty() {
             return false;
         }
         debug!(
             count = models.len(),
-            require_fresh, "loaded models from provider store files"
+            ?fresh_account,
+            "loaded models from provider store files"
         );
-        self.apply_remote_models(models).await;
+        *self.remote_models.write().await = models;
         true
     }
 
     /// Merge provider store entries into an already-loaded remote catalog.
-    async fn merge_from_provider_store(&self, require_fresh: bool) -> bool {
-        let stored = Self::load_models_from_provider_store(&self.savfox_home, require_fresh);
+    async fn merge_from_provider_store(&self) -> bool {
+        let stored = Self::load_models_from_provider_store(&self.savfox_home, None);
         if stored.is_empty() {
             return false;
         }
@@ -495,16 +535,16 @@ impl ModelsManager {
         let mut models = self.remote_models.write().await;
         let mut added = 0usize;
         for model in stored {
-            if models.iter().any(|existing| existing.slug == model.slug) {
+            if models
+                .iter()
+                .any(|existing| existing.matches(&model.account, &model.info.slug))
+            {
                 continue;
             }
             models.push(model);
             added += 1;
         }
-        debug!(
-            added,
-            require_fresh, "merged models from provider store files"
-        );
+        debug!(added, "merged models from provider store files");
         true
     }
 
@@ -514,36 +554,40 @@ impl ModelsManager {
     /// against. Savfox speaks to a dozen providers, so shipping one vendor's
     /// models as a built-in baseline would put the wrong entries in front of
     /// everyone else.
-    fn build_available_models(&self, mut remote_models: Vec<ModelInfo>) -> Vec<ModelPreset> {
-        remote_models.sort_by_key(|model| model.priority);
-
-        let presets: Vec<ModelPreset> = remote_models.into_iter().map(Into::into).collect();
+    fn build_available_models(&self, catalog: &[CatalogEntry], account: &str) -> Vec<ModelPreset> {
+        let mut entries: Vec<_> = catalog.iter().collect();
+        entries.sort_by_key(|entry| entry.info.priority);
+        let presets = entries
+            .into_iter()
+            .map(|entry| {
+                let mut preset = ModelPreset::from(entry.info.clone());
+                preset.is_default = entry.account.eq_ignore_ascii_case(account);
+                preset
+            })
+            .collect();
         let chatgpt_mode = matches!(
             self.auth_manager.get_internal_auth_mode(),
             Some(AuthMode::Chatgpt)
         );
         let mut available = ModelPreset::filter_by_auth(presets, chatgpt_mode);
-
-        for preset in &mut available {
-            preset.is_default = false;
+        let default = available
+            .iter()
+            .position(|model| model.is_default && model.show_in_picker)
+            .or_else(|| available.iter().position(|model| model.is_default));
+        for (index, model) in available.iter_mut().enumerate() {
+            model.is_default = Some(index) == default;
         }
-        if let Some(default) = available.iter_mut().find(|preset| preset.show_in_picker) {
-            default.is_default = true;
-        } else if let Some(default) = available.first_mut() {
-            default.is_default = true;
-        }
-
         available
     }
 
-    async fn get_remote_models(&self, config: &Config) -> Vec<ModelInfo> {
-        let _ = config;
-        self.remote_models.read().await.clone()
-    }
-
-    fn try_get_remote_models(&self, config: &Config) -> Result<Vec<ModelInfo>, TryLockError> {
-        let _ = config;
-        Ok(self.remote_models.try_read()?.clone())
+    #[cfg(test)]
+    async fn get_remote_models(&self) -> Vec<ModelInfo> {
+        self.remote_models
+            .read()
+            .await
+            .iter()
+            .map(|entry| entry.info.clone())
+            .collect()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -668,7 +712,7 @@ mod tests {
 
     fn provider_for(base_url: String) -> ModelProviderInfo {
         ModelProviderInfo {
-            id: "mock".into(),
+            id: "openai".into(),
             name: "mock".into(),
             base_url: Some(base_url),
             env_key: None,
@@ -718,7 +762,7 @@ mod tests {
             .refresh_available_models(&config, RefreshStrategy::OnlineIfUncached)
             .await
             .expect("refresh succeeds");
-        let cached_remote = manager.get_remote_models(&config).await;
+        let cached_remote = manager.get_remote_models().await;
         assert_models_contain(&cached_remote, &remote_models);
 
         let available = manager
@@ -775,14 +819,14 @@ mod tests {
             .refresh_available_models(&config, RefreshStrategy::OnlineIfUncached)
             .await
             .expect("first refresh succeeds");
-        assert_models_contain(&manager.get_remote_models(&config).await, &remote_models);
+        assert_models_contain(&manager.get_remote_models().await, &remote_models);
 
         // Second call should read from cache and avoid the network.
         manager
             .refresh_available_models(&config, RefreshStrategy::OnlineIfUncached)
             .await
             .expect("cached refresh succeeds");
-        assert_models_contain(&manager.get_remote_models(&config).await, &remote_models);
+        assert_models_contain(&manager.get_remote_models().await, &remote_models);
         assert_eq!(
             models_mock.requests().len(),
             1,
@@ -887,7 +931,7 @@ mod tests {
             .refresh_available_models(&config, RefreshStrategy::OnlineIfUncached)
             .await
             .expect("second refresh succeeds");
-        assert_models_contain(&manager.get_remote_models(&config).await, &updated_models);
+        assert_models_contain(&manager.get_remote_models().await, &updated_models);
         assert_eq!(
             initial_mock.requests().len(),
             1,
@@ -956,7 +1000,7 @@ mod tests {
             .refresh_available_models(&config, RefreshStrategy::OnlineIfUncached)
             .await
             .expect("second refresh succeeds");
-        assert_models_contain(&manager.get_remote_models(&config).await, &updated_models);
+        assert_models_contain(&manager.get_remote_models().await, &updated_models);
         assert_eq!(
             initial_mock.requests().len(),
             1,
@@ -1054,7 +1098,11 @@ mod tests {
         let mut expected_visible = ModelPreset::from(visible_model.clone());
         expected_visible.is_default = true;
 
-        let available = manager.build_available_models(vec![hidden_model, visible_model]);
+        let entries = [hidden_model, visible_model].map(|info| CatalogEntry {
+            account: "openai".into(),
+            info,
+        });
+        let available = manager.build_available_models(&entries, "openai");
 
         assert_eq!(available, vec![expected_hidden, expected_visible]);
     }
@@ -1147,6 +1195,7 @@ mod tests {
             .build()
             .await
             .expect("load default test config");
+        config.model_provider_id = "anthropic".into();
         config.features.enable(Feature::RemoteModels);
         let auth_manager =
             AuthManager::from_auth_for_testing(SavfoxAuth::from_api_key("Test API Key"));
@@ -1290,6 +1339,73 @@ mod tests {
             1,
             "feature-off refresh must not issue another request"
         );
+    }
+
+    #[tokio::test]
+    async fn refresh_preserves_named_accounts_and_resolves_their_own_capabilities() {
+        use crate::config::provider_store::{
+            load_provider_store_file, persist_provider_connection,
+        };
+
+        let home = tempdir().unwrap();
+        for (account, parallel) in [("openai-work", true), ("openai-personal", false)] {
+            persist_provider_connection(home.path(), account, "openai", account, &[json!({
+                "id": "openai/shared", "name": account, "supports_parallel_tool_calls": parallel,
+            })], None, None).unwrap();
+        }
+        let server = MockServer::start().await;
+        let requests = mount_models_once(
+            &server,
+            ModelsResponse {
+                models: vec![remote_model("shared", "Network", 1)],
+            },
+        )
+        .await;
+        let mut config = ConfigBuilder::default()
+            .savfox_home(home.path().into())
+            .build()
+            .await
+            .unwrap();
+        config.features.enable(Feature::RemoteModels);
+        let manager = ModelsManager::with_provider(
+            home.path().into(),
+            AuthManager::from_auth_for_testing(SavfoxAuth::from_api_key("test")),
+            provider_for(format!("{}/v1", server.uri())),
+        );
+        manager
+            .refresh_available_models(&config, RefreshStrategy::OnlineIfUncached)
+            .await
+            .unwrap();
+        assert_eq!(requests.requests().len(), 1);
+        assert_eq!(
+            manager.get_model_info("shared", &config).await.name,
+            "Network"
+        );
+        for (account, parallel) in [("openai-work", true), ("openai-personal", false)] {
+            config.model_provider_id = account.into();
+            let stored = load_provider_store_file(home.path(), account);
+            assert_eq!(stored.models[0]["name"], account);
+            let found = manager.get_model_info("shared", &config).await;
+            assert_eq!(found.name, account);
+            assert_eq!(found.supports_parallel_tool_calls, parallel);
+            assert_eq!(found.slug, "shared");
+            let qualified = format!("{account}/shared");
+            assert_eq!(
+                manager
+                    .try_get_catalog_model_info(&qualified, &config)
+                    .unwrap()
+                    .unwrap()
+                    .name,
+                account
+            );
+            assert_eq!(
+                manager
+                    .get_default_model(&None, &config, RefreshStrategy::Offline)
+                    .await
+                    .unwrap(),
+                qualified
+            );
+        }
     }
 
     #[tokio::test]
