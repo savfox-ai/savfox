@@ -1854,7 +1854,8 @@ impl FileArkretCryptoStore {
 
     /// Join from a recipient delivery whose producer proof was verified by
     /// the governance Station at enqueue, after the host independently
-    /// verified the own-Station claim receipt. It checks the claim against the
+    /// verified the own-Station claim outcome and the portable claim signature.
+    /// It checks the claim against the
     /// exact accepted Commit before decrypting the Welcome, then persists the
     /// joined group and complete roster,
     /// then signs the recipient receipt only across that durable barrier.
@@ -5083,7 +5084,7 @@ mod tests {
                 )
                 .is_err()
         );
-        for change in 0..4 {
+        for change in 0..5 {
             let mut invalid = ArkretMlsRosterMaterial {
                 request: request.clone(),
                 pages: pages.clone(),
@@ -5097,9 +5098,15 @@ mod tests {
                 }
                 1 => invalid.request.target_epoch = 2,
                 2 => invalid.pages.clear(),
-                _ => {
+                3 => {
                     invalid.pages[0].manifest_signing_key.public_key_base64url =
                         Base64UrlString::new(arkret::base64url_encode([9; 32])).unwrap()
+                }
+                _ => {
+                    invalid.pages[1].add_signing_keys[0]
+                        .claim_attestation_signing_key
+                        .public_key_base64url =
+                        Base64UrlString::new(arkret::base64url_encode([7; 32])).unwrap();
                 }
             }
             assert!(
