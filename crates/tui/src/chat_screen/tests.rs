@@ -4545,6 +4545,64 @@ async fn turn_complete_clears_unified_exec_processes() {
     let _ = drain_insert_history(&mut rx);
 }
 
+#[tokio::test]
+async fn max_conversation_width_keeps_the_prompt_and_cursor_together_on_resize() {
+    let (mut chat, _, _) = make_chat_screen_manual(None).await;
+    chat.set_composer_text(
+        "resize this long draft across multiple rows ".repeat(3),
+        Vec::new(),
+        Vec::new(),
+    );
+    let mut terminal =
+        crate::custom_terminal::Terminal::with_options(VT100Backend::new(100, 32)).unwrap();
+    for fullscreen in [false, true] {
+        chat.set_alt_screen_active(fullscreen);
+        for (physical, cap, expected) in [
+            (100, Some(42), 42),
+            (28, Some(42), 28),
+            (100, Some(42), 42),
+            (100, None, 100),
+        ] {
+            terminal.backend_mut().set_size(physical, 32);
+            let height = if fullscreen {
+                32
+            } else {
+                chat.desired_height(expected)
+            };
+            crate::tui::fit_viewport(&mut terminal, height, cap).unwrap();
+            assert_eq!(terminal.viewport_area.width, expected);
+            if !fullscreen {
+                crate::insert_history::insert_history_lines(
+                    &mut terminal,
+                    vec![Line::from("scrollback words ".repeat(8))],
+                )
+                .unwrap();
+            }
+            terminal
+                .draw(|frame| {
+                    let area = frame.area();
+                    chat.render(area, frame.buffer_mut());
+                    let cursor = chat.cursor_pos(area).expect("composer cursor");
+                    assert!(area.contains(cursor.into()));
+                    frame.set_cursor_position(cursor);
+                })
+                .unwrap();
+            let screen = terminal.backend().vt100().screen();
+            let (row, col) = screen.cursor_position();
+            assert!(col < expected && row < 32);
+            assert!(screen.contents().contains("resize this"));
+            for row in 0..32 {
+                for col in expected..physical {
+                    assert!(
+                        !screen.cell(row, col).unwrap().has_contents(),
+                        "text outside conversation at ({col},{row})"
+                    );
+                }
+            }
+        }
+    }
+}
+
 // Snapshot test: ChatScreen at very small heights (idle)
 // Ensures overall layout behaves when terminal height is extremely constrained.
 #[tokio::test]

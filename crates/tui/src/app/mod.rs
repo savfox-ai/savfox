@@ -892,6 +892,7 @@ impl App {
         emit_deprecation_notice(&app_event_tx, ollama_chat_support_notice);
         emit_project_config_warnings(&app_event_tx, &config);
         tui.set_notification_method(config.tui_notification_method);
+        tui.max_conversation_width = config.tui_max_conversation_width;
 
         tui.enter_alt_screen()?;
 
@@ -1231,15 +1232,13 @@ impl App {
 
                     self.chat_screen
                         .set_alt_screen_active(tui.is_alt_screen_active());
-                    tui.draw(
-                        self.chat_screen.desired_height(tui.terminal.size()?.width),
-                        |frame| {
-                            self.chat_screen.render(frame.area(), frame.buffer);
-                            if let Some((x, y)) = self.chat_screen.cursor_pos(frame.area()) {
-                                frame.set_cursor_position((x, y));
-                            }
-                        },
-                    )?;
+                    let width = tui.conversation_width(tui.terminal.size()?.width);
+                    tui.draw_conversation(self.chat_screen.desired_height(width), |frame| {
+                        self.chat_screen.render(frame.area(), frame.buffer);
+                        if let Some((x, y)) = self.chat_screen.cursor_pos(frame.area()) {
+                            frame.set_cursor_position((x, y));
+                        }
+                    })?;
                     if self.chat_screen.external_editor_state() == ExternalEditorState::Requested {
                         self.chat_screen
                             .set_external_editor_state(ExternalEditorState::Active);
@@ -1345,6 +1344,7 @@ impl App {
                                 self.shutdown_current_session().await;
                                 self.config = resume_config;
                                 tui.set_notification_method(self.config.tui_notification_method);
+                                tui.max_conversation_width = self.config.tui_max_conversation_width;
                                 self.file_search.update_search_dir(self.config.cwd.clone());
                                 let init = self.chat_screen_init_for_forked_or_resumed_session(
                                     tui,
@@ -1431,7 +1431,9 @@ impl App {
                     tui.frame_requester().schedule_frame();
                 }
                 self.transcript_cells.push(cell.clone());
-                let mut display = cell.display_lines(tui.terminal.last_known_screen_size.width);
+                let mut display = cell.display_lines(
+                    tui.conversation_width(tui.terminal.last_known_screen_size.width),
+                );
                 if !display.is_empty() {
                     // Only insert a separating blank line for new cells that are not
                     // part of an ongoing stream. Streaming continuations should not

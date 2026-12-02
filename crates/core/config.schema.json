@@ -1054,6 +1054,17 @@
           "default": null,
           "description": "Start the TUI in the specified collaboration mode (plan/execute/etc.).\nDefaults to unset."
         },
+        "max_conversation_width": {
+          "default": null,
+          "description": "Maximum width of the conversation and prompt in terminal columns. Unset uses the available width.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 20,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "notification_method": {
           "allOf": [
             {
