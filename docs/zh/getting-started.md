@@ -22,6 +22,8 @@ Cargo 会自行获取固定提交的 Arkret SDK、Garth 和桥接 Git 依赖；
 
 ### 发布安装器
 
+可用 `SAVFOX_DIR` 指定安装目录。安装器会按 Bash、Zsh 或 Fish 的语法将路径写入启动文件，并打印同一条命令，方便在当前 shell 中立即启用。
+
 发布安装脚本使用与原生 release 工作流相同的 target triple。
 `SAVFOX_VERSION=0.3.1` 或 `v0.3.1` 可固定版本，未设置时选择最新版本。
 脚本会下载归档和对应 `.sha256` 文件，在解压或替换已安装二进制前验证摘要；

@@ -102,3 +102,32 @@ for (const scenario of ['valid', 'mismatch', 'missing-checksum', 'missing-archiv
     }
   });
 }
+
+for (const shell of ['bash', 'zsh', 'fish']) {
+  test(`PATH setup preserves literal directory names in ${shell}`, t => {
+    const available = run(`command -v ${shell}`);
+    if (available.status !== 0) return t.skip(`${shell} is not installed`);
+    const dir = fs.mkdtempSync(path.join(tempRoot, 'savfox-path-'));
+    try {
+      const result = run([
+        'export HOME=$(cd "$TEST_ROOT" && pwd)',
+        'export XDG_CONFIG_HOME="$HOME/config" ZDOTDIR="$HOME"',
+        'SHELL="/bin/$TEST_SHELL"',
+        'export INSTALL_DIR="$HOME/$TEST_DIRNAME"',
+        'mkdir -p "$INSTALL_DIR"',
+        'touch "$INSTALL_DIR/savfox-path-probe"; chmod +x "$INSTALL_DIR/savfox-path-probe"',
+        'setup_path 2>"$HOME/message"',
+        'setup_path',
+        'case "$TEST_SHELL" in bash) rc="$HOME/.bashrc";; zsh) rc="$ZDOTDIR/.zshrc";; fish) rc="$XDG_CONFIG_HOME/fish/config.fish";; esac',
+        'test "$(grep -c . "$rc")" -eq 1',
+        'grep -F -- "$(tail -n 1 "$rc")" "$HOME/message"',
+        'export SAVFOX_TEST_RC="$rc"',
+        'case "$TEST_SHELL" in fish) fish --no-config -c \'source "$SAVFOX_TEST_RC"; command -s savfox-path-probe\';; *) "$TEST_SHELL" -f -c \'. "$SAVFOX_TEST_RC"; command -v savfox-path-probe\';; esac',
+      ].join('\n'), { TEST_ROOT: dir, TEST_SHELL: shell, TEST_DIRNAME: "dev's [tools] $HOME" });
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(result.stdout.trimEnd().endsWith("/dev's [tools] $HOME/savfox-path-probe"), result.stdout);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
