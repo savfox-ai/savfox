@@ -310,24 +310,24 @@ impl SessionManagerState {
             .ok_or_else(|| SavfoxError::SessionNotFound(session_id))
     }
 
-    /// Send an operation to a session by ID.
-    pub(crate) async fn send_op(&self, session_id: SessionId, op: Op) -> SavfoxResult<String> {
-        let session = self.get_session(session_id).await?;
+    /// Submit to the session instance selected by the caller.
+    pub(crate) async fn send_op(&self, session: &SavfoxSession, op: Op) -> SavfoxResult<String> {
         #[cfg(any(test, feature = "test-support"))]
         {
             if let Ok(mut log) = self.ops_log.lock() {
-                log.push((session_id, op.clone()));
+                log.push((session.id(), op.clone()));
             }
         }
         session.submit(op).await
     }
 
-    /// Remove a session from the manager by ID, returning it when present.
-    pub(crate) async fn remove_session(
-        &self,
-        session_id: &SessionId,
-    ) -> Option<Arc<SavfoxSession>> {
-        self.sessions.write().await.remove(session_id)
+    pub(crate) async fn remove_session_if_same(&self, expected: &Arc<SavfoxSession>) {
+        let mut sessions = self.sessions.write().await;
+        if let std::collections::hash_map::Entry::Occupied(entry) = sessions.entry(expected.id())
+            && Arc::ptr_eq(entry.get(), expected)
+        {
+            entry.remove();
+        }
     }
 
     /// Spawn a new session with no history using a provided config.
