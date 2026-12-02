@@ -442,20 +442,30 @@ impl RolloutRecorder {
     }
 
     pub async fn get_rollout_history(path: &Path) -> std::io::Result<InitialHistory> {
-        let (items, session_id, _parse_errors) = Self::load_rollout_items(path).await?;
+        Ok(Self::get_rollout_history_with_parse_errors(path).await?.0)
+    }
+
+    /// Also report skipped records to callers that restore security-sensitive settings.
+    pub async fn get_rollout_history_with_parse_errors(
+        path: &Path,
+    ) -> std::io::Result<(InitialHistory, usize)> {
+        let (items, session_id, parse_errors) = Self::load_rollout_items(path).await?;
         let conversation_id = session_id
             .ok_or_else(|| IoError::other("failed to parse session ID from rollout file"))?;
 
         if items.is_empty() {
-            return Ok(InitialHistory::New);
+            return Ok((InitialHistory::New, parse_errors));
         }
 
         info!("Resumed rollout successfully from {path:?}");
-        Ok(InitialHistory::Resumed(ResumedHistory {
-            conversation_id,
-            history: items,
-            rollout_path: path.to_path_buf(),
-        }))
+        Ok((
+            InitialHistory::Resumed(ResumedHistory {
+                conversation_id,
+                history: items,
+                rollout_path: path.to_path_buf(),
+            }),
+            parse_errors,
+        ))
     }
 
     pub async fn shutdown(&self) -> std::io::Result<()> {

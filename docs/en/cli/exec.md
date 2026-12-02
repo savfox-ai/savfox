@@ -95,6 +95,8 @@ savfox --sandbox workspace-write exec "Fix the failing tests"
 savfox --full-auto exec "Refactor the database layer"
 ```
 
+When resuming, exec uses the latest recorded working directory, sandbox and approval settings unless you supply explicit flags. Use `--sandbox` or `--ask-for-approval` to override them. Current managed requirements still apply. With missing or unreadable permission history, the implicit sandbox is read-only. Exec immediately declines requests requiring human approval and sends the diagnostic to stderr.
+
 ## Saving the Final Message
 
 Write the agent's last text response to a file for downstream use:

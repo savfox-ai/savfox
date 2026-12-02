@@ -431,6 +431,111 @@ fn exec_resume_by_id_appends_to_existing_file() -> anyhow::Result<()> {
 }
 
 #[test]
+fn cold_resumes_preserve_read_only_and_approval_until_explicitly_overridden() -> anyhow::Result<()>
+{
+    let test = test_savfox_exec();
+    let fixture = exec_fixture()?;
+    let config_path = test.home_path().join("config.toml");
+    let mut config = std::fs::read_to_string(&config_path)?;
+    config.push_str("\nsandbox_mode = \"danger-full-access\"\napproval_policy = \"never\"\n");
+    std::fs::write(config_path, config)?;
+    let run = |args: &[&str]| {
+        test.cmd()
+            .env("SAVFOX_RS_SSE_FIXTURE", &fixture)
+            .env("OPENAI_BASE_URL", "http://unused.local")
+            .arg("--skip-git-repo-check")
+            .args(args)
+            .timeout(Duration::from_secs(30))
+            .assert()
+            .success();
+    };
+    run(&[
+        "--sandbox",
+        "read-only",
+        "--ask-for-approval",
+        "untrusted",
+        "initial marker",
+    ]);
+    let path =
+        find_session_file_containing_marker(&test.home_path().join("sessions"), "initial marker")
+            .expect("initial rollout");
+    let id = extract_conversation_id(&path);
+    let latest_context = || -> anyhow::Result<_> {
+        std::fs::read_to_string(&path)?
+            .lines()
+            .rev()
+            .filter_map(|line| serde_json::from_str::<RolloutLine>(line).ok())
+            .find_map(|line| match line.item {
+                RolloutItem::TurnContext(ctx) => Some(ctx),
+                _ => None,
+            })
+            .context("recorded turn context")
+    };
+    for prompt in ["second turn", "third turn"] {
+        run(&["resume", &id, prompt]);
+        let ctx = latest_context()?;
+        assert_eq!(
+            ctx.sandbox_policy,
+            savfox_protocol::protocol::SandboxPolicy::ReadOnly
+        );
+        assert_eq!(
+            ctx.approval_policy,
+            savfox_protocol::protocol::AskForApproval::UnlessTrusted
+        );
+    }
+    run(&[
+        "--sandbox",
+        "danger-full-access",
+        "--ask-for-approval",
+        "never",
+        "resume",
+        &id,
+        "explicit change",
+    ]);
+    let ctx = latest_context()?;
+    assert_eq!(
+        ctx.sandbox_policy,
+        savfox_protocol::protocol::SandboxPolicy::DangerFullAccess
+    );
+    assert_eq!(
+        ctx.approval_policy,
+        savfox_protocol::protocol::AskForApproval::Never
+    );
+
+    // A skipped record may contain a newer policy than the last readable context.
+    let recorded = std::fs::read_to_string(&path)?;
+    std::fs::write(&path, format!("{recorded}\n{{unreadable record}}\n"))?;
+    run(&["resume", &id, "damaged history"]);
+    assert_eq!(
+        latest_context()?.sandbox_policy,
+        savfox_protocol::protocol::SandboxPolicy::ReadOnly
+    );
+
+    // Older rollouts may have session metadata but no persisted permissions.
+    let legacy = recorded
+        .lines()
+        .filter(|line| {
+            !matches!(
+                serde_json::from_str::<RolloutLine>(line),
+                Ok(RolloutLine {
+                    item: RolloutItem::TurnContext(_),
+                    ..
+                })
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(&path, legacy)?;
+    run(&["resume", &id, "legacy turn"]);
+    assert_eq!(
+        latest_context()?.sandbox_policy,
+        savfox_protocol::protocol::SandboxPolicy::ReadOnly
+    );
+    Ok(())
+}
+
+#[test]
 fn exec_resume_preserves_cli_configuration_overrides() -> anyhow::Result<()> {
     let test = test_savfox_exec();
     let fixture = exec_fixture()?;

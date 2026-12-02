@@ -45,8 +45,8 @@ use savfox_core::default_client::{
 use savfox_core::git_info::get_git_repo_root;
 use savfox_core::models_manager::manager::RefreshStrategy;
 use savfox_core::protocol::{
-    AskForApproval, Event, EventMsg, Op, ReviewRequest, ReviewTarget, SessionSource,
-    TurnAbortReason,
+    AskForApproval, Event, EventMsg, InitialHistory, Op, ReviewDecision, ReviewRequest,
+    ReviewTarget, RolloutItem, SandboxPolicy, SessionSource, TurnAbortReason,
 };
 use savfox_core::{
     AuthManager, LMSTUDIO_OSS_PROVIDER_ID, NewSession, OLLAMA_CHAT_PROVIDER_ID,
@@ -216,6 +216,7 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
         last_message_file,
         json: json_mode,
         sandbox_mode: sandbox_mode_cli_arg,
+        approval_policy: approval_cli_arg,
         prompt,
         output_schema: output_schema_path,
     } = cli;
@@ -242,6 +243,15 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
         .with_writer(std::io::stderr)
         .with_filter(env_filter);
 
+    anyhow::ensure!(
+        !(dangerously_bypass_approvals_and_sandbox
+            && (full_auto || sandbox_mode_cli_arg.is_some() || approval_cli_arg.is_some())),
+        "bypassing approval and sandboxing conflicts with explicit permission settings"
+    );
+    anyhow::ensure!(
+        !(full_auto && sandbox_mode_cli_arg.is_some()),
+        "--full-auto conflicts with --sandbox"
+    );
     let sandbox_mode = if full_auto {
         Some(SandboxMode::WorkspaceWrite)
     } else if dangerously_bypass_approvals_and_sandbox {
@@ -304,12 +314,21 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
         None // No model specified, will use the default.
     };
 
-    // Load configuration and determine approval policy
+    let approval_policy = if let Some(policy) = approval_cli_arg {
+        Some(policy.into())
+    } else if full_auto {
+        Some(AskForApproval::OnRequest)
+    } else if matches!(command, Some(ExecCommand::Resume(_)))
+        && !dangerously_bypass_approvals_and_sandbox
+    {
+        None // Resolve the saved policy once the rollout is selected.
+    } else {
+        Some(AskForApproval::Never)
+    };
     let overrides = ConfigOverrides {
         model,
         review_model: None,
-        // Default to never ask for approvals in headless mode. Feature flags can override.
-        approval_policy: Some(AskForApproval::Never),
+        approval_policy,
         sandbox_mode,
         cwd: resolved_cwd,
         model_provider: model_provider.clone(),
@@ -325,11 +344,19 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
         additional_writable_roots: add_dir,
     };
 
-    let config = ConfigBuilder::default()
-        .harness_overrides(overrides)
-        .cloud_requirements(cloud_requirements)
+    let mut config = ConfigBuilder::default()
+        .harness_overrides(overrides.clone())
+        .cloud_requirements(cloud_requirements.clone())
         .build()
         .await?;
+    let resume_history = if let Some(ExecCommand::Resume(args)) = command.as_ref() {
+        let (resumed_config, history) =
+            load_resume_settings(&config, args, overrides, cloud_requirements).await?;
+        config = resumed_config;
+        Some(history)
+    } else {
+        None
+    };
     set_default_client_residency_requirement(config.enforce_residency.value());
 
     if let Err(err) = enforce_login_restrictions(&config) {
@@ -436,11 +463,9 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
         session_id: primary_session_id,
         session,
         session_configured,
-    } = if let Some(ExecCommand::Resume(args)) = command.as_ref() {
-        let resume_path = resolve_resume_path(&config, args).await?;
-
+    } = if let Some(history) = resume_history {
         session_manager
-            .resume_session_from_rollout(config.clone(), resume_path, auth_manager.clone())
+            .resume_session_with_history(config.clone(), history, auth_manager.clone())
             .await?
     } else {
         session_manager.start_session(config.clone()).await?
@@ -638,17 +663,29 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
             session,
             mut event,
         } = envelope;
-        if !lifecycle.interrupted
-            && let EventMsg::ElicitationRequest(ev) = &event.msg
-        {
-            // Automatically cancel elicitation requests in exec mode.
-            session
-                .submit(Op::ResolveElicitation {
+        if !lifecycle.interrupted {
+            let reply = match &event.msg {
+                EventMsg::ExecApprovalRequest(req) => Some(Op::ExecApproval {
+                    id: req.call_id.clone(),
+                    decision: ReviewDecision::Denied,
+                }),
+                EventMsg::ApplyPatchApprovalRequest(req) => Some(Op::PatchApproval {
+                    id: req.call_id.clone(),
+                    decision: ReviewDecision::Denied,
+                }),
+                EventMsg::ElicitationRequest(ev) => Some(Op::ResolveElicitation {
                     server_name: ev.server_name.clone(),
                     request_id: ev.id.clone(),
                     decision: ElicitationAction::Cancel,
-                })
-                .await?;
+                }),
+                _ => None,
+            };
+            if let Some(reply) = reply {
+                eprintln!(
+                    "Human input requested during non-interactive exec; declining the request."
+                );
+                session.submit(reply).await?;
+            }
         }
         if matches!(event.msg, EventMsg::Error(_)) {
             error_seen = true;
@@ -748,6 +785,75 @@ fn spawn_session_listener(
             }
         }
     });
+}
+
+async fn load_resume_settings(
+    lookup_config: &Config,
+    args: &crate::cli::ResumeArgs,
+    mut overrides: ConfigOverrides,
+    cloud_requirements: CloudRequirementsLoader,
+) -> anyhow::Result<(Config, InitialHistory)> {
+    let path = resolve_resume_path(lookup_config, args).await?;
+    let (history, parse_errors) =
+        savfox_core::RolloutRecorder::get_rollout_history_with_parse_errors(&path).await?;
+    let InitialHistory::Resumed(resumed) = &history else {
+        anyhow::bail!("Session history is missing for {}", path.display());
+    };
+    let saved = resumed
+        .history
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            RolloutItem::TurnContext(ctx) => Some(ctx),
+            _ => None,
+        })
+        .filter(|_| parse_errors == 0);
+    if overrides.cwd.is_none() {
+        overrides.cwd = saved
+            .map(|ctx| ctx.cwd.clone())
+            .or_else(|| history.session_cwd());
+    }
+    if overrides.approval_policy.is_none() {
+        overrides.approval_policy = saved.map(|ctx| ctx.approval_policy);
+    }
+    let inherited = if overrides.sandbox_mode.is_none() {
+        let policy = saved.map_or(&SandboxPolicy::ReadOnly, |ctx| &ctx.sandbox_policy);
+        overrides.sandbox_mode = Some(match policy {
+            SandboxPolicy::ReadOnly => SandboxMode::ReadOnly,
+            SandboxPolicy::WorkspaceWrite { .. } => SandboxMode::WorkspaceWrite,
+            SandboxPolicy::DangerFullAccess => SandboxMode::DangerFullAccess,
+            SandboxPolicy::ExternalSandbox { .. } => anyhow::bail!(
+                "Choose --sandbox explicitly to resume an externally sandboxed session"
+            ),
+        });
+        Some(policy)
+    } else {
+        None
+    };
+    let extra_roots = overrides.additional_writable_roots.clone();
+    let mut config = ConfigBuilder::default()
+        .savfox_home(lookup_config.savfox_home.clone())
+        .harness_overrides(overrides)
+        .cloud_requirements(cloud_requirements)
+        .build()
+        .await?;
+    if let Some(mut policy) = inherited.cloned()
+        && !config.forced_auto_mode_downgraded_on_windows
+    {
+        if let SandboxPolicy::WorkspaceWrite { writable_roots, .. } = &mut policy {
+            for path in extra_roots {
+                let path = savfox_utils::absolute_path::AbsolutePathBuf::resolve_path_against_base(
+                    path,
+                    &config.cwd,
+                )?;
+                if !writable_roots.contains(&path) {
+                    writable_roots.push(path);
+                }
+            }
+        }
+        config.sandbox_policy.set(policy)?;
+    }
+    Ok((config, history))
 }
 
 async fn resolve_resume_path(
@@ -972,6 +1078,65 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[tokio::test]
+    async fn resume_validates_saved_permissions_against_current_requirements() -> anyhow::Result<()>
+    {
+        let home = tempfile::tempdir()?;
+        let cfg = ConfigBuilder::default()
+            .savfox_home(home.path().to_owned())
+            .build()
+            .await?;
+        let id = savfox_protocol::SessionId::new();
+        let sessions = home.path().join("sessions");
+        std::fs::create_dir_all(&sessions)?;
+        let timestamp = "2026-01-01T00:00:00Z";
+        let records = [
+            serde_json::json!({
+                "timestamp": timestamp,
+                "type": "session_meta",
+                "payload": {
+                    "id": id, "timestamp": timestamp, "cwd": cfg.cwd,
+                    "originator": "exec", "cli_version": "test"
+                }
+            }),
+            serde_json::json!({
+                "timestamp": timestamp,
+                "type": "turn_context",
+                "payload": {
+                    "cwd": cfg.cwd,
+                    "approval_policy": "on-request",
+                    "sandbox_policy": {"type": "danger-full-access"},
+                    "model": "test", "summary": "auto"
+                }
+            }),
+        ];
+        std::fs::write(
+            sessions.join(format!("{id}.jsonl")),
+            format!("{}\n{}\n", records[0], records[1]),
+        )?;
+        let args = cli::ResumeArgs {
+            session_id: Some(id.to_string()),
+            last: false,
+            all: false,
+            images: Vec::new(),
+            prompt: None,
+        };
+        let requirements =
+            serde_json::from_value(serde_json::json!({"allowed_sandbox_modes":["read-only"]}))?;
+        let managed = CloudRequirementsLoader::new(async move { Some(requirements) });
+        let error = load_resume_settings(&cfg, &args, ConfigOverrides::default(), managed.clone())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("sandbox"), "{error}");
+        let overrides = ConfigOverrides {
+            sandbox_mode: Some(SandboxMode::ReadOnly),
+            ..Default::default()
+        };
+        let (resumed, _) = load_resume_settings(&cfg, &args, overrides, managed).await?;
+        assert_eq!(resumed.sandbox_policy.get(), &SandboxPolicy::ReadOnly);
+        Ok(())
+    }
 
     #[test]
     fn spontaneous_primary_shutdown_finishes_without_a_prior_request() {
