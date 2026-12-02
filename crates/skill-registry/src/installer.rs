@@ -93,10 +93,10 @@ impl SkillInstaller {
         let version = package.manifest.version.to_string();
         let install_path = self.install_path_for(package)?;
 
-        // Ensure parent directories exist (e.g. github.com/org/).
-        if let Some(parent) = install_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
+        let root = self.skills_dir.clone();
+        let target = install_path.clone();
+        tokio::task::spawn_blocking(move || crate::archive::prepare_skill_parent(&root, &target))
+            .await??;
 
         info!(name = %name, version = %version, "installing skill");
 
@@ -512,6 +512,7 @@ fn validate_skill_name(name: &str) -> anyhow::Result<()> {
     if name.starts_with('/') || name.contains('\\') || name.contains(':') || name.contains('\0') {
         anyhow::bail!("skill name contains an unsafe path component: {name}");
     }
+    crate::archive::check_skill_root_name(name.split('/').next().unwrap_or_default())?;
     for component in name.split('/') {
         if component.is_empty() || component == "." || component == ".." {
             anyhow::bail!("skill name contains an unsafe path component: {name}");

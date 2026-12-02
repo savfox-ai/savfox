@@ -49,6 +49,7 @@ pub async fn install_from_zip_bytes(
 pub fn detect_conflicts(zip_bytes: &[u8], skills_dir: &Path) -> anyhow::Result<Vec<ZipConflict>> {
     let reader = Cursor::new(zip_bytes);
     let archive = ZipArchive::new(reader)?;
+    crate::archive::recover_before_inspection(skills_dir)?;
     let mut conflicts = Vec::new();
     for skill in archive_skills(&archive)? {
         let target = skills_dir.join(&skill.name);
@@ -134,6 +135,7 @@ fn archive_skills(archive: &ZipArchive<Cursor<&[u8]>>) -> anyhow::Result<Vec<Arc
         let Some((skill, relative)) = path.split_once('/') else {
             continue;
         };
+        crate::archive::check_skill_root_name(skill)?;
         let group = *indices.entry(skill.to_owned()).or_insert_with(|| {
             groups.push(ArchiveSkill {
                 name: skill.to_owned(),
