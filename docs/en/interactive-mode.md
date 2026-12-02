@@ -21,6 +21,8 @@ The TUI provides:
 - **Approval modals** — Accept or reject commands and file edits
 - **Status indicators** — Loading animations and progress feedback
 
+When a message is queued during a turn, Savfox copies its local images into the Savfox home directory. Moving or editing the originals leaves the queued message intact. Discarding an unsent draft releases its copies. Sent images remain available to session history.
+
 ## Session Management
 
 ### Resume

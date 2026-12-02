@@ -397,6 +397,50 @@ async fn blocked_image_restore_preserves_mention_paths() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_image_snapshots_survive_source_changes_and_release_unused_copies() {
+    let (mut chat, _events, mut ops) = make_chat_screen_manual(None).await;
+    let home = tempfile::tempdir().unwrap();
+    chat.config.savfox_home = home.path().to_owned();
+    let source = home.path().join("original.png");
+    let message = || UserMessage {
+        local_images: vec![LocalImageAttachment {
+            placeholder: "[Image #1]".into(),
+            path: source.clone(),
+        }],
+        ..UserMessage::from("attached")
+    };
+    let original = image::RgbImage::from_pixel(1, 1, image::Rgb([42, 12, 7]));
+    original.save(&source).unwrap();
+    let expected = savfox_protocol::models::ResponseInputItem::from(vec![UserInput::LocalImage {
+        path: source.clone(),
+    }]);
+    chat.bottom_pane.set_task_running(true);
+    chat.queue_user_message(message());
+    std::fs::write(&source, b"second").unwrap();
+    chat.queue_user_message(message());
+    std::fs::remove_file(&source).unwrap();
+
+    let unused = chat.queued_user_messages.pop_back().unwrap().local_images[0]
+        .path
+        .clone();
+    chat.release_discarded_images();
+    assert!(!unused.exists());
+    chat.bottom_pane.set_task_running(false);
+    chat.maybe_send_next_queued_input();
+    let Op::UserTurn { items, .. } = ops.try_recv().expect("submitted turn") else {
+        panic!("expected user turn")
+    };
+    let UserInput::LocalImage { path } = &items[0] else {
+        panic!("expected local image")
+    };
+    drop(chat);
+    let observed = savfox_protocol::models::ResponseInputItem::from(vec![UserInput::LocalImage {
+        path: path.clone(),
+    }]);
+    assert_eq!(observed, expected);
+}
+
 #[tokio::test]
 async fn interrupted_turn_restores_queued_messages_with_images_and_elements() {
     let (mut chat, _rx, _op_rx) = make_chat_screen_manual(None).await;
@@ -929,6 +973,7 @@ async fn make_chat_screen_manual(
         alt_screen_active: false,
         show_welcome_banner: true,
         queued_user_messages: VecDeque::new(),
+        queued_image_files: HashMap::new(),
         suppress_session_configured_redraw: false,
         pending_notification: None,
         quit_shortcut_expires_at: None,
