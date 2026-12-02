@@ -22,6 +22,8 @@ co-development, see the overrides in [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 ### Release installer
 
+Set `SAVFOX_DIR` to choose the installation directory. For Bash, Zsh and Fish, the installer quotes this path in the shell startup file and prints the same command for use in the current shell.
+
 The release installer selects the same target triple used by the native release
 workflow. `SAVFOX_VERSION=0.3.1` (or `v0.3.1`) pins a release; omitting it selects
 the latest release. It downloads the archive and its `.sha256` file and verifies

@@ -164,33 +164,49 @@ install() (
     success "Installed to ${INSTALL_DIR}/${BINARY_NAME}"
 )
 
-# Add to PATH if needed
+# Emit one literal word in the target shell's single-quote syntax.
+quote_shell_word() {
+    local value="$1"
+    if [[ "$2" == fish ]]; then
+        value="${value//\\/\\\\}"
+        value="${value//\'/\\\'}"
+    else
+        value="${value//\'/\'\\\'\'}"
+    fi
+    printf "'%s'" "$value"
+}
+
 setup_path() {
-    if echo "$PATH" | tr ':' '\n' | grep -qx "$INSTALL_DIR"; then
+    if [[ ":$PATH:" == *":$INSTALL_DIR:"* ]]; then
         return
     fi
 
-    warn "${INSTALL_DIR} is not in your PATH"
-
-    local shell_config=""
-    case "${SHELL:-}" in
-        */zsh)  shell_config="$HOME/.zshrc" ;;
-        */bash) shell_config="$HOME/.bashrc" ;;
-        */fish) shell_config="$HOME/.config/fish/config.fish" ;;
+    warn "$INSTALL_DIR is not in your PATH"
+    local shell_name="${SHELL:-}" shell_config="" path_command quoted_dir
+    shell_name="${shell_name##*/}"
+    quoted_dir=$(quote_shell_word "$INSTALL_DIR" "$shell_name")
+    case "$shell_name" in
+        zsh)  shell_config="${ZDOTDIR:-$HOME}/.zshrc" ;;
+        bash) shell_config="$HOME/.bashrc" ;;
+        fish) shell_config="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish" ;;
     esac
 
-    if [ -n "$shell_config" ]; then
-        if [[ "${SHELL:-}" == */fish ]]; then
-            echo "fish_add_path ${INSTALL_DIR}" >> "$shell_config"
-        else
-            echo "export PATH=\"${INSTALL_DIR}:\$PATH\"" >> "$shell_config"
-        fi
-        info "Added ${INSTALL_DIR} to PATH in ${shell_config}"
-        info "Run 'source ${shell_config}' or restart your shell"
+    if [[ "$shell_name" == fish ]]; then
+        path_command="fish_add_path --path -- $quoted_dir"
     else
-        info "Add this to your shell config:"
-        info "  export PATH=\"${INSTALL_DIR}:\$PATH\""
+        path_command="export PATH=$quoted_dir:\"\$PATH\""
     fi
+
+    if [[ -n "$shell_config" ]]; then
+        mkdir -p "$(dirname "$shell_config")"
+        if ! grep -Fxq -- "$path_command" "$shell_config" 2>/dev/null; then
+            printf '\n%s\n' "$path_command" >> "$shell_config"
+        fi
+        info "PATH is configured in $shell_config. Restart your shell or run"
+    else
+        info "Add this to your shell config"
+    fi
+    info "  $path_command"
 }
 
 # Verify installation
