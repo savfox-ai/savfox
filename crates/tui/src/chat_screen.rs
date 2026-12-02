@@ -387,6 +387,7 @@ pub(crate) struct ChatScreen {
     suppress_session_configured_redraw: bool,
     // User messages queued while a turn is in progress
     queued_user_messages: VecDeque<UserMessage>,
+    queued_image_files: HashMap<PathBuf, tempfile::TempPath>,
     // Pending notification to show when unfocused on next Draw
     pending_notification: Option<Notification>,
     /// When `Some`, the user has pressed a quit shortcut and the second press
@@ -2164,6 +2165,7 @@ impl ChatScreen {
             session_name: None,
             forked_from: None,
             queued_user_messages: VecDeque::new(),
+            queued_image_files: HashMap::new(),
             alt_screen_active: false,
             show_welcome_banner: true,
             startup_hero: StartupHero::with_tooltip(
@@ -2328,6 +2330,7 @@ impl ChatScreen {
             plan_delta_buffer: String::new(),
             plan_item_active: false,
             queued_user_messages: VecDeque::new(),
+            queued_image_files: HashMap::new(),
             alt_screen_active: false,
             show_welcome_banner: true,
             startup_hero: StartupHero::with_tooltip(
@@ -2472,6 +2475,7 @@ impl ChatScreen {
             session_name: None,
             forked_from: None,
             queued_user_messages: VecDeque::new(),
+            queued_image_files: HashMap::new(),
             alt_screen_active: false,
             show_welcome_banner: false,
             startup_hero: StartupHero::with_tooltip(
@@ -2523,6 +2527,27 @@ impl ChatScreen {
     }
 
     pub(crate) fn handle_key_event(&mut self, key_event: KeyEvent) {
+        self.handle_composer_key(key_event);
+        self.release_discarded_images();
+    }
+
+    fn release_discarded_images(&mut self) {
+        if self.queued_image_files.is_empty() {
+            return;
+        }
+        let draft = self.bottom_pane.composer_local_images();
+        let live: HashSet<&PathBuf> = self
+            .queued_user_messages
+            .iter()
+            .flat_map(|message| &message.local_images)
+            .chain(&draft)
+            .map(|image| &image.path)
+            .collect();
+        self.queued_image_files
+            .retain(|path, _| live.contains(path));
+    }
+
+    fn handle_composer_key(&mut self, key_event: KeyEvent) {
         match key_event {
             KeyEvent {
                 code: KeyCode::Char(c),
@@ -3111,8 +3136,66 @@ impl ChatScreen {
         self.app_event_tx.send(AppEvent::InsertHistoryCell(cell));
     }
 
-    fn queue_user_message(&mut self, user_message: UserMessage) {
+    fn snapshot_queued_images(
+        &mut self,
+        images: &mut [LocalImageAttachment],
+    ) -> std::io::Result<()> {
+        if images.is_empty() {
+            return Ok(());
+        }
+        let directory = self.config.savfox_home.join("attachments").join("queued");
+        std::fs::create_dir_all(&directory)?;
+        let mut copies = Vec::new();
+        for (index, image) in images.iter().enumerate() {
+            if self.queued_image_files.contains_key(&image.path) {
+                continue;
+            }
+            let source = self.config.cwd.join(&image.path);
+            if !std::fs::metadata(&source)?.is_file() {
+                return Err(std::io::Error::other(format!(
+                    "expected an image file at {}",
+                    source.display()
+                )));
+            }
+            let mut original = std::fs::File::open(&source)?;
+            let suffix = source
+                .extension()
+                .map(|ext| format!(".{}", ext.to_string_lossy()))
+                .unwrap_or_default();
+            let mut snapshot = tempfile::Builder::new()
+                .prefix("image-")
+                .suffix(&suffix)
+                .tempfile_in(&directory)?;
+            std::io::copy(&mut original, snapshot.as_file_mut())?;
+            copies.push((index, snapshot.into_temp_path()));
+        }
+        // Publish the copies together so a read failure leaves the original draft intact.
+        for (index, copy) in copies {
+            let path = copy.to_path_buf();
+            images[index].path = path.clone();
+            self.queued_image_files.insert(path, copy);
+        }
+        Ok(())
+    }
+
+    fn queue_user_message(&mut self, mut user_message: UserMessage) {
         if self.bottom_pane.is_task_running() || self.is_review_mode {
+            if let Err(error) = self.snapshot_queued_images(&mut user_message.local_images) {
+                self.bottom_pane.set_composer_text_with_mention_paths(
+                    user_message.text,
+                    user_message.text_elements,
+                    user_message
+                        .local_images
+                        .into_iter()
+                        .map(|img| img.path)
+                        .collect(),
+                    user_message.mention_paths,
+                );
+                self.add_to_history(history_cell::new_error_event(format!(
+                    "Could not queue image: {error}"
+                )));
+                return;
+            }
             self.queued_user_messages.push_back(user_message);
             self.refresh_queued_user_messages();
         } else {
@@ -3226,9 +3309,16 @@ impl ChatScreen {
             personality,
         };
 
-        self.savfox_op_tx.send(op).unwrap_or_else(|e| {
-            tracing::error!("failed to send message: {e}");
-        });
+        if let Err(err) = self.savfox_op_tx.send(op) {
+            tracing::error!("failed to send message: {err}");
+        } else {
+            // Rollout and recall history reference these paths after the TUI closes.
+            for image in &local_images {
+                if let Some(mut file) = self.queued_image_files.remove(&image.path) {
+                    file.disable_cleanup(true);
+                }
+            }
+        }
 
         // Persist the text to cross-session message history.
         if !text.is_empty() {
@@ -3616,6 +3706,7 @@ impl ChatScreen {
         }
         if let Some(user_message) = self.queued_user_messages.pop_front() {
             self.submit_user_message(user_message);
+            self.release_discarded_images();
         }
         // Update the list to reflect the remaining queued messages (if any).
         self.refresh_queued_user_messages();
