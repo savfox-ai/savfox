@@ -1245,6 +1245,7 @@ fn task_complete_produces_turn_completed_with_usage() {
     let token_count_event = event(
         "e1",
         EventMsg::TokenCount(savfox_core::protocol::TokenCountEvent {
+            usage_attribution: None,
             info: Some(info),
             rate_limits: None,
         }),

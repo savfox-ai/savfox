@@ -1372,8 +1372,19 @@ impl TokenUsageInfo {
     }
 }
 
+/// Configured provider and wire model for the request that supplied a usage sample.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+pub struct TokenUsageAttribution {
+    pub model_provider_id: String,
+    pub request_model: String,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]
 pub struct TokenCountEvent {
+    /// Describes only this event's newly reported last_token_usage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub usage_attribution: Option<TokenUsageAttribution>,
     pub info: Option<TokenUsageInfo>,
     pub rate_limits: Option<RateLimitSnapshot>,
 }

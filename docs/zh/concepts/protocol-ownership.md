@@ -29,3 +29,7 @@ Savfox 当前有三层协议承载，它们相关但不能混用。
 - browser frontend 与 gateway backend 直接共享它
 - 它特定于 gateway 的 REST/WebSocket 或 web UI 行为
 - wasm/native serde 兼容性是主要诉求
+
+## 会话记录中的 token 用量
+
+收到服务商新报告的用量时，`token_count` 事件会记录 `usage_attribution.model_provider_id` 和 `usage_attribution.request_model`，分别表示配置中的服务商标识和请求发送的模型名。按模型汇总时只计入该事件的 `info.last_token_usage`。会话累计值可能跨模型，旧记录、速率限制通知和本地估算快照可以省略 `usage_attribution`。

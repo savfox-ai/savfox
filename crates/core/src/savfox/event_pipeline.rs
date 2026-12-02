@@ -240,16 +240,22 @@ impl Session {
         turn_context: &TurnContext,
         token_usage: Option<&TokenUsage>,
     ) {
-        {
+        let event = {
             let mut state = self.state.lock().await;
-            if let Some(token_usage) = token_usage {
+            let attribution = token_usage.map(|usage| {
                 state.update_token_info_from_usage(
-                    token_usage,
+                    usage,
                     turn_context.client.get_model_context_window(),
                 );
-            }
-        }
-        self.send_token_count_event(turn_context).await;
+                crate::protocol::TokenUsageAttribution {
+                    model_provider_id: turn_context.client.config().model_provider_id.clone(),
+                    request_model: turn_context.client.request_model_slug(),
+                }
+            });
+            state.token_count_event(attribution)
+        };
+        self.send_event(turn_context, EventMsg::TokenCount(event))
+            .await;
     }
 
     pub(crate) async fn recompute_token_usage(&self, turn_context: &TurnContext) {
@@ -298,12 +304,9 @@ impl Session {
     }
 
     async fn send_token_count_event(&self, turn_context: &TurnContext) {
-        let (info, rate_limits) = {
-            let state = self.state.lock().await;
-            state.token_info_and_rate_limits()
-        };
-        let event = EventMsg::TokenCount(TokenCountEvent { info, rate_limits });
-        self.send_event(turn_context, event).await;
+        let event = self.state.lock().await.token_count_event(None);
+        self.send_event(turn_context, EventMsg::TokenCount(event))
+            .await;
     }
 
     pub(crate) async fn set_total_tokens_full(&self, turn_context: &TurnContext) {

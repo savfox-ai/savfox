@@ -431,6 +431,63 @@ fn exec_resume_by_id_appends_to_existing_file() -> anyhow::Result<()> {
 }
 
 #[test]
+fn resumed_model_switch_records_each_usage_sample_with_its_request_model() -> anyhow::Result<()> {
+    use core_test_support::responses::{ev_assistant_message, ev_completed_with_tokens, sse};
+    use savfox_protocol::protocol::EventMsg;
+
+    let test = test_savfox_exec();
+    let fixture = test.home_path().join("usage.sse");
+    let run = |args: &[&str], count| -> anyhow::Result<()> {
+        std::fs::write(
+            &fixture,
+            sse(vec![
+                ev_assistant_message("a", "done"),
+                ev_completed_with_tokens("response", count),
+            ]),
+        )?;
+        test.cmd()
+            .env("SAVFOX_RS_SSE_FIXTURE", &fixture)
+            .env("OPENAI_BASE_URL", "http://unused.local")
+            .arg("--skip-git-repo-check")
+            .args(args)
+            .timeout(Duration::from_secs(30))
+            .assert()
+            .success();
+        Ok(())
+    };
+    run(&["--model", "gpt-5.1", "usage marker"], 11)?;
+    let path =
+        find_session_file_containing_marker(&test.home_path().join("sessions"), "usage marker")
+            .context("initial rollout")?;
+    let id = extract_conversation_id(&path);
+    run(&["--model", "gpt-5.2", "resume", &id, "switch model"], 7)?;
+
+    let mut samples = Vec::new();
+    for line in std::fs::read_to_string(path)?.lines() {
+        let record: RolloutLine = serde_json::from_str(line)?;
+        if let RolloutItem::EventMsg(EventMsg::TokenCount(event)) = record.item
+            && let Some(source) = event.usage_attribution
+        {
+            let info = event.info.context("attributed sample has usage")?;
+            samples.push((
+                source.model_provider_id,
+                source.request_model,
+                info.last_token_usage.total_tokens,
+                info.total_token_usage.total_tokens,
+            ));
+        }
+    }
+    assert_eq!(
+        samples,
+        vec![
+            ("openai".to_string(), "gpt-5.1".to_string(), 11, 11),
+            ("openai".to_string(), "gpt-5.2".to_string(), 7, 18),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn cold_resumes_preserve_read_only_and_approval_until_explicitly_overridden() -> anyhow::Result<()>
 {
     let test = test_savfox_exec();

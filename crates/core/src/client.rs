@@ -110,7 +110,7 @@ pub struct ModelClientSession {
 
 #[allow(clippy::too_many_arguments)]
 impl ModelClient {
-    fn request_model_slug(&self) -> String {
+    pub(crate) fn request_model_slug(&self) -> String {
         request_model_for_provider(
             &self.state.model_info.slug,
             &self.state.config.model_provider_id,
