@@ -5,9 +5,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, ensure};
 use savfox_channels::arkret::{
-    ArkretChannelConfig, ArkretKeyRef, build_arkret_runtime_key_request_json,
-    default_agent_runtime_scope, delete_ed25519_key_ref_from_keyring,
-    get_or_generate_ed25519_key_ref_in_keyring,
+    ArkretChannelConfig, ArkretKeyRef, FileArkretCryptoStore,
+    build_arkret_runtime_key_request_json, default_agent_runtime_scope,
+    delete_ed25519_key_ref_from_keyring, get_or_generate_ed25519_key_ref_in_keyring,
 };
 use savfox_core::config::channel_store::{
     ChannelConfig, delete_channel_config, get_channel_config, save_channel_config,
@@ -23,6 +23,13 @@ fn main() -> Result<()> {
 
 async fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
+    if args.len() == 2 && args[1] == "--print-runtime-scope" {
+        println!(
+            "{}",
+            serde_json::to_string(&default_agent_runtime_scope().map_err(anyhow::Error::msg)?)?
+        );
+        return Ok(());
+    }
     ensure!(
         args.len() == 6,
         "expected operation/home/bootstrap/output/owned-vault-service"
@@ -49,6 +56,42 @@ async fn run() -> Result<()> {
         })?;
         delete_channel_config(&home, channel_id).await?;
         std::fs::write(output, b"{\"cleaned\":true}")?;
+        return Ok(());
+    }
+    if operation == "mls-observe" {
+        let config = existing.context("owned channel missing")?;
+        let channel = ArkretChannelConfig::from_strict_agent_config(&config)?;
+        let runtime = channel.accounts.first().context("owned runtime missing")?;
+        let store = FileArkretCryptoStore::for_account(&home, &channel.id, &runtime.id);
+        let scope: arkret::ScopeRef = serde_json::from_value(input["scope"].clone())?;
+        let mut checkpoint = None;
+        let mut packages = Vec::new();
+        if store.path().is_file() {
+            let state = store.load()?;
+            for record in state.mls_key_packages.values() {
+                if !record.last_resort
+                    && !state
+                        .pending_key_package_uploads
+                        .contains(record.keypackage_ref.as_str())
+                {
+                    packages.push(json!({"keypackage_ref":record.keypackage_ref,"state":record.state,"claim_id":record.claim_id}));
+                }
+            }
+            if let Some(record) = state
+                .mls_group_states
+                .get(scope.canonical_mls_group_id()?.as_str())
+            {
+                let (epoch, event) = store.installed_mls_base(&scope)?;
+                let group = arkret::ArkretMlsGroup::restore_from_state_record(record)?;
+                checkpoint = Some(
+                    json!({"epoch":epoch,"event":event,"leaves":group.verified_leaf_bindings()?}),
+                );
+            }
+        }
+        std::fs::write(
+            output,
+            serde_json::to_vec(&json!({"packages":packages,"checkpoint":checkpoint}))?,
+        )?;
         return Ok(());
     }
     let config = match operation.as_str() {
