@@ -40,6 +40,8 @@ savfox e "解释这个函数的作用"
 | `--output-last-message <FILE>` | 将智能体最终消息保存到文件 |
 | `--output-schema <FILE>` | 指定期望响应格式的 JSON Schema 文件 |
 
+恢复会话时，exec 默认继承最后记录的工作目录、沙箱和审批策略。可通过 `--sandbox` 或 `--ask-for-approval` 显式覆盖，并继续遵守当前管理策略。历史缺失或无法可靠读取时，默认退回只读沙箱。非交互执行会立即拒绝需要人工确认的请求，诊断写入 stderr。
+
 ### `review`
 
 非交互式代码审查。

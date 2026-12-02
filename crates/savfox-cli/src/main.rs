@@ -612,7 +612,14 @@ async fn cli_main(savfox_linux_sandbox_exe: Option<PathBuf>) -> anyhow::Result<(
             let exit_info = run_interactive_tui(interactive, savfox_linux_sandbox_exe).await?;
             handle_app_exit(exit_info)?;
         }
-        Some(Subcommand::Exec(exec_cli)) => {
+        Some(Subcommand::Exec(mut exec_cli)) => {
+            exec_cli.sandbox_mode = exec_cli.sandbox_mode.or(interactive.sandbox_mode);
+            exec_cli.approval_policy = exec_cli.approval_policy.or(interactive.approval_policy);
+            exec_cli.cwd = exec_cli.cwd.or(interactive.cwd);
+            exec_cli.add_dir.extend(interactive.add_dir);
+            exec_cli.full_auto |= interactive.full_auto;
+            exec_cli.dangerously_bypass_approvals_and_sandbox |=
+                interactive.dangerously_bypass_approvals_and_sandbox;
             savfox_exec::run_main(exec_cli, savfox_linux_sandbox_exe).await?;
         }
         Some(Subcommand::Review(review_args)) => {

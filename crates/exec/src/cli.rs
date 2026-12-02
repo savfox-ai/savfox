@@ -34,8 +34,12 @@ pub struct Cli {
 
     /// Select the sandbox policy to use when executing model-generated shell
     /// commands.
-    #[arg(long = "sandbox", short = 's', value_enum)]
+    #[arg(long = "sandbox", short = 's', value_enum, global = true)]
     pub sandbox_mode: Option<savfox_common::SandboxModeCliArg>,
+
+    /// Set the approval policy. Requests for human approval are declined in non-interactive runs.
+    #[arg(long = "ask-for-approval", short = 'a', value_enum, global = true)]
+    pub approval_policy: Option<savfox_common::ApprovalModeCliArg>,
 
     /// Convenience alias for low-friction sandboxed automatic execution (-a on-request, --sandbox
     /// workspace-write).
@@ -50,7 +54,7 @@ pub struct Cli {
         alias = "yolo",
         default_value_t = false,
         global = true,
-        conflicts_with = "full_auto"
+        conflicts_with_all = ["full_auto", "approval_policy", "sandbox_mode"]
     )]
     pub dangerously_bypass_approvals_and_sandbox: bool,
 
