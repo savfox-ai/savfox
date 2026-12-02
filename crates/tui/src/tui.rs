@@ -30,6 +30,8 @@ use crate::tui::event_stream::{EventBroker, TuiEventStream};
 #[cfg(unix)]
 use crate::tui::job_control::SuspendContext;
 
+#[cfg(any(unix, test))]
+mod editor_palette;
 mod event_stream;
 mod frame_rate_limiter;
 mod frame_requester;
@@ -374,6 +376,13 @@ impl Tui {
             let _ = self.enter_alt_screen();
         }
 
+        #[cfg(unix)]
+        if self.enhanced_keys_supported && crate::terminal_palette::default_colors().is_some() {
+            self.event_broker.resume_after_editor().await;
+        } else {
+            self.resume_events();
+        }
+        #[cfg(not(unix))]
         self.resume_events();
         output
     }

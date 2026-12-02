@@ -95,11 +95,15 @@ impl<S: EventSource + Default> EventBroker<S> {
 
     /// Create a new instance of the underlying event source
     pub fn resume_events(&self) {
+        self.resume_with(EventBrokerState::Start);
+    }
+
+    fn resume_with(&self, next: EventBrokerState<S>) {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *state = EventBrokerState::Start;
+        *state = next;
         let _ = self.resume_events_tx.send(());
     }
 
@@ -113,17 +117,35 @@ impl<S: EventSource + Default> EventBroker<S> {
 }
 
 /// Real crossterm-backed event source.
-pub struct CrosstermEventSource(pub crossterm::event::EventStream);
+#[derive(Default)]
+pub struct CrosstermEventSource {
+    stream: crossterm::event::EventStream,
+    #[cfg(unix)]
+    queued: std::collections::VecDeque<EventResult>,
+}
 
-impl Default for CrosstermEventSource {
-    fn default() -> Self {
-        Self(crossterm::event::EventStream::new())
+#[cfg(unix)]
+impl EventBroker<CrosstermEventSource> {
+    pub(super) async fn resume_after_editor(&self) {
+        let mut queued = std::collections::VecDeque::new();
+        if let Some(colors) = super::editor_palette::refresh(&mut queued).await {
+            crate::terminal_palette::set_default_colors(colors);
+        }
+        self.resume_with(EventBrokerState::Running(CrosstermEventSource {
+            queued,
+            ..Default::default()
+        }));
     }
 }
 
 impl EventSource for CrosstermEventSource {
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<EventResult>> {
-        Pin::new(&mut self.get_mut().0).poll_next(cx)
+        let source = self.get_mut();
+        #[cfg(unix)]
+        if let Some(event) = source.queued.pop_front() {
+            return Poll::Ready(Some(event));
+        }
+        Pin::new(&mut source.stream).poll_next(cx)
     }
 }
 
