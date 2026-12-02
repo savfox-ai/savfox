@@ -161,9 +161,11 @@ impl StatusIndicatorWidget {
             return Vec::new();
         }
 
-        let prefix_width = UnicodeWidthStr::width(DETAILS_PREFIX);
+        let prefix =
+            crate::text_formatting::prefix_within_width(DETAILS_PREFIX, usize::from(width) - 1);
+        let prefix_width = prefix.width();
         let opts = RtOptions::new(usize::from(width))
-            .initial_indent(Line::from(DETAILS_PREFIX.dim()))
+            .initial_indent(Line::from(prefix.dim()))
             .subsequent_indent(Line::from(Span::from(" ".repeat(prefix_width)).dim()))
             .break_words(true);
 
@@ -176,7 +178,8 @@ impl StatusIndicatorWidget {
             if let Some(last) = out.last_mut()
                 && let Some(span) = last.spans.last_mut()
             {
-                let trimmed: String = span.content.as_ref().chars().take(max_base_len).collect();
+                let trimmed =
+                    crate::text_formatting::prefix_within_width(&span.content, max_base_len);
                 *span = format!("{trimmed}…").dim();
             }
         }
@@ -346,5 +349,19 @@ mod tests {
             last.spans[1].content.as_ref().ends_with("…"),
             "expected ellipsis in last line: {last:?}"
         );
+    }
+    #[test]
+    fn chinese_details_reserve_a_column_for_the_ellipsis() {
+        let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
+        let mut widget = StatusIndicatorWidget::new(
+            AppEventSender::new(tx_raw),
+            crate::tui::FrameRequester::test_dummy(),
+            false,
+        );
+        widget.update_details(Some("中文\n中文\n中文\n中文".into()));
+        let lines = widget.wrapped_details_lines(8);
+        let last = lines.last().unwrap();
+        assert!(last.to_string().ends_with("中…"));
+        assert!(last.width() <= 8);
     }
 }

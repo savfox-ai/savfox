@@ -7,7 +7,7 @@ use savfox_file_search::FileMatch;
 
 use super::popup_consts::MAX_POPUP_ROWS;
 use super::scroll_state::ScrollState;
-use super::selection_popup_common::{GenericDisplayRow, render_rows};
+use super::selection_popup_common::{GenericDisplayRow, MatchIndices, render_rows};
 use crate::render::{Insets, RectExt};
 
 /// Visual state for the file-search popup.
@@ -108,7 +108,6 @@ impl FileSearchPopup {
 
 impl WidgetRef for &FileSearchPopup {
     fn render_ref(&self, area: Rect, buf: &mut Buffer) {
-        // Convert matches to GenericDisplayRow, translating indices to usize at the UI boundary.
         let rows_all: Vec<GenericDisplayRow> = if self.matches.is_empty() {
             Vec::new()
         } else {
@@ -116,10 +115,7 @@ impl WidgetRef for &FileSearchPopup {
                 .iter()
                 .map(|m| GenericDisplayRow {
                     name: m.path.to_string_lossy().to_string(),
-                    match_indices: m
-                        .indices
-                        .as_ref()
-                        .map(|v| v.iter().map(|&i| i as usize).collect()),
+                    match_indices: m.indices.clone().map(MatchIndices::Graphemes),
                     display_shortcut: None,
                     description: None,
                     wrap_indent: None,

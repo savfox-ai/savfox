@@ -7,7 +7,7 @@ use savfox_common::fuzzy_match::fuzzy_match;
 
 use super::popup_consts::MAX_POPUP_ROWS;
 use super::scroll_state::ScrollState;
-use super::selection_popup_common::{GenericDisplayRow, render_rows_single_line};
+use super::selection_popup_common::{GenericDisplayRow, MatchIndices, render_rows_single_line};
 use crate::key_hint;
 use crate::render::{Insets, RectExt};
 use crate::text_formatting::truncate_text;
@@ -93,7 +93,7 @@ impl SkillPopup {
                 let description = mention.description.clone().unwrap_or_default();
                 GenericDisplayRow {
                     name,
-                    match_indices: indices,
+                    match_indices: indices.map(MatchIndices::Characters),
                     display_shortcut: None,
                     description: Some(description).filter(|desc| !desc.is_empty()),
                     is_disabled: false,

@@ -7,7 +7,7 @@ use savfox_protocol::custom_prompts::{CustomPrompt, PROMPTS_CMD_PREFIX};
 
 use super::popup_consts::MAX_POPUP_ROWS;
 use super::scroll_state::ScrollState;
-use super::selection_popup_common::{GenericDisplayRow, render_rows};
+use super::selection_popup_common::{GenericDisplayRow, MatchIndices, render_rows};
 use super::slash_commands;
 use crate::render::{Insets, RectExt};
 use crate::slash_command::SlashCommand;
@@ -211,7 +211,8 @@ impl CommandPopup {
                 };
                 GenericDisplayRow {
                     name,
-                    match_indices: indices.map(|v| v.into_iter().map(|i| i + 1).collect()),
+                    match_indices: indices
+                        .map(|v| MatchIndices::Characters(v.into_iter().map(|i| i + 1).collect())),
                     display_shortcut: None,
                     description: Some(description),
                     wrap_indent: None,

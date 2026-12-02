@@ -1,6 +1,18 @@
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+/// Longest whole-grapheme prefix that fits in the terminal column budget.
+pub(crate) fn prefix_within_width(text: &str, width: usize) -> &str {
+    let mut remaining = width;
+    for (start, grapheme) in text.grapheme_indices(true) {
+        let Some(rest) = remaining.checked_sub(grapheme.width()) else {
+            return &text[..start];
+        };
+        remaining = rest;
+    }
+    text
+}
+
 pub(crate) fn capitalize_first(input: &str) -> String {
     let mut chars = input.chars();
     match chars.next() {
