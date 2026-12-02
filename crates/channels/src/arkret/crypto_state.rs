@@ -1869,6 +1869,7 @@ impl FileArkretCryptoStore {
         recipient: arkret::RecipientMlsDurableSigner,
         roster: &ArkretMlsRosterMaterial,
     ) -> anyhow::Result<bool> {
+        claim_outcome.validate_shape()?;
         let claim = claim_outcome
             .claims
             .iter()
@@ -4616,6 +4617,132 @@ mod tests {
         );
     }
 
+    fn signed_test_claim(
+        package: &MlsKeyPackageRecord,
+        requester: &ActorId,
+        scope: &ScopeRef,
+        authorization: &EventId,
+        seed: &[u8; 32],
+        method: &str,
+    ) -> arkret_wire::KeyPackageClaimAttestation {
+        let now = arkret::canonical::normalize_timestamp_canonical(Utc::now());
+        let expires = now + chrono::Duration::minutes(10);
+        let request_id = arkret::base64url_encode(rand::random::<[u8; 16]>());
+        let mut request = json!({
+            "claim_request_id":request_id, "requester_account_id":requester.as_account_id(),
+            "intended_realm_id":scope.realm_id_opt().unwrap(), "effective_scope":scope,
+            "mls_group_id":scope.canonical_mls_group_id().unwrap(), "claim_purpose":"realm_membership",
+            "required_capabilities":[arkret_models_crypto::ARKRET_CONTENT_V1],
+            "expires_at":arkret::canonical::format_timestamp_canonical(expires),
+        });
+        let endpoint = match &package.endpoint {
+            MlsEndpointIdentity::HumanDevice { device_id, .. } => {
+                request["target_account_id"] = json!(package.actor_id.as_account_id().unwrap());
+                request["target_device_ids"] = json!([device_id]);
+                arkret::MlsWelcomeRecipientEndpoint::Device {
+                    device_id: device_id.clone(),
+                }
+            }
+            MlsEndpointIdentity::AgentRuntime {
+                agent_id,
+                verification_method,
+                agent_key_authorize_event_id,
+            } => {
+                assert_eq!(authorization, agent_key_authorize_event_id);
+                request["target_agent_id"] = json!(agent_id);
+                request["target_agent_verification_method"] = json!(verification_method);
+                request["target_agent_key_authorize_event_id"] = json!(authorization);
+                arkret::MlsWelcomeRecipientEndpoint::AgentRuntime {
+                    verification_method: verification_method.clone(),
+                }
+            }
+        };
+        let request: arkret_models_crypto::PeerKeyPackagesClaimFields =
+            serde_json::from_value(request).unwrap();
+        request.validate_shape().unwrap();
+        let mut proposal = vec![0, 1];
+        proposal.extend(arkret::base64url_decode(&package.keypackage).unwrap());
+        let leaf = arkret::mls::verify_add_proposal_leaf_at(&proposal, now).unwrap();
+        let mut proof = arkret_wire::KeyPackageClaimAttestation {
+            issuer_station_id: package.actor_id.as_account_id().unwrap().station_id.clone(),
+            source_station_id: requester.as_account_id().unwrap().station_id.clone(),
+            claim_request_id: request.claim_request_id.clone(),
+            request_digest: Hash::new(arkret::canonical::canonical_sha256(&request).unwrap())
+                .unwrap(),
+            claim_id: arkret_wire::KeypackageClaimId::new(package.claim_id.as_deref().unwrap())
+                .unwrap(),
+            intended_realm_id: request.intended_realm_id,
+            effective_scope: request.effective_scope,
+            mls_group_id: request.mls_group_id,
+            target_membership_commit_id: None,
+            requester_actor_id: requester.clone(),
+            actor_id: package.actor_id.clone(),
+            endpoint,
+            authorization_event_ref: authorization.clone(),
+            keypackage_ref: arkret::NonEmptyString::new(package.keypackage_ref.as_str()).unwrap(),
+            leaf_signature_key_base64url: leaf.leaf_signature_key,
+            claim_authority_ref: None,
+            claimed_at: now,
+            expires_at: expires,
+            leaf_allocation_digest: None,
+            signature: serde_json::from_value(
+                json!({"kid":method,"signature_algorithm":"Ed25519","signature":"AQ"}),
+            )
+            .unwrap(),
+        };
+        proof.validate_shape().unwrap();
+        proof.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
+            seed,
+            method,
+            &proof.signing_bytes().unwrap(),
+        )
+        .unwrap();
+        proof
+    }
+
+    fn signed_test_roster_pages(
+        records: &[arkret_models_collaboration::mls_roster_authority::MlsRosterRecord],
+        manifest: &arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityManifest,
+        request: &arkret::MlsMemberRosterAuthorityReadRequestBody,
+        resolution: &arkret::AuthenticatedServiceResolution,
+        seed: &[u8; 32],
+        method: &str,
+    ) -> Vec<arkret::MlsSelfRosterAuthorityReadResponseBody> {
+        let mut manifest = manifest.clone();
+        manifest.total_record_count = records.len() as u64;
+        manifest.page_count = records.len() as u64;
+        manifest.records_digest =
+            Hash::new(arkret::canonical::canonical_sha256(&records).unwrap()).unwrap();
+        manifest.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
+            seed,
+            method,
+            &manifest.signing_bytes().unwrap(),
+        )
+        .unwrap();
+        let peer_request = request.with_accepted_genesis(manifest.genesis_event_ref.clone());
+        records
+            .iter()
+            .enumerate()
+            .map(|(index, record)| {
+                let page = arkret::MlsRosterAuthorityReadResponseBody {
+                    manifest: manifest.clone(),
+                    page_index: index as u64,
+                    records: vec![record.clone()],
+                    next_cursor: (index + 1 < records.len())
+                        .then(|| arkret::base64url_encode((index + 1).to_be_bytes())),
+                };
+                arkret::project_mls_self_roster_authority_page(
+                    page,
+                    &peer_request,
+                    &manifest.governance_station_id,
+                    &manifest.authority_head_commit_event_ref,
+                    resolution,
+                )
+                .unwrap()
+            })
+            .collect()
+    }
+
     #[test]
     fn accepted_add_roster_installs_new_leaf_and_failed_proofs_preserve_checkpoint() {
         accepted_add_roster_fixture(false);
@@ -4819,7 +4946,7 @@ mod tests {
 
         use arkret::DidResolver as _;
         use arkret_models_collaboration::mls_roster_authority::{
-            MlsAddAuthorityAttestation, MlsRosterAuthorityManifest, MlsRosterRecord,
+            MlsRosterAuthorityManifest, MlsRosterRecord,
         };
         let mut tracker = arkret::mls::MlsPublicGroupTracker::from_external(
             &group_info,
@@ -4890,33 +5017,15 @@ mod tests {
         assert_eq!(round_trip.service_id, station);
         let placeholder = json!({"kid":method,"signature_algorithm":"Ed25519","signature":"AQ"});
         let at = Utc::now();
-        let claim_request_id = arkret::base64url_encode([71_u8; 16]);
-        let mut receipt: arkret::PeerKeyPackageClaimReceipt = serde_json::from_value(json!({
-            "claim_request_id":claim_request_id,"request_digest":format!("sha256:{}","1".repeat(64)),"claims_digest":format!("sha256:{}","2".repeat(64)),
-            "source_id":station,"destination_id":station,
-            "request":{"claim_request_id":claim_request_id,"intended_realm_id":realm_id,"effective_scope":scope,"mls_group_id":alice_group.group_id(),"claim_purpose":"realm_membership","required_capabilities":[arkret_models_crypto::ARKRET_CONTENT_V1],"requester_account_id":alice_actor.as_account_id(),"target_agent_id":bob_actor.signing_principal_id(),"target_agent_verification_method":bob_method,"target_agent_key_authorize_event_id":*FIXTURE_EVENT_9,"expires_at":arkret::canonical::format_timestamp_canonical(at+chrono::Duration::hours(1))},
-            "claimed_at":arkret::canonical::format_timestamp_canonical(at),"expires_at":arkret::canonical::format_timestamp_canonical(at+chrono::Duration::hours(1)),"signature":placeholder
-        })).unwrap();
-        receipt.request.validate_shape().unwrap();
-        receipt.request_digest =
-            Hash::new(arkret::canonical::canonical_sha256(&receipt.request).unwrap()).unwrap();
-        receipt.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
+        let attestation = signed_test_claim(
+            &package,
+            &alice_actor,
+            &scope,
+            &FIXTURE_EVENT_9,
             &seed,
             &method,
-            &arkret_models_crypto::peer_keypackage_claim_receipt_signing_bytes(&receipt).unwrap(),
-        )
-        .unwrap();
-        let mut attestation: MlsAddAuthorityAttestation = serde_json::from_value(json!({
-            "attestor_station_id":station,"realm_id":realm_id,"effective_scope":scope,"mls_group_id":alice_group.group_id(),"genesis_event_ref":*FIXTURE_EVENT_1,"commit_event_ref":accepted.event.event_id,"commit_stream_position":2,"epoch":"1",
-            "welcome_id":"ak:mls_welcome_delivery:01904100-0000-7000-8000-000000000004","claim_id":"ak:keypackage_claim:01904100-0000-7000-8000-000000000003",
-            "actor_id":bob_actor,"endpoint":{"kind":"agent_runtime","verification_method":bob_method},"authorization_event_ref":*FIXTURE_EVENT_9,"leaf_signature_key_base64url":leaf.signature_key,"claim_record_digest":format!("sha256:{}","3".repeat(64)),"claim_receipt":receipt,"attested_at":arkret::canonical::format_timestamp_canonical(at),"signature":placeholder
-        })).unwrap();
-        attestation.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-            &seed,
-            &method,
-            &attestation.signing_bytes().unwrap(),
-        )
-        .unwrap();
+        );
+        assert_eq!(leaf.signature_key, attestation.leaf_signature_key_base64url);
         let records = vec![
             MlsRosterRecord::Genesis {
                 genesis_event_ref: FIXTURE_EVENT_1.clone(),
@@ -4935,9 +5044,10 @@ mod tests {
                     &proposal.proposal_wire,
                 ))
                 .unwrap(),
-                attestation,
-                attestor_resolution: resolution,
-                claim_issuer_resolution: None,
+                claim_attestation: attestation,
+                epoch: 1,
+                commit_stream_position: accepted.commit.stream_position,
+                claim_issuer_resolution: resolution.clone(),
             },
         ];
         let request = arkret::MlsMemberRosterAuthorityReadRequestBody {
@@ -4949,23 +5059,15 @@ mod tests {
             caller_actor_id: alice_actor.clone(),
             cursor: None,
         };
-        let mut manifest: MlsRosterAuthorityManifest = serde_json::from_value(json!({
+        let manifest: MlsRosterAuthorityManifest = serde_json::from_value(json!({
             "governance_station_id":station,"realm_id":realm_id,"effective_scope":scope,"mls_group_id":alice_group.group_id(),"genesis_event_ref":*FIXTURE_EVENT_1,"group_info_ref":info_ref,"ratchet_tree_ref":tree_ref,"target_commit_event_ref":accepted.event.event_id,"target_epoch":"1","authority_head_commit_event_ref":accepted.event.event_id,"caller_actor_id":alice_actor,"total_record_count":2,"page_count":1,"records_digest":arkret::canonical::canonical_sha256(&records).unwrap(),"issued_at":arkret::canonical::format_timestamp_canonical(at),"signature":placeholder
         })).unwrap();
-        manifest.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-            &seed,
-            &method,
-            &manifest.signing_bytes().unwrap(),
-        )
-        .unwrap();
-        let add_digest =
-            arkret::Hash::new(arkret::canonical::canonical_sha256(&records[1]).unwrap()).unwrap();
-        let key = json!({"verification_method":method,"public_key_base64url":arkret::base64url_encode(signer.verifying_key().as_bytes())});
-        let page:arkret::MlsSelfRosterAuthorityReadResponseBody=serde_json::from_value(json!({"roster":{"manifest":manifest,"page_index":0,"records":records,"next_cursor":null},"manifest_signing_key":key,"add_signing_keys":[{"record_digest":add_digest,"claim_receipt_signing_key":key,"attestation_signing_key":key}]})).unwrap();
+        let pages =
+            signed_test_roster_pages(&records, &manifest, &request, &resolution, &seed, &method);
         let material:arkret::MlsGroupStateMaterialResponseBody=serde_json::from_value(json!({"realm_id":realm_id,"effective_scope":scope,"mls_group_id":alice_group.group_id(),"epoch":"0","group_state_event_id":*FIXTURE_EVENT_1,"group_info_ref":info_ref,"group_info_base64url":arkret::base64url_encode(group_info),"ratchet_tree_ref":tree_ref,"ratchet_tree_base64url":arkret::base64url_encode(tree)})).unwrap();
         let roster = ArkretMlsRosterMaterial {
             request: request.clone(),
-            pages: vec![page.clone()],
+            pages: pages.clone(),
             genesis_material: material.clone(),
         };
         assert!(
@@ -4984,7 +5086,7 @@ mod tests {
         for change in 0..4 {
             let mut invalid = ArkretMlsRosterMaterial {
                 request: request.clone(),
-                pages: vec![page.clone()],
+                pages: pages.clone(),
                 genesis_material: material.clone(),
             };
             match change {
@@ -5145,16 +5247,18 @@ mod tests {
                 let mut self_roster = roster.clone();
                 self_roster.request.target_epoch = epoch;
                 self_roster.request.target_commit_event_ref = transition.event.event_id.clone();
-                let manifest = &mut self_roster.pages[0].roster.manifest;
-                manifest.target_epoch = epoch;
-                manifest.target_commit_event_ref = transition.event.event_id.clone();
-                manifest.authority_head_commit_event_ref = transition.event.event_id.clone();
-                manifest.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
+                let mut pinned = manifest.clone();
+                pinned.target_epoch = epoch;
+                pinned.target_commit_event_ref = transition.event.event_id.clone();
+                pinned.authority_head_commit_event_ref = transition.event.event_id.clone();
+                self_roster.pages = signed_test_roster_pages(
+                    &records,
+                    &pinned,
+                    &self_roster.request,
+                    &resolution,
                     &seed,
                     &method,
-                    &manifest.signing_bytes().unwrap(),
-                )
-                .unwrap();
+                );
                 reopened
                     .install_historical_mls_commit_with_roster(
                         &transition,
@@ -5301,97 +5405,15 @@ mod tests {
             .iter()
             .find(|p| p.proposal_type == 1)
             .unwrap();
-        let mut next_records = roster.pages[0].roster.records.clone();
-        let MlsRosterRecord::Add {
-            attestation: previous_attestation,
-            attestor_resolution,
-            ..
-        } = &next_records[1]
-        else {
-            unreachable!()
-        };
-        let mut next_attestation = previous_attestation.clone();
-        let next_resolution = attestor_resolution.clone();
-        next_attestation.commit_event_ref = next_accepted.event.event_id.clone();
-        next_attestation.commit_stream_position = next_accepted.commit.stream_position;
-        next_attestation.epoch = next_epoch;
-        next_attestation.welcome_id = MlsWelcomeDeliveryId::new(
-            "ak:mls_welcome_delivery:01904100-0000-7000-8000-000000000014",
-        )
-        .unwrap();
-        next_attestation.claim_id =
-            KeypackageClaimId::new("ak:keypackage_claim:01904100-0000-7000-8000-000000000013")
-                .unwrap();
-        next_attestation.claim_receipt.request.target_agent_id =
-            Some(charlie_actor.signing_principal_id().clone());
-        next_attestation
-            .claim_receipt
-            .request
-            .target_agent_verification_method = Some(charlie_method.clone());
-        next_attestation
-            .claim_receipt
-            .request
-            .target_agent_key_authorize_event_id = Some(FIXTURE_EVENT_13.clone());
-        next_attestation.claim_receipt.request_digest = Hash::new(
-            arkret::canonical::canonical_sha256(&next_attestation.claim_receipt.request).unwrap(),
-        )
-        .unwrap();
-        next_attestation.claim_receipt.signature =
-            arkret_signatures::keypackages::sign_keypackage_signing_input(
-                &seed,
-                &method,
-                &arkret_models_crypto::peer_keypackage_claim_receipt_signing_bytes(
-                    &next_attestation.claim_receipt,
-                )
-                .unwrap(),
-            )
-            .unwrap();
-        next_attestation.actor_id = charlie_actor;
-        next_attestation.endpoint = MlsWelcomeRecipientEndpoint::AgentRuntime {
-            verification_method: charlie_method.clone(),
-        };
-        next_attestation.authorization_event_ref = FIXTURE_EVENT_13.clone();
-        next_attestation.claim_receipt.claim_request_id =
-            Base64UrlString::new(arkret::base64url_encode(rand::random::<[u8; 16]>())).unwrap();
-        next_attestation.claim_receipt.request.claim_request_id =
-            next_attestation.claim_receipt.claim_request_id.clone();
-        next_attestation.claim_receipt.request.target_agent_id =
-            Some(next_attestation.actor_id.signing_principal_id().clone());
-        next_attestation
-            .claim_receipt
-            .request
-            .target_agent_verification_method = Some(charlie_method);
-        next_attestation
-            .claim_receipt
-            .request
-            .target_agent_key_authorize_event_id = Some(FIXTURE_EVENT_13.clone());
-        next_attestation
-            .claim_receipt
-            .request
-            .validate_shape()
-            .unwrap();
-        next_attestation.claim_receipt.signature =
-            arkret_signatures::keypackages::sign_keypackage_signing_input(
-                &seed,
-                &method,
-                &arkret_models_crypto::peer_keypackage_claim_receipt_signing_bytes(
-                    &next_attestation.claim_receipt,
-                )
-                .unwrap(),
-            )
-            .unwrap();
-        next_attestation.leaf_signature_key_base64url = next_proposal
-            .target_after
-            .as_ref()
-            .unwrap()
-            .signature_key
-            .clone();
-        next_attestation.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
+        let mut next_records = records.clone();
+        let next_attestation = signed_test_claim(
+            &charlie_package,
+            &next_accepted.event.actor_id,
+            &scope,
+            &FIXTURE_EVENT_13,
             &seed,
             &method,
-            &next_attestation.signing_bytes().unwrap(),
-        )
-        .unwrap();
+        );
         next_records.push(MlsRosterRecord::Add {
             commit_event_ref: next_accepted.event.event_id.clone(),
             consumed_proposal_ordinal: next_proposal.ordinal,
@@ -5400,42 +5422,81 @@ mod tests {
                 &next_proposal.proposal_wire,
             ))
             .unwrap(),
-            attestation: next_attestation,
-            attestor_resolution: next_resolution,
-            claim_issuer_resolution: None,
+            epoch: next_epoch,
+            commit_stream_position: next_accepted.commit.stream_position,
+            claim_attestation: next_attestation,
+            claim_issuer_resolution: resolution.clone(),
         });
-        let mut next_page = roster.pages[0].clone();
-        next_page.roster.records = next_records;
-        next_page.roster.manifest.target_epoch = next_epoch;
-        next_page.roster.manifest.target_commit_event_ref = next_accepted.event.event_id.clone();
-        next_page.roster.manifest.authority_head_commit_event_ref =
-            next_accepted.event.event_id.clone();
-        next_page.roster.manifest.total_record_count = 3;
-        next_page.roster.manifest.records_digest =
-            Hash::new(arkret::canonical::canonical_sha256(&next_page.roster.records).unwrap())
-                .unwrap();
-        next_page.roster.manifest.signature =
-            arkret_signatures::keypackages::sign_keypackage_signing_input(
-                &seed,
-                &method,
-                &next_page.roster.manifest.signing_bytes().unwrap(),
-            )
-            .unwrap();
-        let mut next_keys = next_page.add_signing_keys[0].clone();
-        next_keys.record_digest =
-            Hash::new(arkret::canonical::canonical_sha256(&next_page.roster.records[2]).unwrap())
-                .unwrap();
-        next_page.add_signing_keys.push(next_keys);
+        let mut next_manifest = manifest;
+        next_manifest.target_epoch = next_epoch;
+        next_manifest.target_commit_event_ref = next_accepted.event.event_id.clone();
+        next_manifest.authority_head_commit_event_ref = next_accepted.event.event_id.clone();
         let mut next_request = roster.request.clone();
         next_request.target_epoch = next_epoch;
         next_request.target_commit_event_ref = next_accepted.event.event_id.clone();
         let next_roster = ArkretMlsRosterMaterial {
-            request: next_request,
-            pages: vec![next_page],
+            pages: signed_test_roster_pages(
+                &next_records,
+                &next_manifest,
+                &next_request,
+                &resolution,
+                &seed,
+                &method,
+            ),
+            request: next_request.clone(),
             genesis_material: roster.genesis_material.clone(),
         };
         let observer_checkpoint =
             reopened.load().unwrap().mls_group_states[observer.group_id().as_str()].clone();
+        // Each Add is correctly signed, but a winning claim can authorize only one leaf.
+        let mut reused_claim = next_records.clone();
+        let MlsRosterRecord::Add {
+            claim_attestation: first,
+            ..
+        } = &reused_claim[1]
+        else {
+            unreachable!()
+        };
+        let first_id = first.claim_id.clone();
+        let MlsRosterRecord::Add {
+            claim_attestation: repeated,
+            ..
+        } = &mut reused_claim[2]
+        else {
+            unreachable!()
+        };
+        repeated.claim_id = first_id;
+        repeated.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
+            &seed,
+            &method,
+            &repeated.signing_bytes().unwrap(),
+        )
+        .unwrap();
+        let duplicate = signed_test_roster_pages(
+            &reused_claim,
+            &next_manifest,
+            &next_request,
+            &resolution,
+            &seed,
+            &method,
+        );
+        let mut reordered = next_roster.pages.clone();
+        reordered.swap(1, 2);
+        let mut missing = next_roster.pages.clone();
+        missing.pop();
+        for bad_pages in [duplicate, reordered, missing] {
+            let mut invalid = next_roster.clone();
+            invalid.pages = bad_pages;
+            assert!(
+                reopened
+                    .install_accepted_mls_commit_with_roster(&next_accepted, &next_base, &invalid)
+                    .is_err()
+            );
+            assert_eq!(
+                reopened.load().unwrap().mls_group_states[observer.group_id().as_str()],
+                observer_checkpoint
+            );
+        }
         assert!(
             reopened
                 .install_accepted_mls_commit(
@@ -6762,11 +6823,33 @@ mod tests {
         let bob_store = FileArkretCryptoStore::for_account(&home, "c1", "bob");
         let bob_principal = "ak:did_core:webvh:z6mkfixturebob";
         let bob_device = "ak:device:01904100-0000-7000-8000-00000000000e";
-        let bob_key_package = bob_store
-            .ensure_mls_key_package(&test_account(bob_principal), bob_device)
-            .expect("Bob KeyPackage should be created");
+        let issuer_seed = [49; 32];
+        let issuer_key = ed25519_dalek::SigningKey::from_bytes(&issuer_seed);
+        let mb = arkret::canonical::ed25519_pubkey_to_did_key_multibase(
+            issuer_key.verifying_key().as_bytes(),
+        );
+        let did = arkret::Did::new(format!("did:key:{mb}")).unwrap();
+        let method = format!("{did}#{mb}");
+        let mut account = test_account(bob_principal);
+        account.station_id = arkret::project_did_to_core_id(&did).unwrap();
+        let mut bob_key_package = bob_store
+            .ensure_mls_key_package(&account, bob_device)
+            .unwrap();
+        let claim_id = "ak:keypackage_claim:01904100-0000-7000-8000-000000000019";
+        bob_key_package.claim_id = Some(claim_id.to_owned());
+        let scope = ScopeRef::Realm {
+            realm_id: FIXTURE_REALM.clone(),
+        };
         let claim = KeyPackageClaimRecord {
-            claim_id: "ak:keypackage_claim:01904100-0000-7000-8000-000000000019".to_owned(),
+            claim_attestation: signed_test_claim(
+                &bob_key_package,
+                &bob_key_package.actor_id,
+                &scope,
+                &FIXTURE_EVENT_9,
+                &issuer_seed,
+                &method,
+            ),
+            claim_id: claim_id.to_owned(),
             keypackage_ref: bob_key_package.keypackage_ref.to_string(),
             actor_id: bob_key_package.actor_id.clone(),
             principal_id: DidCoreId::new(bob_principal.to_owned()).unwrap(),
