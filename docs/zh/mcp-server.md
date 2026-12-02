@@ -47,6 +47,8 @@ Savfox 作为 MCP 服务器或连接外部 MCP 服务器时，继续使用 `init
 }
 ```
 
+Savfox 启动时会读取外部 MCP 服务的全部工具列表分页，各页共用一次发现超时。设置 `RUST_LOG=savfox_core::mcp_connection_manager=debug` 可查看每个服务传输连接、初始化和工具发现的耗时、结果，以及成功发现的工具数量。
+
 ## 管理 MCP 服务器
 
 Savfox 也可以作为 MCP **客户端**，连接到其他 MCP 服务器来扩展自身的工具能力。

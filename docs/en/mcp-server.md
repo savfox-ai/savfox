@@ -47,6 +47,8 @@ Any MCP client that supports stdio transport can connect to Savfox:
 }
 ```
 
+Savfox follows all pages of an external server’s tool list during startup. The pages share one discovery timeout. Set `RUST_LOG=savfox_core::mcp_connection_manager=debug` to see the server name, duration and outcome for transport setup, initialization and discovery, plus the discovered tool count on success.
+
 ## Managing MCP Servers
 
 Savfox can also act as an MCP **client**, connecting to other MCP servers to extend its own tool capabilities.
