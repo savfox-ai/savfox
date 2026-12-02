@@ -102,6 +102,8 @@ model = "gpt-4o"
 
 ### Subagent token budget
 
+Subagent tools can send input, interrupt, wait for, and close children spawned in the same root session. A child from another root appears unavailable.
+
 Set `agents.max_reported_tokens` to limit new subagent work in a live parent session. For example, a limit of `50000` stops new spawns and model requests from existing children once their providers have reported 50,000 total tokens across those children. The parent can continue and completed results remain available. Zero disables spawning; the default is unlimited.
 
 Requests already in flight can exceed the threshold. Only completed responses with provider-reported usage count. Estimates, missing usage and parent requests are excluded. Starting or resuming a parent session starts a fresh counter.
@@ -146,6 +148,8 @@ signing_secret = "..."
 command = "node"
 args = ["server.js"]
 ```
+
+`startup_timeout_sec` defaults to 30 seconds and covers the handshake and all pages of the initial tool list combined. `tool_timeout_sec` applies separately to subsequent tool calls.
 
 ### Skills
 

@@ -1,10 +1,11 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use savfox_protocol::SessionId;
 use savfox_protocol::protocol::{SessionSource, SubAgentSource};
 
+use crate::SavfoxSession;
 use crate::error::{Result, SavfoxError};
 
 /// This structure is used to add some limits on the multi-agent capabilities for Savfox. In
@@ -15,7 +16,7 @@ use crate::error::{Result, SavfoxError};
 /// is).
 #[derive(Default)]
 pub(crate) struct Guards {
-    sessions_set: Mutex<HashSet<SessionId>>,
+    spawned: Mutex<HashMap<SessionId, Weak<SavfoxSession>>>,
     total_count: AtomicUsize,
     reported_tokens: AtomicU64,
 }
@@ -76,25 +77,25 @@ impl Guards {
         })
     }
 
-    pub(crate) fn release_spawned_session(&self, session_id: SessionId) {
-        let removed = {
-            let mut sessions = self
-                .sessions_set
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            sessions.remove(&session_id)
-        };
-        if removed {
-            self.total_count.fetch_sub(1, Ordering::AcqRel);
-        }
+    pub(super) fn spawned_session(&self, id: SessionId) -> Option<Weak<SavfoxSession>> {
+        self.spawned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&id)
+            .cloned()
     }
 
-    fn register_spawned_session(&self, session_id: SessionId) {
-        let mut sessions = self
-            .sessions_set
+    pub(super) fn release_spawned_session(&self, id: SessionId, expected: &Weak<SavfoxSession>) {
+        let mut spawned = self
+            .spawned
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sessions.insert(session_id);
+        if let std::collections::hash_map::Entry::Occupied(entry) = spawned.entry(id)
+            && entry.get().ptr_eq(expected)
+        {
+            entry.remove();
+            self.total_count.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 
     fn try_increment_spawned(&self, max_sessions: usize) -> bool {
@@ -122,8 +123,16 @@ pub(crate) struct SpawnReservation {
 }
 
 impl SpawnReservation {
-    pub(crate) fn commit(mut self, session_id: SessionId) {
-        self.state.register_spawned_session(session_id);
+    pub(crate) fn commit(mut self, session_id: SessionId, session: Weak<SavfoxSession>) {
+        let previous = self
+            .state
+            .spawned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id, session);
+        if previous.is_some() {
+            self.state.total_count.fetch_sub(1, Ordering::AcqRel);
+        }
         self.active = false;
     }
 }
@@ -181,7 +190,7 @@ mod tests {
         let guards = Arc::new(Guards::default());
         let reservation = guards.reserve_spawn_slot(Some(1)).expect("reserve slot");
         let session_id = SessionId::new();
-        reservation.commit(session_id);
+        reservation.commit(session_id, Weak::new());
 
         let err = match guards.reserve_spawn_slot(Some(1)) {
             Ok(_) => panic!("limit should be enforced"),
@@ -192,7 +201,7 @@ mod tests {
         };
         assert_eq!(max_sessions, 1);
 
-        guards.release_spawned_session(session_id);
+        guards.release_spawned_session(session_id, &Weak::new());
         let reservation = guards
             .reserve_spawn_slot(Some(1))
             .expect("slot released after session removal");
@@ -204,9 +213,9 @@ mod tests {
         let guards = Arc::new(Guards::default());
         let reservation = guards.reserve_spawn_slot(Some(1)).expect("reserve slot");
         let session_id = SessionId::new();
-        reservation.commit(session_id);
+        reservation.commit(session_id, Weak::new());
 
-        guards.release_spawned_session(SessionId::new());
+        guards.release_spawned_session(SessionId::new(), &Weak::new());
 
         let err = match guards.reserve_spawn_slot(Some(1)) {
             Ok(_) => panic!("limit should still be enforced"),
@@ -217,7 +226,7 @@ mod tests {
         };
         assert_eq!(max_sessions, 1);
 
-        guards.release_spawned_session(session_id);
+        guards.release_spawned_session(session_id, &Weak::new());
         let reservation = guards
             .reserve_spawn_slot(Some(1))
             .expect("slot released after real session removal");
@@ -229,15 +238,15 @@ mod tests {
         let guards = Arc::new(Guards::default());
         let reservation = guards.reserve_spawn_slot(Some(1)).expect("reserve slot");
         let first_id = SessionId::new();
-        reservation.commit(first_id);
+        reservation.commit(first_id, Weak::new());
 
-        guards.release_spawned_session(first_id);
+        guards.release_spawned_session(first_id, &Weak::new());
 
         let reservation = guards.reserve_spawn_slot(Some(1)).expect("slot reused");
         let second_id = SessionId::new();
-        reservation.commit(second_id);
+        reservation.commit(second_id, Weak::new());
 
-        guards.release_spawned_session(first_id);
+        guards.release_spawned_session(first_id, &Weak::new());
 
         let err = match guards.reserve_spawn_slot(Some(1)) {
             Ok(_) => panic!("limit should still be enforced"),
@@ -248,7 +257,7 @@ mod tests {
         };
         assert_eq!(max_sessions, 1);
 
-        guards.release_spawned_session(second_id);
+        guards.release_spawned_session(second_id, &Weak::new());
         let reservation = guards
             .reserve_spawn_slot(Some(1))
             .expect("slot released after second session removal");

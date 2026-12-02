@@ -499,17 +499,12 @@ pub mod close_agent {
                 return Err(collab_agent_error(agent_id, err));
             }
         };
-        let result = if !matches!(status, AgentStatus::Shutdown) {
-            session
-                .services
-                .agent_control
-                .shutdown_agent(agent_id)
-                .await
-                .map_err(|err| collab_agent_error(agent_id, err))
-                .map(|_| ())
-        } else {
-            Ok(())
-        };
+        let result = session
+            .services
+            .agent_control
+            .shutdown_agent(agent_id)
+            .await
+            .map_err(|err| collab_agent_error(agent_id, err));
         session
             .send_event(
                 &turn,
@@ -846,7 +841,12 @@ mod tests {
         let manager = session_manager();
         session.services.agent_control = manager.agent_control();
         let config = turn.client.config().as_ref().clone();
-        let started = manager.start_session(config).await.expect("start session");
+        let started = session
+            .services
+            .agent_control
+            .spawn_agent_session(config, None)
+            .await
+            .expect("start child");
         let agent_id = started.session_id;
         let invocation = invocation(
             Arc::new(session),
@@ -943,18 +943,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wait_returns_not_found_for_missing_agents() {
+    async fn wait_returns_not_found_for_unknown_and_unrelated_agents() {
         let (mut session, turn) = make_session_and_context().await;
         let manager = session_manager();
         session.services.agent_control = manager.agent_control();
-        let id_a = SessionId::new();
-        let id_b = SessionId::new();
+        let unknown_id = SessionId::new();
+        let other_root = manager.agent_control();
+        let child = other_root
+            .spawn_agent_session(turn.client.config().as_ref().clone(), None)
+            .await
+            .expect("start child in the other root");
+        let unrelated_id = child.session_id;
         let invocation = invocation(
             Arc::new(session),
             Arc::new(turn),
             "wait",
             function_payload(json!({
-                "ids": [id_a.to_string(), id_b.to_string()],
+                "ids": [unknown_id.to_string(), unrelated_id.to_string()],
                 "timeout_ms": 1000
             })),
         );
@@ -974,13 +979,18 @@ mod tests {
             result,
             WaitResult {
                 status: HashMap::from([
-                    (id_a, AgentStatus::NotFound),
-                    (id_b, AgentStatus::NotFound),
+                    (unknown_id, AgentStatus::NotFound),
+                    (unrelated_id, AgentStatus::NotFound),
                 ]),
                 timed_out: false
             }
         );
         assert_eq!(success, None);
+        assert_eq!(
+            other_root.get_status(unrelated_id).await,
+            AgentStatus::PendingInit
+        );
+        other_root.shutdown_agent(unrelated_id).await.unwrap();
     }
 
     #[tokio::test]
@@ -989,7 +999,12 @@ mod tests {
         let manager = session_manager();
         session.services.agent_control = manager.agent_control();
         let config = turn.client.config().as_ref().clone();
-        let started = manager.start_session(config).await.expect("start session");
+        let started = session
+            .services
+            .agent_control
+            .spawn_agent_session(config, None)
+            .await
+            .expect("start child");
         let agent_id = started.session_id;
         let invocation = invocation(
             Arc::new(session),
@@ -1034,7 +1049,12 @@ mod tests {
         let manager = session_manager();
         session.services.agent_control = manager.agent_control();
         let config = turn.client.config().as_ref().clone();
-        let started = manager.start_session(config).await.expect("start session");
+        let started = session
+            .services
+            .agent_control
+            .spawn_agent_session(config, None)
+            .await
+            .expect("start child");
         let agent_id = started.session_id;
         let invocation = invocation(
             Arc::new(session),
@@ -1065,10 +1085,16 @@ mod tests {
         let manager = session_manager();
         session.services.agent_control = manager.agent_control();
         let config = turn.client.config().as_ref().clone();
-        let started = manager.start_session(config).await.expect("start session");
+        let started = session
+            .services
+            .agent_control
+            .spawn_agent_session(config, None)
+            .await
+            .expect("start child");
         let agent_id = started.session_id;
-        let mut status_rx = manager
-            .agent_control()
+        let mut status_rx = session
+            .services
+            .agent_control
             .subscribe_status(agent_id)
             .await
             .expect("subscribe should succeed");
@@ -1119,9 +1145,15 @@ mod tests {
         let manager = session_manager();
         session.services.agent_control = manager.agent_control();
         let config = turn.client.config().as_ref().clone();
-        let started = manager.start_session(config).await.expect("start session");
+        let started = session
+            .services
+            .agent_control
+            .spawn_agent_session(config, None)
+            .await
+            .expect("start child");
         let agent_id = started.session_id;
-        let status_before = manager.agent_control().get_status(agent_id).await;
+        let control = session.services.agent_control.clone();
+        let status_before = control.get_status(agent_id).await;
 
         let invocation = invocation(
             Arc::new(session),
@@ -1150,7 +1182,7 @@ mod tests {
             .any(|(id, op)| *id == agent_id && matches!(op, Op::Shutdown));
         assert_eq!(submitted_shutdown, true);
 
-        let status_after = manager.agent_control().get_status(agent_id).await;
+        let status_after = control.get_status(agent_id).await;
         assert_eq!(status_after, AgentStatus::NotFound);
     }
 
