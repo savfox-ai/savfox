@@ -3,7 +3,7 @@ use bytes::Bytes;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use http::{HeaderMap, Method, StatusCode};
-use tracing::{Level, enabled, trace};
+use tracing::trace;
 
 use crate::default_client::{HttpClient, RequestBuilder};
 use crate::error::TransportError;
@@ -39,6 +39,7 @@ impl ReqwestTransport {
     }
 
     fn build(&self, req: Request) -> Result<RequestBuilder, TransportError> {
+        trace!(request = ?req, "sending HTTP request");
         let Request {
             method,
             url,
@@ -46,6 +47,7 @@ impl ReqwestTransport {
             body,
             compression,
             timeout,
+            ..
         } = req;
 
         let mut builder = self.client.request(
@@ -119,15 +121,6 @@ impl ReqwestTransport {
 #[async_trait]
 impl HttpTransport for ReqwestTransport {
     async fn execute(&self, req: Request) -> Result<Response, TransportError> {
-        if enabled!(Level::TRACE) {
-            trace!(
-                "{} to {}: {}",
-                req.method,
-                req.url,
-                req.body.as_ref().unwrap_or_default()
-            );
-        }
-
         let url = req.url.clone();
         let builder = self.build(req)?;
         let resp = builder.send().await.map_err(Self::map_error)?;
@@ -151,15 +144,6 @@ impl HttpTransport for ReqwestTransport {
     }
 
     async fn stream(&self, req: Request) -> Result<StreamResponse, TransportError> {
-        if enabled!(Level::TRACE) {
-            trace!(
-                "{} to {}: {}",
-                req.method,
-                req.url,
-                req.body.as_ref().unwrap_or_default()
-            );
-        }
-
         let url = req.url.clone();
         let builder = self.build(req)?;
         let resp = builder.send().await.map_err(Self::map_error)?;
@@ -182,5 +166,48 @@ impl HttpTransport for ReqwestTransport {
             headers,
             bytes: Box::pin(stream),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Seek};
+
+    use super::*;
+
+    #[test]
+    fn sensitive_payload_is_delivered_but_absent_from_trace_and_debug() {
+        let mut output = tempfile::tempfile().unwrap();
+        let writer = output.try_clone().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.try_clone().unwrap())
+            .without_time()
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let transport = ReqwestTransport::new(reqwest::Client::new());
+        let content = serde_json::json!({"input": "synthetic-private-marker"});
+        for compression in [RequestCompression::None, RequestCompression::Zstd] {
+            let mut request = Request::new(Method::POST, "https://example.test".into())
+                .with_json(&content)
+                .with_compression(compression);
+            request.redact_body = true;
+            assert!(!format!("{request:?}").contains("synthetic-private-marker"));
+            let native = transport.build(request).unwrap().build_native().unwrap();
+            let bytes = native.body().unwrap().as_bytes().unwrap();
+            let json = match compression {
+                RequestCompression::None => bytes.to_vec(),
+                RequestCompression::Zstd => zstd::stream::decode_all(bytes).unwrap(),
+            };
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&json).unwrap(),
+                content
+            );
+        }
+        output.rewind().unwrap();
+        let mut trace = String::new();
+        output.read_to_string(&mut trace).unwrap();
+        assert!(trace.contains("[redacted]"));
+        assert!(!trace.contains("synthetic-private-marker"));
     }
 }
