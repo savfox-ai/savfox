@@ -6,13 +6,13 @@
 
 ## 依赖与存储位置
 
-工作区使用 crates.io 发布的 Glory `0.9.1` 与 Sapid `0.9.1`。
-`Cargo.toml` 要求这两个确切版本，`Cargo.lock` 固定 registry 来源与校验和，
+工作区使用 crates.io 发布的 Glory、Kartis 与 Sapid，版本均为 `0.10.0`。
+`Cargo.toml` 要求这三个确切版本，`Cargo.lock` 固定 registry 来源与校验和，
 使本地、CI 和 Docker 使用相同版本。共享兄弟目录不是构建输入，
-这两个包不使用 Git 依赖或本地路径覆盖。
+这三个包不使用 Git 依赖或本地路径覆盖。
 升级版本时更新工作区版本要求与 `scripts/ui-sources.cjs`，再运行
-`cargo update -p glory -p sapid`，检查锁文件差异，并验证原生测试、WASM
-和浏览器行为。`.github/actions/ui-sources` 检查锁文件并记录双方版本。
+`cargo update -p glory -p kartis -p sapid`，检查锁文件差异，并验证原生测试、WASM
+和浏览器行为。`.github/actions/ui-sources` 检查锁文件并记录三个包的版本。
 
 需要安装 Rust 的 `wasm32-unknown-unknown` target，以及与 `Cargo.lock` 中
 `wasm-bindgen` 版本一致的 `wasm-bindgen-cli`。可通过 `WASM_BINDGEN` 环境变量

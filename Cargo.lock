@@ -3879,9 +3879,9 @@ dependencies = [
 
 [[package]]
 name = "glory"
-version = "0.9.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "007287fc029898176844cb187f855b0ad3754c3302d407200980155030213489"
+checksum = "c2c2f8b4671eb5cdbdf735bc8e26e7c60794b960275a69c357e7f6fba16f802d"
 dependencies = [
  "glory-core",
  "glory-html",
@@ -3894,18 +3894,18 @@ dependencies = [
 
 [[package]]
 name = "glory-core"
-version = "0.9.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "300d5be4509568c49cc167ef569f68665a260d51676ab8fc20d897d330d59aa3"
+checksum = "a678cc11c87829b40c4583cd43f13d3b1641b8f6eaeccf6ddc1718f215569cd4"
 dependencies = [
  "glory-render",
 ]
 
 [[package]]
 name = "glory-html"
-version = "0.9.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afd4526c246b8df96ae310ec37c6aa9ee5f9bc7aa67c668e8b664159256c2d6e"
+checksum = "12dbcc84aac4b11d56182bff7a72c2964bf944c3f9812614bfb36377876c0545"
 dependencies = [
  "glory-render",
  "glory-style",
@@ -3913,18 +3913,18 @@ dependencies = [
 
 [[package]]
 name = "glory-render"
-version = "0.9.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85cdfd289bc392ad492342c08ca81e66ff3dd56ebc1691f6a7411d8a2f748795"
+checksum = "4aa9ecb5ba459fa1934b6a5da43ba3a84204880f64c58dcf095eaa1bb59d4b44"
 dependencies = [
  "glory-style",
 ]
 
 [[package]]
 name = "glory-ssr"
-version = "0.9.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18f073866d246098c892c605fc5593f6376226b4b33c3d77bcdb935e2ac9a372"
+checksum = "687b82e4a96f29b7045b94768724f06baa441fab584e27fbff9e9f9384ba3afb"
 dependencies = [
  "glory-core",
  "glory-html",
@@ -3934,15 +3934,15 @@ dependencies = [
 
 [[package]]
 name = "glory-style"
-version = "0.9.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1fbbaa989c2522da739df6103ae79ab1702795f3a23d5c3a0ae0718730d6473"
+checksum = "bf59a589903683a1dbfb707e51abd8b2f4c1435438f358cdc36c4a519d0bf17e"
 
 [[package]]
 name = "glory-ui"
-version = "0.9.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baa7c3af27da74abe2b2e949d20343da3837039dfc1cd304493484d657b6571b"
+checksum = "3a1ce41510c4f7feee04ccfa40f815694075bad122e630a509dec7e67699b73b"
 dependencies = [
  "glory-core",
  "glory-render",
@@ -3951,9 +3951,9 @@ dependencies = [
 
 [[package]]
 name = "glory-web"
-version = "0.9.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5b7a72fcade772532d74e519359db30460997ec969e5148a5407a75fe7c3352"
+checksum = "c2ea2bc229f4ca9a51e184a31b9cc477a3eff871e0c52989b90cf921f737f56f"
 dependencies = [
  "futures-util",
  "glory-core",
@@ -5227,6 +5227,18 @@ dependencies = [
  "elliptic-curve",
  "primeorder",
  "wnaf",
+]
+
+[[package]]
+name = "kartis"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4b00a6645f2b74e4c27ef067bbaa44af69d85a726dd5fc2304823e35bbe51ab"
+dependencies = [
+ "glory",
+ "libm",
+ "spade",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -9030,6 +9042,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "robust"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e27ee8bb91ca0adcf0ecb116293afa12d393f9c2b9b9cd54d33e8078fe19839"
+
+[[package]]
 name = "runfiles"
 version = "0.3.0"
 source = "git+https://github.com/dzbarsky/rules_rust?rev=2ab43f0bbaa406ffb1a0dd64ae2ecb8f7734f733#2ab43f0bbaa406ffb1a0dd64ae2ecb8f7734f733"
@@ -9500,12 +9518,11 @@ dependencies = [
 
 [[package]]
 name = "sapid"
-version = "0.9.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d66ae36f15a1ce21a54878d8607883b4e37d53076246ee8c77e346658b9d611"
+checksum = "ef01ef7201eaf114f02457359d9304232bc4201b788dc45fdf56a8e734198e43"
 dependencies = [
  "glory",
- "libm",
  "serde_json",
 ]
 
@@ -10071,6 +10088,7 @@ dependencies = [
  "hex",
  "hmac 0.13.0",
  "js-sys",
+ "kartis",
  "pulldown-cmark",
  "regex-lite",
  "sapid",
@@ -11409,6 +11427,18 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spade"
+version = "2.15.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9699399fd9349b00b184f5635b074f9ec93afffef30c853f8c875b32c0f8c7fa"
+dependencies = [
+ "hashbrown 0.16.1",
+ "num-traits",
+ "robust",
+ "smallvec",
 ]
 
 [[package]]

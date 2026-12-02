@@ -14,6 +14,7 @@ savfox-gateway-shared = { workspace = true, features = ["arkret"] }
 arkret-models-collaboration = { workspace = true }
 arkret-wire = { workspace = true }
 glory = { workspace = true }
+kartis = { workspace = true }
 sapid = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

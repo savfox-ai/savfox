@@ -7,14 +7,14 @@ remain owned by the gateway.
 
 ## Dependencies and storage
 
-The workspace requires Glory `0.9.1` and Sapid `0.9.1` from crates.io.
+The workspace requires Glory, Kartis and Sapid `0.10.0` from crates.io.
 `Cargo.toml` requires these exact versions, and `Cargo.lock` pins their registry
 sources and checksums for reproducible local, CI and Docker builds.
 Sibling checkouts are not build inputs. No Git or local path overrides are used
 for these packages. To adopt newer releases, update the workspace version
-requirements and `scripts/ui-sources.cjs`, run `cargo update -p glory -p sapid`,
+requirements and `scripts/ui-sources.cjs`, run `cargo update -p glory -p kartis -p sapid`,
 review the lockfile changes, then repeat native, WASM and browser verification.
-The `.github/actions/ui-sources` action checks the lockfile and reports both versions.
+The `.github/actions/ui-sources` action checks the lockfile and reports all three versions.
 
 Install the Rust `wasm32-unknown-unknown` target and a `wasm-bindgen-cli` version
 matching the `wasm-bindgen` entry in `Cargo.lock`. Set `WASM_BINDGEN` or pass
