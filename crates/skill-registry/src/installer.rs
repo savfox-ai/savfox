@@ -512,6 +512,7 @@ fn validate_skill_name(name: &str) -> anyhow::Result<()> {
     if name.starts_with('/') || name.contains('\\') || name.contains(':') || name.contains('\0') {
         anyhow::bail!("skill name contains an unsafe path component: {name}");
     }
+    crate::archive::check_skill_root_name(name.split('/').next().unwrap_or_default())?;
     for component in name.split('/') {
         if component.is_empty() || component == "." || component == ".." {
             anyhow::bail!("skill name contains an unsafe path component: {name}");

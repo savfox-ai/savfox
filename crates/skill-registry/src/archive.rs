@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{self, Read, Seek};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 use zip::ZipArchive;
@@ -58,6 +58,109 @@ pub(super) fn extract_entry<R: Read + Seek>(
     Ok(())
 }
 
+const JOURNAL: &str = ".savfox-archive-transaction.json";
+const STAGE_PREFIX: &str = ".savfox-install-";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Replacement {
+    // Both paths are relative so a relocated skills directory can still recover.
+    target: PathBuf,
+    stage_name: String,
+}
+
+/// Archive administration files share the root with package directories.
+pub(super) fn check_skill_root_name(name: &str) -> Result<()> {
+    anyhow::ensure!(
+        !name.eq_ignore_ascii_case(JOURNAL) && !name.eq_ignore_ascii_case(".savfox-archive.lock"),
+        "skill name conflicts with an archive administration file: {name}"
+    );
+    Ok(())
+}
+
+impl Replacement {
+    fn persist(&self, root: &Path) -> Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(root)?;
+        serde_json::to_writer(&mut file, self)?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(root.join(JOURNAL))?;
+        Ok(())
+    }
+}
+
+fn lock_and_recover(root: &Path) -> Result<fs::File> {
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(".savfox-archive.lock"))?;
+    lock.lock()?;
+    let journal = root.join(JOURNAL);
+    let file = match fs::File::open(&journal) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(lock),
+        Err(err) => return Err(err.into()),
+    };
+    let transaction: Replacement =
+        serde_json::from_reader(file).context("invalid ZIP replacement journal")?;
+    anyhow::ensure!(
+        transaction
+            .target
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+            && transaction.target.file_name().is_some()
+            && Path::new(&transaction.stage_name)
+                .file_name()
+                .and_then(|name| name.to_str())
+                == Some(&transaction.stage_name)
+            && transaction.stage_name.starts_with(STAGE_PREFIX),
+        "invalid ZIP replacement paths"
+    );
+    let target = root.join(&transaction.target);
+    let parent = target
+        .parent()
+        .context("skill needs a parent directory")?
+        .canonicalize()?;
+    anyhow::ensure!(
+        parent.starts_with(root.canonicalize()?),
+        "skill parent outside skills directory"
+    );
+    let stage = parent.join(&transaction.stage_name);
+    match stage.symlink_metadata() {
+        Ok(metadata) => {
+            anyhow::ensure!(metadata.is_dir(), "invalid ZIP staging directory");
+            match target.symlink_metadata() {
+                Ok(installed) => anyhow::ensure!(
+                    installed.is_dir(),
+                    "unexpected file at installed skill path"
+                ),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    fs::rename(stage.join("previous"), &target)
+                        .context("cannot restore interrupted ZIP replacement")?;
+                }
+                Err(err) => return Err(err.into()),
+            }
+            fs::remove_dir_all(&stage).context("cannot clean up interrupted ZIP replacement")?;
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            anyhow::ensure!(
+                target.is_dir(),
+                "both installed and staged skill are missing"
+            );
+        }
+        Err(err) => return Err(err.into()),
+    }
+    fs::remove_file(journal)?;
+    Ok(lock)
+}
+
+pub(super) fn recover_before_inspection(root: &Path) -> Result<()> {
+    if root.join(JOURNAL).try_exists()? {
+        drop(lock_and_recover(root)?);
+    }
+    Ok(())
+}
+
 /// Prepare the complete tree before publishing. Concurrent ZIP installers recheck skip/overwrite
 /// under the same filesystem lock. A failed replacement restores the previous directory.
 pub(super) fn replace_from_archive(
@@ -73,23 +176,18 @@ pub(super) fn replace_from_archive(
         parent.starts_with(skills_dir.canonicalize()?),
         "skill parent outside skills directory"
     );
+    recover_before_inspection(skills_dir)?;
     if skip_existing && target.is_dir() {
         return Ok(false);
     }
     let staging = tempfile::Builder::new()
-        .prefix(".savfox-install-")
+        .prefix(STAGE_PREFIX)
         .tempdir_in(&parent)?;
     let prepared = staging.path().join("new");
     fs::create_dir(&prepared)?;
     prepare(&prepared)?;
 
-    let lock = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(skills_dir.join(".savfox-archive.lock"))?;
-    lock.lock()?;
+    let _lock = lock_and_recover(skills_dir)?;
     let backup = staging.path().join("previous");
     let had_previous = match fs::symlink_metadata(target) {
         Ok(meta) => {
@@ -97,7 +195,20 @@ pub(super) fn replace_from_archive(
             if skip_existing {
                 return Ok(false);
             }
-            fs::rename(target, &backup).context("cannot move previous skill")?;
+            Replacement {
+                target: target.strip_prefix(skills_dir)?.to_owned(),
+                stage_name: staging
+                    .path()
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .context("invalid ZIP staging directory name")?
+                    .to_owned(),
+            }
+            .persist(skills_dir)?;
+            if let Err(err) = fs::rename(target, &backup) {
+                fs::remove_file(skills_dir.join(JOURNAL))?;
+                return Err(err).context("cannot move previous skill");
+            }
             true
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
@@ -111,7 +222,17 @@ pub(super) fn replace_from_archive(
                 retained.display()
             );
         }
+        if had_previous {
+            fs::remove_file(skills_dir.join(JOURNAL))?;
+        }
         return Err(error.into());
+    }
+    if had_previous {
+        // Release the journal after the old tree has been retired.
+        staging
+            .close()
+            .context("cannot retire previous skill after publishing replacement")?;
+        fs::remove_file(skills_dir.join(JOURNAL))?;
     }
     Ok(true)
 }
@@ -119,6 +240,40 @@ pub(super) fn replace_from_archive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_install_recovers_interrupted_publication_before_skip() {
+        for published in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path();
+            let target = root.join("org").join("my-skill");
+            fs::create_dir_all(&target).unwrap();
+            fs::write(target.join("SKILL.md"), "old").unwrap();
+            let stage = target.parent().unwrap().join(".savfox-install-test");
+            fs::create_dir(&stage).unwrap();
+            Replacement {
+                target: PathBuf::from("org/my-skill"),
+                stage_name: ".savfox-install-test".into(),
+            }
+            .persist(root)
+            .unwrap();
+            fs::rename(&target, stage.join("previous")).unwrap();
+            if published {
+                fs::create_dir(&target).unwrap();
+                fs::write(target.join("SKILL.md"), "new").unwrap();
+            }
+            assert!(
+                !replace_from_archive(root, &target, true, |_| panic!("existing skill")).unwrap()
+            );
+            assert_eq!(
+                fs::read_to_string(target.join("SKILL.md")).unwrap(),
+                if published { "new" } else { "old" }
+            );
+            assert!(!stage.exists());
+            assert!(!root.join(JOURNAL).exists());
+            recover_before_inspection(root).unwrap();
+        }
+    }
 
     #[test]
     fn concurrent_skip_installs_publish_exactly_one_complete_skill() {

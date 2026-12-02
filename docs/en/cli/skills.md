@@ -63,6 +63,8 @@ The agent reads the skill's SKILL.md file and follows its instructions.
 
 Registry ZIP updates are unpacked before replacing the installed skill. Gateway uploads handle each skill independently and accept either top-level skill folders or a single `skills/` wrapper. If extraction fails, the existing version of that skill stays installed.
 
+After a process interruption during ZIP replacement, the next ZIP install or upload conflict check restores the previous skill if publication was incomplete, or keeps the newly published skill.
+
 ## Creating Custom Skills
 
 See [Creating Custom Skills](../tools/creating-skills.md) for the full guide.
