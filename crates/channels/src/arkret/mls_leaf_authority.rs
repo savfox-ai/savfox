@@ -17,13 +17,16 @@ pub struct VerifiedMlsLeafAuthority {
 impl VerifiedMlsLeafAuthority {
     /// Call only after the claim outcome and its Station receipt are verified.
     pub fn from_verified_claim(claim: &KeyPackageClaimRecord) -> anyhow::Result<Self> {
-        claim.validate_shape().map_err(anyhow::Error::msg)?;
         let record = mls_key_package_record_from_claim(claim)?;
-        Ok(Self {
+        Ok(Self::from_checked_endpoint(claim, record.endpoint))
+    }
+
+    fn from_checked_endpoint(claim: &KeyPackageClaimRecord, endpoint: MlsEndpointIdentity) -> Self {
+        Self {
             actor_id: claim.actor_id.clone(),
-            endpoint: record.endpoint,
+            endpoint,
             device_authorize_event_id: claim.device_authorize_event_id.clone(),
-        })
+        }
     }
 }
 
@@ -79,5 +82,9 @@ pub fn verified_welcome_leaf_authority(
         local_station,
         endpoint_authorization,
     )?;
-    VerifiedMlsLeafAuthority::from_verified_claim(&claim)
+    let record = arkret::mls_key_package_record_for_accepted_add(&claim, accepted_commit)?;
+    Ok(VerifiedMlsLeafAuthority::from_checked_endpoint(
+        &claim,
+        record.endpoint,
+    ))
 }
