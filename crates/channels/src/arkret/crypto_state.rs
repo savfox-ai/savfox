@@ -3945,7 +3945,7 @@ mod tests {
         let welcome_ref = FIXTURE_EVENT_13.as_str();
         let pending = ArkretMlsWelcomeConsumeBinding {
             keypackage_ref: "ak:mls:keypackage:pending".to_owned(),
-            claim_id: "ak:claim:pending".to_owned(),
+            claim_id: "ak:keypackage_claim:01904100-0000-7000-8000-000000000001".to_owned(),
             welcome_ref: Some(welcome_ref.to_owned()),
             realm_id: Some(realm_id.to_owned()),
             strand_id: None,
@@ -3993,7 +3993,7 @@ mod tests {
 
         let mut later = ArkretMlsWelcomeConsumeBinding {
             keypackage_ref: "ak:mls:keypackage:later".to_owned(),
-            claim_id: "ak:claim:later".to_owned(),
+            claim_id: "ak:keypackage_claim:01904100-0000-7000-8000-000000000002".to_owned(),
             welcome_ref: None,
             realm_id: Some(realm_id.to_owned()),
             strand_id: None,
@@ -4013,7 +4013,7 @@ mod tests {
         // A missing Realm never borrows an unrelated stored binding.
         let mut orphan = ArkretMlsWelcomeConsumeBinding {
             keypackage_ref: "ak:mls:keypackage:orphan".to_owned(),
-            claim_id: "ak:claim:orphan".to_owned(),
+            claim_id: "ak:keypackage_claim:01904100-0000-7000-8000-000000000003".to_owned(),
             welcome_ref: None,
             realm_id: None,
             strand_id: None,
@@ -6739,12 +6739,13 @@ mod tests {
             .ensure_mls_key_package(&test_account(principal), device)
             .expect("single-use KeyPackage should be created");
 
+        let claim_id = "ak:keypackage_claim:01904100-0000-7000-8000-000000000019";
         let claimed = store
-            .mark_mls_key_package_claimed(first.keypackage_ref.as_str(), "ak:claim:test")
+            .mark_mls_key_package_claimed(first.keypackage_ref.as_str(), claim_id)
             .expect("claim marker should persist")
             .expect("KeyPackage should be found");
         assert_eq!(claimed.state, MlsKeyPackageState::Claimed);
-        assert_eq!(claimed.claim_id.as_deref(), Some("ak:claim:test"));
+        assert_eq!(claimed.claim_id.as_deref(), Some(claim_id));
 
         let rotated = store
             .ensure_mls_key_package(&test_account(principal), device)
