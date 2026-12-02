@@ -74,7 +74,7 @@ pub fn verified_welcome_leaf_authority(
     let claim = garth::mls::verify_welcome_claim(
         delivery,
         &endpoint,
-        &accepted_commit.event,
+        accepted_commit,
         claim_outcome,
         local_station,
         endpoint_authorization,

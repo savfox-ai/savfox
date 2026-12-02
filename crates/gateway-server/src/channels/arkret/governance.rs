@@ -203,34 +203,6 @@ pub(super) async fn admit_mls_prefix_page(
     Ok(replica.apply_bound_scan(own, response).await?)
 }
 
-/// Consume the recipient's claim through its authenticated accepted Station.
-/// Recipient MLS signatures and exact claim bindings remain independently checked.
-pub(crate) async fn verified_own_welcome_claim(
-    http: &savfox_channels::arkret::ArkretHttpClient,
-    delivery: &arkret::MlsWelcomeDelivery,
-    local_station: &arkret::DidCoreId,
-) -> anyhow::Result<arkret::KeyPackagesClaimResponseBody> {
-    let own = http.own_station()?;
-    anyhow::ensure!(
-        &own.session()?.account_id().station_id == local_station,
-        "MLS Welcome recipient Station differs from bound session"
-    );
-    let response = own
-        .keypackages_claim_query(&arkret::KeyPackagesClaimQueryRequestBody {
-            claim_id: delivery.keypackage_claim_ref.clone(),
-        })
-        .await?;
-    let outcome = response.into_value()?;
-    outcome
-        .validate_shape()
-        .map_err(|error| anyhow::anyhow!("MLS Welcome claim outcome is invalid: {error}"))?;
-    anyhow::ensure!(
-        &outcome.claim_receipt.destination_id == local_station,
-        "MLS Welcome claim receipt is not from this endpoint's Station"
-    );
-    Ok(outcome)
-}
-
 /// Consume one Station-queued Agent Welcome. The governance Station verified
 /// the delivery's producer proof when it atomically accepted the Commit and
 /// enqueued the delivery; the recipient independently checks the exact claim and MLS recipient
@@ -282,8 +254,12 @@ pub(crate) async fn admit_owned_agent_welcome_delivery(
             agent_key_authorize_event_id: authorization_ref.clone(),
         },
     )?;
-    let claim =
-        verified_own_welcome_claim(http, delivery, &account.actor_account_id.station_id).await?;
+    let claim = http
+        .verified_own_keypackage_claim(
+            &delivery.keypackage_claim_ref,
+            &account.actor_account_id.station_id,
+        )
+        .await?;
     let roster = welcome_roster(http, store, delivery, &accepted, account).await?;
     http.own_station()?.check_session()?;
     let admitted = store.install_accepted_mls_welcome(

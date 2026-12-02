@@ -17,8 +17,8 @@ use arkret::sync::{AccountSubscribeFrame, AccountSubscribeParameters};
 use arkret::{
     AgentSessionGrantRefreshRequestBody, AgentSessionGrantSigningInput, AgentSessionRefreshProof,
     AgentSessionRefreshProofContext, AuthoredEvent, AuthoritySubmitRequestBody,
-    AuthoritySubmitResponseBody, Base64UrlString, DeviceId, DidCoreId, DidUrl,
-    EventAdmissionSubmission, EventId, KeyPackagesClaimRequestBody, KeyPackagesClaimResponseBody,
+    AuthoritySubmitResponseBody, Base64UrlString, DidCoreId, DidUrl, EventAdmissionSubmission,
+    EventId, KeyPackagesClaimRequestBody, KeyPackagesClaimResponseBody,
     KeyPackagesClaimServiceBinding, NonEmptyString, PeerKeyPackageClaimPurpose,
     PeerKeyPackageRequesterAuthorization, RealmId, ServiceDescribe, SessionGrantDpopBindingProof,
     SessionGrantRefreshRequestBody, StrandId, UnsignedAgentSessionRefreshProof,
@@ -36,6 +36,10 @@ use url::Url;
 use super::config::ArkretAccountConfig;
 use super::session::ArkretSession;
 use super::signer::{ArkretKeyRef, load_ed25519_signing_key};
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod mls_claim_tests;
 
 const SESSION_GRANT_PATH: &str = "/_arkret/gate/account/session-grants";
 
@@ -640,106 +644,152 @@ pub type ArkretAgentSessionProvider = SessionTransportProvider<
     NoopSessionGrantStore,
 >;
 
-#[allow(clippy::too_many_arguments)]
-pub fn build_mls_key_packages_claim_request(
-    claim_request_id: String,
-    target_principal_id: &str,
-    intended_realm_id: &str,
-    effective_scope: arkret::ScopeRef,
-    requester: &str,
-    claim_purpose: PeerKeyPackageClaimPurpose,
-    required_capabilities: &[String],
-    expires_at: DateTime<Utc>,
-    target_device_ids: &[String],
-    strand_id: Option<&str>,
-    mls_group_id: &str,
-    timeout_ms: Option<u64>,
-    source_service_id: &str,
-    destination_service_id: &str,
-    requester_authorization: PeerKeyPackageRequesterAuthorization,
-) -> anyhow::Result<KeyPackagesClaimRequestBody> {
-    let claim_request_id = Base64UrlString::new(claim_request_id).map_err(|error| {
-        anyhow::anyhow!("invalid Arkret MLS KeyPackage claim request id: {error}")
-    })?;
-    let target_principal_id = DidCoreId::new(target_principal_id.to_owned())
-        .with_context(|| format!("invalid Arkret KeyPackage target DID '{target_principal_id}'"))?;
-    let intended_realm_id = RealmId::new(intended_realm_id.to_owned()).with_context(|| {
-        format!("invalid Arkret KeyPackage claim Realm id '{intended_realm_id}'")
-    })?;
-    let requester = DidCoreId::new(requester.to_owned())
-        .with_context(|| format!("invalid Arkret KeyPackage requester DID '{requester}'"))?;
-    let required_capabilities = required_capabilities
-        .iter()
-        .map(|capability| {
-            NonEmptyString::new(capability.clone()).map_err(|error| {
-                anyhow::anyhow!("invalid Arkret KeyPackage capability '{capability}': {error}")
-            })
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let target_device_ids = target_device_ids
-        .iter()
-        .map(|device_id| {
-            DeviceId::new(device_id.to_owned()).with_context(|| {
-                format!("invalid Arkret KeyPackage target device id '{device_id}'")
-            })
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let strand_id = strand_id
-        .map(|value| {
-            StrandId::new(value.to_owned())
-                .with_context(|| format!("invalid Arkret KeyPackage claim Strand id '{value}'"))
-        })
-        .transpose()?;
-    let mls_group_id =
-        arkret::MlsGroupId::new(mls_group_id.trim().to_owned()).map_err(|error| {
-            anyhow::anyhow!("invalid Arkret KeyPackage claim MLS group id: {error}")
-        })?;
-    let service_binding = KeyPackagesClaimServiceBinding {
-        source_id: DidCoreId::new(source_service_id.to_owned()).with_context(|| {
-            format!("invalid Arkret KeyPackage claim source Service DID '{source_service_id}'")
-        })?,
-        destination_id: DidCoreId::new(destination_service_id.to_owned()).with_context(|| {
-            format!(
-                "invalid Arkret KeyPackage claim destination Service DID \
-                     '{destination_service_id}'"
-            )
-        })?,
-    };
-    let target_account_id =
-        arkret::AccountId::new(target_principal_id, service_binding.destination_id.clone());
-    let requester_account_id = matches!(
-        &requester_authorization,
-        PeerKeyPackageRequesterAuthorization::Device { .. }
-    )
-    .then(|| arkret::AccountId::new(requester, service_binding.source_id.clone()));
-    let request = KeyPackagesClaimRequestBody {
-        claim_request_id,
-        target_account_id: Some(target_account_id),
-        target_actor_id: None,
-        requester_account_id,
-        requester_actor_id: None,
-        intended_realm_id,
-        effective_scope,
-        mls_group_id,
-        claim_purpose,
-        required_capabilities,
-        expires_at,
-        target_device_ids,
-        target_keypackage_ref: None,
-        target_agent_id: None,
-        target_agent_verification_method: None,
-        target_agent_key_authorize_event_id: None,
-        timeout_ms,
-        strand_id,
-        pair_key: None,
-        last_resort_allowed: None,
-        service_binding,
-        requester_authorization,
-    };
+/// Original private authority for a Human admission, or an independently authorized
+/// endpoint or purpose (for example, an enrolled Agent runtime).
+#[derive(Debug, Clone)]
+pub enum ArkretMlsClaimEvidence {
+    JoinReceipt(Box<arkret_wire::MlsJoinAdmissionReceipt>),
+    LeafAllocation(Box<arkret_wire::MlsLeafAllocation>),
+    Independent,
+}
+
+fn validate_mls_claim_request(request: &KeyPackagesClaimRequestBody) -> anyhow::Result<()> {
     request
         .validate_shape()
-        .map_err(|error| anyhow::anyhow!("Arkret KeyPackage claim request shape: {error}"))?;
+        .context("Invalid MLS claim request")?;
+    anyhow::ensure!(
+        request
+            .target_account_id
+            .as_ref()
+            .is_none_or(|account| account.station_id == request.service_binding.destination_id)
+            && request
+                .requester_account_id
+                .as_ref()
+                .is_none_or(|account| account.station_id == request.service_binding.source_id),
+        "MLS claim Account and Station bindings differ"
+    );
+    if let PeerKeyPackageRequesterAuthorization::Agent {
+        requester_agent_id,
+        verification_method,
+        ..
+    } = &request.requester_authorization
+    {
+        anyhow::ensure!(
+            savfox_gateway_shared::arkret::agent_verification_method_matches_core_id(
+                requester_agent_id.as_str(),
+                verification_method.as_str()
+            ),
+            "MLS claim runtime method differs from the requester Agent"
+        );
+    }
+    if request.claim_purpose == PeerKeyPackageClaimPurpose::RealmMembership
+        && matches!(request.effective_scope, arkret::ScopeRef::Realm { .. })
+        && request.target_account_id.is_some()
+        && matches!(
+            request.requester_authorization,
+            PeerKeyPackageRequesterAuthorization::Device { .. }
+        )
+    {
+        anyhow::ensure!(
+            request.mls_join_admission_receipt.is_some() || request.leaf_allocation.is_some(),
+            "A Human Realm device claim needs its winning join receipt or private leaf allocation"
+        );
+    }
+    Ok(())
+}
+
+/// Sign a claim after binding its exact target, current membership generation,
+/// private original and Station pair. Independent claims retain their native selectors.
+pub fn build_mls_key_packages_claim_request(
+    fields: arkret::PeerKeyPackagesClaimFields,
+    evidence: ArkretMlsClaimEvidence,
+    service_binding: KeyPackagesClaimServiceBinding,
+    requester_authorization: PeerKeyPackageRequesterAuthorization,
+    key_ref: &ArkretKeyRef,
+) -> anyhow::Result<KeyPackagesClaimRequestBody> {
+    let (receipt, allocation) = match evidence {
+        ArkretMlsClaimEvidence::JoinReceipt(value) => (Some(value), None),
+        ArkretMlsClaimEvidence::LeafAllocation(value) => (None, Some(value)),
+        ArkretMlsClaimEvidence::Independent => (None, None),
+    };
+    let receipt_digest = receipt.as_deref().map(claim_original_digest).transpose()?;
+    let allocation_digest = allocation
+        .as_deref()
+        .map(claim_original_digest)
+        .transpose()?;
+    anyhow::ensure!(
+        fields
+            .join_admission_receipt_digest
+            .as_ref()
+            .is_none_or(|d| Some(d) == receipt_digest.as_ref())
+            && fields
+                .leaf_allocation_digest
+                .as_ref()
+                .is_none_or(|d| Some(d) == allocation_digest.as_ref()),
+        "MLS claim digest differs from its private original"
+    );
+    let mut request = KeyPackagesClaimRequestBody {
+        claim_request_id: fields.claim_request_id,
+        target_account_id: fields.target_account_id,
+        target_actor_id: fields.target_actor_id,
+        requester_account_id: fields.requester_account_id,
+        requester_actor_id: fields.requester_actor_id,
+        intended_realm_id: fields.intended_realm_id,
+        effective_scope: fields.effective_scope,
+        mls_group_id: fields.mls_group_id,
+        target_membership_commit_id: fields.target_membership_commit_id,
+        claim_purpose: fields.claim_purpose,
+        required_capabilities: fields.required_capabilities,
+        expires_at: fields.expires_at,
+        target_device_ids: fields.target_device_ids,
+        target_keypackage_ref: fields.target_keypackage_ref,
+        target_agent_id: fields.target_agent_id,
+        target_agent_verification_method: fields.target_agent_verification_method,
+        target_agent_key_authorize_event_id: fields.target_agent_key_authorize_event_id,
+        timeout_ms: fields.timeout_ms,
+        strand_id: fields.strand_id,
+        pair_key: fields.pair_key,
+        last_resort_allowed: fields.last_resort_allowed,
+        service_binding,
+        requester_authorization,
+        mls_join_admission_receipt: receipt,
+        join_admission_receipt_digest: receipt_digest,
+        leaf_allocation: allocation,
+        leaf_allocation_digest: allocation_digest,
+    };
+    validate_mls_claim_request(&request)?;
+    let input = arkret::keypackage_claim_authorization_signing_bytes(
+        &request.unsigned_request(),
+        &request.service_binding,
+        &request.requester_authorization,
+    )?;
+    let (method, signature) = match &mut request.requester_authorization {
+        PeerKeyPackageRequesterAuthorization::Device {
+            verification_method,
+            signature,
+            ..
+        }
+        | PeerKeyPackageRequesterAuthorization::RealmDevice {
+            verification_method,
+            signature,
+            ..
+        }
+        | PeerKeyPackageRequesterAuthorization::Agent {
+            verification_method,
+            signature,
+            ..
+        } => (verification_method, signature),
+    };
+    let key = load_ed25519_signing_key(key_ref)?;
+    *signature = arkret_signatures::keypackages::keypackage_signature_from_bytes(
+        method.as_str(),
+        &key.sign(&input).to_bytes(),
+    )?;
     Ok(request)
+}
+
+fn claim_original_digest<T: serde::Serialize>(original: &T) -> anyhow::Result<arkret::Hash> {
+    arkret::Hash::new(arkret::canonical::canonical_sha256(original)?).map_err(anyhow::Error::msg)
 }
 
 /// A transient locator read, not a governance projection or authority cache.
@@ -1458,14 +1508,94 @@ impl ArkretHttpClient {
         self.submit_submission(&submission).await
     }
 
+    /// Submit an already authorized command. Supply the target Station's history
+    /// independently of the returned batch, including for a relayed request.
     pub async fn keypackages_claim(
         &self,
         request: &KeyPackagesClaimRequestBody,
+        destination_history: &arkret::AuthenticatedServiceResolution,
     ) -> anyhow::Result<KeyPackagesClaimResponseBody> {
-        self.inner
-            .keypackages_claim(request)
-            .await
-            .map_err(|err| anyhow::anyhow!(err.to_string()))
+        validate_mls_claim_request(request)?;
+        anyhow::ensure!(
+            destination_history.service_id == request.service_binding.destination_id
+                && destination_history.service_kind == "station",
+            "MLS claim target differs from its Station history"
+        );
+        if let Some(provider) = &self.session_provider {
+            let PeerKeyPackageRequesterAuthorization::Agent {
+                requester_agent_id,
+                verification_method,
+                agent_key_authorize_event_id,
+                ..
+            } = &request.requester_authorization
+            else {
+                anyhow::bail!("An Agent session requires its own runtime claim signature");
+            };
+            let account = arkret::AccountId::new(
+                requester_agent_id.clone(),
+                request.service_binding.source_id.clone(),
+            );
+            let state = provider
+                .session()
+                .current_state()
+                .context("Agent claim session is unavailable")?;
+            provider.factory().require_runtime_binding(
+                &state,
+                &account,
+                verification_method.as_str(),
+                agent_key_authorize_event_id.as_str(),
+            )?;
+            anyhow::ensure!(
+                state.granted_scope.iter().any(|operation| operation
+                    == arkret::ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CLAIM_V1),
+                "Agent session lacks the KeyPackage claim operation"
+            );
+        }
+        let outcome = self.inner.keypackages_claim(request).await?;
+        if let Some(own) = &self.own_station {
+            own.check_session()?;
+        }
+        let receipt = &outcome.claim_receipt;
+        anyhow::ensure!(
+            receipt.request == request.unsigned_request()
+                && receipt.source_id == request.service_binding.source_id
+                && receipt.destination_id == request.service_binding.destination_id
+                && receipt.request_digest == claim_original_digest(request)?,
+            "MLS claim receipt differs from the submitted command"
+        );
+        arkret::verify_keypackage_claim_outcome(&outcome, destination_history)?;
+        Ok(outcome)
+    }
+
+    /// Read the original batch at the local endpoint's Account Station. Both
+    /// its receipt and each individual claim must authenticate at issuance.
+    pub async fn verified_own_keypackage_claim(
+        &self,
+        claim_id: &arkret_wire::KeypackageClaimId,
+        local_station: &DidCoreId,
+    ) -> anyhow::Result<KeyPackagesClaimResponseBody> {
+        let own = self.own_station()?;
+        anyhow::ensure!(
+            &own.session()?.account_id().station_id == local_station,
+            "MLS Welcome recipient Station differs from bound session"
+        );
+        let response = own
+            .keypackages_claim_query(&arkret::KeyPackagesClaimQueryRequestBody {
+                claim_id: claim_id.clone(),
+            })
+            .await?;
+        let outcome = response.value()?;
+        anyhow::ensure!(
+            &outcome.claim_receipt.destination_id == local_station
+                && outcome
+                    .claims
+                    .iter()
+                    .any(|claim| claim.claim_id == claim_id.as_str()),
+            "MLS Welcome claim batch differs from the requested claim or Station"
+        );
+        let history = self.inner.open_service_resolution(local_station).await?;
+        arkret::verify_keypackage_claim_outcome(outcome, &history)?;
+        Ok(response.into_value()?)
     }
 }
 
@@ -1963,7 +2093,7 @@ mod tests {
         SigningKey::from_bytes(&[7_u8; 32])
     }
 
-    fn key_ref() -> ArkretKeyRef {
+    pub(super) fn key_ref() -> ArkretKeyRef {
         ArkretKeyRef::InlineSeedBase64 {
             value: STANDARD_NO_PAD.encode([7_u8; 32]),
         }
@@ -3111,91 +3241,6 @@ mod tests {
             payload["ath"],
             arkret::dpop::dpop_access_token_hash("other-token")
         );
-    }
-
-    #[test]
-    fn claim_request_builder_validates_typed_claim_fields() {
-        let verification_method = "did:webvh:z6mkfixture:alice.example#runtime-key-1";
-        let group_id = arkret::ScopeRef::Realm {
-            realm_id: RealmId::new("ak:realm:AY789mrKRCQEVlbVgiTgLdjVO5oCMJiUCrF-D-JlRNxI")
-                .unwrap(),
-        }
-        .canonical_mls_group_id()
-        .unwrap();
-        let authorization = PeerKeyPackageRequesterAuthorization::Agent {
-            verification_method: DidUrl::new(verification_method).unwrap(),
-            requester_agent_id: DidCoreId::new("ak:did_core:webvh:z6mkfixture").unwrap(),
-            agent_key_authorize_event_id: arkret::EventId::new(
-                "ak:event:AT3ARBdH1FM6GjXK9ulTx-YMvQOXys39dlUzZV6KyID9",
-            )
-            .unwrap(),
-            signed_at: Utc::now(),
-            signature: arkret::KeyOperationSignature {
-                kid: arkret::NonEmptyString::new(verification_method).unwrap(),
-                signature_algorithm: Some(arkret::NonEmptyString::new("Ed25519").unwrap()),
-                signature: arkret::Base64UrlString::new("AQ").unwrap(),
-            },
-        };
-        let request = build_mls_key_packages_claim_request(
-            "AQEBAQEBAQEBAQEBAQEBAQ".to_owned(),
-            "ak:did_core:webvh:z6mkbobfixture",
-            "ak:realm:AY789mrKRCQEVlbVgiTgLdjVO5oCMJiUCrF-D-JlRNxI",
-            arkret::ScopeRef::Realm {
-                realm_id: arkret::RealmId::new(
-                    "ak:realm:AY789mrKRCQEVlbVgiTgLdjVO5oCMJiUCrF-D-JlRNxI",
-                )
-                .unwrap(),
-            },
-            "ak:did_core:webvh:z6mkfixture",
-            PeerKeyPackageClaimPurpose::RealmMembership,
-            &["ak.content.v1".to_owned(), "mimi.content.v1".to_owned()],
-            Utc::now() + chrono::Duration::minutes(5),
-            &["ak:device:01904100-0000-7000-8000-00000000000e".to_owned()],
-            Some("ak:strand:AT_TSQZlyY7Fu85J33nzo3fSau9RjJOeu21RspghP1gC"),
-            group_id.as_str(),
-            Some(1500),
-            "ak:did_core:webvh:z6mkservicefixture",
-            "ak:did_core:webvh:z6mkpeerservicefixture",
-            authorization,
-        )
-        .expect("claim request should build");
-
-        assert_eq!(
-            request
-                .target_account_id
-                .as_ref()
-                .expect("human target account")
-                .principal_id
-                .as_str(),
-            "ak:did_core:webvh:z6mkbobfixture"
-        );
-        assert!(request.requester_account_id.is_none());
-        assert_eq!(request.claim_request_id.as_str(), "AQEBAQEBAQEBAQEBAQEBAQ");
-        assert_eq!(
-            request.claim_purpose,
-            PeerKeyPackageClaimPurpose::RealmMembership
-        );
-        assert_eq!(request.required_capabilities.len(), 2);
-        assert_eq!(request.target_device_ids.len(), 1);
-        assert_eq!(
-            request.strand_id.as_ref().map(StrandId::as_str),
-            Some("ak:strand:AT_TSQZlyY7Fu85J33nzo3fSau9RjJOeu21RspghP1gC")
-        );
-        assert_eq!(request.mls_group_id, group_id);
-        assert_eq!(
-            request.service_binding.source_id.as_str(),
-            "ak:did_core:webvh:z6mkservicefixture"
-        );
-        let PeerKeyPackageRequesterAuthorization::Agent {
-            verification_method: authorized_method,
-            requester_agent_id,
-            ..
-        } = &request.requester_authorization
-        else {
-            panic!("requester authorization variant must round-trip");
-        };
-        assert_eq!(authorized_method.as_str(), verification_method);
-        assert_eq!(requester_agent_id.as_str(), "ak:did_core:webvh:z6mkfixture");
     }
 
     #[test]
