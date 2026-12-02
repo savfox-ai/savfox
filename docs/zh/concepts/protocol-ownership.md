@@ -33,3 +33,7 @@ Savfox 当前有三层协议承载，它们相关但不能混用。
 ## 会话记录中的 token 用量
 
 收到服务商新报告的用量时，`token_count` 事件会记录 `usage_attribution.model_provider_id` 和 `usage_attribution.request_model`，分别表示配置中的服务商标识和请求发送的模型名。按模型汇总时只计入该事件的 `info.last_token_usage`。会话累计值可能跨模型，旧记录、速率限制通知和本地估算快照可以省略 `usage_attribution`。
+
+## 文件搜索的匹配位置
+
+app-server 的 `FuzzyFileSearchResult.indices` 是相对于 `path` 的可选位置数组，按升序排列，从零开始，以扩展字素簇为单位。例如，路径 `e\u0301x` 以 e 和组合重音组成的 é 开头，其中 x 的位置为 1。

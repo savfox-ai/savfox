@@ -6,21 +6,29 @@ use ratatui::style::Color;
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Widget};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use super::scroll_state::ScrollState;
 use crate::key_hint::KeyBinding;
 use crate::render::{Insets, RectExt as _};
 use crate::style::user_message_style;
 
+pub(crate) enum MatchIndices {
+    /// The shared fuzzy matcher indexes Unicode scalar values.
+    Characters(Vec<usize>),
+    /// Nucleo indexes extended grapheme clusters.
+    Graphemes(Vec<u32>),
+}
+
 /// A generic representation of a display row for selection popups.
 #[derive(Default)]
 pub(crate) struct GenericDisplayRow {
     pub name: String,
     pub display_shortcut: Option<KeyBinding>,
-    pub match_indices: Option<Vec<usize>>, // indices to bold (char positions)
-    pub description: Option<String>,       // optional grey text after the name
-    pub disabled_reason: Option<String>,   // optional disabled message
+    pub match_indices: Option<MatchIndices>,
+    pub description: Option<String>, // optional grey text after the name
+    pub disabled_reason: Option<String>, // optional disabled message
     pub is_disabled: bool,
     pub wrap_indent: Option<usize>, // optional indent for wrapped lines
 }
@@ -99,18 +107,9 @@ fn truncate_line_to_width(line: Line<'static>, max_width: usize) -> Line<'static
             continue;
         }
 
-        let mut truncated = String::new();
-        for ch in text.chars() {
-            let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-            if used + ch_width > max_width {
-                break;
-            }
-            truncated.push(ch);
-            used += ch_width;
-        }
-
-        if !truncated.is_empty() {
-            spans_out.push(Span::styled(truncated, style));
+        let prefix = crate::text_formatting::prefix_within_width(&text, max_width - used);
+        if !prefix.is_empty() {
+            spans_out.push(Span::styled(prefix.to_owned(), style));
         }
 
         break;
@@ -197,44 +196,34 @@ fn build_full_line(row: &GenericDisplayRow, desc_col: usize) -> Line<'static> {
         .map(|_| desc_col.saturating_sub(2))
         .unwrap_or(usize::MAX);
 
-    let mut name_spans: Vec<Span> = Vec::with_capacity(row.name.len());
-    let mut used_width = 0usize;
-    let mut truncated = false;
-
-    if let Some(idxs) = row.match_indices.as_ref() {
-        let mut idx_iter = idxs.iter().peekable();
-        for (char_idx, ch) in row.name.chars().enumerate() {
-            let ch_w = UnicodeWidthChar::width(ch).unwrap_or(0);
-            let next_width = used_width.saturating_add(ch_w);
-            if next_width > name_limit {
-                truncated = true;
-                break;
-            }
-            used_width = next_width;
-
-            if idx_iter.peek().is_some_and(|next| **next == char_idx) {
-                idx_iter.next();
-                name_spans.push(ch.to_string().bold());
-            } else {
-                name_spans.push(ch.to_string().into());
-            }
+    let truncated = row.name.width() > name_limit;
+    let visible = if truncated {
+        crate::text_formatting::prefix_within_width(&row.name, name_limit.saturating_sub(1))
+    } else {
+        &row.name
+    };
+    let mut name_spans: Vec<Span> = Vec::new();
+    if let Some(indices) = &row.match_indices {
+        let mut char_start = 0;
+        for (index, grapheme) in visible.graphemes(true).enumerate() {
+            let matched = match indices {
+                MatchIndices::Characters(hits) => {
+                    let char_end = char_start + grapheme.chars().count();
+                    let first = hits.partition_point(|&hit| hit < char_start);
+                    char_start = char_end;
+                    hits.get(first).is_some_and(|&hit| hit < char_end)
+                }
+                MatchIndices::Graphemes(hits) => {
+                    u32::try_from(index).is_ok_and(|i| hits.binary_search(&i).is_ok())
+                }
+            };
+            let span = Span::raw(grapheme.to_owned());
+            name_spans.push(if matched { span.bold() } else { span });
         }
     } else {
-        for ch in row.name.chars() {
-            let ch_w = UnicodeWidthChar::width(ch).unwrap_or(0);
-            let next_width = used_width.saturating_add(ch_w);
-            if next_width > name_limit {
-                truncated = true;
-                break;
-            }
-            used_width = next_width;
-            name_spans.push(ch.to_string().into());
-        }
+        name_spans.push(visible.to_owned().into());
     }
-
-    if truncated {
-        // If there is at least one cell available, add an ellipsis.
-        // When name_limit is 0, we still show an ellipsis to indicate truncation.
+    if truncated && name_limit > 0 {
         name_spans.push("…".into());
     }
 
@@ -470,4 +459,47 @@ pub(crate) fn measure_rows_height(
         total = total.saturating_add(wrapped_lines as u16);
     }
     total.max(1)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::style::Modifier;
+
+    #[test]
+    fn search_highlights_whole_graphemes_for_both_index_units() {
+        let name = "e\u{301}👩‍💻中";
+        for indices in [
+            MatchIndices::Graphemes(vec![1, 2]),
+            MatchIndices::Characters(vec![3, 5]),
+        ] {
+            let row = GenericDisplayRow {
+                name: name.into(),
+                match_indices: Some(indices),
+                ..Default::default()
+            };
+            let line = build_full_line(&row, 20);
+            let bold: Vec<_> = line
+                .spans
+                .iter()
+                .filter(|span| span.style.add_modifier.contains(Modifier::BOLD))
+                .map(|span| span.content.as_ref())
+                .collect();
+            assert_eq!(bold, vec!["👩‍💻", "中"]);
+        }
+    }
+
+    #[test]
+    fn narrow_rows_keep_graphemes_and_ellipsis_within_columns() {
+        let row = GenericDisplayRow {
+            name: "中👩‍💻文".into(),
+            description: Some("d".into()),
+            ..Default::default()
+        };
+        let line = build_full_line(&row, 5);
+        assert_eq!(line.to_string(), "中…  d");
+        assert_eq!(
+            truncate_line_to_width(Line::from("e\u{301}👩‍💻X"), 2).to_string(),
+            "e\u{301}"
+        );
+    }
 }

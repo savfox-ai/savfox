@@ -60,3 +60,7 @@ When touching protocol code, explicitly check:
 ## Token usage in rollout events
 
 A `token_count` event with a new provider usage sample includes `usage_attribution.model_provider_id` and usage_attribution.request_model. These identify the configured provider and model sent on the request. Attribute only `info.last_token_usage` to that pair. Session totals may span models. Historical events, rate-limit notifications and locally estimated snapshots can omit usage_attribution.
+
+## File search match positions
+
+The optional `indices` array on an app-server `FuzzyFileSearchResult` contains sorted, zero-based extended grapheme cluster positions in the relative `path`. For example, in `e\u0301x` (a decomposed é followed by x), the position of x is 1.
