@@ -21,7 +21,13 @@ pub(crate) trait EventProcessor {
     /// Handle a single event emitted by the agent.
     fn process_event(&mut self, event: Event) -> SavfoxStatus;
 
-    fn print_final_output(&mut self) {}
+    fn take_stdout(&mut self) -> String {
+        String::new()
+    }
+
+    fn final_output(&mut self) -> String {
+        String::new()
+    }
 }
 
 pub(crate) fn handle_last_message(last_agent_message: Option<&str>, output_file: &Path) {

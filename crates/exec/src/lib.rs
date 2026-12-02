@@ -19,6 +19,7 @@ mod event_processor;
 mod event_processor_with_human_output;
 pub mod event_processor_with_jsonl_output;
 pub mod exec_events;
+mod output_writer;
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -541,6 +542,9 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
     spawn_session_listener(primary_session_id, session.clone(), tx.clone());
 
     let (interrupt_tx, mut interrupt_rx) = oneshot::channel();
+    let (output_stop, mut stop_rx) = tokio::sync::watch::channel(false);
+    let signal_output = output_stop.clone();
+    let writer = output_writer::OutputWriter::start(std::io::stdout())?;
     let (signal_ready_tx, signal_ready_rx) = oneshot::channel();
     tokio::spawn(async move {
         let signal = tokio::signal::ctrl_c();
@@ -557,6 +561,7 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
         })
         .await;
         if result.is_ok() {
+            signal_output.send_replace(true);
             let _ = interrupt_tx.send(());
         }
     });
@@ -628,6 +633,14 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
     let mut signal_finished = false;
     let mut shutdown_state = ExecShutdown::default();
     loop {
+        if writer
+            .send(event_processor.take_stdout(), &mut stop_rx)
+            .await
+            .is_err()
+        {
+            error_seen = true;
+            request_exec_shutdown(&session_manager, &mut shutdown_state).await;
+        }
         let envelope = match next_exec_input(
             &mut interrupt_rx,
             signal_finished,
@@ -740,10 +753,14 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
     if let Some(event) = lifecycle.missing_cancellation_terminal() {
         event_processor.process_event(event);
     }
-    event_processor.print_final_output();
-    if lifecycle.interrupted {
+    let mut last = event_processor.take_stdout();
+    last.push_str(&event_processor.final_output());
+    let _ = writer.send(last, &mut stop_rx).await;
+    let output_result = writer.finish(&mut stop_rx).await;
+    if lifecycle.interrupted || *stop_rx.borrow() {
         std::process::exit(130);
     }
+    output_result?;
     if error_seen {
         std::process::exit(1);
     }

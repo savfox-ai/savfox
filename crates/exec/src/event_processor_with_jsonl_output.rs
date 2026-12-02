@@ -26,6 +26,7 @@ use crate::exec_events::{
 };
 
 pub struct EventProcessorWithJsonOutput {
+    output: String,
     last_message_path: Option<PathBuf>,
     last_proposed_plan: Option<String>,
     next_event_id: AtomicU64,
@@ -72,6 +73,7 @@ impl EventProcessorWithJsonOutput {
     #[must_use]
     pub fn new(last_message_path: Option<PathBuf>) -> Self {
         Self {
+            output: String::new(),
             last_message_path,
             last_proposed_plan: None,
             next_event_id: AtomicU64::new(0),
@@ -826,13 +828,17 @@ impl EventProcessor for EventProcessorWithJsonOutput {
         });
     }
 
-    #[allow(clippy::print_stdout)]
+    fn take_stdout(&mut self) -> String {
+        std::mem::take(&mut self.output)
+    }
+
     fn process_event(&mut self, event: protocol::Event) -> SavfoxStatus {
         let aggregated = self.collect_session_events(&event);
         for conv_event in aggregated {
             match serde_json::to_string(&conv_event) {
                 Ok(line) => {
-                    println!("{line}");
+                    self.output.push_str(&line);
+                    self.output.push('\n');
                 }
                 Err(e) => {
                     error!("Failed to serialize event: {e:?}");
