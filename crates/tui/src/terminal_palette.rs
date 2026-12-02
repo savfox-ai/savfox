@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ratatui::style::Color;
 
 use crate::color::perceptual_distance;
+use crate::terminal_probe::DefaultColors;
 
 static DEFAULT_PALETTE_VERSION: AtomicU64 = AtomicU64::new(0);
 
@@ -39,13 +40,13 @@ pub fn requery_default_colors() {
     bump_palette_version();
 }
 
-#[derive(Clone, Copy)]
-pub struct DefaultColors {
-    fg: (u8, u8, u8),
-    bg: (u8, u8, u8),
+#[cfg(unix)]
+pub(crate) fn set_default_colors(colors: DefaultColors) {
+    imp::set_default_colors(colors);
+    bump_palette_version();
 }
 
-pub fn default_colors() -> Option<DefaultColors> {
+pub(crate) fn default_colors() -> Option<DefaultColors> {
     imp::default_colors()
 }
 
@@ -65,7 +66,7 @@ pub fn palette_version() -> u64 {
     DEFAULT_PALETTE_VERSION.load(Ordering::Relaxed)
 }
 
-#[cfg(all(unix, not(test)))]
+#[cfg(any(unix, test))]
 mod imp {
     use std::sync::{Mutex, OnceLock};
 
@@ -94,10 +95,12 @@ mod imp {
             self.value
         }
 
-        fn refresh_with(&mut self, mut init: impl FnMut() -> Option<T>) -> Option<T> {
-            self.value = init();
+        fn refresh_with(&mut self, mut init: impl FnMut() -> Option<T>) {
+            // A missed focus report must not erase the last palette or disable editor refreshes.
+            if let Some(value) = init() {
+                self.value = Some(value);
+            }
             self.attempted = true;
-            self.value
         }
     }
 
@@ -122,18 +125,36 @@ mod imp {
         }
     }
 
+    #[cfg(unix)]
+    pub(super) fn set_default_colors(colors: DefaultColors) {
+        if let Ok(mut cache) = default_colors_cache().lock() {
+            cache.refresh_with(|| Some(colors));
+        }
+    }
+
+    #[cfg(not(test))]
     fn query_default_colors() -> Option<DefaultColors> {
         crate::terminal_probe::default_colors(crate::terminal_probe::DEFAULT_TIMEOUT)
             .ok()
             .flatten()
-            .map(|colors| DefaultColors {
-                fg: colors.fg,
-                bg: colors.bg,
-            })
+    }
+    #[cfg(test)]
+    fn query_default_colors() -> Option<DefaultColors> {
+        None
+    }
+
+    #[test]
+    fn editor_palette_can_refresh_after_a_missing_focus_report() {
+        let mut cache = Cache::default();
+        assert_eq!(cache.get_or_init_with(|| Some(1)), Some(1));
+        cache.refresh_with(|| None);
+        assert_eq!(cache.value, Some(1));
+        cache.refresh_with(|| Some(2));
+        assert_eq!(cache.value, Some(2));
     }
 }
 
-#[cfg(not(all(unix, not(test))))]
+#[cfg(not(any(unix, test)))]
 mod imp {
     use super::DefaultColors;
 

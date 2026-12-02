@@ -87,6 +87,8 @@ The interactive mode supports slash commands for quick actions. Type `/` in the 
 
 The TUI uses standard terminal keybindings. Navigation and input follow typical terminal conventions.
 
+On Unix terminals with enhanced keyboard input and default-color reporting, returning from the external editor refreshes the conversation colors. If the terminal does not reply in time, Savfox keeps its last known colors.
+
 ## Tips
 
 - Use `Ctrl+C` to interrupt a running agent turn

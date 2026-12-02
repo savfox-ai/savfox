@@ -425,6 +425,10 @@ use_self = "warn"
 broken_intra_doc_links = "warn"
 
 # ── Dependency source patches ───────────────────────────────────────────────
+# Keep Ratatui and the TUI on one input reader with typed OSC color reports.
+[patch.crates-io]
+crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "dba8a0c326f197ff20ad2653cbecd736eb8374d0" }
+
 # The Garth and bridge manifests use sibling SDK paths. Redirect their Git
 # source dependencies to the same SDK revision to keep shared types identical.
 [patch."https://github.com/arkret-org/garth.git"]
