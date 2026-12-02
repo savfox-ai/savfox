@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use savfox_protocol::SessionId;
 use savfox_protocol::config_types::Personality;
 use savfox_protocol::openai_models::ReasoningEffort;
 use savfox_protocol::protocol::{AskForApproval, SandboxPolicy, SessionSource};
@@ -36,6 +37,10 @@ impl SavfoxSession {
             handle,
             rollout_path,
         }
+    }
+
+    pub(crate) fn id(&self) -> SessionId {
+        self.handle.session.conversation_id
     }
 
     pub async fn submit(&self, op: Op) -> SavfoxResult<String> {

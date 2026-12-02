@@ -5,10 +5,11 @@ use savfox_protocol::protocol::Op;
 use savfox_protocol::user_input::UserInput;
 use tokio::sync::watch;
 
+use crate::SavfoxSession;
 use crate::agent::AgentStatus;
 use crate::agent::guards::Guards;
 use crate::error::{Result as SavfoxResult, SavfoxError};
-use crate::session_manager::SessionManagerState;
+use crate::session_manager::{NewSession, SessionManagerState};
 
 /// Control-plane handle for multi-agent operations.
 /// `AgentControl` is held by each session (via `SessionServices`). It provides capability to
@@ -66,6 +67,16 @@ impl AgentControl {
         prompt: String,
         session_source: Option<savfox_protocol::protocol::SessionSource>,
     ) -> SavfoxResult<SessionId> {
+        let new_session = self.spawn_agent_session(config, session_source).await?;
+        self.send_prompt(new_session.session_id, prompt).await?;
+        Ok(new_session.session_id)
+    }
+
+    pub(crate) async fn spawn_agent_session(
+        &self,
+        config: crate::config::Config,
+        session_source: Option<savfox_protocol::protocol::SessionSource>,
+    ) -> SavfoxResult<NewSession> {
         let state = self.upgrade()?;
         let child = self.child_control(config.agent_max_reported_tokens)?;
         let reservation = self.state.reserve_spawn_slot(config.agent_max_sessions)?;
@@ -79,16 +90,14 @@ impl AgentControl {
             }
             None => state.spawn_new_session(config, child).await?,
         };
-        reservation.commit(new_session.session_id);
+        reservation.commit(new_session.session_id, Arc::downgrade(&new_session.session));
 
         // Notify a new session has been created. This notification will be processed by clients
         // to subscribe or drain this newly created session.
         // TODO(jif) add helper for drain
         state.notify_session_created(new_session.session_id);
 
-        self.send_prompt(new_session.session_id, prompt).await?;
-
-        Ok(new_session.session_id)
+        Ok(new_session)
     }
 
     /// Send a `user` prompt to an existing agent session.
@@ -98,9 +107,10 @@ impl AgentControl {
         prompt: String,
     ) -> SavfoxResult<String> {
         let state = self.upgrade()?;
+        let session = self.owned_session(&state, agent_id).await?;
         let result = state
             .send_op(
-                agent_id,
+                &session,
                 Op::UserInput {
                     items: vec![UserInput::Text {
                         text: prompt,
@@ -112,8 +122,7 @@ impl AgentControl {
             )
             .await;
         if matches!(result, Err(SavfoxError::InternalAgentDied)) {
-            let _ = state.remove_session(&agent_id).await;
-            self.state.release_spawned_session(agent_id);
+            self.remove_owned_session(&state, &session).await;
         }
         result
     }
@@ -121,15 +130,20 @@ impl AgentControl {
     /// Interrupt the current task for an existing agent session.
     pub(crate) async fn interrupt_agent(&self, agent_id: SessionId) -> SavfoxResult<String> {
         let state = self.upgrade()?;
-        state.send_op(agent_id, Op::Interrupt).await
+        let session = self.owned_session(&state, agent_id).await?;
+        state.send_op(&session, Op::Interrupt).await
     }
 
     /// Submit a shutdown request to an existing agent session.
-    pub(crate) async fn shutdown_agent(&self, agent_id: SessionId) -> SavfoxResult<String> {
+    pub(crate) async fn shutdown_agent(&self, agent_id: SessionId) -> SavfoxResult<()> {
         let state = self.upgrade()?;
-        let result = state.send_op(agent_id, Op::Shutdown {}).await;
-        let _ = state.remove_session(&agent_id).await;
-        self.state.release_spawned_session(agent_id);
+        let session = self.owned_session(&state, agent_id).await?;
+        let result = if session.agent_status().await == AgentStatus::Shutdown {
+            Ok(())
+        } else {
+            state.send_op(&session, Op::Shutdown {}).await.map(|_| ())
+        };
+        self.remove_owned_session(&state, &session).await;
         result
     }
 
@@ -139,7 +153,7 @@ impl AgentControl {
             // No agent available if upgrade fails.
             return AgentStatus::NotFound;
         };
-        let Ok(session) = state.get_session(agent_id).await else {
+        let Ok(session) = self.owned_session(&state, agent_id).await else {
             return AgentStatus::NotFound;
         };
         session.agent_status().await
@@ -151,8 +165,37 @@ impl AgentControl {
         agent_id: SessionId,
     ) -> SavfoxResult<watch::Receiver<AgentStatus>> {
         let state = self.upgrade()?;
-        let session = state.get_session(agent_id).await?;
+        let session = self.owned_session(&state, agent_id).await?;
         Ok(session.subscribe_status())
+    }
+
+    async fn owned_session(
+        &self,
+        state: &SessionManagerState,
+        id: SessionId,
+    ) -> SavfoxResult<Arc<SavfoxSession>> {
+        let registered = self
+            .state
+            .spawned_session(id)
+            .ok_or(SavfoxError::SessionNotFound(id))?;
+        // A resumed session can reuse the ID with a different handle and owner.
+        if let Ok(session) = state.get_session(id).await
+            && registered.ptr_eq(&Arc::downgrade(&session))
+        {
+            return Ok(session);
+        }
+        self.state.release_spawned_session(id, &registered);
+        Err(SavfoxError::SessionNotFound(id))
+    }
+
+    async fn remove_owned_session(
+        &self,
+        state: &SessionManagerState,
+        session: &Arc<SavfoxSession>,
+    ) {
+        state.remove_session_if_same(session).await;
+        self.state
+            .release_spawned_session(session.id(), &Arc::downgrade(session));
     }
 
     fn upgrade(&self) -> SavfoxResult<Arc<SessionManagerState>> {
@@ -223,12 +266,83 @@ mod tests {
 
         async fn start_session(&self) -> (SessionId, Arc<SavfoxSession>) {
             let new_session = self
-                .manager
-                .start_session(self.config.clone())
+                .control
+                .spawn_agent_session(self.config.clone(), None)
                 .await
                 .expect("start session");
             (new_session.session_id, new_session.session)
         }
+    }
+
+    #[tokio::test]
+    async fn controls_are_scoped_to_the_root_that_spawned_the_session() {
+        let harness = AgentControlHarness::new().await;
+        let (id, _) = harness.start_session().await;
+        let other = harness.manager.agent_control();
+        assert_eq!(other.get_status(id).await, AgentStatus::NotFound);
+        assert_matches!(other.subscribe_status(id).await, Err(SavfoxError::SessionNotFound(target)) if target == id);
+        assert_matches!(other.interrupt_agent(id).await, Err(SavfoxError::SessionNotFound(target)) if target == id);
+        assert_matches!(other.send_prompt(id, "hello".into()).await, Err(SavfoxError::SessionNotFound(target)) if target == id);
+        assert_matches!(other.shutdown_agent(id).await, Err(SavfoxError::SessionNotFound(target)) if target == id);
+        assert!(harness.manager.captured_ops().is_empty());
+        assert_eq!(
+            harness.control.get_status(id).await,
+            AgentStatus::PendingInit
+        );
+        harness.control.shutdown_agent(id).await.unwrap();
+        assert_eq!(harness.control.get_status(id).await, AgentStatus::NotFound);
+    }
+
+    #[tokio::test]
+    async fn retiring_a_child_keeps_a_resumed_session_with_the_same_id() {
+        use savfox_protocol::protocol::{InitialHistory, ResumedHistory};
+        let mut harness = AgentControlHarness::new().await;
+        harness.config.ephemeral = true;
+        harness.config.agent_max_sessions = Some(1);
+        let (id, child) = harness.start_session().await;
+        let resumed = harness
+            .manager
+            .resume_session_with_history(
+                harness.config.clone(),
+                InitialHistory::Resumed(ResumedHistory {
+                    conversation_id: id,
+                    history: Vec::new(),
+                    rollout_path: harness.config.savfox_home.join("session.jsonl"),
+                }),
+                crate::AuthManager::from_auth_for_testing(SavfoxAuth::from_api_key("dummy")),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resumed.session_id, id);
+        assert!(!Arc::ptr_eq(&resumed.session, &child));
+        let state = harness.control.upgrade().unwrap();
+        state.remove_session_if_same(&child).await;
+        assert_eq!(harness.control.get_status(id).await, AgentStatus::NotFound);
+        assert!(Arc::ptr_eq(
+            &harness.manager.get_session(id).await.unwrap(),
+            &resumed.session
+        ));
+        let (next, _) = harness.start_session().await;
+        harness.control.shutdown_agent(next).await.unwrap();
+        child.submit(Op::Shutdown).await.unwrap();
+        resumed.session.submit(Op::Shutdown).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn closing_an_already_stopped_child_releases_its_slot() {
+        let mut harness = AgentControlHarness::new().await;
+        harness.config.agent_max_sessions = Some(1);
+        let (id, child) = harness.start_session().await;
+        let mut status = harness.control.subscribe_status(id).await.unwrap();
+        child.submit(Op::Shutdown).await.unwrap();
+        let _ = status
+            .wait_for(|value| value == &AgentStatus::Shutdown)
+            .await
+            .unwrap();
+        harness.control.shutdown_agent(id).await.unwrap();
+        assert_eq!(harness.control.get_status(id).await, AgentStatus::NotFound);
+        let (next, _) = harness.start_session().await;
+        harness.control.shutdown_agent(next).await.unwrap();
     }
 
     #[tokio::test]
