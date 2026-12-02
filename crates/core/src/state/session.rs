@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 use savfox_protocol::models::ResponseItem;
 
 use crate::context_manager::ContextManager;
-use crate::protocol::{RateLimitSnapshot, TokenUsage, TokenUsageInfo};
+use crate::protocol::{
+    RateLimitSnapshot, TokenCountEvent, TokenUsage, TokenUsageAttribution, TokenUsageInfo,
+};
 use crate::savfox::SessionConfiguration;
 use crate::truncate::TruncationPolicy;
 
@@ -80,10 +82,15 @@ impl SessionState {
         ));
     }
 
-    pub(crate) fn token_info_and_rate_limits(
+    pub(crate) fn token_count_event(
         &self,
-    ) -> (Option<TokenUsageInfo>, Option<RateLimitSnapshot>) {
-        (self.token_info(), self.latest_rate_limits.clone())
+        usage_attribution: Option<TokenUsageAttribution>,
+    ) -> TokenCountEvent {
+        TokenCountEvent {
+            info: self.token_info(),
+            rate_limits: self.latest_rate_limits.clone(),
+            usage_attribution,
+        }
     }
 
     pub(crate) fn set_token_usage_full(&mut self, context_window: i64) {

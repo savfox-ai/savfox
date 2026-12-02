@@ -87,8 +87,8 @@ use crate::protocol::{
     ReviewDecision, SandboxPolicy, SessionConfiguredEvent,
     SkillDependencies as ProtocolSkillDependencies, SkillErrorInfo,
     SkillInterface as ProtocolSkillInterface, SkillMetadata as ProtocolSkillMetadata,
-    SkillToolDependency as ProtocolSkillToolDependency, StreamErrorEvent, Submission,
-    TokenCountEvent, TokenUsage, TokenUsageInfo, TurnDiffEvent, WarningEvent,
+    SkillToolDependency as ProtocolSkillToolDependency, StreamErrorEvent, Submission, TokenUsage,
+    TokenUsageInfo, TurnDiffEvent, WarningEvent,
 };
 use crate::rollout::{
     RolloutRecorder, RolloutRecorderParams, map_session_init_error, metadata, session_index,
@@ -1160,6 +1160,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn usage_attribution_identifies_only_new_provider_samples() {
+        let (session, tc, rx) = make_session_and_context_with_rx().await;
+        let sample = TokenUsage {
+            input_tokens: 8,
+            output_tokens: 3,
+            total_tokens: 11,
+            ..Default::default()
+        };
+        session.update_token_usage_info(&tc, Some(&sample)).await;
+        session.update_token_usage_info(&tc, None).await;
+        let EventMsg::TokenCount(reported) = rx.recv().await.unwrap().msg else {
+            panic!("expected usage")
+        };
+        assert_eq!(reported.info.unwrap().last_token_usage, sample);
+        let source = reported.usage_attribution.unwrap();
+        assert_eq!(
+            source.model_provider_id,
+            tc.client.config().model_provider_id
+        );
+        assert_eq!(source.request_model, tc.client.request_model_slug());
+        let EventMsg::TokenCount(snapshot) = rx.recv().await.unwrap().msg else {
+            panic!("expected snapshot")
+        };
+        assert_eq!(
+            snapshot
+                .info
+                .as_ref()
+                .unwrap()
+                .total_token_usage
+                .total_tokens,
+            11
+        );
+        let legacy = serde_json::to_value(&snapshot).unwrap();
+        assert!(legacy.get("usage_attribution").is_none());
+        assert!(
+            serde_json::from_value::<TokenCountEvent>(legacy)
+                .unwrap()
+                .usage_attribution
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
     async fn record_initial_history_seeds_token_info_from_rollout() {
         let (session, turn_context) = make_session_and_context().await;
         let (mut rollout_items, _expected) = sample_rollout(&session, &turn_context).await;
@@ -1201,24 +1244,28 @@ mod tests {
 
         rollout_items.push(RolloutItem::EventMsg(EventMsg::TokenCount(
             TokenCountEvent {
+                usage_attribution: None,
                 info: Some(info1),
                 rate_limits: None,
             },
         )));
         rollout_items.push(RolloutItem::EventMsg(EventMsg::TokenCount(
             TokenCountEvent {
+                usage_attribution: None,
                 info: None,
                 rate_limits: None,
             },
         )));
         rollout_items.push(RolloutItem::EventMsg(EventMsg::TokenCount(
             TokenCountEvent {
+                usage_attribution: None,
                 info: Some(info2.clone()),
                 rate_limits: None,
             },
         )));
         rollout_items.push(RolloutItem::EventMsg(EventMsg::TokenCount(
             TokenCountEvent {
+                usage_attribution: None,
                 info: None,
                 rate_limits: None,
             },

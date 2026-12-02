@@ -712,6 +712,7 @@ async fn review_restores_context_window_indicator() {
     chat.handle_savfox_event(Event {
         id: "token-before".into(),
         msg: EventMsg::TokenCount(TokenCountEvent {
+            usage_attribution: None,
             info: Some(make_token_info(pre_review_tokens, context_window)),
             rate_limits: None,
         }),
@@ -731,6 +732,7 @@ async fn review_restores_context_window_indicator() {
     chat.handle_savfox_event(Event {
         id: "token-review".into(),
         msg: EventMsg::TokenCount(TokenCountEvent {
+            usage_attribution: None,
             info: Some(make_token_info(review_tokens, context_window)),
             rate_limits: None,
         }),
@@ -760,6 +762,7 @@ async fn token_count_none_resets_context_indicator() {
     chat.handle_savfox_event(Event {
         id: "token-before".into(),
         msg: EventMsg::TokenCount(TokenCountEvent {
+            usage_attribution: None,
             info: Some(make_token_info(pre_compact_tokens, context_window)),
             rate_limits: None,
         }),
@@ -769,6 +772,7 @@ async fn token_count_none_resets_context_indicator() {
     chat.handle_savfox_event(Event {
         id: "token-cleared".into(),
         msg: EventMsg::TokenCount(TokenCountEvent {
+            usage_attribution: None,
             info: None,
             rate_limits: None,
         }),
@@ -799,6 +803,7 @@ async fn context_indicator_shows_used_tokens_when_window_unknown() {
     chat.handle_savfox_event(Event {
         id: "token-usage".into(),
         msg: EventMsg::TokenCount(TokenCountEvent {
+            usage_attribution: None,
             info: Some(token_info),
             rate_limits: None,
         }),

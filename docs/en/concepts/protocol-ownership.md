@@ -56,3 +56,7 @@ When touching protocol code, explicitly check:
 - whether a new type is actually browser-specific or editor-specific
 - whether an existing type in another protocol crate already expresses the same concept
 - whether the change requires regenerated schema or TypeScript artifacts
+
+## Token usage in rollout events
+
+A `token_count` event with a new provider usage sample includes `usage_attribution.model_provider_id` and usage_attribution.request_model. These identify the configured provider and model sent on the request. Attribute only `info.last_token_usage` to that pair. Session totals may span models. Historical events, rate-limit notifications and locally estimated snapshots can omit usage_attribution.

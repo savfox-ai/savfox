@@ -1202,7 +1202,9 @@ async fn handle_token_count_event(
     token_count_event: TokenCountEvent,
     outgoing: &OutgoingMessageSender,
 ) {
-    let TokenCountEvent { info, rate_limits } = token_count_event;
+    let TokenCountEvent {
+        info, rate_limits, ..
+    } = token_count_event;
     if let Some(token_usage) = info.map(SessionTokenUsage::from) {
         let notification = SessionTokenUsageUpdatedNotification {
             session_id: conversation_id.to_string(),
@@ -1855,6 +1857,7 @@ mod tests {
             conversation_id,
             turn_id.clone(),
             TokenCountEvent {
+                usage_attribution: None,
                 info: Some(info),
                 rate_limits: Some(rate_limits),
             },
@@ -1908,6 +1911,7 @@ mod tests {
             conversation_id,
             turn_id.clone(),
             TokenCountEvent {
+                usage_attribution: None,
                 info: None,
                 rate_limits: None,
             },
