@@ -414,6 +414,9 @@ pub struct Config {
     /// Maximum number of agent sessions that can be open concurrently.
     pub agent_max_sessions: Option<usize>,
 
+    /// Admission threshold for tokens reported by spawned agents in one live session.
+    pub agent_max_reported_tokens: Option<u64>,
+
     /// Directory containing all Savfox state (defaults to `~/.savfox` but can be
     /// overridden by the `SAVFOX_HOME` environment variable).
     pub savfox_home: PathBuf,
@@ -1217,6 +1220,9 @@ pub struct AgentsToml {
     /// When unset, no limit is enforced.
     #[schemars(range(min = 1))]
     pub max_sessions: Option<usize>,
+    /// Stop admitting new subagent requests once their combined reported tokens reach this value.
+    /// Unset means unlimited. Zero prevents spawning any subagents.
+    pub max_reported_tokens: Option<u64>,
 }
 
 impl From<ToolsToml> for Tools {
@@ -1581,6 +1587,10 @@ impl Config {
 
         let history = cfg.history.unwrap_or_default();
 
+        let agent_max_reported_tokens = cfg
+            .agents
+            .as_ref()
+            .and_then(|agents| agents.max_reported_tokens);
         let agent_max_sessions = cfg
             .agents
             .as_ref()
@@ -1735,6 +1745,7 @@ impl Config {
                 .collect(),
             tool_output_token_limit: cfg.tool_output_token_limit,
             agent_max_sessions,
+            agent_max_reported_tokens,
             savfox_home,
             config_layer_stack,
             history,
