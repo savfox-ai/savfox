@@ -98,6 +98,12 @@ provider_id = "openai"
 model = "gpt-4o"
 ```
 
+### Subagent token budget
+
+Set `agents.max_reported_tokens` to limit new subagent work in a live parent session. For example, a limit of `50000` stops new spawns and model requests from existing children once their providers have reported 50,000 total tokens across those children. The parent can continue and completed results remain available. Zero disables spawning; the default is unlimited.
+
+Requests already in flight can exceed the threshold. Only completed responses with provider-reported usage count. Estimates, missing usage and parent requests are excluded. Starting or resuming a parent session starts a fresh counter.
+
 ### Sandbox Policy
 
 ```toml

@@ -9,6 +9,15 @@
     "AgentsToml": {
       "additionalProperties": false,
       "properties": {
+        "max_reported_tokens": {
+          "description": "Stop admitting new subagent requests once their combined reported tokens reach this value.\nUnset means unlimited. Zero prevents spawning any subagents.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "max_sessions": {
           "description": "Maximum number of agent sessions that can be open concurrently.\nWhen unset, no limit is enforced.",
           "format": "uint",

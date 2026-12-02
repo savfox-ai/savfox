@@ -85,6 +85,11 @@ async fn run_compact_task_inner(
     sess.persist_rollout_items(&[rollout_item]).await;
 
     loop {
+        if let Err(err) = sess.services.agent_control.check_model_request() {
+            sess.send_event(&turn_context, EventMsg::Error(err.to_error_event(None)))
+                .await;
+            return;
+        }
         // Clone is required because of the loop
         let turn_input = history.clone().for_prompt();
         let turn_input_len = turn_input.len();

@@ -243,6 +243,9 @@ impl Session {
         let event = {
             let mut state = self.state.lock().await;
             let attribution = token_usage.map(|usage| {
+                self.services
+                    .agent_control
+                    .record_reported_tokens(usage.total_tokens);
                 state.update_token_info_from_usage(
                     usage,
                     turn_context.client.get_model_context_window(),

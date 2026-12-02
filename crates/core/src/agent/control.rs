@@ -24,6 +24,8 @@ pub(crate) struct AgentControl {
     /// SessionManagerState`.
     manager: Weak<SessionManagerState>,
     state: Arc<Guards>,
+    // Only spawned sessions receive a limit. Root requests use an unrestricted handle.
+    reported_token_limit: Option<u64>,
 }
 
 impl AgentControl {
@@ -35,6 +37,28 @@ impl AgentControl {
         }
     }
 
+    fn child_control(&self, configured_limit: Option<u64>) -> SavfoxResult<Self> {
+        let child = Self {
+            reported_token_limit: self.reported_token_limit.or(configured_limit),
+            ..self.clone()
+        };
+        child.check_model_request()?;
+        Ok(child)
+    }
+
+    pub(crate) fn check_model_request(&self) -> SavfoxResult<()> {
+        self.state
+            .check_reported_token_limit(self.reported_token_limit)
+    }
+
+    pub(crate) fn record_reported_tokens(&self, tokens: i64) {
+        if self.reported_token_limit.is_some()
+            && let Ok(tokens) = u64::try_from(tokens)
+        {
+            self.state.record_reported_tokens(tokens);
+        }
+    }
+
     /// Spawn a new agent session and submit the initial prompt.
     pub(crate) async fn spawn_agent(
         &self,
@@ -43,16 +67,17 @@ impl AgentControl {
         session_source: Option<savfox_protocol::protocol::SessionSource>,
     ) -> SavfoxResult<SessionId> {
         let state = self.upgrade()?;
+        let child = self.child_control(config.agent_max_reported_tokens)?;
         let reservation = self.state.reserve_spawn_slot(config.agent_max_sessions)?;
 
         // The same `AgentControl` is sent to spawn the session.
         let new_session = match session_source {
             Some(session_source) => {
                 state
-                    .spawn_new_session_with_source(config, self.clone(), session_source)
+                    .spawn_new_session_with_source(config, child, session_source)
                     .await?
             }
-            None => state.spawn_new_session(config, self.clone()).await?,
+            None => state.spawn_new_session(config, child).await?,
         };
         reservation.commit(new_session.session_id);
 
@@ -402,6 +427,114 @@ mod tests {
             .into_iter()
             .find(|entry| *entry == expected);
         assert_eq!(captured, Some(expected));
+    }
+
+    #[test]
+    fn reported_token_limit_is_shared_by_children_and_excludes_root_usage() {
+        let root = AgentControl::default();
+        let child = root.child_control(Some(10)).unwrap();
+        let sibling = root.child_control(Some(10)).unwrap();
+        root.record_reported_tokens(100);
+        child.record_reported_tokens(-1);
+        child.record_reported_tokens(9);
+        sibling.check_model_request().unwrap();
+        sibling.record_reported_tokens(1);
+        assert!(child.check_model_request().is_err());
+        assert!(root.child_control(Some(10)).is_err());
+        assert!(child.child_control(None).is_err());
+        root.check_model_request().unwrap();
+        let other = AgentControl::default();
+        assert!(other.child_control(Some(0)).is_err());
+        other
+            .child_control(Some(10))
+            .unwrap()
+            .check_model_request()
+            .unwrap();
+        let unlimited = other.child_control(None).unwrap();
+        unlimited.record_reported_tokens(i64::MAX);
+        unlimited.check_model_request().unwrap();
+    }
+
+    #[tokio::test]
+    async fn completed_child_usage_stops_followup_requests_and_sibling_spawns() {
+        use core_test_support::responses::{
+            ev_assistant_message, ev_completed_with_tokens, mount_sse_once, sse, start_mock_server,
+        };
+        let server = start_mock_server().await;
+        let response = mount_sse_once(
+            &server,
+            sse(vec![
+                ev_assistant_message("msg", "first result"),
+                ev_completed_with_tokens("r1", 10),
+            ]),
+        )
+        .await;
+        let (_home, mut config) = test_config().await;
+        config.agent_max_reported_tokens = Some(10);
+        config.model_provider.base_url = Some(format!("{}/v1", server.uri()));
+        config.model_provider.stream_max_retries = Some(0);
+        config.model_provider.request_max_retries = Some(0);
+        let manager = SessionManager::with_models_provider_and_home(
+            SavfoxAuth::from_api_key("test"),
+            config.model_provider.clone(),
+            config.savfox_home.clone(),
+        );
+        let control = manager.agent_control();
+        let id = control
+            .spawn_agent(config.clone(), "first".into(), None)
+            .await
+            .unwrap();
+        let session = manager.get_session(id).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                match session.next_event().await.unwrap().msg {
+                    EventMsg::TurnComplete(_) => break,
+                    EventMsg::Error(err) => panic!("first request failed: {}", err.message),
+                    _ => {}
+                }
+            }
+            let err = control
+                .spawn_agent(config, "sibling".into(), None)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("agents.max_reported_tokens"));
+            control.send_prompt(id, "followup".into()).await.unwrap();
+            loop {
+                if let EventMsg::Error(err) = session.next_event().await.unwrap().msg {
+                    assert!(
+                        err.message.contains("agents.max_reported_tokens"),
+                        "{}",
+                        err.message
+                    );
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("child turns should finish");
+        assert_eq!(response.requests().len(), 1);
+        control.shutdown_agent(id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn zero_token_limit_blocks_spawn_before_creating_a_session() {
+        let (_home, config) = test_config_with_cli_overrides(vec![(
+            "agents.max_reported_tokens".to_owned(),
+            TomlValue::Integer(0),
+        )])
+        .await;
+        let manager = SessionManager::with_models_provider_and_home(
+            SavfoxAuth::from_api_key("dummy"),
+            config.model_provider.clone(),
+            config.savfox_home.clone(),
+        );
+        let err = manager
+            .agent_control()
+            .spawn_agent(config, "hello".to_owned(), None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("agents.max_reported_tokens is 0"));
+        assert!(!err.is_retryable());
     }
 
     #[tokio::test]

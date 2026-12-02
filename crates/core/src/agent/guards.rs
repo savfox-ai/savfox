@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use savfox_protocol::SessionId;
@@ -17,6 +17,7 @@ use crate::error::{Result, SavfoxError};
 pub(crate) struct Guards {
     sessions_set: Mutex<HashSet<SessionId>>,
     total_count: AtomicUsize,
+    reported_tokens: AtomicU64,
 }
 
 /// Initial agent is depth 0.
@@ -39,6 +40,25 @@ pub(crate) fn exceeds_session_spawn_depth_limit(depth: i32) -> bool {
 }
 
 impl Guards {
+    pub(super) fn record_reported_tokens(&self, tokens: u64) {
+        self.reported_tokens
+            .update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                used.saturating_add(tokens)
+            });
+    }
+
+    pub(super) fn check_reported_token_limit(&self, limit: Option<u64>) -> Result<()> {
+        if let Some(limit) = limit {
+            let used = self.reported_tokens.load(Ordering::Acquire);
+            if used >= limit {
+                return Err(SavfoxError::UnsupportedOperation(format!(
+                    "subagents have reported {used} tokens; agents.max_reported_tokens is {limit}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn reserve_spawn_slot(
         self: &Arc<Self>,
         max_sessions: Option<usize>,

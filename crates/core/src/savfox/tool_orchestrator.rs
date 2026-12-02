@@ -929,6 +929,7 @@ async fn try_run_sampling_request(
     );
 
     sess.persist_rollout_items(&[rollout_item]).await;
+    sess.services.agent_control.check_model_request()?;
     let mut stream = client_session
         .stream(prompt)
         .instrument(trace_span!("stream_request"))
