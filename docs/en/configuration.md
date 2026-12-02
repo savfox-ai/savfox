@@ -149,6 +149,8 @@ command = "node"
 args = ["server.js"]
 ```
 
+`startup_timeout_sec` defaults to 30 seconds and covers the handshake and all pages of the initial tool list combined. `tool_timeout_sec` applies separately to subsequent tool calls.
+
 ### Skills
 
 ```toml

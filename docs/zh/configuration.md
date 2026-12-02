@@ -81,6 +81,8 @@ command = "node"
 args = ["server.js"]
 ```
 
+`startup_timeout_sec` 默认是 30 秒，握手和首次获取工具列表的所有分页共用这段时间。后续工具调用单独使用 `tool_timeout_sec`。
+
 ### Skills
 
 ```toml
