@@ -19,16 +19,19 @@ pub(crate) struct OutputHandles {
     pub(crate) output_buffer: OutputBuffer,
     pub(crate) output_notify: Arc<Notify>,
     pub(crate) cancellation_token: CancellationToken,
+    pub(crate) output_closed: CancellationToken,
 }
 
 #[derive(Debug)]
 pub(crate) struct UnifiedExecProcess {
     process_handle: ProcessHandle,
+    pub(super) transcript: OutputBuffer,
     output_buffer: OutputBuffer,
     output_notify: Arc<Notify>,
     cancellation_token: CancellationToken,
     output_drained: Arc<Notify>,
     output_task: JoinHandle<()>,
+    output_closed: CancellationToken,
     sandbox_type: SandboxType,
 }
 
@@ -43,12 +46,18 @@ impl UnifiedExecProcess {
         let cancellation_token = CancellationToken::new();
         let output_drained = Arc::new(Notify::new());
         let mut receiver = initial_output_rx;
+        let transcript = Arc::new(Mutex::new(HeadTailBuffer::default()));
+        let captured = Arc::clone(&transcript);
         let buffer_clone = Arc::clone(&output_buffer);
         let notify_clone = Arc::clone(&output_notify);
+        let output_closed = CancellationToken::new();
+        let close_on_drop = output_closed.clone().drop_guard();
         let output_task = tokio::spawn(async move {
+            let _close_on_drop = close_on_drop;
             loop {
                 match receiver.recv().await {
                     Ok(chunk) => {
+                        captured.lock().await.push_chunk(chunk.clone());
                         let mut guard = buffer_clone.lock().await;
                         guard.push_chunk(chunk);
                         drop(guard);
@@ -62,11 +71,13 @@ impl UnifiedExecProcess {
 
         Self {
             process_handle,
+            transcript,
             output_buffer,
             output_notify,
             cancellation_token,
             output_drained,
             output_task,
+            output_closed,
             sandbox_type,
         }
     }
@@ -80,6 +91,7 @@ impl UnifiedExecProcess {
             output_buffer: Arc::clone(&self.output_buffer),
             output_notify: Arc::clone(&self.output_notify),
             cancellation_token: self.cancellation_token.clone(),
+            output_closed: self.output_closed.clone(),
         }
     }
 
@@ -89,6 +101,10 @@ impl UnifiedExecProcess {
 
     pub(super) fn cancellation_token(&self) -> CancellationToken {
         self.cancellation_token.clone()
+    }
+
+    pub(super) async fn wait_for_output_capture(&self) {
+        self.output_closed.cancelled().await;
     }
 
     pub(super) fn output_drained_notify(&self) -> Arc<Notify> {
@@ -119,8 +135,10 @@ impl UnifiedExecProcess {
     }
 
     pub(super) async fn check_for_sandbox_denial(&self) -> Result<(), UnifiedExecError> {
-        let _ =
-            tokio::time::timeout(Duration::from_millis(20), self.output_notify.notified()).await;
+        tokio::select! {
+            _ = self.output_closed.cancelled() => {}
+            _ = tokio::time::timeout(Duration::from_millis(20), self.output_notify.notified()) => {}
+        }
 
         let collected_chunks = self.snapshot_output().await;
         let mut aggregated: Vec<u8> = Vec::new();
@@ -139,11 +157,13 @@ impl UnifiedExecProcess {
         text: &str,
     ) -> Result<(), UnifiedExecError> {
         let sandbox_type = self.sandbox_type();
-        if sandbox_type == SandboxType::None || !self.has_exited() {
+        if sandbox_type == SandboxType::None {
             return Ok(());
         }
 
-        let exit_code = self.exit_code().unwrap_or(-1);
+        let Some(exit_code) = self.exit_code() else {
+            return Ok(());
+        };
         let exec_output = ExecToolCallOutput {
             exit_code,
             stderr: StreamOutput::new(text.to_owned()),

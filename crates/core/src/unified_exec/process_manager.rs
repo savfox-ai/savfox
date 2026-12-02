@@ -56,6 +56,7 @@ struct PreparedProcessHandles {
     output_buffer: OutputBuffer,
     output_notify: Arc<Notify>,
     cancellation_token: CancellationToken,
+    output_closed: CancellationToken,
     command: Vec<String>,
     process_id: String,
     tty: bool,
@@ -118,7 +119,7 @@ impl UnifiedExecProcessManager {
             }
         };
 
-        let transcript = Arc::new(tokio::sync::Mutex::new(HeadTailBuffer::default()));
+        let transcript = Arc::clone(&process.transcript);
         let event_ctx = ToolEventCtx::new(
             context.session.as_ref(),
             context.turn.as_ref(),
@@ -133,7 +134,7 @@ impl UnifiedExecProcessManager {
         );
         emitter.emit(event_ctx, ToolEventStage::Begin).await;
 
-        start_streaming_output(&process, context, Arc::clone(&transcript));
+        start_streaming_output(&process, context);
 
         let max_tokens = resolve_max_tokens(request.max_output_tokens);
         let yield_time_ms = clamp_yield_time(request.yield_time_ms);
@@ -146,12 +147,14 @@ impl UnifiedExecProcessManager {
             output_buffer,
             output_notify,
             cancellation_token,
+            output_closed,
         } = process.output_handles();
         let deadline = start + Duration::from_millis(yield_time_ms);
-        let collected = Self::collect_output_until_deadline(
+        let (collected, drained) = Self::collect_output_until_deadline(
             &output_buffer,
             &output_notify,
             &cancellation_token,
+            &output_closed,
             deadline,
         )
         .await;
@@ -159,15 +162,14 @@ impl UnifiedExecProcessManager {
 
         let text = String::from_utf8_lossy(&collected).to_string();
         let output = formatted_truncate_text(&text, TruncationPolicy::Tokens(max_tokens));
-        let exit_code = process.exit_code();
-        let has_exited = process.has_exited() || exit_code.is_some();
+        let exit_code = process.exit_code().filter(|_| drained);
         let chunk_id = generate_chunk_id();
         let process_id = request.process_id.clone();
-        if has_exited {
+        if let Some(exit) = exit_code {
             // Short‑lived command: emit ExecCommandEnd immediately using the
             // same helper as the background watcher, so all end events share
             // one implementation.
-            let exit = exit_code.unwrap_or(-1);
+            process.output_drained_notify().notified().await;
             emit_exec_end_for_unified_exec(
                 Arc::clone(&context.session),
                 Arc::clone(&context.turn),
@@ -209,7 +211,7 @@ impl UnifiedExecProcessManager {
             wall_time,
             output,
             raw_output: collected,
-            process_id: if has_exited {
+            process_id: if exit_code.is_some() {
                 None
             } else {
                 Some(request.process_id.clone())
@@ -233,6 +235,7 @@ impl UnifiedExecProcessManager {
             output_buffer,
             output_notify,
             cancellation_token,
+            output_closed,
             command: session_command,
             process_id,
             tty,
@@ -259,10 +262,11 @@ impl UnifiedExecProcessManager {
         };
         let start = Instant::now();
         let deadline = start + Duration::from_millis(yield_time_ms);
-        let collected = Self::collect_output_until_deadline(
+        let (collected, drained) = Self::collect_output_until_deadline(
             &output_buffer,
             &output_notify,
             &cancellation_token,
+            &output_closed,
             deadline,
         )
         .await;
@@ -277,16 +281,17 @@ impl UnifiedExecProcessManager {
         // still alive or has exited and been removed from the store; we session
         // that through so the handler can tag TerminalInteraction with an
         // appropriate process_id and exit_code.
-        let status = self.refresh_process_state(process_id.as_str()).await;
+        let status = self
+            .refresh_process_state(process_id.as_str(), drained)
+            .await;
         let (process_id, exit_code, event_call_id) = match status {
             ProcessStatus::Alive {
-                exit_code,
                 call_id,
                 process_id,
-            } => (Some(process_id), exit_code, call_id),
+            } => (Some(process_id), None, call_id),
             ProcessStatus::Exited { exit_code, entry } => {
                 let call_id = entry.call_id.clone();
-                (None, exit_code, call_id)
+                (None, Some(exit_code), call_id)
             }
             ProcessStatus::Unknown => {
                 return Err(UnifiedExecError::UnknownProcessId {
@@ -310,7 +315,7 @@ impl UnifiedExecProcessManager {
         Ok(response)
     }
 
-    async fn refresh_process_state(&self, process_id: &str) -> ProcessStatus {
+    async fn refresh_process_state(&self, process_id: &str, drained: bool) -> ProcessStatus {
         let mut store = self.process_store.lock().await;
         let Some(entry) = store.processes.get(process_id) else {
             return ProcessStatus::Unknown;
@@ -319,7 +324,7 @@ impl UnifiedExecProcessManager {
         let exit_code = entry.process.exit_code();
         let process_id = entry.process_id.clone();
 
-        if entry.process.has_exited() {
+        if let Some(exit_code) = exit_code.filter(|_| drained) {
             let Some(entry) = store.remove(&process_id) else {
                 return ProcessStatus::Unknown;
             };
@@ -329,7 +334,6 @@ impl UnifiedExecProcessManager {
             }
         } else {
             ProcessStatus::Alive {
-                exit_code,
                 call_id: entry.call_id.clone(),
                 process_id,
             }
@@ -353,6 +357,7 @@ impl UnifiedExecProcessManager {
             output_buffer,
             output_notify,
             cancellation_token,
+            output_closed,
         } = entry.process.output_handles();
 
         Ok(PreparedProcessHandles {
@@ -360,9 +365,10 @@ impl UnifiedExecProcessManager {
             output_buffer,
             output_notify,
             cancellation_token,
+            output_closed,
             command: entry.command.clone(),
             process_id: entry.process_id.clone(),
-            tty: entry.tty,
+            tty: entry.tty && !entry.process.has_exited(),
         })
     }
 
@@ -514,61 +520,30 @@ impl UnifiedExecProcessManager {
         output_buffer: &OutputBuffer,
         output_notify: &Arc<Notify>,
         cancellation_token: &CancellationToken,
+        output_closed: &CancellationToken,
         deadline: Instant,
-    ) -> Vec<u8> {
-        const POST_EXIT_OUTPUT_GRACE: Duration = Duration::from_millis(50);
-
-        let mut collected: Vec<u8> = Vec::with_capacity(4096);
-        let mut exit_signal_received = cancellation_token.is_cancelled();
+    ) -> (Vec<u8>, bool) {
+        let mut collected = Vec::new();
         loop {
-            let drained_chunks: Vec<Vec<u8>>;
-            let mut wait_for_output = None;
-            {
-                let mut guard = output_buffer.lock().await;
-                drained_chunks = guard.drain_chunks();
-                if drained_chunks.is_empty() {
-                    wait_for_output = Some(output_notify.notified());
-                }
+            let notified = output_notify.notified();
+            // Sample EOF before draining: if it changes later, poll the buffer once more.
+            let closed = output_closed.is_cancelled();
+            for chunk in output_buffer.lock().await.drain_chunks() {
+                collected.extend(chunk);
             }
-
-            if drained_chunks.is_empty() {
-                exit_signal_received |= cancellation_token.is_cancelled();
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining == Duration::ZERO {
-                    break;
-                }
-
-                let notified = wait_for_output.unwrap_or_else(|| output_notify.notified());
-                if exit_signal_received {
-                    let grace = remaining.min(POST_EXIT_OUTPUT_GRACE);
-                    if tokio::time::timeout(grace, notified).await.is_err() {
-                        break;
-                    }
-                    continue;
-                }
-
-                tokio::pin!(notified);
-                let exit_notified = cancellation_token.cancelled();
-                tokio::pin!(exit_notified);
-                tokio::select! {
-                    _ = &mut notified => {}
-                    _ = &mut exit_notified => exit_signal_received = true,
-                    _ = tokio::time::sleep(remaining) => break,
-                }
-                continue;
+            if closed && cancellation_token.is_cancelled() {
+                return (collected, true);
             }
-
-            for chunk in drained_chunks {
-                collected.extend_from_slice(&chunk);
-            }
-
-            exit_signal_received |= cancellation_token.is_cancelled();
             if Instant::now() >= deadline {
-                break;
+                return (collected, closed);
+            }
+            tokio::select! {
+                _ = notified, if !closed => {}
+                _ = output_closed.cancelled(), if !closed => {}
+                _ = cancellation_token.cancelled(), if closed => {}
+                _ = tokio::time::sleep_until(deadline) => {}
             }
         }
-
-        collected
     }
 
     fn prune_processes_if_needed(store: &mut ProcessStore) -> bool {
@@ -641,12 +616,11 @@ impl UnifiedExecProcessManager {
 
 enum ProcessStatus {
     Alive {
-        exit_code: Option<i32>,
         call_id: String,
         process_id: String,
     },
     Exited {
-        exit_code: Option<i32>,
+        exit_code: i32,
         entry: Box<ProcessEntry>,
     },
     Unknown,
@@ -658,6 +632,37 @@ mod tests {
     use tokio::time::{Duration, Instant};
 
     use super::*;
+
+    #[tokio::test]
+    async fn collector_keeps_tail_until_output_eof_and_exit() {
+        let buffer = Arc::new(tokio::sync::Mutex::new(HeadTailBuffer::default()));
+        let notified = Arc::new(Notify::new());
+        let exited = CancellationToken::new();
+        let closed = CancellationToken::new();
+        exited.cancel();
+        let (first, drained) = UnifiedExecProcessManager::collect_output_until_deadline(
+            &buffer,
+            &notified,
+            &exited,
+            &closed,
+            Instant::now(),
+        )
+        .await;
+        assert!(first.is_empty());
+        assert!(!drained);
+        buffer.lock().await.push_chunk(b"tail".to_vec());
+        closed.cancel();
+        let (last, drained) = UnifiedExecProcessManager::collect_output_until_deadline(
+            &buffer,
+            &notified,
+            &exited,
+            &closed,
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(last, b"tail");
+        assert!(drained);
+    }
 
     struct CompletesOnSignal {
         finish: Arc<tokio::sync::Notify>,
