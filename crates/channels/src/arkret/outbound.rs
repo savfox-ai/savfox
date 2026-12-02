@@ -159,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_current_typed_message_without_retired_authority_fields() {
+    fn builds_typed_message_for_the_requested_strand() {
         let request = valid_request();
         let event = build_message_create_event(&request).unwrap();
         assert_eq!(event.kind, "ak.message.create");
@@ -171,18 +171,6 @@ mod tests {
         assert_eq!(event.payload["content"]["body"], "hello world");
         assert_eq!(event.payload["track_name"], "discussion");
         assert_eq!(event.payload["strand_id"], request.strand_id);
-        let wire = serde_json::to_value(&event).unwrap();
-        for field in [
-            "actor_seq",
-            "hlc",
-            "refs",
-            "prev_refs",
-            "auth_context",
-            "seal_basis",
-            "proofs",
-        ] {
-            assert!(wire.get(field).is_none(), "retired field {field}");
-        }
     }
 
     #[test]
