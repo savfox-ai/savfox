@@ -761,7 +761,7 @@ impl EventProcessor for EventProcessorWithHumanOutput {
         SavfoxStatus::Running
     }
 
-    fn print_final_output(&mut self) {
+    fn final_output(&mut self) -> String {
         if let Some(usage_info) = &self.last_total_token_usage {
             eprintln!(
                 "{}\n{}",
@@ -774,13 +774,13 @@ impl EventProcessor for EventProcessorWithHumanOutput {
         // it twice: once written to stderr as part of the normal event
         // processing, and once here on stdout. We print the token summary above
         // to help break up the output visually in that case.
-        #[allow(clippy::print_stdout)]
-        if let Some(message) = &self.final_message {
-            if message.ends_with('\n') {
-                print!("{message}");
-            } else {
-                println!("{message}");
+        if let Some(mut message) = self.final_message.take() {
+            if !message.ends_with('\n') {
+                message.push('\n');
             }
+            message
+        } else {
+            String::new()
         }
     }
 }
