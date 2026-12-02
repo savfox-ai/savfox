@@ -52,8 +52,6 @@ struct HeadTailSummary {
     head: Vec<serde_json::Value>,
     saw_session_meta: bool,
     saw_user_event: bool,
-    source: Option<SessionSource>,
-    model_provider: Option<String>,
     created_at: Option<String>,
     updated_at: Option<String>,
 }
@@ -376,22 +374,15 @@ async fn build_session_item(
     provider_matcher: Option<&ProviderMatcher<'_>>,
     updated_at: Option<String>,
 ) -> Option<SessionItem> {
-    // Read head and detect message events; stop once meta + user are found.
-    let summary = read_head_summary(&path, HEAD_RECORD_LIMIT)
-        .await
-        .unwrap_or_default();
-    if !allowed_sources.is_empty()
-        && !summary
-            .source
-            .is_some_and(|source| allowed_sources.contains(&source))
-    {
-        return None;
-    }
-    if let Some(matcher) = provider_matcher
-        && !matcher.matches(summary.model_provider.as_deref())
-    {
-        return None;
-    }
+    let summary = read_head_summary(
+        &path,
+        HeadRead::Preview {
+            allowed_sources,
+            provider_matcher,
+        },
+    )
+    .await
+    .ok()?;
     // Apply filters: must have session meta and at least one user message event
     if summary.saw_session_meta && summary.saw_user_event {
         let HeadTailSummary {
@@ -619,11 +610,26 @@ impl<'a> ProviderMatcher<'a> {
     }
 }
 
-async fn read_head_summary(path: &Path, head_limit: usize) -> io::Result<HeadTailSummary> {
+enum HeadRead<'a> {
+    Metadata,
+    Preview {
+        allowed_sources: &'a [SessionSource],
+        provider_matcher: Option<&'a ProviderMatcher<'a>>,
+    },
+}
+
+async fn read_head_summary(path: &Path, purpose: HeadRead<'_>) -> io::Result<HeadTailSummary> {
+    let file = tokio::fs::File::open(path).await?;
+    scan_head(tokio::io::BufReader::new(file), purpose).await
+}
+
+async fn scan_head(
+    reader: impl tokio::io::AsyncBufRead + Unpin,
+    purpose: HeadRead<'_>,
+) -> io::Result<HeadTailSummary> {
     use tokio::io::AsyncBufReadExt;
 
-    let file = tokio::fs::File::open(path).await?;
-    let reader = tokio::io::BufReader::new(file);
+    let head_limit = HEAD_RECORD_LIMIT;
     let mut lines = reader.lines();
     let mut summary = HeadTailSummary::default();
     let mut lines_scanned = 0usize;
@@ -646,11 +652,18 @@ async fn read_head_summary(path: &Path, head_limit: usize) -> io::Result<HeadTai
 
         match rollout_line.item {
             RolloutItem::SessionMeta(session_meta_line) => {
-                summary.source = Some(session_meta_line.meta.source.clone());
-                summary.model_provider = session_meta_line
-                    .meta
-                    .model_provider_id()
-                    .map(str::to_owned);
+                if let HeadRead::Preview {
+                    allowed_sources,
+                    provider_matcher,
+                } = &purpose
+                    && ((!allowed_sources.is_empty()
+                        && !allowed_sources.contains(&session_meta_line.meta.source))
+                        || provider_matcher.is_some_and(|matcher| {
+                            !matcher.matches(session_meta_line.meta.model_provider_id())
+                        }))
+                {
+                    return Ok(HeadTailSummary::default());
+                }
                 summary.created_at = Some(session_meta_line.meta.timestamp.clone());
                 summary.saw_session_meta = true;
                 if summary.head.len() < head_limit
@@ -690,7 +703,9 @@ async fn read_head_summary(path: &Path, head_limit: usize) -> io::Result<HeadTai
             }
         }
 
-        if summary.saw_session_meta && summary.saw_user_event {
+        if (matches!(purpose, HeadRead::Metadata) && !summary.head.is_empty())
+            || (summary.saw_session_meta && summary.saw_user_event)
+        {
             break;
         }
     }
@@ -701,14 +716,21 @@ async fn read_head_summary(path: &Path, head_limit: usize) -> io::Result<HeadTai
 /// Read up to `HEAD_RECORD_LIMIT` records from the start of the rollout file at `path`.
 /// This should be enough to produce a summary including the session meta line.
 pub async fn read_head_for_summary(path: &Path) -> io::Result<Vec<serde_json::Value>> {
-    let summary = read_head_summary(path, HEAD_RECORD_LIMIT).await?;
+    let summary = read_head_summary(
+        path,
+        HeadRead::Preview {
+            allowed_sources: &[],
+            provider_matcher: None,
+        },
+    )
+    .await?;
     Ok(summary.head)
 }
 
 /// Read the SessionMetaLine from the head of a rollout file for reuse by
 /// callers that need the session metadata (e.g. to derive a cwd for config).
 pub async fn read_session_meta_line(path: &Path) -> io::Result<SessionMetaLine> {
-    let head = read_head_for_summary(path).await?;
+    let head = read_head_summary(path, HeadRead::Metadata).await?.head;
     let Some(first) = head.first() else {
         return Err(io::Error::other(format!(
             "rollout at {} is empty",
@@ -848,4 +870,40 @@ pub fn rollout_date_parts(file_name: &OsStr) -> Option<(String, String, String)>
     let month = format!("{:02}", u8::from(dt.month()));
     let day = format!("{:02}", dt.day());
     Some((year, month, day))
+}
+
+#[cfg(test)]
+mod head_read_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn metadata_and_rejected_sessions_consume_only_the_header() {
+        let meta = serde_json::json!({
+            "timestamp": "2026-01-01T00:00:00Z", "type": "session_meta",
+            "payload": {"id": Uuid::now_v7(), "timestamp": "2026-01-01T00:00:00Z",
+                        "cwd": "/", "originator": "test", "cli_version": "test", "source": "exec"}
+        });
+        let header = format!("{meta}\n");
+        let tail = "x".repeat(1024 * 1024);
+        let data = format!("{header}{tail}");
+        let providers = vec!["different".to_owned()];
+        let matcher = ProviderMatcher::new(&providers, "openai");
+        for purpose in [
+            HeadRead::Metadata,
+            HeadRead::Preview {
+                allowed_sources: &[SessionSource::Cli],
+                provider_matcher: None,
+            },
+            HeadRead::Preview {
+                allowed_sources: &[],
+                provider_matcher: matcher.as_ref(),
+            },
+        ] {
+            let metadata = matches!(purpose, HeadRead::Metadata);
+            let mut bytes = data.as_bytes();
+            let summary = scan_head(&mut bytes, purpose).await.unwrap();
+            assert_eq!(summary.saw_session_meta, metadata);
+            assert_eq!(data.len() - bytes.len(), header.len());
+        }
+    }
 }
