@@ -234,6 +234,14 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
             .as_str()
             .context("Codex response is missing thread.id")?
             .to_owned();
+        if let Some(expected) = &saved
+            && id != expected.trim()
+        {
+            bail!(
+                "Codex resumed an unexpected thread (expected {}, got {id})",
+                expected.trim()
+            );
+        }
         if resume {
             tokio::fs::write(thread_path, &id).await?;
         }
@@ -409,6 +417,51 @@ mod tests {
             .write_all(format!("{value}\n").as_bytes())
             .await
             .expect("write response");
+    }
+
+    #[tokio::test]
+    async fn mismatched_resume_keeps_binding_and_never_starts_a_turn() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("thread");
+        tokio::fs::write(&path, "saved-thread").await.unwrap();
+        let (local, remote) = tokio::io::duplex(8192);
+        let mut client = client(local);
+        let fake = tokio::spawn(async move {
+            let (reader, mut writer) = tokio::io::split(remote);
+            let mut reader = BufReader::new(reader);
+            let init = read(&mut reader).await;
+            write(&mut writer, json!({"id": init["id"], "result": {}})).await;
+            assert_eq!(read(&mut reader).await["method"], "initialized");
+            let resume = read(&mut reader).await;
+            assert_eq!(resume["params"]["threadId"], "saved-thread");
+            write(
+                &mut writer,
+                json!({"id": resume["id"], "result": {"thread": {"id":"another-thread"}}}),
+            )
+            .await;
+            drop(writer);
+            let mut remaining = String::new();
+            reader.read_to_string(&mut remaining).await.unwrap();
+            assert!(remaining.is_empty());
+        });
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            client.turn(&path, dir.path(), "unused", "next", true),
+        )
+        .await
+        .expect("resume should settle without starting a turn");
+        drop(client);
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("unexpected thread")
+        );
+        assert_eq!(
+            tokio::fs::read_to_string(path).await.unwrap(),
+            "saved-thread"
+        );
+        fake.await.unwrap();
     }
 
     #[tokio::test]

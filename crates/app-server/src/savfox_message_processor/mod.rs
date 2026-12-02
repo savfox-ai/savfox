@@ -51,7 +51,7 @@ pub(crate) struct TurnSummary {
     pub(crate) last_error: Option<TurnError>,
 }
 
-pub(crate) type TurnSummaryStore = Arc<Mutex<HashMap<SessionId, TurnSummary>>>;
+pub(crate) type TurnSummaryStore = Arc<Mutex<HashMap<(SessionId, String), TurnSummary>>>;
 
 const SESSION_LIST_DEFAULT_LIMIT: usize = 25;
 const SESSION_LIST_MAX_LIMIT: usize = 100;

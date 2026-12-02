@@ -88,7 +88,9 @@ pub(crate) async fn apply_bespoke_event_handling(
 
             let first_start = {
                 let mut map = turn_summary_store.lock().await;
-                let summary = map.entry(conversation_id).or_default();
+                let summary = map
+                    .entry((conversation_id, event_turn_id.clone()))
+                    .or_default();
                 summary.file_change_started.insert(item_id.clone())
             };
             if first_start {
@@ -585,7 +587,13 @@ pub(crate) async fn apply_bespoke_event_handling(
                 savfox_error_info: ev.savfox_error_info.map(V2SavfoxErrorInfo::from),
                 additional_details: None,
             };
-            handle_error(conversation_id, turn_error.clone(), &turn_summary_store).await;
+            handle_error(
+                conversation_id,
+                &event_turn_id,
+                turn_error.clone(),
+                &turn_summary_store,
+            )
+            .await;
             outgoing
                 .send_server_notification(ServerNotification::Error(ErrorNotification {
                     error: turn_error.clone(),
@@ -700,7 +708,9 @@ pub(crate) async fn apply_bespoke_event_handling(
 
             let first_start = {
                 let mut map = turn_summary_store.lock().await;
-                let summary = map.entry(conversation_id).or_default();
+                let summary = map
+                    .entry((conversation_id, event_turn_id.clone()))
+                    .or_default();
                 summary.file_change_started.insert(item_id.clone())
             };
             if first_start {
@@ -781,7 +791,7 @@ pub(crate) async fn apply_bespoke_event_handling(
             // We already have state tracking FileChange items on item/started, so let's use that.
             let is_file_change = {
                 let map = turn_summary_store.lock().await;
-                map.get(&conversation_id)
+                map.get(&(conversation_id, event_turn_id.clone()))
                     .is_some_and(|summary| summary.file_change_started.contains(&item_id))
             };
             if is_file_change {
@@ -1047,7 +1057,7 @@ async fn complete_file_change_item(
 ) {
     {
         let mut map = turn_summary_store.lock().await;
-        if let Some(summary) = map.get_mut(&conversation_id) {
+        if let Some(summary) = map.get_mut(&(conversation_id, turn_id.clone())) {
             summary.file_change_started.remove(&item_id);
         }
     }
@@ -1118,10 +1128,12 @@ async fn maybe_emit_raw_response_item_completed(
 
 async fn find_and_remove_turn_summary(
     conversation_id: SessionId,
+    turn_id: &str,
     turn_summary_store: &TurnSummaryStore,
 ) -> TurnSummary {
     let mut map = turn_summary_store.lock().await;
-    map.remove(&conversation_id).unwrap_or_default()
+    map.remove(&(conversation_id, turn_id.to_owned()))
+        .unwrap_or_default()
 }
 
 async fn handle_turn_complete(
@@ -1130,7 +1142,8 @@ async fn handle_turn_complete(
     outgoing: &OutgoingMessageSender,
     turn_summary_store: &TurnSummaryStore,
 ) {
-    let turn_summary = find_and_remove_turn_summary(conversation_id, turn_summary_store).await;
+    let turn_summary =
+        find_and_remove_turn_summary(conversation_id, &event_turn_id, turn_summary_store).await;
 
     let (status, error) = match turn_summary.last_error {
         Some(error) => (TurnStatus::Failed, Some(error)),
@@ -1146,7 +1159,7 @@ async fn handle_turn_interrupted(
     outgoing: &OutgoingMessageSender,
     turn_summary_store: &TurnSummaryStore,
 ) {
-    find_and_remove_turn_summary(conversation_id, turn_summary_store).await;
+    find_and_remove_turn_summary(conversation_id, &event_turn_id, turn_summary_store).await;
 
     emit_turn_completed_with_status(
         conversation_id,
@@ -1213,11 +1226,14 @@ async fn handle_token_count_event(
 
 async fn handle_error(
     conversation_id: SessionId,
+    turn_id: &str,
     error: TurnError,
     turn_summary_store: &TurnSummaryStore,
 ) {
     let mut map = turn_summary_store.lock().await;
-    map.entry(conversation_id).or_default().last_error = Some(error);
+    map.entry((conversation_id, turn_id.to_owned()))
+        .or_default()
+        .last_error = Some(error);
 }
 
 async fn on_request_user_input_response(
@@ -1605,6 +1621,7 @@ mod tests {
 
         handle_error(
             conversation_id,
+            "first",
             TurnError {
                 message: "boom".to_owned(),
                 savfox_error_info: Some(V2SavfoxErrorInfo::InternalServerError),
@@ -1614,7 +1631,8 @@ mod tests {
         )
         .await;
 
-        let turn_summary = find_and_remove_turn_summary(conversation_id, &turn_summary_store).await;
+        let turn_summary =
+            find_and_remove_turn_summary(conversation_id, "first", &turn_summary_store).await;
         assert_eq!(
             turn_summary.last_error,
             Some(TurnError {
@@ -1665,6 +1683,7 @@ mod tests {
         let turn_summary_store = new_turn_summary_store();
         handle_error(
             conversation_id,
+            &event_turn_id,
             TurnError {
                 message: "oops".to_owned(),
                 savfox_error_info: None,
@@ -1707,6 +1726,7 @@ mod tests {
         let turn_summary_store = new_turn_summary_store();
         handle_error(
             conversation_id,
+            &event_turn_id,
             TurnError {
                 message: "bad".to_owned(),
                 savfox_error_info: Some(V2SavfoxErrorInfo::Other),
@@ -1954,9 +1974,23 @@ mod tests {
         let a_turn1 = "a_turn1".to_owned();
         handle_error(
             conversation_a,
+            &a_turn1,
             TurnError {
                 message: "a1".to_owned(),
                 savfox_error_info: Some(V2SavfoxErrorInfo::BadRequest),
+                additional_details: None,
+            },
+            &turn_summary_store,
+        )
+        .await;
+        // The next turn records its failure before the previous completion arrives.
+        let a_turn2 = "a_turn2".to_owned();
+        handle_error(
+            conversation_a,
+            &a_turn2,
+            TurnError {
+                message: "a2".to_owned(),
+                savfox_error_info: None,
                 additional_details: None,
             },
             &turn_summary_store,
@@ -1974,6 +2008,7 @@ mod tests {
         let b_turn1 = "b_turn1".to_owned();
         handle_error(
             conversation_b,
+            &b_turn1,
             TurnError {
                 message: "b1".to_owned(),
                 savfox_error_info: None,
@@ -1991,7 +2026,6 @@ mod tests {
         .await;
 
         // Turn 2 on conversation A
-        let a_turn2 = "a_turn2".to_owned();
         handle_turn_complete(
             conversation_a,
             a_turn2.clone(),
@@ -2050,8 +2084,11 @@ mod tests {
         match msg {
             OutgoingMessage::AppServerNotification(ServerNotification::TurnCompleted(n)) => {
                 assert_eq!(n.turn.id, a_turn2);
-                assert_eq!(n.turn.status, TurnStatus::Completed);
-                assert_eq!(n.turn.error, None);
+                assert_eq!(n.turn.status, TurnStatus::Failed);
+                assert_eq!(
+                    n.turn.error.as_ref().map(|e| e.message.as_str()),
+                    Some("a2")
+                );
             }
             other => bail!("unexpected message: {other:?}"),
         }
