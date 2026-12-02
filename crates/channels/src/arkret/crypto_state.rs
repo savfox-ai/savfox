@@ -5296,6 +5296,20 @@ mod tests {
                 reopened.installed_mls_base(&scope).unwrap(),
                 (3, historical_predecessor.event.event_id.clone())
             );
+            // A client restored without the predecessor's Station read cache
+            // must still be able to process the next contiguous historical Add.
+            let mut state = reopened.load().unwrap();
+            let prior = state
+                .mls_station_currents
+                .get_mut(alice_group.group_id().as_str())
+                .unwrap()
+                .remove(&3)
+                .unwrap();
+            assert_eq!(
+                prior.current_mls_commit_event_ref,
+                historical_predecessor.event.event_id
+            );
+            reopened.save(&mut state).unwrap();
             assert!(
                 reopened
                     .station_mls_current_for_scope_epoch(&scope, 3)
