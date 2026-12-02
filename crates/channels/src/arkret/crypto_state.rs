@@ -4782,7 +4782,11 @@ mod tests {
         let did = arkret::Did::new(format!("did:key:{multibase}")).unwrap();
         let station = arkret::project_did_to_core_id(&did).unwrap();
         let method = format!("{}#{multibase}", did.as_str());
-        let alice_actor = ActorId::account(test_account("ak:did_core:web:alice.example"));
+        let alice_account = AccountId::new(
+            DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
+            station.clone(),
+        );
+        let alice_actor = ActorId::account(alice_account.clone());
         let mut bob_account = test_account("ak:did_core:web:bob.example");
         bob_account.station_id = station.clone();
         let bob_actor = ActorId::account(bob_account);
@@ -4871,7 +4875,7 @@ mod tests {
             arkret::sidecar_participant_authority_digest(
                 sidecar_id,
                 realm_id,
-                &test_account("ak:did_core:web:alice.example"),
+                &alice_account,
                 &[arkret::SidecarParticipantAuthorityAgent {
                     agent_id: DidCoreId::new("ak:did_core:web:bob.example").unwrap(),
                     join_event_ref: FIXTURE_EVENT_1.clone(),
@@ -5220,7 +5224,7 @@ mod tests {
                     arkret::sidecar_participant_authority_digest(
                         sidecar_id,
                         realm_id,
-                        &test_account("ak:did_core:web:alice.example"),
+                        &alice_account,
                         &[arkret::SidecarParticipantAuthorityAgent {
                             agent_id: DidCoreId::new("ak:did_core:web:bob.example").unwrap(),
                             join_event_ref: FIXTURE_EVENT_1.clone(),
@@ -5367,7 +5371,7 @@ mod tests {
             arkret::sidecar_participant_authority_digest(
                 sidecar_id,
                 realm_id,
-                &test_account("ak:did_core:web:alice.example"),
+                &alice_account,
                 &[
                     arkret::SidecarParticipantAuthorityAgent {
                         agent_id: DidCoreId::new("ak:did_core:web:bob.example").unwrap(),
