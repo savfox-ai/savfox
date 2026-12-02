@@ -4712,6 +4712,7 @@ mod tests {
         method: &str,
     ) -> Vec<arkret::MlsSelfRosterAuthorityReadResponseBody> {
         let mut manifest = manifest.clone();
+        manifest.issued_at = arkret::canonical::normalize_timestamp_canonical(Utc::now());
         manifest.total_record_count = records.len() as u64;
         manifest.page_count = records.len() as u64;
         manifest.records_digest =
@@ -4879,6 +4880,14 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        let attestation = signed_test_claim(
+            &package,
+            &alice_actor,
+            &scope,
+            &FIXTURE_EVENT_9,
+            &seed,
+            &method,
+        );
         let add = alice_group
             .add_member_with_governance_binding(&package, &binding)
             .unwrap();
@@ -5020,14 +5029,6 @@ mod tests {
         assert_eq!(round_trip.service_id, station);
         let placeholder = json!({"kid":method,"signature_algorithm":"Ed25519","signature":"AQ"});
         let at = Utc::now();
-        let attestation = signed_test_claim(
-            &package,
-            &alice_actor,
-            &scope,
-            &FIXTURE_EVENT_9,
-            &seed,
-            &method,
-        );
         assert_eq!(leaf.signature_key, attestation.leaf_signature_key_base64url);
         let records = vec![
             MlsRosterRecord::Genesis {
@@ -5366,6 +5367,14 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        let next_attestation = signed_test_claim(
+            &charlie_package,
+            bob_group.local_actor_id(),
+            &scope,
+            &FIXTURE_EVENT_13,
+            &seed,
+            &method,
+        );
         let next_add = bob_group
             .add_member_with_governance_binding(&charlie_package, &next_binding)
             .unwrap();
@@ -5389,6 +5398,10 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        let committed_at = arkret::canonical::normalize_timestamp_canonical(Utc::now());
+        next_accepted.event.created_at = committed_at;
+        next_accepted.commit.committed_at = committed_at;
+        next_accepted.commit.signature.created_at = committed_at;
         next_accepted.commit.event_ref = next_accepted.event.event_id.clone();
         next_accepted.commit.commit_id = RealmCommitId::from_digest([63; 32]);
         next_accepted.commit.previous_commit_ref =
@@ -5415,14 +5428,6 @@ mod tests {
             .find(|p| p.proposal_type == 1)
             .unwrap();
         let mut next_records = records.clone();
-        let next_attestation = signed_test_claim(
-            &charlie_package,
-            &next_accepted.event.actor_id,
-            &scope,
-            &FIXTURE_EVENT_13,
-            &seed,
-            &method,
-        );
         next_records.push(MlsRosterRecord::Add {
             commit_event_ref: next_accepted.event.event_id.clone(),
             consumed_proposal_ordinal: next_proposal.ordinal,
