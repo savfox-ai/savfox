@@ -23,6 +23,12 @@ pub enum SubagentStatus {
     Cancelled,
 }
 
+impl SubagentStatus {
+    fn is_active(&self) -> bool {
+        matches!(self, Self::Pending | Self::Running)
+    }
+}
+
 /// Metadata about a single subagent instance.
 #[derive(Debug, Clone)]
 pub struct SubagentEntry {
@@ -79,7 +85,7 @@ impl SubagentRegistry {
         }
     }
 
-    /// Register a new subagent. Returns `Err` if limits are exceeded.
+    /// Register a new subagent. IDs remain reserved until their entries are pruned.
     pub async fn register(
         &self,
         id: SubagentId,
@@ -98,12 +104,11 @@ impl SubagentRegistry {
         }
 
         // Check concurrency limit.
-        let entries = self.entries.read().await;
-        let active_count = entries
-            .values()
-            .filter(|e| matches!(e.status, SubagentStatus::Pending | SubagentStatus::Running))
-            .count();
-        drop(entries);
+        let mut entries = self.entries.write().await;
+        if entries.contains_key(&id) {
+            return Err(SubagentRegistryError::DuplicateId { id });
+        }
+        let active_count = entries.values().filter(|e| e.status.is_active()).count();
 
         if active_count >= self.max_concurrent {
             return Err(SubagentRegistryError::MaxConcurrentExceeded {
@@ -123,15 +128,19 @@ impl SubagentRegistry {
             tokens_used: 0,
         };
 
-        self.entries.write().await.insert(id.clone(), entry);
+        entries.insert(id.clone(), entry);
+        drop(entries);
         info!(subagent_id = %id, "subagent registered");
         Ok(())
     }
 
-    /// Update the status of a subagent.
+    /// Update an active subagent. Its first terminal outcome is retained until pruning.
     pub async fn update_status(&self, id: &str, status: SubagentStatus) {
         let mut entries = self.entries.write().await;
         if let Some(entry) = entries.get_mut(id) {
+            if !entry.status.is_active() {
+                return;
+            }
             info!(
                 subagent_id = %id,
                 old_status = ?entry.status,
@@ -148,7 +157,7 @@ impl SubagentRegistry {
     pub async fn record_tokens(&self, id: &str, tokens: usize) {
         let mut entries = self.entries.write().await;
         if let Some(entry) = entries.get_mut(id) {
-            entry.tokens_used += tokens;
+            entry.tokens_used = entry.tokens_used.saturating_add(tokens);
         }
     }
 
@@ -180,7 +189,7 @@ impl SubagentRegistry {
             .read()
             .await
             .values()
-            .filter(|e| matches!(e.status, SubagentStatus::Pending | SubagentStatus::Running))
+            .filter(|e| e.status.is_active())
             .cloned()
             .collect()
     }
@@ -207,19 +216,19 @@ impl SubagentRegistry {
             .read()
             .await
             .values()
-            .filter(|e| matches!(e.status, SubagentStatus::Pending | SubagentStatus::Running))
-            .map(|e| e.tokens_used)
-            .sum()
+            .filter(|e| e.status.is_active())
+            .fold(0usize, |sum, entry| sum.saturating_add(entry.tokens_used))
     }
 
     /// Prune completed/failed/cancelled entries older than the given duration.
     pub async fn prune_older_than(&self, age: std::time::Duration) {
-        let cutoff = Instant::now() - age;
+        let Some(cutoff) = Instant::now().checked_sub(age) else {
+            return;
+        };
         let mut entries = self.entries.write().await;
         entries.retain(|_, e| {
             // Keep active entries and recent ones.
-            matches!(e.status, SubagentStatus::Pending | SubagentStatus::Running)
-                || e.created_at > cutoff
+            e.status.is_active() || e.created_at > cutoff
         });
     }
 
@@ -229,7 +238,7 @@ impl SubagentRegistry {
             .read()
             .await
             .values()
-            .filter(|e| matches!(e.status, SubagentStatus::Pending | SubagentStatus::Running))
+            .filter(|e| e.status.is_active())
             .count()
     }
 }
@@ -243,6 +252,8 @@ impl Default for SubagentRegistry {
 /// Errors returned by the subagent registry.
 #[derive(Debug, thiserror::Error)]
 pub enum SubagentRegistryError {
+    #[error("subagent ID already registered: {id}")]
+    DuplicateId { id: SubagentId },
     #[error("maximum nesting depth exceeded (max: {max}, requested: {requested})")]
     MaxDepthExceeded { max: u32, requested: u32 },
     #[error("maximum concurrent subagents exceeded (max: {max})")]
@@ -284,6 +295,64 @@ mod tests {
         let entry = registry.get("sa-1").await.unwrap();
         assert!(matches!(entry.status, SubagentStatus::Completed { .. }));
         assert_eq!(entry.tokens_used, 500);
+    }
+
+    #[tokio::test]
+    async fn simultaneous_registrations_share_one_slot() {
+        let registry = Arc::new(SubagentRegistry::with_limits(1, 1));
+        // Queue both writers before letting either registration inspect capacity.
+        let guard = registry.entries.write().await;
+        let mut tasks = tokio::task::JoinSet::new();
+        for id in ["a", "b"] {
+            let registry = Arc::clone(&registry);
+            tasks.spawn(async move {
+                registry
+                    .register(id.into(), None, "m".into(), "task".into(), 0, 100)
+                    .await
+            });
+        }
+        tokio::task::yield_now().await;
+        drop(guard);
+        let mut admitted = 0;
+        while let Some(result) = tasks.join_next().await {
+            match result.unwrap() {
+                Ok(()) => admitted += 1,
+                Err(SubagentRegistryError::MaxConcurrentExceeded { max: 1 }) => {}
+                result => panic!("unexpected registration: {result:?}"),
+            }
+        }
+        assert_eq!(admitted, 1);
+    }
+
+    #[tokio::test]
+    async fn duplicate_and_late_events_preserve_results_and_token_counts() {
+        let registry = SubagentRegistry::new();
+        for id in ["a", "b"] {
+            registry
+                .register(id.into(), None, "m".into(), "task".into(), 0, 100)
+                .await
+                .unwrap();
+            registry.record_tokens(id, usize::MAX).await;
+            registry.record_tokens(id, 1).await;
+        }
+        assert_eq!(registry.total_tokens_used().await, usize::MAX);
+        registry.complete("a", "done".into()).await;
+        registry.update_status("a", SubagentStatus::Running).await;
+        assert!(matches!(
+            registry
+                .register("a".into(), None, "m".into(), "again".into(), 0, 50)
+                .await,
+            Err(SubagentRegistryError::DuplicateId { .. })
+        ));
+        registry.prune_older_than(std::time::Duration::MAX).await;
+        let entry = registry.get("a").await.unwrap();
+        assert_eq!(entry.tokens_used, usize::MAX);
+        assert_eq!(
+            entry.status,
+            SubagentStatus::Completed {
+                result_summary: "done".into()
+            }
+        );
     }
 
     #[tokio::test]
