@@ -5064,6 +5064,7 @@ mod tests {
             cursor: None,
         };
         let manifest: MlsRosterAuthorityManifest = serde_json::from_value(json!({
+            "sidecar_backup_strategy": arkret::EncryptionBackupStrategy::EpochContentRoots,
             "governance_station_id":station,"realm_id":realm_id,"effective_scope":scope,"mls_group_id":alice_group.group_id(),"genesis_event_ref":*FIXTURE_EVENT_1,"group_info_ref":info_ref,"ratchet_tree_ref":tree_ref,"target_commit_event_ref":accepted.event.event_id,"target_epoch":"1","authority_head_commit_event_ref":accepted.event.event_id,"caller_actor_id":alice_actor,"total_record_count":2,"page_count":1,"records_digest":arkret::canonical::canonical_sha256(&records).unwrap(),"issued_at":arkret::canonical::format_timestamp_canonical(at),"signature":placeholder
         })).unwrap();
         let pages =
