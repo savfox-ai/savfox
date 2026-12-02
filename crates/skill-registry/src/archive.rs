@@ -130,10 +130,18 @@ fn lock_and_recover(root: &Path) -> Result<fs::File> {
         Ok(metadata) => {
             anyhow::ensure!(metadata.is_dir(), "invalid ZIP staging directory");
             match target.symlink_metadata() {
-                Ok(installed) => anyhow::ensure!(
-                    installed.is_dir(),
-                    "unexpected file at installed skill path"
-                ),
+                Ok(installed) => {
+                    anyhow::ensure!(
+                        installed.is_dir(),
+                        "unexpected file at installed skill path"
+                    );
+                    anyhow::ensure!(
+                        !(stage.join("new").try_exists()?
+                            && stage.join("previous").try_exists()?),
+                        "target was recreated during interrupted replacement; previous skill retained at {}",
+                        stage.join("previous").display()
+                    );
+                }
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
                     fs::rename(stage.join("previous"), &target)
                         .context("cannot restore interrupted ZIP replacement")?;
@@ -161,6 +169,20 @@ pub(super) fn recover_before_inspection(root: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn prepare_skill_parent(skills_dir: &Path, target: &Path) -> Result<PathBuf> {
+    fs::create_dir_all(skills_dir)?;
+    // A missing ancestor may itself be the target of an interrupted replacement.
+    let _lock = lock_and_recover(skills_dir)?;
+    let parent = target.parent().context("skill needs a parent directory")?;
+    fs::create_dir_all(parent)?;
+    let parent = parent.canonicalize()?;
+    anyhow::ensure!(
+        parent.starts_with(skills_dir.canonicalize()?),
+        "skill parent outside skills directory"
+    );
+    Ok(parent)
+}
+
 /// Prepare the complete tree before publishing. Concurrent ZIP installers recheck skip/overwrite
 /// under the same filesystem lock. A failed replacement restores the previous directory.
 pub(super) fn replace_from_archive(
@@ -169,14 +191,7 @@ pub(super) fn replace_from_archive(
     skip_existing: bool,
     prepare: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<bool> {
-    let parent = target.parent().context("skill needs a parent directory")?;
-    fs::create_dir_all(parent)?;
-    let parent = parent.canonicalize()?;
-    anyhow::ensure!(
-        parent.starts_with(skills_dir.canonicalize()?),
-        "skill parent outside skills directory"
-    );
-    recover_before_inspection(skills_dir)?;
+    let parent = prepare_skill_parent(skills_dir, target)?;
     if skip_existing && target.is_dir() {
         return Ok(false);
     }
@@ -273,6 +288,33 @@ mod tests {
             assert!(!root.join(JOURNAL).exists());
             recover_before_inspection(root).unwrap();
         }
+    }
+
+    #[test]
+    fn nested_install_recovers_its_parent_before_creating_directories() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let stage = root.join(".savfox-install-test");
+        fs::create_dir_all(stage.join("new")).unwrap();
+        fs::create_dir(stage.join("previous")).unwrap();
+        fs::write(stage.join("previous/SKILL.md"), "parent").unwrap();
+        Replacement {
+            target: "org".into(),
+            stage_name: ".savfox-install-test".into(),
+        }
+        .persist(root)
+        .unwrap();
+        let child = root.join("org/child");
+        replace_from_archive(root, &child, true, |new| {
+            fs::write(new.join("SKILL.md"), "child")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("org/SKILL.md")).unwrap(),
+            "parent"
+        );
+        assert_eq!(fs::read_to_string(child.join("SKILL.md")).unwrap(), "child");
     }
 
     #[test]

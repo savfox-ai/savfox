@@ -93,10 +93,10 @@ impl SkillInstaller {
         let version = package.manifest.version.to_string();
         let install_path = self.install_path_for(package)?;
 
-        // Ensure parent directories exist (e.g. github.com/org/).
-        if let Some(parent) = install_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
+        let root = self.skills_dir.clone();
+        let target = install_path.clone();
+        tokio::task::spawn_blocking(move || crate::archive::prepare_skill_parent(&root, &target))
+            .await??;
 
         info!(name = %name, version = %version, "installing skill");
 
