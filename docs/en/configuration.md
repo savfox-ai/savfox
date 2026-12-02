@@ -92,6 +92,8 @@ For ChatGPT-managed authentication (recommended), use `savfox login` instead of 
 
 ### Model Selection
 
+When several provider accounts offer the same model name, Savfox resolves the default model and its capabilities using the selected account. Refreshing a provider catalog preserves the imported catalogs of other accounts.
+
 ```toml
 [model]
 provider_id = "openai"
