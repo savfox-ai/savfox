@@ -36,7 +36,7 @@ use sha1::{Digest, Sha1};
 use tokio::sync::{Mutex, oneshot};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
-use tracing::{instrument, warn};
+use tracing::{debug, instrument, warn};
 
 use crate::config::types::{McpServerConfig, McpServerTransportConfig};
 use crate::mcp::SAVFOX_APPS_MCP_SERVER_NAME;
@@ -252,8 +252,16 @@ impl AsyncManagedClient {
                 return Err(error.into());
             }
 
-            let client =
-                Arc::new(make_rmcp_client(&server_name, config.transport, store_mode).await?);
+            let started = tokio::time::Instant::now();
+            let client = make_rmcp_client(&server_name, config.transport, store_mode).await;
+            debug!(
+                server = %server_name,
+                phase = "transport",
+                elapsed_ms = started.elapsed().as_millis(),
+                success = client.is_ok(),
+                "MCP startup phase finished"
+            );
+            let client = Arc::new(client?);
             match start_server_task(
                 server_name,
                 client,
@@ -869,14 +877,23 @@ async fn start_server_task(
 
     let send_elicitation = elicitation_requests.make_sender(server_name.clone(), tx_event);
 
+    let started = tokio::time::Instant::now();
     let initialize_result = client
         .initialize(params, startup_timeout, send_elicitation)
-        .await
-        .map_err(StartupOutcomeError::from)?;
+        .await;
+    debug!(server = %server_name, phase = "initialize", elapsed_ms = started.elapsed().as_millis(),
+        success = initialize_result.is_ok(), "MCP startup phase finished");
+    let initialize_result = initialize_result.map_err(StartupOutcomeError::from)?;
 
-    let tools = list_tools_for_client(&server_name, &client, startup_timeout)
-        .await
-        .map_err(StartupOutcomeError::from)?;
+    let started = tokio::time::Instant::now();
+    let discovery = list_tools_for_client(&server_name, startup_timeout, |params, remaining| {
+        client.list_tools_with_connector_ids(params, remaining)
+    })
+    .await;
+    debug!(server = %server_name, phase = "tools/list", elapsed_ms = started.elapsed().as_millis(),
+        success = discovery.is_ok(), tool_count = discovery.as_ref().ok().map(|tools| tools.len()),
+        "MCP startup phase finished");
+    let tools = discovery.map_err(StartupOutcomeError::from)?;
 
     let server_supports_sandbox_state_capability = initialize_result
         .capabilities
@@ -940,16 +957,31 @@ async fn make_rmcp_client(
     }
 }
 
-async fn list_tools_for_client(
+async fn list_tools_for_client<F>(
     server_name: &str,
-    client: &Arc<RmcpClient>,
     timeout: Option<Duration>,
-) -> Result<Vec<ToolInfo>> {
-    let resp = client.list_tools_with_connector_ids(None, timeout).await?;
-    Ok(resp
-        .tools
-        .into_iter()
-        .map(|tool| {
+    mut list_page: impl FnMut(Option<PaginatedRequestParams>, Option<Duration>) -> F,
+) -> Result<Vec<ToolInfo>>
+where
+    F: std::future::Future<Output = Result<savfox_rmcp_client::ListToolsWithConnectorIdResult>>,
+{
+    let started = tokio::time::Instant::now();
+    let mut tools = Vec::new();
+    let mut seen = HashSet::new();
+    let mut params = None;
+    loop {
+        let remaining = timeout.map(|limit| limit.saturating_sub(started.elapsed()));
+        anyhow::ensure!(
+            remaining != Some(Duration::ZERO),
+            "tools/list request timed out"
+        );
+        let page = match remaining {
+            Some(remaining) => tokio::time::timeout(remaining, list_page(params, Some(remaining)))
+                .await
+                .context("tools/list request timed out")??,
+            None => list_page(params, None).await?,
+        };
+        tools.extend(page.tools.into_iter().map(|tool| {
             let connector_name = tool.connector_name;
             let mut tool_def = tool.tool;
             if let Some(title) = tool_def.title.as_deref() {
@@ -966,8 +998,16 @@ async fn list_tools_for_client(
                 connector_id: tool.connector_id,
                 connector_name,
             }
-        })
-        .collect())
+        }));
+        let Some(cursor) = page.next_cursor else {
+            return Ok(tools);
+        };
+        anyhow::ensure!(
+            seen.insert(cursor.clone()),
+            "MCP tools/list returned a repeated cursor"
+        );
+        params = Some(PaginatedRequestParams::default().with_cursor(Some(cursor)));
+    }
 }
 
 fn validate_mcp_server_name(server_name: &str) -> Result<()> {
@@ -1049,6 +1089,60 @@ mod tests {
     use savfox_protocol::protocol::McpAuthStatus;
 
     use super::*;
+
+    #[tokio::test]
+    async fn startup_discovers_later_pages_and_preserves_connector_metadata() {
+        use savfox_rmcp_client::{ListToolsWithConnectorIdResult, ToolWithConnectorId};
+        let mut calls = 0;
+        let tools = list_tools_for_client(
+            "sample",
+            Some(Duration::from_secs(1)),
+            |params, remaining| {
+                calls += 1;
+                assert!(remaining.is_some_and(|d| d <= Duration::from_secs(1)));
+                let cursor = params.and_then(|p| p.cursor);
+                let (name, next) = match cursor.as_deref() {
+                    None => ("first", Some("second-page".to_owned())),
+                    Some("second-page") => ("second", None),
+                    other => panic!("unexpected cursor {other:?}"),
+                };
+                std::future::ready(Ok(ListToolsWithConnectorIdResult {
+                    next_cursor: next,
+                    tools: vec![ToolWithConnectorId {
+                        tool: create_test_tool("sample", name).tool,
+                        connector_id: Some(name.into()),
+                        connector_name: None,
+                    }],
+                }))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(tools[1].tool_name, "second");
+        assert_eq!(tools[1].connector_id.as_deref(), Some("second"));
+    }
+
+    #[tokio::test]
+    async fn startup_rejects_cursor_cycles_and_times_out_incomplete_discovery() {
+        let err = list_tools_for_client("test", None, |_, _| {
+            std::future::ready(Ok(savfox_rmcp_client::ListToolsWithConnectorIdResult {
+                next_cursor: Some("again".into()),
+                tools: Vec::new(),
+            }))
+        })
+        .await
+        .err()
+        .expect("discovery must fail");
+        assert!(err.to_string().contains("repeated cursor"));
+        let err = list_tools_for_client("test", Some(Duration::from_millis(10)), |_, _| {
+            std::future::pending()
+        })
+        .await
+        .err()
+        .expect("discovery must fail");
+        assert!(err.to_string().contains("timed out"));
+    }
 
     fn create_test_tool(server_name: &str, tool_name: &str) -> ToolInfo {
         ToolInfo {
