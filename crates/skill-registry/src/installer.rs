@@ -1,4 +1,4 @@
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use savfox_http_client::custom_ca::build_reqwest_client_with_custom_ca;
@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 use zip::ZipArchive;
 
+use crate::archive::{extract_entry, normalized_entry_name, replace_from_archive};
 use crate::package::{SkillManifest, SkillPackage, SkillSourceType};
 
 #[derive(Debug, Clone)]
@@ -128,7 +129,7 @@ impl SkillInstaller {
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("package has no download URL"))?;
 
-        let response = self.http_client.get(url).send().await?;
+        let response = self.http_client.get(url).send().await?.error_for_status()?;
         let total_bytes = response.content_length().unwrap_or(0);
         let mut downloaded: u64 = 0;
 
@@ -169,13 +170,13 @@ impl SkillInstaller {
             }
         }
 
-        self.extract_and_install(&bytes, package, install_path, progress_tx)
+        self.extract_and_install(bytes, package, install_path, progress_tx)
             .await
     }
 
     async fn extract_and_install(
         &self,
-        zip_bytes: &[u8],
+        zip_bytes: Vec<u8>,
         package: &SkillPackage,
         install_path: &Path,
         progress_tx: Option<tokio::sync::mpsc::Sender<InstallProgress>>,
@@ -183,144 +184,31 @@ impl SkillInstaller {
         let install_path = install_path.to_path_buf();
         let package_name = package.manifest.name.clone();
         let package_version = package.manifest.version.to_string();
-        let zip_bytes = zip_bytes.to_vec();
-
+        let skills_dir = self.skills_dir.clone();
+        let manifest = package.manifest.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let reader = Cursor::new(&zip_bytes);
-            let mut archive = match ZipArchive::new(reader) {
-                Ok(a) => a,
-                Err(err) => {
-                    return InstallResult {
-                        success: false,
-                        name: package_name,
-                        version: package_version,
-                        install_path: install_path.clone(),
-                        error: Some(format!("failed to open archive: {err}")),
-                    };
+            let outcome = replace_from_archive(&skills_dir, &install_path, false, |stage| {
+                let mut archive = ZipArchive::new(Cursor::new(&zip_bytes))?;
+                anyhow::ensure!(!archive.is_empty(), "empty skill archive");
+                for index in 0..archive.len() {
+                    let name = archive
+                        .name_for_index(index)
+                        .ok_or_else(|| anyhow::anyhow!("missing ZIP entry {index}"))??;
+                    let relative = normalized_entry_name(name.as_ref())?;
+                    extract_entry(&mut archive, index, stage, &relative)?;
                 }
-            };
-            let total_files = archive.len();
-
-            if install_path.exists()
-                && let Err(err) = std::fs::remove_dir_all(&install_path)
-            {
-                return InstallResult {
-                    success: false,
-                    name: package_name,
-                    version: package_version,
-                    install_path: install_path.clone(),
-                    error: Some(format!("failed to remove existing dir: {err}")),
-                };
-            }
-            if let Err(err) = std::fs::create_dir_all(&install_path) {
-                return InstallResult {
-                    success: false,
-                    name: package_name,
-                    version: package_version,
-                    install_path: install_path.clone(),
-                    error: Some(format!("failed to create dir: {err}")),
-                };
-            }
-
-            for i in 0..total_files {
-                let mut file = match archive.by_index(i) {
-                    Ok(f) => f,
-                    Err(err) => {
-                        return InstallResult {
-                            success: false,
-                            name: package_name,
-                            version: package_version,
-                            install_path: install_path.clone(),
-                            error: Some(format!("failed to read file {i}: {err}")),
-                        };
-                    }
-                };
-                let outpath = match file.enclosed_name() {
-                    Some(path) => install_path.join(path),
-                    None => continue,
-                };
-
-                if file.is_dir() {
-                    if let Err(err) = std::fs::create_dir_all(&outpath) {
-                        return InstallResult {
-                            success: false,
-                            name: package_name,
-                            version: package_version,
-                            install_path: install_path.clone(),
-                            error: Some(format!("failed to create subdir: {err}")),
-                        };
-                    }
-                } else {
-                    if let Some(p) = outpath.parent()
-                        && !p.exists()
-                        && let Err(err) = std::fs::create_dir_all(p)
-                    {
-                        return InstallResult {
-                            success: false,
-                            name: package_name,
-                            version: package_version,
-                            install_path: install_path.clone(),
-                            error: Some(format!("failed to create parent dir: {err}")),
-                        };
-                    }
-                    let mut buffer = Vec::new();
-                    if let Err(err) = file.read_to_end(&mut buffer) {
-                        return InstallResult {
-                            success: false,
-                            name: package_name,
-                            version: package_version,
-                            install_path: install_path.clone(),
-                            error: Some(format!("failed to read file content: {err}")),
-                        };
-                    }
-                    if let Err(err) = std::fs::write(&outpath, &buffer) {
-                        return InstallResult {
-                            success: false,
-                            name: package_name,
-                            version: package_version,
-                            install_path: install_path.clone(),
-                            error: Some(format!("failed to write file: {err}")),
-                        };
-                    }
-                }
-            }
-
-            let manifest_path = install_path.join(".savfox-manifest.json");
-            let manifest = SkillManifest {
-                name: package_name.clone(),
-                version: semver::Version::parse(&package_version)
-                    .unwrap_or(semver::Version::new(0, 0, 0)),
-                description: String::new(),
-                ..Default::default()
-            };
-            let manifest_json = match serde_json::to_string_pretty(&manifest) {
-                Ok(j) => j,
-                Err(err) => {
-                    return InstallResult {
-                        success: false,
-                        name: package_name,
-                        version: package_version,
-                        install_path: install_path.clone(),
-                        error: Some(format!("failed to serialize manifest: {err}")),
-                    };
-                }
-            };
-            if let Err(err) = std::fs::write(&manifest_path, manifest_json) {
-                return InstallResult {
-                    success: false,
-                    name: package_name,
-                    version: package_version,
-                    install_path: install_path.clone(),
-                    error: Some(format!("failed to write manifest: {err}")),
-                };
-            }
-
+                std::fs::write(
+                    stage.join(".savfox-manifest.json"),
+                    serde_json::to_vec_pretty(&manifest)?,
+                )?;
+                Ok(())
+            });
             InstallResult {
-                success: true,
+                success: outcome.is_ok(),
                 name: package_name,
                 version: package_version,
-                install_path: install_path.clone(),
-                error: None,
+                install_path,
+                error: outcome.err().map(|err| format!("{err:#}")),
             }
         })
         .await?;
@@ -629,6 +517,7 @@ fn validate_skill_name(name: &str) -> anyhow::Result<()> {
             anyhow::bail!("skill name contains an unsafe path component: {name}");
         }
     }
+    normalized_entry_name(name)?;
     Ok(())
 }
 
@@ -731,6 +620,54 @@ fn git_sparse_clone(url: &str, dest: &Path, subdir: &str) -> Result<(), String> 
 #[cfg(test)]
 mod validation_tests {
     use super::{validate_git_url, validate_skill_name};
+
+    #[tokio::test]
+    async fn registry_zip_keeps_old_content_and_metadata_until_install_succeeds() {
+        use super::{SkillInstaller, SkillPackage};
+        use std::io::{Cursor, Write};
+
+        let home = tempfile::tempdir().unwrap();
+        let installer = SkillInstaller::new(home.path().to_owned());
+        let package: SkillPackage = serde_json::from_value(serde_json::json!({
+            "manifest": {"name":"demo", "version":"1.2.0", "description":"example skill"},
+            "source": {"type":"http"}, "installed": false
+        }))
+        .unwrap();
+        let target = home.path().join("demo");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("old"), "original").unwrap();
+        let failed = installer
+            .extract_and_install(Vec::new(), &package, &target, None)
+            .await
+            .unwrap();
+        assert!(!failed.success);
+        assert_eq!(
+            std::fs::read_to_string(target.join("old")).unwrap(),
+            "original"
+        );
+
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("SKILL.md", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"complete").unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        assert!(
+            installer
+                .extract_and_install(bytes, &package, &target, None)
+                .await
+                .unwrap()
+                .success
+        );
+        assert!(!target.join("old").exists());
+        assert_eq!(
+            std::fs::read_to_string(target.join("SKILL.md")).unwrap(),
+            "complete"
+        );
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(target.join(".savfox-manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(manifest["description"], "example skill");
+    }
 
     #[test]
     fn skill_name_accepts_normal_and_slashed_names() {

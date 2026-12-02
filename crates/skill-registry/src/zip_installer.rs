@@ -1,4 +1,6 @@
-use std::io::{Cursor, Read};
+use std::io::Cursor;
+
+use crate::archive::{extract_entry, normalized_entry_name, replace_from_archive};
 use std::path::{Path, PathBuf};
 
 use tracing::info;
@@ -47,15 +49,12 @@ pub async fn install_from_zip_bytes(
 pub fn detect_conflicts(zip_bytes: &[u8], skills_dir: &Path) -> anyhow::Result<Vec<ZipConflict>> {
     let reader = Cursor::new(zip_bytes);
     let archive = ZipArchive::new(reader)?;
-    let folders = collect_top_level_folders(&archive)?;
-    let effective = effective_skill_folders(&folders);
-
     let mut conflicts = Vec::new();
-    for name in &effective {
-        let target = skills_dir.join(name);
+    for skill in archive_skills(&archive)? {
+        let target = skills_dir.join(&skill.name);
         if target.exists() {
             conflicts.push(ZipConflict {
-                name: name.clone(),
+                name: skill.name,
                 existing_path: target,
             });
         }
@@ -72,160 +71,79 @@ fn install_zip_sync(
 
     let reader = Cursor::new(zip_bytes);
     let mut archive = ZipArchive::new(reader)?;
-    let folders = collect_top_level_folders(&archive)?;
-    let effective = effective_skill_folders(&folders);
-
-    // Determine the prefix to strip from zip entries.
-    // If there's a single "skills" folder, strip "skills/".
-    let strip_prefix = if folders.len() == 1 && folders[0].eq_ignore_ascii_case("skills") {
-        format!("{}/", folders[0])
-    } else {
-        String::new()
-    };
-
+    let skills = archive_skills(&archive)?;
     let mut result = ZipInstallResult {
         installed: Vec::new(),
         skipped: Vec::new(),
         errors: Vec::new(),
     };
-
-    for skill_name in &effective {
-        let target = skills_dir.join(skill_name);
-        if target.exists() {
-            match strategy {
-                ConflictStrategy::Skip => {
-                    info!(name = %skill_name, "skipping existing skill");
-                    result.skipped.push(skill_name.clone());
-                    continue;
+    for skill in skills {
+        let target = skills_dir.join(&skill.name);
+        let outcome = replace_from_archive(
+            skills_dir,
+            &target,
+            strategy == ConflictStrategy::Skip,
+            |stage| {
+                for (index, relative) in &skill.entries {
+                    extract_entry(&mut archive, *index, stage, relative)?;
                 }
-                ConflictStrategy::Overwrite => {
-                    if let Err(err) = std::fs::remove_dir_all(&target) {
-                        result.errors.push((
-                            skill_name.clone(),
-                            format!("failed to remove existing: {err}"),
-                        ));
-                        continue;
-                    }
-                }
+                Ok(())
+            },
+        );
+        match outcome {
+            Ok(true) => {
+                info!(name = %skill.name, path = %target.display(), "installed skill from zip");
+                result.installed.push(skill.name);
             }
-        }
-
-        // Extract files belonging to this skill.
-        let entry_prefix = if strip_prefix.is_empty() {
-            format!("{skill_name}/")
-        } else {
-            format!("{strip_prefix}{skill_name}/")
-        };
-
-        let mut extracted = false;
-        for i in 0..archive.len() {
-            let mut file = match archive.by_index(i) {
-                Ok(f) => f,
-                Err(_) => continue,
-            };
-
-            let full_name = normalized_entry_name(file.name()?.as_ref())?;
-
-            if !full_name.starts_with(&entry_prefix) {
-                continue;
-            }
-
-            let relative = &full_name[entry_prefix.len()..];
-            if relative.is_empty() {
-                std::fs::create_dir_all(&target).ok();
-                extracted = true;
-                continue;
-            }
-
-            let out_path = target.join(relative);
-            if file.is_dir() {
-                std::fs::create_dir_all(&out_path).ok();
-            } else {
-                if let Some(parent) = out_path.parent() {
-                    std::fs::create_dir_all(parent).ok();
-                }
-                let mut buf = Vec::new();
-                if file.read_to_end(&mut buf).is_ok()
-                    && let Err(err) = std::fs::write(&out_path, &buf)
-                {
-                    result
-                        .errors
-                        .push((skill_name.clone(), format!("write error: {err}")));
-                    continue;
-                }
-            }
-            extracted = true;
-        }
-
-        if extracted {
-            info!(name = %skill_name, path = %target.display(), "installed skill from zip");
-            result.installed.push(skill_name.clone());
+            Ok(false) => result.skipped.push(skill.name),
+            Err(err) => result.errors.push((skill.name, format!("{err:#}"))),
         }
     }
-
     Ok(result)
 }
 
-/// Collect distinct top-level folder names from a zip archive.
-fn collect_top_level_folders(archive: &ZipArchive<Cursor<&[u8]>>) -> anyhow::Result<Vec<String>> {
-    let mut folders = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+struct ArchiveSkill {
+    name: String,
+    entries: Vec<(usize, String)>,
+}
 
-    for i in 0..archive.len() {
-        let Some(name) = archive.name_for_index(i) else {
+fn archive_skills(archive: &ZipArchive<Cursor<&[u8]>>) -> anyhow::Result<Vec<ArchiveSkill>> {
+    let mut entries = Vec::new();
+    for index in 0..archive.len() {
+        let name = archive
+            .name_for_index(index)
+            .ok_or_else(|| anyhow::anyhow!("missing ZIP entry {index}"))??;
+        let path = normalized_entry_name(name.as_ref())?;
+        if path.contains('/') {
+            entries.push((index, path));
+        }
+    }
+    let wrapped = entries.iter().all(|(_, path)| {
+        path.split('/')
+            .next()
+            .is_some_and(|root| root.eq_ignore_ascii_case("skills"))
+    });
+    let mut groups = Vec::<ArchiveSkill>::new();
+    let mut indices = std::collections::HashMap::new();
+    for (index, path) in entries {
+        let path = if wrapped {
+            path.split_once('/').map_or("", |(_, rest)| rest)
+        } else {
+            &path
+        };
+        let Some((skill, relative)) = path.split_once('/') else {
             continue;
         };
-        let name = normalized_entry_name(name?.as_ref())?;
-        if let Some(top) = name.split('/').next()
-            && !top.is_empty()
-            && seen.insert(top.to_owned())
-        {
-            folders.push(top.to_owned());
-        }
+        let group = *indices.entry(skill.to_owned()).or_insert_with(|| {
+            groups.push(ArchiveSkill {
+                name: skill.to_owned(),
+                entries: Vec::new(),
+            });
+            groups.len() - 1
+        });
+        groups[group].entries.push((index, relative.to_owned()));
     }
-    Ok(folders)
-}
-
-// Normalize separators before checking components, so an archive produced on
-// another platform cannot turn a parent directory into an overwrite target.
-fn normalized_entry_name(raw: &str) -> anyhow::Result<String> {
-    use std::path::Component;
-
-    let name = raw.replace('\\', "/");
-    let mut parts = Vec::new();
-    for component in Path::new(&name).components() {
-        match component {
-            Component::Normal(part) => {
-                let part = part
-                    .to_str()
-                    .ok_or_else(|| anyhow::anyhow!("ZIP path is not UTF-8"))?;
-                if part.contains(':') || part.ends_with('.') || part.ends_with(' ') {
-                    anyhow::bail!("ZIP path has an ambiguous component: {raw}");
-                }
-                parts.push(part);
-            }
-            Component::CurDir => {}
-            _ => anyhow::bail!("ZIP path leaves its installation directory: {raw}"),
-        }
-    }
-    let mut normalized = parts.join("/");
-    if name.ends_with('/') && !normalized.is_empty() {
-        normalized.push('/');
-    }
-    Ok(normalized)
-}
-
-/// If there's a single top-level folder named "skills", return its children.
-/// Otherwise return the top-level folders themselves.
-fn effective_skill_folders(top_level: &[String]) -> Vec<String> {
-    // The detection of "skills" subfolder children would require reading the
-    // archive again. For simplicity, if the only top-level folder is "skills",
-    // we just return the top_level as-is — the strip_prefix logic in
-    // install_zip_sync handles the actual extraction correctly.
-    //
-    // In practice the caller should enumerate children of "skills/" from the
-    // archive. For now we return the top-level folders directly.
-    top_level.to_vec()
+    Ok(groups)
 }
 
 #[cfg(test)]
@@ -246,6 +164,29 @@ mod tests {
             }
         }
         writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn wrapped_zip_conflicts_and_partial_write_failures_are_per_skill() {
+        let home = tempfile::tempdir().unwrap();
+        let old = home.path().join("one");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("SKILL.md"), "previous version").unwrap();
+        let zip = make_test_zip(&[
+            ("skills/one/file", b"regular file"),
+            ("skills/one/file/nested", b"cannot be written"),
+            ("skills/two/SKILL.md", b"new independent skill"),
+        ]);
+        assert_eq!(detect_conflicts(&zip, home.path()).unwrap()[0].name, "one");
+        let result = install_zip_sync(&zip, home.path(), ConflictStrategy::Overwrite).unwrap();
+        assert_eq!(result.installed, ["two"]);
+        assert_eq!(result.errors.len(), 1);
+        assert_eq!(result.errors[0].0, "one");
+        assert_eq!(
+            std::fs::read_to_string(old.join("SKILL.md")).unwrap(),
+            "previous version"
+        );
+        assert!(!old.join("file").exists());
     }
 
     #[tokio::test]

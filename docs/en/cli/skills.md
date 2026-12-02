@@ -61,6 +61,8 @@ The agent reads the skill's SKILL.md file and follows its instructions.
 | `apple-reminders` | Apple Reminders (macOS) |
 | `things` | Things 3 task management (macOS) |
 
+Registry ZIP updates are unpacked before replacing the installed skill. Gateway uploads handle each skill independently and accept either top-level skill folders or a single `skills/` wrapper. If extraction fails, the existing version of that skill stays installed.
+
 ## Creating Custom Skills
 
 See [Creating Custom Skills](../tools/creating-skills.md) for the full guide.
