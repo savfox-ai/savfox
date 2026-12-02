@@ -13,14 +13,34 @@ pub enum RequestCompression {
     Zstd,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Request {
     pub method: Method,
     pub url: String,
     pub headers: HeaderMap,
     pub body: Option<Value>,
+    /// Omit the JSON payload from transport traces and debug formatting.
+    pub redact_body: bool,
     pub compression: RequestCompression,
     pub timeout: Option<Duration>,
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut request = f.debug_struct("Request");
+        request
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("header_names", &self.headers.keys().collect::<Vec<_>>())
+            .field("compression", &self.compression)
+            .field("timeout", &self.timeout);
+        if self.redact_body {
+            request.field("body", &"[redacted]");
+        } else {
+            request.field("body", &self.body);
+        }
+        request.finish()
+    }
 }
 
 impl Request {
@@ -31,6 +51,7 @@ impl Request {
             url,
             headers: HeaderMap::new(),
             body: None,
+            redact_body: false,
             compression: RequestCompression::None,
             timeout: None,
         }

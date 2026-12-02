@@ -92,6 +92,7 @@ impl Provider {
             url: self.url_for_path(path),
             headers: self.headers.clone(),
             body: None,
+            redact_body: true,
             compression: RequestCompression::None,
             timeout: None,
         }
