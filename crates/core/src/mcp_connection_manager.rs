@@ -265,7 +265,9 @@ impl AsyncManagedClient {
             match start_server_task(
                 server_name,
                 client,
-                config.startup_timeout_sec.or(Some(DEFAULT_STARTUP_TIMEOUT)),
+                config
+                    .startup_timeout_sec
+                    .unwrap_or(DEFAULT_STARTUP_TIMEOUT),
                 config.tool_timeout_sec.unwrap_or(DEFAULT_TOOL_TIMEOUT),
                 tool_filter,
                 tx_event,
@@ -815,7 +817,7 @@ impl From<anyhow::Error> for StartupOutcomeError {
 async fn start_server_task(
     server_name: String,
     client: Arc<RmcpClient>,
-    startup_timeout: Option<Duration>, // TODO: cancel_token should handle this.
+    startup_timeout: Duration,
     tool_timeout: Duration,
     tool_filter: ToolFilter,
     tx_event: Sender<Event>,
@@ -833,23 +835,13 @@ async fn start_server_task(
 
     let send_elicitation = elicitation_requests.make_sender(server_name.clone(), tx_event);
 
-    let started = tokio::time::Instant::now();
-    let initialize_result = client
-        .initialize(params, startup_timeout, send_elicitation)
-        .await;
-    debug!(server = %server_name, phase = "initialize", elapsed_ms = started.elapsed().as_millis(),
-        success = initialize_result.is_ok(), "MCP startup phase finished");
-    let initialize_result = initialize_result.map_err(StartupOutcomeError::from)?;
-
-    let started = tokio::time::Instant::now();
-    let discovery = list_tools_for_client(&server_name, startup_timeout, |params, remaining| {
-        client.list_tools_with_connector_ids(params, remaining)
-    })
-    .await;
-    debug!(server = %server_name, phase = "tools/list", elapsed_ms = started.elapsed().as_millis(),
-        success = discovery.is_ok(), tool_count = discovery.as_ref().ok().map(|tools| tools.len()),
-        "MCP startup phase finished");
-    let tools = discovery.map_err(StartupOutcomeError::from)?;
+    let (initialize_result, tools) = initialize_and_discover(
+        &server_name,
+        startup_timeout,
+        client.initialize(params, None, send_elicitation),
+        |params, remaining| client.list_tools_with_connector_ids(params, remaining),
+    )
+    .await?;
 
     let server_supports_sandbox_state_capability = initialize_result
         .capabilities
@@ -867,6 +859,33 @@ async fn start_server_task(
     };
 
     Ok(managed)
+}
+
+async fn initialize_and_discover<F>(
+    server_name: &str,
+    timeout: Duration,
+    initialize: impl Future<Output = Result<rmcp::model::InitializeResult>>,
+    list_page: impl FnMut(Option<PaginatedRequestParams>, Option<Duration>) -> F,
+) -> Result<(rmcp::model::InitializeResult, Vec<ToolInfo>)>
+where
+    F: Future<Output = Result<savfox_rmcp_client::ListToolsWithConnectorIdResult>>,
+{
+    let started = tokio::time::Instant::now();
+    let initialized = tokio::time::timeout(timeout, initialize)
+        .await
+        .map_err(|_| anyhow!("timed out handshaking with MCP server after {timeout:?}"))
+        .and_then(|result| result);
+    debug!(server = %server_name, phase = "initialize", elapsed_ms = started.elapsed().as_millis(),
+        success = initialized.is_ok(), "MCP startup phase finished");
+    let initialized = initialized?;
+
+    let remaining = timeout.saturating_sub(started.elapsed());
+    let discovery_started = tokio::time::Instant::now();
+    let discovery = list_tools_for_client(server_name, Some(remaining), list_page).await;
+    debug!(server = %server_name, phase = "tools/list", elapsed_ms = discovery_started.elapsed().as_millis(),
+        success = discovery.is_ok(), tool_count = discovery.as_ref().ok().map(|tools| tools.len()),
+        "MCP startup phase finished");
+    Ok((initialized, discovery?))
 }
 
 async fn make_rmcp_client(
@@ -1066,6 +1085,70 @@ mod tests {
     use savfox_protocol::protocol::McpAuthStatus;
 
     use super::*;
+
+    // Simulate a server with a slow handshake and two tool-list pages.
+    async fn delayed_startup(
+        handshake_secs: u64,
+    ) -> Result<(rmcp::model::InitializeResult, Vec<ToolInfo>)> {
+        initialize_and_discover(
+            "slow",
+            Duration::from_secs(10),
+            async {
+                tokio::time::sleep(Duration::from_secs(handshake_secs)).await;
+                Ok(rmcp::model::InitializeResult::new(Default::default()))
+            },
+            |params, _| async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let next_cursor = if let Some(params) = params {
+                    assert_eq!(params.cursor.as_deref(), Some("last"));
+                    None
+                } else {
+                    Some("last".into())
+                };
+                Ok(savfox_rmcp_client::ListToolsWithConnectorIdResult {
+                    next_cursor,
+                    tools: Vec::new(),
+                })
+            },
+        )
+        .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_shares_one_timeout_across_handshake_and_all_pages() {
+        let started = tokio::time::Instant::now();
+        delayed_startup(5).await.unwrap();
+        assert_eq!(started.elapsed(), Duration::from_secs(9));
+
+        let started = tokio::time::Instant::now();
+        let err = delayed_startup(7)
+            .await
+            .err()
+            .expect("last page exceeds the deadline");
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+        assert_eq!(err.to_string(), "tools/list request timed out");
+        assert!(is_mcp_client_startup_timeout_error(&err.into()));
+
+        let started = tokio::time::Instant::now();
+        let err = delayed_startup(11)
+            .await
+            .err()
+            .expect("handshake exceeds the deadline");
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+        assert!(is_mcp_client_startup_timeout_error(&err.into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_can_be_cancelled_during_discovery() {
+        let token = CancellationToken::new();
+        let started = tokio::time::Instant::now();
+        let (outcome, ()) = tokio::join!(delayed_startup(3).or_cancel(&token), async {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            token.cancel();
+        });
+        assert!(matches!(outcome, Err(CancelErr::Cancelled)));
+        assert_eq!(started.elapsed(), Duration::from_secs(4));
+    }
 
     #[tokio::test]
     async fn startup_discovers_later_pages_and_preserves_connector_metadata() {

@@ -134,6 +134,7 @@ openssl-sys = { workspace = true, features = ["vendored"] }
 openssl-sys = { workspace = true, features = ["vendored"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 assert_cmd = { workspace = true }
 assert_matches = { workspace = true }
 savfox-arg0 = { workspace = true }
