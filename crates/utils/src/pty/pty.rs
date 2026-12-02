@@ -1,8 +1,7 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -139,30 +138,29 @@ pub async fn spawn_process_with_size(
     });
 
     let (exit_tx, exit_rx) = oneshot::channel::<i32>();
-    let exit_status = Arc::new(AtomicBool::new(false));
-    let wait_exit_status = Arc::clone(&exit_status);
-    let exit_code = Arc::new(StdMutex::new(None));
+    let exit_code = Arc::new(OnceLock::new());
     let wait_exit_code = Arc::clone(&exit_code);
-    let wait_handle: JoinHandle<()> = tokio::task::spawn_blocking(move || {
-        let code = match child.wait() {
-            Ok(status) => status.exit_code() as i32,
-            Err(_) => -1,
-        };
-        wait_exit_status.store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Ok(mut guard) = wait_exit_code.lock() {
-            *guard = Some(code);
-        }
-        let _ = exit_tx.send(code);
-    });
-
-    let handles = PtyHandles {
+    let handles = Arc::new(StdMutex::new(Some(PtyHandles {
         _slave: if cfg!(windows) {
             Some(pair.slave)
         } else {
             None
         },
         _master: pair.master,
-    };
+    })));
+    let wait_handles = Arc::clone(&handles);
+    let wait_handle: JoinHandle<()> = tokio::task::spawn_blocking(move || {
+        let code = match child.wait() {
+            Ok(status) => status.exit_code() as i32,
+            Err(_) => -1,
+        };
+        let _ = wait_exit_code.set(code);
+        let _ = exit_tx.send(code);
+        // Close the console after child exit so its reader can deliver the final bytes and EOF.
+        if let Ok(mut handles) = wait_handles.lock() {
+            handles.take();
+        }
+    });
 
     let (handle, output_rx) = ProcessHandle::new(
         pid,
@@ -174,9 +172,8 @@ pub async fn spawn_process_with_size(
         Vec::new(),
         writer_handle,
         wait_handle,
-        exit_status,
         exit_code,
-        Some(handles),
+        handles,
     );
 
     Ok(SpawnedProcess {

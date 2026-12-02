@@ -3,8 +3,7 @@ use std::io;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 #[cfg(target_os = "linux")]
@@ -191,19 +190,14 @@ async fn spawn_process_with_stdin_mode(
     });
 
     let (exit_tx, exit_rx) = oneshot::channel::<i32>();
-    let exit_status = Arc::new(AtomicBool::new(false));
-    let wait_exit_status = Arc::clone(&exit_status);
-    let exit_code = Arc::new(StdMutex::new(None));
+    let exit_code = Arc::new(OnceLock::new());
     let wait_exit_code = Arc::clone(&exit_code);
     let wait_handle: JoinHandle<()> = tokio::spawn(async move {
         let code = match child.wait().await {
             Ok(status) => status.code().unwrap_or(-1),
             Err(_) => -1,
         };
-        wait_exit_status.store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Ok(mut guard) = wait_exit_code.lock() {
-            *guard = Some(code);
-        }
+        let _ = wait_exit_code.set(code);
         let _ = exit_tx.send(code);
     });
 
@@ -222,9 +216,8 @@ async fn spawn_process_with_stdin_mode(
         reader_abort_handles,
         writer_handle,
         wait_handle,
-        exit_status,
         exit_code,
-        None,
+        Arc::default(),
     );
 
     Ok(SpawnedProcess {

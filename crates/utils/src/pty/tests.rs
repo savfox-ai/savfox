@@ -19,6 +19,37 @@ fn find_python() -> Option<String> {
 }
 
 #[cfg(windows)]
+#[tokio::test]
+async fn exit_code_and_final_output_are_observable_for_pipe_and_pty() -> anyhow::Result<()> {
+    let env = std::env::vars().collect();
+    let (program, args) = shell_command(if cfg!(windows) {
+        "echo last-line & exit /b 7"
+    } else {
+        "echo last-line; exit 7"
+    });
+    for tty in [false, true] {
+        let mut child = if tty {
+            spawn_pty_process(&program, &args, Path::new("."), &env, &None).await?
+        } else {
+            spawn_pipe_process(&program, &args, Path::new("."), &env, &None).await?
+        };
+        let timeout = std::time::Duration::from_secs(10);
+        assert_eq!(tokio::time::timeout(timeout, child.exit_rx).await??, 7);
+        assert!(child.session.has_exited());
+        assert_eq!(child.session.exit_code(), Some(7));
+        let output = tokio::time::timeout(timeout, async {
+            let mut bytes = Vec::new();
+            while let Ok(chunk) = child.output_rx.recv().await {
+                bytes.extend(chunk);
+            }
+            bytes
+        })
+        .await?;
+        assert!(String::from_utf8_lossy(&output).contains("last-line"));
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pty_windows_npm_shim_preserves_arguments() -> anyhow::Result<()> {
     let temp = tempfile::Builder::new().prefix("pty shim ").tempdir()?;

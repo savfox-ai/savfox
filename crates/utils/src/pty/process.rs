@@ -1,7 +1,6 @@
 use core::fmt;
 use std::io;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
 use portable_pty::{MasterPty, SlavePty};
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -26,17 +25,16 @@ impl fmt::Debug for PtyHandles {
 pub struct ProcessHandle {
     pid: Option<u32>,
     writer_tx: mpsc::Sender<Vec<u8>>,
-    output_tx: broadcast::Sender<Vec<u8>>,
+    output_tx: broadcast::WeakSender<Vec<u8>>,
     killer: StdMutex<Option<Box<dyn ChildTerminator>>>,
     reader_handle: StdMutex<Option<JoinHandle<()>>>,
     reader_abort_handles: StdMutex<Vec<AbortHandle>>,
     writer_handle: StdMutex<Option<JoinHandle<()>>>,
     wait_handle: StdMutex<Option<JoinHandle<()>>>,
-    exit_status: Arc<AtomicBool>,
-    exit_code: Arc<StdMutex<Option<i32>>>,
+    exit_code: Arc<OnceLock<i32>>,
     // PtyHandles must be preserved because the process will receive Control+C if the
     // slave is closed
-    _pty_handles: StdMutex<Option<PtyHandles>>,
+    _pty_handles: Arc<StdMutex<Option<PtyHandles>>>,
 }
 
 impl fmt::Debug for ProcessHandle {
@@ -57,23 +55,21 @@ impl ProcessHandle {
         reader_abort_handles: Vec<AbortHandle>,
         writer_handle: JoinHandle<()>,
         wait_handle: JoinHandle<()>,
-        exit_status: Arc<AtomicBool>,
-        exit_code: Arc<StdMutex<Option<i32>>>,
-        pty_handles: Option<PtyHandles>,
+        exit_code: Arc<OnceLock<i32>>,
+        pty_handles: Arc<StdMutex<Option<PtyHandles>>>,
     ) -> (Self, broadcast::Receiver<Vec<u8>>) {
         (
             Self {
                 pid,
                 writer_tx,
-                output_tx,
+                output_tx: output_tx.downgrade(),
                 killer: StdMutex::new(Some(killer)),
                 reader_handle: StdMutex::new(Some(reader_handle)),
                 reader_abort_handles: StdMutex::new(reader_abort_handles),
                 writer_handle: StdMutex::new(Some(writer_handle)),
                 wait_handle: StdMutex::new(Some(wait_handle)),
-                exit_status,
                 exit_code,
-                _pty_handles: StdMutex::new(pty_handles),
+                _pty_handles: pty_handles,
             },
             initial_output_rx,
         )
@@ -120,17 +116,19 @@ impl ProcessHandle {
 
     /// Returns a broadcast receiver that yields stdout/stderr chunks.
     pub fn output_receiver(&self) -> broadcast::Receiver<Vec<u8>> {
-        self.output_tx.subscribe()
+        self.output_tx
+            .upgrade()
+            .map_or_else(|| broadcast::channel(1).1, |tx| tx.subscribe())
     }
 
     /// True if the child process has exited.
     pub fn has_exited(&self) -> bool {
-        self.exit_status.load(std::sync::atomic::Ordering::SeqCst)
+        self.exit_code.get().is_some()
     }
 
     /// Returns the exit code if known.
     pub fn exit_code(&self) -> Option<i32> {
-        self.exit_code.lock().ok().and_then(|guard| *guard)
+        self.exit_code.get().copied()
     }
 
     /// Attempts to kill the child and abort helper tasks.
