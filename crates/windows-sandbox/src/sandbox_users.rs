@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use rand::rngs::SmallRng;
-use rand::{Rng, SeedableRng};
+use rand::RngExt;
+use rand::seq::SliceRandom;
 use savfox_windows_sandbox::{
     SETUP_VERSION, SetupErrorCode, SetupFailure, dpapi_protect, sandbox_dir, sandbox_secrets_dir,
     string_from_sid_bytes, to_wide,
@@ -338,18 +338,23 @@ pub fn sid_bytes_to_psid(sid: &[u8]) -> Result<*mut c_void> {
 }
 
 fn random_password() -> String {
-    const CHARS: &[u8] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+";
-    let mut os_rng = rand::rng();
-    let mut rng = SmallRng::from_rng(&mut os_rng);
-    let mut buf = [0u8; 24];
-    rng.fill_bytes(&mut buf);
-    buf.iter()
-        .map(|b| {
-            let idx = (*b as usize) % CHARS.len();
-            CHARS[idx] as char
-        })
-        .collect()
+    const CLASSES: [&[u8]; 4] = [
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        b"abcdefghijklmnopqrstuvwxyz",
+        b"0123456789",
+        b"!@#$%^&*()-_=+",
+    ];
+    let mut rng = rand::rng();
+    let alphabet = CLASSES.concat();
+    let mut password = [0u8; 24];
+    for (slot, class) in password.iter_mut().zip(CLASSES) {
+        *slot = class[rng.random_range(0..class.len())];
+    }
+    for slot in &mut password[CLASSES.len()..] {
+        *slot = alphabet[rng.random_range(0..alphabet.len())];
+    }
+    password.shuffle(&mut rng);
+    password.into_iter().map(char::from).collect()
 }
 
 #[derive(Serialize)]
@@ -466,4 +471,22 @@ fn write_secrets(
         ))
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod password_tests {
+    use super::random_password;
+
+    #[test]
+    fn generated_passwords_cover_all_four_character_classes() {
+        for _ in 0..256 {
+            let password = random_password();
+            assert_eq!(password.len(), 24);
+            assert!(password.is_ascii());
+            assert!(password.bytes().any(|byte| byte.is_ascii_uppercase()));
+            assert!(password.bytes().any(|byte| byte.is_ascii_lowercase()));
+            assert!(password.bytes().any(|byte| byte.is_ascii_digit()));
+            assert!(password.bytes().any(|byte| byte.is_ascii_punctuation()));
+        }
+    }
 }
