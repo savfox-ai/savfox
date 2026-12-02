@@ -1876,7 +1876,8 @@ impl FileArkretCryptoStore {
             .iter()
             .find(|claim| claim.claim_id == delivery.keypackage_claim_ref.as_str())
             .context("MLS Welcome has no own-Station KeyPackage claim")?;
-        let claimed_record = mls_key_package_record_from_claim(claim)?;
+        let claimed_record =
+            arkret::mls_key_package_record_for_accepted_add(claim, accepted_commit)?;
         let recipient_matches = match (&claimed_record.endpoint, &recipient) {
             (
                 MlsEndpointIdentity::HumanDevice {
@@ -1948,7 +1949,8 @@ impl FileArkretCryptoStore {
         // from the independently verified claim when its exact private
         // bundle is still held by this endpoint's OpenMLS provider.
         if find_mls_key_package_cache_key(&state.mls_key_packages, &claim.keypackage_ref).is_none()
-            && identity.holds_private_key_package(&claimed_record)?
+            && identity
+                .holds_private_key_package_for_accepted_add(&claimed_record, accepted_commit)?
         {
             state.mls_key_packages.insert(
                 mls_fresh_key_package_cache_key(&identity_key, &claimed_record.keypackage_id),
