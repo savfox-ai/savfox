@@ -480,44 +480,22 @@ impl McpConnectionManager {
     pub async fn list_all_resources(&self) -> HashMap<String, Vec<Resource>> {
         let mut join_set = JoinSet::new();
 
-        let clients_snapshot = &self.clients;
-
-        for (server_name, async_managed_client) in clients_snapshot {
+        for (server_name, client) in &self.clients {
             let server_name = server_name.clone();
-            let Ok(managed_client) = async_managed_client.client().await else {
-                continue;
-            };
-            let timeout = managed_client.tool_timeout;
-            let client = managed_client.client.clone();
-
+            let client = client.clone();
             join_set.spawn(async move {
-                let mut collected: Vec<Resource> = Vec::new();
-                let mut cursor: Option<String> = None;
-
-                loop {
-                    let params = cursor.as_ref().map(|next| {
-                        PaginatedRequestParams::default().with_cursor(Some(next.clone()))
-                    });
-                    let response = match client.list_resources(params, timeout).await {
-                        Ok(result) => result,
-                        Err(err) => return (server_name, Err(err)),
-                    };
-
-                    collected.extend(response.resources);
-
-                    match response.next_cursor {
-                        Some(next) => {
-                            if cursor.as_ref() == Some(&next) {
-                                return (
-                                    server_name,
-                                    Err(anyhow!("resources/list returned duplicate cursor")),
-                                );
-                            }
-                            cursor = Some(next);
-                        }
-                        None => return (server_name, Ok(collected)),
-                    }
+                let result = async {
+                    let managed = client.client().await?;
+                    collect_pages(
+                        "resources/list",
+                        managed.tool_timeout,
+                        |params, remaining| managed.client.list_resources(params, remaining),
+                        |page| (page.resources, page.next_cursor),
+                    )
+                    .await
                 }
+                .await;
+                (server_name, result)
             });
         }
 
@@ -545,46 +523,24 @@ impl McpConnectionManager {
     pub async fn list_all_resource_templates(&self) -> HashMap<String, Vec<ResourceTemplate>> {
         let mut join_set = JoinSet::new();
 
-        let clients_snapshot = &self.clients;
-
-        for (server_name, async_managed_client) in clients_snapshot {
-            let server_name_cloned = server_name.clone();
-            let Ok(managed_client) = async_managed_client.client().await else {
-                continue;
-            };
-            let client = managed_client.client.clone();
-            let timeout = managed_client.tool_timeout;
-
+        for (server_name, client) in &self.clients {
+            let server_name = server_name.clone();
+            let client = client.clone();
             join_set.spawn(async move {
-                let mut collected: Vec<ResourceTemplate> = Vec::new();
-                let mut cursor: Option<String> = None;
-
-                loop {
-                    let params = cursor.as_ref().map(|next| {
-                        PaginatedRequestParams::default().with_cursor(Some(next.clone()))
-                    });
-                    let response = match client.list_resource_templates(params, timeout).await {
-                        Ok(result) => result,
-                        Err(err) => return (server_name_cloned, Err(err)),
-                    };
-
-                    collected.extend(response.resource_templates);
-
-                    match response.next_cursor {
-                        Some(next) => {
-                            if cursor.as_ref() == Some(&next) {
-                                return (
-                                    server_name_cloned,
-                                    Err(anyhow!(
-                                        "resources/templates/list returned duplicate cursor"
-                                    )),
-                                );
-                            }
-                            cursor = Some(next);
-                        }
-                        None => return (server_name_cloned, Ok(collected)),
-                    }
+                let result = async {
+                    let managed = client.client().await?;
+                    collect_pages(
+                        "resources/templates/list",
+                        managed.tool_timeout,
+                        |params, remaining| {
+                            managed.client.list_resource_templates(params, remaining)
+                        },
+                        |page| (page.resource_templates, page.next_cursor),
+                    )
+                    .await
                 }
+                .await;
+                (server_name, result)
             });
         }
 
@@ -960,28 +916,18 @@ async fn make_rmcp_client(
 async fn list_tools_for_client<F>(
     server_name: &str,
     timeout: Option<Duration>,
-    mut list_page: impl FnMut(Option<PaginatedRequestParams>, Option<Duration>) -> F,
+    list_page: impl FnMut(Option<PaginatedRequestParams>, Option<Duration>) -> F,
 ) -> Result<Vec<ToolInfo>>
 where
     F: std::future::Future<Output = Result<savfox_rmcp_client::ListToolsWithConnectorIdResult>>,
 {
-    let started = tokio::time::Instant::now();
-    let mut tools = Vec::new();
-    let mut seen = HashSet::new();
-    let mut params = None;
-    loop {
-        let remaining = timeout.map(|limit| limit.saturating_sub(started.elapsed()));
-        anyhow::ensure!(
-            remaining != Some(Duration::ZERO),
-            "tools/list request timed out"
-        );
-        let page = match remaining {
-            Some(remaining) => tokio::time::timeout(remaining, list_page(params, Some(remaining)))
-                .await
-                .context("tools/list request timed out")??,
-            None => list_page(params, None).await?,
-        };
-        tools.extend(page.tools.into_iter().map(|tool| {
+    let tools = collect_pages("tools/list", timeout, list_page, |page| {
+        (page.tools, page.next_cursor)
+    })
+    .await?;
+    Ok(tools
+        .into_iter()
+        .map(|tool| {
             let connector_name = tool.connector_name;
             let mut tool_def = tool.tool;
             if let Some(title) = tool_def.title.as_deref() {
@@ -998,13 +944,44 @@ where
                 connector_id: tool.connector_id,
                 connector_name,
             }
-        }));
-        let Some(cursor) = page.next_cursor else {
-            return Ok(tools);
+        })
+        .collect())
+}
+
+async fn collect_pages<F, P, T>(
+    method: &str,
+    timeout: Option<Duration>,
+    mut list_page: impl FnMut(Option<PaginatedRequestParams>, Option<Duration>) -> F,
+    split_page: impl Fn(P) -> (Vec<T>, Option<String>),
+) -> Result<Vec<T>>
+where
+    F: std::future::Future<Output = Result<P>>,
+{
+    let started = tokio::time::Instant::now();
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    let mut params = None;
+    loop {
+        let remaining = timeout.map(|limit| limit.saturating_sub(started.elapsed()));
+        anyhow::ensure!(
+            remaining != Some(Duration::ZERO),
+            "{method} request timed out"
+        );
+        let request = list_page(params, remaining);
+        let page = match remaining {
+            Some(remaining) => tokio::time::timeout(remaining, request)
+                .await
+                .with_context(|| format!("{method} request timed out"))??,
+            None => request.await?,
+        };
+        let (entries, next) = split_page(page);
+        items.extend(entries);
+        let Some(cursor) = next else {
+            return Ok(items);
         };
         anyhow::ensure!(
             seen.insert(cursor.clone()),
-            "MCP tools/list returned a repeated cursor"
+            "MCP {method} returned a repeated cursor"
         );
         params = Some(PaginatedRequestParams::default().with_cursor(Some(cursor)));
     }
@@ -1142,6 +1119,31 @@ mod tests {
         .err()
         .expect("discovery must fail");
         assert!(err.to_string().contains("timed out"));
+    }
+
+    #[tokio::test]
+    async fn resource_discovery_rejects_non_adjacent_cursor_cycles() {
+        for method in ["resources/list", "resources/templates/list"] {
+            let result = collect_pages(
+                method,
+                None,
+                |params, _| {
+                    let cursor = params.and_then(|p| p.cursor);
+                    let next = if cursor.as_deref() == Some("a") {
+                        "b"
+                    } else {
+                        "a"
+                    };
+                    std::future::ready(Ok((vec![1], Some(next.to_owned()))))
+                },
+                |page| page,
+            )
+            .await;
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                format!("MCP {method} returned a repeated cursor")
+            );
+        }
     }
 
     fn create_test_tool(server_name: &str, tool_name: &str) -> ToolInfo {
