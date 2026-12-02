@@ -17,7 +17,7 @@ The TUI provides:
 
 - **Chat composer** — Type messages and send them to the agent
 - **Markdown rendering** — Agent responses are rendered with syntax highlighting
-- **Diff display** — Proposed file changes shown as unified diffs
+- **Diff display** — Use `/diff` to view working-tree changes, including untracked files, across the session’s Git repository
 - **Approval modals** — Accept or reject commands and file edits
 - **Status indicators** — Loading animations and progress feedback
 
