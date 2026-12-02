@@ -152,6 +152,10 @@ pub struct ResponsesStreamEvent {
     pub(crate) kind: String,
     response: Option<Value>,
     item: Option<Value>,
+    error: Option<Value>,
+    code: Option<String>,
+    message: Option<String>,
+    headers: Option<Value>,
     delta: Option<String>,
     summary_index: Option<i64>,
     content_index: Option<i64>,
@@ -209,35 +213,43 @@ pub fn process_responses_event(
                 return Ok(Some(ResponseEvent::Created {}));
             }
         }
-        "response.failed" => {
-            if let Some(resp_val) = event.response {
-                let mut response_error = ApiError::Stream("response.failed event received".into());
-                if let Some(error) = resp_val.get("error")
-                    && let Ok(error) = serde_json::from_value::<Error>(error.clone())
-                {
-                    if is_context_window_error(&error) {
-                        response_error = ApiError::ContextWindowExceeded;
-                    } else if is_quota_exceeded_error(&error) {
-                        response_error = ApiError::QuotaExceeded;
-                    } else if is_usage_not_included(&error) {
-                        response_error = ApiError::UsageNotIncluded;
-                    } else if is_invalid_prompt_error(&error) {
-                        let message = error
-                            .message
-                            .unwrap_or_else(|| "Invalid request.".to_owned());
-                        response_error = ApiError::InvalidRequest { message };
-                    } else {
-                        let delay = try_parse_retry_after(&error);
-                        let message = error.message.unwrap_or_default();
-                        response_error = ApiError::Retryable { message, delay };
-                    }
+        "response.failed" | "error" => {
+            let detail = event
+                .response
+                .as_ref()
+                .and_then(|r| r.get("error"))
+                .or(event.error.as_ref());
+            let error = detail
+                .and_then(|v| serde_json::from_value::<Error>(v.clone()).ok())
+                .unwrap_or(Error {
+                    code: event.code,
+                    message: event.message,
+                });
+            let delay = detail
+                .and_then(|v| retry_after_header(v.get("headers")))
+                .or_else(|| retry_after_header(event.headers.as_ref()))
+                .or_else(|| try_parse_retry_after(&error));
+            let failure = if is_context_window_error(&error) {
+                ApiError::ContextWindowExceeded
+            } else if is_quota_exceeded_error(&error) {
+                ApiError::QuotaExceeded
+            } else if is_usage_not_included(&error) {
+                ApiError::UsageNotIncluded
+            } else if is_invalid_prompt_error(&error) {
+                ApiError::InvalidRequest {
+                    message: error
+                        .message
+                        .unwrap_or_else(|| "Invalid request.".to_owned()),
                 }
-                return Err(ResponsesEventError::Api(response_error));
-            }
-
-            return Err(ResponsesEventError::Api(ApiError::Stream(
-                "response.failed event received".into(),
-            )));
+            } else if error.code.is_some() || error.message.is_some() {
+                ApiError::Retryable {
+                    message: error.message.or(error.code).unwrap_or_default(),
+                    delay,
+                }
+            } else {
+                ApiError::Stream(format!("{} event received", event.kind))
+            };
+            return Err(ResponsesEventError::Api(failure));
         }
         "response.completed" => {
             if let Some(resp_val) = event.response {
@@ -309,7 +321,6 @@ pub async fn process_sse(
     telemetry: Option<Arc<dyn SseTelemetry>>,
 ) {
     let mut stream = stream.eventsource();
-    let mut response_error: Option<ApiError> = None;
 
     loop {
         let start = Instant::now();
@@ -325,9 +336,7 @@ pub async fn process_sse(
                 return;
             }
             Ok(None) => {
-                let error = response_error.unwrap_or(ApiError::Stream(
-                    "stream closed before response.completed".into(),
-                ));
+                let error = ApiError::Stream("stream closed before response.completed".into());
                 let _ = tx_event.send(Err(error)).await;
                 return;
             }
@@ -361,7 +370,8 @@ pub async fn process_sse(
             }
             Ok(None) => {}
             Err(error) => {
-                response_error = Some(error.into_api_error());
+                let _ = tx_event.send(Err(error.into_api_error())).await;
+                return;
             }
         };
     }
@@ -780,6 +790,17 @@ fn parse_native_text_event(raw: &str) -> Result<Option<ResponseEvent>, ApiError>
     }
 }
 
+fn retry_after_header(headers: Option<&Value>) -> Option<Duration> {
+    let (_, value) = headers?
+        .as_object()?
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("retry-after"))?;
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+        .map(Duration::from_secs)
+}
+
 fn try_parse_retry_after(err: &Error) -> Option<Duration> {
     if err.code.as_deref() != Some("rate_limit_exceeded") {
         return None;
@@ -797,7 +818,7 @@ fn try_parse_retry_after(err: &Error) -> Option<Duration> {
             let unit = unit.as_str().to_ascii_lowercase();
 
             if unit == "s" || unit.starts_with("second") {
-                return Some(Duration::from_secs_f64(value));
+                return Duration::try_from_secs_f64(value).ok();
             } else if unit == "ms" {
                 return Some(Duration::from_millis(value as u64));
             }
@@ -1338,6 +1359,39 @@ mod tests {
                 assert!(token_usage.is_none());
             }
             other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_errors_finish_an_open_stream() {
+        for (event, expected_delay) in [
+            (
+                json!({"type": "response.failed", "response": {"error": {"code": "insufficient_quota"}}}),
+                None,
+            ),
+            (json!({"type": "error", "code": "insufficient_quota"}), None),
+            (
+                json!({"type": "error", "headers": {"Retry-After":"30"}, "error": {"message":"Busy", "headers":{"retry-after":"2"}}}),
+                Some(2),
+            ),
+        ] {
+            let chunk = Bytes::from(format!("data: {event}\n\n"));
+            let stream = stream::iter([Ok(chunk)]).chain(stream::pending());
+            let (tx, mut rx) = mpsc::channel(2);
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                process_sse(Box::pin(stream), tx, Duration::from_secs(60), None),
+            )
+            .await
+            .expect("terminal event should close the stream immediately");
+            let error = rx.recv().await.unwrap().unwrap_err();
+            match expected_delay {
+                None => assert_matches!(error, ApiError::QuotaExceeded),
+                Some(seconds) => {
+                    assert_matches!(error, ApiError::Retryable { delay, .. } if delay == Some(Duration::from_secs(seconds)))
+                }
+            }
+            assert!(rx.recv().await.is_none());
         }
     }
 
