@@ -176,12 +176,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sensitive_payload_is_delivered_but_absent_from_trace_and_debug() {
-        let mut output = tempfile::tempfile().unwrap();
-        let writer = output.try_clone().unwrap();
+    fn sensitive_payload_is_delivered_but_absent_from_trace_and_debug()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut output = tempfile::tempfile()?;
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)
-            .with_writer(move || writer.try_clone().unwrap())
+            .with_writer(std::sync::Mutex::new(output.try_clone()?))
             .without_time()
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
@@ -193,21 +193,23 @@ mod tests {
                 .with_compression(compression);
             request.redact_body = true;
             assert!(!format!("{request:?}").contains("synthetic-private-marker"));
-            let native = transport.build(request).unwrap().build_native().unwrap();
-            let bytes = native.body().unwrap().as_bytes().unwrap();
+            let native = transport.build(request)?.build_native()?;
+            let bytes = native
+                .body()
+                .expect("redacted requests still carry a body")
+                .as_bytes()
+                .expect("JSON and compressed JSON requests use buffered bodies");
             let json = match compression {
                 RequestCompression::None => bytes.to_vec(),
-                RequestCompression::Zstd => zstd::stream::decode_all(bytes).unwrap(),
+                RequestCompression::Zstd => zstd::stream::decode_all(bytes)?,
             };
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&json).unwrap(),
-                content
-            );
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&json)?, content);
         }
-        output.rewind().unwrap();
+        output.rewind()?;
         let mut trace = String::new();
-        output.read_to_string(&mut trace).unwrap();
+        output.read_to_string(&mut trace)?;
         assert!(trace.contains("[redacted]"));
         assert!(!trace.contains("synthetic-private-marker"));
+        Ok(())
     }
 }
