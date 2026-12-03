@@ -25,6 +25,8 @@ When a message is queued during a turn, Savfox copies its local images into the 
 
 Set `tui.max_conversation_width = 96` to wrap the conversation, transcript, and prompt at 96 columns. The setting accepts 20–65,535 columns. A narrower terminal uses its available width. Omit the setting to use the full terminal width.
 
+Searchable lists such as the model, branch, and commit pickers accept pasted text at the cursor. Use Left and Right to edit the query, Up and Down to select a result, Enter to accept, and Esc to close.
+
 ## Session Management
 
 ### Resume
