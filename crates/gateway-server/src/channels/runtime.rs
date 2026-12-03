@@ -1222,13 +1222,10 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
                     .await;
             }
 
-            // Signal streaming completion with footer text.
+            // Give the stream writer the exact reply used by fallback delivery.
             drop(lifecycle_guard);
             let streamed = if let Some(tx) = stream_tx {
-                let footer_suffix = footer_text.map(|f| format!("\n\n{f}"));
-                let _ = tx.send(StreamEvent::Complete {
-                    footer: footer_suffix,
-                });
+                let _ = tx.send(StreamEvent::Complete { reply: reply.clone() });
                 drop(tx);
                 if let Some(handle) = stream_handle {
                     handle.await.unwrap_or(false)

@@ -7,14 +7,14 @@ use tracing::{debug, warn};
 
 use crate::channel::GatewayChannel;
 
-// ── StreamEvent (unchanged) ──────────────────────────────────────────
+// ── StreamEvent ─────────────────────────────────────────────────────
 
 /// Events sent from the `on_delta` callback to the streaming writer task.
 pub(crate) enum StreamEvent {
     /// A text delta from the AI model.
     Delta(String),
-    /// The AI model finished. Carries an optional footer to append.
-    Complete { footer: Option<String> },
+    /// The completed reply, including the same footer used by non-streaming delivery.
+    Complete { reply: String },
 }
 
 // ── StreamSink trait ─────────────────────────────────────────────────
@@ -66,7 +66,6 @@ impl ChannelStreamWriter {
         let mut message_id: Option<String> = None;
         let mut last_flush = Instant::now();
         let mut flushed_len: usize = 0;
-        let mut completed_footer: Option<String> = None;
         let mut status_deleted = self.status_msg_id.is_none();
 
         let tag = self.sink.platform_tag();
@@ -75,7 +74,7 @@ impl ChannelStreamWriter {
 
         debug!(platform = tag, "Stream writer started");
 
-        loop {
+        let final_reply = loop {
             let event = tokio::time::timeout(throttle, rx.recv()).await;
 
             match event {
@@ -99,16 +98,8 @@ impl ChannelStreamWriter {
                         last_flush = Instant::now();
                     }
                 }
-                Ok(Some(StreamEvent::Complete { footer })) => {
-                    completed_footer = footer;
-                    while let Ok(msg) = rx.try_recv() {
-                        if let StreamEvent::Delta(d) = msg {
-                            buffer.push_str(&d);
-                        }
-                    }
-                    break;
-                }
-                Ok(None) => break,
+                Ok(Some(StreamEvent::Complete { reply })) => break Some(reply),
+                Ok(None) => break None,
                 Err(_timeout) => {
                     if buffer.len() > flushed_len
                         && (message_id.is_some() || buffer.len() >= MIN_FIRST_CHARS)
@@ -127,40 +118,36 @@ impl ChannelStreamWriter {
                     }
                 }
             }
-        }
+        };
 
         // Delete status if never deleted (no deltas received at all).
         if !status_deleted && let Some(ref sid) = self.status_msg_id {
             self.sink.delete_message(sid).await;
         }
 
-        if let Some(footer) = &completed_footer {
-            buffer.push_str(footer);
-        }
-        // An oversized reply uses the existing chunked final-send path.
-        if buffer.len() > max_len {
+        // On cancellation the caller sends an error. Oversized completed replies go
+        // through normal chunking. In both cases retire any published preview.
+        let Some(reply) = final_reply.filter(|text| !text.is_empty() && text.len() <= max_len)
+        else {
             if let Some(ref mid) = message_id {
                 self.sink.delete_message(mid).await;
             }
             return false;
+        };
+        if message_id.is_some() && flushed_len == buffer.len() && buffer == reply {
+            return true;
         }
         // An initial message ID only proves that an earlier prefix arrived.
         // Confirm the final revision, retrying edits of the same message rather
         // than issuing duplicate new messages on a transient edit failure.
         for attempt in 0..3 {
-            if message_id.is_some() && flushed_len == buffer.len() {
-                return true;
-            }
-            if buffer.is_empty() {
-                return false;
-            }
             if self
-                .flush(tag, max_len, &buffer, &mut message_id, &mut flushed_len)
+                .flush(tag, max_len, &reply, &mut message_id, &mut flushed_len)
                 .await
             {
                 debug!(
                     platform = tag,
-                    total_len = buffer.len(),
+                    total_len = reply.len(),
                     "Stream writer finished"
                 );
                 return true;
@@ -1077,7 +1064,8 @@ mod tests {
             .unwrap();
         sender
             .send(StreamEvent::Complete {
-                footer: Some(" [footer]".to_owned()),
+                reply: "this prefix is already visible and this is the final answer [footer]"
+                    .to_owned(),
             })
             .unwrap();
         drop(sender);
@@ -1088,6 +1076,63 @@ mod tests {
                 .unwrap(),
             state,
         )
+    }
+
+    #[tokio::test]
+    async fn acknowledged_preview_is_replaced_by_a_different_final_reply_of_the_same_length() {
+        let state = Arc::new(DeliveryState::default());
+        let writer = ChannelStreamWriter::new(Box::new(FailingSink(state.clone())), None);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let handle = tokio::spawn(writer.run(rx));
+        let preview = "the answer is provisional";
+        let reply = "the answer is definitive!";
+        assert_eq!(preview.len(), reply.len());
+        tx.send(StreamEvent::Delta(preview.into())).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), state.initial.notified())
+            .await
+            .unwrap();
+        tx.send(StreamEvent::Complete {
+            reply: reply.into(),
+        })
+        .unwrap();
+        assert!(handle.await.unwrap());
+        assert_eq!(&*state.delivered.lock().await, reply);
+        assert_eq!(state.attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn completion_without_deltas_publishes_the_entire_reply_with_its_footer() {
+        let state = Arc::new(DeliveryState::default());
+        let writer = ChannelStreamWriter::new(Box::new(FailingSink(state.clone())), None);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let reply = "(no response from agent)\n\n---\nmodel footer";
+        tx.send(StreamEvent::Complete {
+            reply: reply.into(),
+        })
+        .unwrap();
+        assert!(writer.run(rx).await);
+        assert_eq!(&*state.delivered.lock().await, reply);
+    }
+
+    #[tokio::test]
+    async fn missing_or_oversized_completion_retires_the_streamed_preview() {
+        for final_reply in [None, Some("x".repeat(4001))] {
+            let state = Arc::new(DeliveryState::default());
+            let writer = ChannelStreamWriter::new(Box::new(FailingSink(state.clone())), None);
+            let (tx, rx) = mpsc::unbounded_channel();
+            let handle = tokio::spawn(writer.run(rx));
+            tx.send(StreamEvent::Delta("this prefix is already visible".into()))
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(2), state.initial.notified())
+                .await
+                .unwrap();
+            if let Some(reply) = final_reply {
+                tx.send(StreamEvent::Complete { reply }).unwrap();
+            }
+            drop(tx);
+            assert!(!handle.await.unwrap());
+            assert_eq!(state.deleted.load(Ordering::SeqCst), 1);
+        }
     }
 
     #[tokio::test]
