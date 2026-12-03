@@ -604,6 +604,10 @@ fn footer_from_props_lines(
                 use_shift_enter_hint: props.use_shift_enter_hint,
                 esc_backtrack_hint: props.esc_backtrack_hint,
                 is_wsl: props.is_wsl,
+                prefer_alt_v: prefer_alt_v(
+                    std::env::var("TERM_PROGRAM").ok().as_deref(),
+                    std::env::var_os("WT_SESSION").is_some(),
+                ),
                 collaboration_modes_enabled: props.collaboration_modes_enabled,
             };
             shortcut_overlay_lines(state)
@@ -667,6 +671,7 @@ struct ShortcutsState {
     use_shift_enter_hint: bool,
     esc_backtrack_hint: bool,
     is_wsl: bool,
+    prefer_alt_v: bool,
     collaboration_modes_enabled: bool,
 }
 
@@ -983,11 +988,20 @@ impl ShortcutBinding {
     }
 }
 
+// VS Code may consume Ctrl+Alt+V as AltGr before it reaches WSL.
+fn prefer_alt_v(term_program: Option<&str>, windows_terminal: bool) -> bool {
+    match term_program.filter(|program| !program.is_empty()) {
+        Some(program) => program.eq_ignore_ascii_case("vscode"),
+        None => !windows_terminal,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DisplayCondition {
     Always,
     WhenShiftEnterHint,
     WhenNotShiftEnterHint,
+    WhenWslAltV,
     WhenUnderWSL,
     WhenCollaborationModesEnabled,
 }
@@ -998,6 +1012,7 @@ impl DisplayCondition {
             Self::Always => true,
             Self::WhenShiftEnterHint => state.use_shift_enter_hint,
             Self::WhenNotShiftEnterHint => !state.use_shift_enter_hint,
+            Self::WhenWslAltV => state.is_wsl && state.prefer_alt_v,
             Self::WhenUnderWSL => state.is_wsl,
             Self::WhenCollaborationModesEnabled => state.collaboration_modes_enabled,
         }
@@ -1091,9 +1106,11 @@ const SHORTCUTS: &[ShortcutDescriptor] = &[
     },
     ShortcutDescriptor {
         id: ShortcutId::PasteImage,
-        // Show Ctrl+Alt+V when running under WSL (terminals often intercept plain
-        // Ctrl+V); otherwise fall back to Ctrl+V.
         bindings: &[
+            ShortcutBinding {
+                key: key_hint::alt(KeyCode::Char('v')),
+                condition: DisplayCondition::WhenWslAltV,
+            },
             ShortcutBinding {
                 key: key_hint::ctrl_alt(KeyCode::Char('v')),
                 condition: DisplayCondition::WhenUnderWSL,
@@ -1546,39 +1563,27 @@ mod tests {
     }
 
     #[test]
-    fn paste_image_shortcut_prefers_ctrl_alt_v_under_wsl() {
+    fn paste_image_shortcut_matches_wsl_terminal() {
         let descriptor = SHORTCUTS
             .iter()
-            .find(|descriptor| descriptor.id == ShortcutId::PasteImage)
-            .expect("paste image shortcut");
-
-        let is_wsl = {
-            #[cfg(target_os = "linux")]
-            {
-                crate::clipboard_paste::is_probably_wsl()
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                false
-            }
-        };
-
-        let expected_key = if is_wsl {
-            key_hint::ctrl_alt(KeyCode::Char('v'))
-        } else {
-            key_hint::ctrl(KeyCode::Char('v'))
-        };
-
-        let actual_key = descriptor
-            .binding_for(ShortcutsState {
+            .find(|d| d.id == ShortcutId::PasteImage)
+            .unwrap();
+        let v = KeyCode::Char('v');
+        for (wsl, program, wt, expected) in [
+            (false, Some("vscode"), false, key_hint::ctrl(v)),
+            (true, Some("vscode"), true, key_hint::alt(v)),
+            (true, None, false, key_hint::alt(v)),
+            (true, None, true, key_hint::ctrl_alt(v)),
+            (true, Some("WezTerm"), false, key_hint::ctrl_alt(v)),
+        ] {
+            let state = ShortcutsState {
                 use_shift_enter_hint: false,
                 esc_backtrack_hint: false,
-                is_wsl,
+                is_wsl: wsl,
+                prefer_alt_v: prefer_alt_v(program, wt),
                 collaboration_modes_enabled: false,
-            })
-            .expect("shortcut binding")
-            .key;
-
-        assert_eq!(actual_key, expected_key);
+            };
+            assert_eq!(descriptor.binding_for(state).unwrap().key, expected);
+        }
     }
 }
