@@ -119,7 +119,7 @@ OpenAI requests include automatic retries with exponential backoff for transient
 - Retries on 5xx: yes
 - Retries on transport errors: yes
 
-These defaults work well for most use cases and do not require manual tuning.
+On HTTP 429, the transport waits at least as long as both its backoff and a valid `Retry-After` header. If the provider asks for more than 60 seconds, the transport returns the rate-limit error immediately.
 
 ## Streaming
 

@@ -11,6 +11,7 @@ bytes = { workspace = true }
 eventsource-stream = { workspace = true }
 futures = { workspace = true }
 http = { workspace = true }
+httpdate = { workspace = true }
 opentelemetry = { workspace = true, features = ["trace"] }
 rand = { workspace = true }
 reqwest = { workspace = true, features = ["json", "rustls", "stream"] }
@@ -27,6 +28,7 @@ zstd = { workspace = true }
 workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 opentelemetry_sdk = { workspace = true }
 pretty_assertions = { workspace = true }
 tempfile = { workspace = true }

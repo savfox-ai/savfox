@@ -10381,6 +10381,7 @@ dependencies = [
  "eventsource-stream",
  "futures",
  "http",
+ "httpdate",
  "opentelemetry",
  "opentelemetry_sdk",
  "pretty_assertions",
