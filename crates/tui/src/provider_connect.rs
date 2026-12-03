@@ -282,7 +282,8 @@ async fn fetch_remote_models(
         .await
         .map_err(|err| format!("connection request failed for {url}: {err}"))?;
     let status = response.status();
-    let request_id = extract_request_id(response.headers());
+    let request_id =
+        savfox_core::api_bridge::response_request_id(response.headers()).map(str::to_owned);
     let body = response.text().await.unwrap_or_default();
 
     if provider_api_debug_enabled() {
@@ -300,15 +301,6 @@ async fn fetch_remote_models(
 fn env_var_looks_like_secret(env_var: &str) -> bool {
     let env_var = env_var.to_ascii_uppercase();
     env_var.contains("API_KEY") || env_var.contains("TOKEN") || env_var.ends_with("_KEY")
-}
-
-fn extract_request_id(headers: &reqwest::header::HeaderMap) -> Option<String> {
-    headers
-        .get("x-request-id")
-        .or_else(|| headers.get("x-oai-request-id"))
-        .or_else(|| headers.get("cf-ray"))
-        .and_then(|value| value.to_str().ok())
-        .and_then(trim_nonempty)
 }
 
 fn provider_api_debug_enabled() -> bool {

@@ -7,6 +7,9 @@
 in that request. It does not receive saved OpenAI API keys, ChatGPT OAuth tokens,
 or the ChatGPT account ID from the gateway.
 
+If remote discovery returns an HTTP error, both methods include the provider's
+request ID in the diagnostic when available. A Cloudflare ray ID serves as a fallback.
+
 Persistent provider and model configuration operations (`models.add`,
 `models.update`, `models.delete`, `models.deleteAccount`, `models.setdefault`,
 `models.import`, and `models.aliases.set`) require `operator_admin`. Ordinary

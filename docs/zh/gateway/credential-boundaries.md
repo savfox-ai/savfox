@@ -6,6 +6,9 @@
 自定义地址只会收到本次请求显式提供的 `api_key`，不会收到 gateway 保存的
 OpenAI API key、ChatGPT OAuth token 或 ChatGPT 账户 ID。
 
+远程模型发现返回 HTTP 错误时，这两个方法都会在错误信息中附上可用的服务商请求 ID。
+如果响应只提供 Cloudflare 的 `cf-ray`，则显示该标识。
+
 修改持久 provider 与模型配置的操作（`models.add`、`models.update`、
 `models.delete`、`models.deleteAccount`、`models.setdefault`、`models.import`、
 `models.aliases.set`）要求 `operator_admin`。普通写权限不能通过覆盖导入已有账户

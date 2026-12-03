@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rand::RngExt;
 use tokio::time::sleep;
@@ -50,6 +50,31 @@ pub fn backoff(base: Duration, attempt: u64) -> Duration {
     Duration::from_millis((raw as f64 * jitter) as u64)
 }
 
+// Surface the provider's original response when it asks for a longer cooldown.
+const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
+
+fn rate_limit_retry_after(err: &TransportError, now: SystemTime) -> Option<Duration> {
+    let TransportError::Http {
+        status: http::StatusCode::TOO_MANY_REQUESTS,
+        headers: Some(headers),
+        ..
+    } = err
+    else {
+        return None;
+    };
+    let value = headers
+        .get(http::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        // A decimal value that overflows is still a request to wait longer than our budget.
+        return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
+    }
+    let deadline = httpdate::parse_http_date(value).ok()?;
+    Some(deadline.duration_since(now).unwrap_or_default())
+}
+
 pub async fn run_with_retry<T, F, Fut>(
     policy: RetryPolicy,
     mut make_req: impl FnMut() -> Request,
@@ -68,10 +93,155 @@ where
                     .retry_on
                     .should_retry(&err, attempt, policy.max_attempts) =>
             {
-                sleep(backoff(policy.base_delay, attempt + 1)).await;
+                let server_delay =
+                    rate_limit_retry_after(&err, SystemTime::now()).unwrap_or_default();
+                if server_delay > MAX_RATE_LIMIT_WAIT {
+                    return Err(err);
+                }
+                sleep(server_delay.max(backoff(policy.base_delay, attempt + 1))).await;
             }
             Err(err) => return Err(err),
         }
     }
     Err(TransportError::RetryLimit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::{HeaderMap, HeaderValue, Method, StatusCode};
+    use pretty_assertions::assert_eq;
+    use std::cell::Cell;
+    use tokio::time::Instant;
+
+    fn response(status: StatusCode, advice: &str) -> TransportError {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::RETRY_AFTER,
+            HeaderValue::from_str(advice).expect("valid test header"),
+        );
+        TransportError::Http {
+            status,
+            headers: Some(headers),
+            url: None,
+            body: Some("provider error".into()),
+        }
+    }
+
+    fn policy() -> RetryPolicy {
+        RetryPolicy {
+            max_attempts: 1,
+            base_delay: Duration::from_millis(100),
+            retry_on: RetryOn {
+                retry_429: true,
+                retry_5xx: true,
+                retry_transport: false,
+            },
+        }
+    }
+
+    #[test]
+    fn retry_after_parses_http_dates_and_ignores_invalid_values() {
+        let date = "Wed, 21 Oct 2015 07:28:00 GMT";
+        let deadline = httpdate::parse_http_date(date).expect("valid test date");
+        let err = response(StatusCode::TOO_MANY_REQUESTS, date);
+        assert_eq!(
+            rate_limit_retry_after(&err, deadline - Duration::from_secs(7)),
+            Some(Duration::from_secs(7))
+        );
+        assert_eq!(
+            rate_limit_retry_after(&err, deadline + Duration::from_secs(7)),
+            Some(Duration::ZERO)
+        );
+        for bad in ["", "1.5", "-1", "+1", "tomorrow"] {
+            assert_eq!(
+                rate_limit_retry_after(&response(StatusCode::TOO_MANY_REQUESTS, bad), deadline),
+                None
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_respect_server_delay_and_keep_existing_attempt_limit() {
+        let status = StatusCode::TOO_MANY_REQUESTS;
+        let started = Instant::now();
+        let count = Cell::new(0);
+        let err = run_with_retry(
+            policy(),
+            || Request::new(Method::GET, "http://test".into()),
+            |_, attempt| {
+                assert_eq!(attempt, count.get());
+                count.set(attempt + 1);
+                std::future::ready(Err::<(), _>(response(status, "5")))
+            },
+        )
+        .await
+        .expect_err("retries exhaust the attempt limit");
+        assert_eq!(count.get(), 2);
+        assert_eq!(started.elapsed(), Duration::from_secs(5));
+        assert!(matches!(err, TransportError::Http {status: s, ..} if s == status));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn zero_retry_after_keeps_local_backoff_before_recovery() {
+        let start = Instant::now();
+        let result = run_with_retry(
+            policy(),
+            || Request::new(Method::GET, "http://test".into()),
+            |_, attempt| {
+                std::future::ready(if attempt == 0 {
+                    Err(response(StatusCode::TOO_MANY_REQUESTS, "0"))
+                } else {
+                    Ok(attempt)
+                })
+            },
+        )
+        .await
+        .expect("the second attempt succeeds");
+        assert_eq!(result, 1);
+        assert!(start.elapsed() >= Duration::from_millis(90));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn server_advice_does_not_enable_disabled_429_retries() {
+        let mut policy = policy();
+        policy.retry_on.retry_429 = false;
+        let started = Instant::now();
+        let err = run_with_retry(
+            policy,
+            || Request::new(Method::GET, "http://test".into()),
+            |_, attempt| {
+                assert_eq!(attempt, 0);
+                std::future::ready(Err::<(), _>(response(StatusCode::TOO_MANY_REQUESTS, "5")))
+            },
+        )
+        .await
+        .expect_err("429 retries are disabled");
+        assert!(matches!(err, TransportError::Http { .. }));
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn long_retry_after_returns_the_original_response_without_retrying() {
+        for advice in ["61", "184467440737095516160"] {
+            let started = Instant::now();
+            let err = run_with_retry(
+                policy(),
+                || Request::new(Method::GET, "http://test".into()),
+                |_, attempt| {
+                    assert_eq!(attempt, 0);
+                    std::future::ready(Err::<(), _>(response(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        advice,
+                    )))
+                },
+            )
+            .await
+            .expect_err("the provider cooldown exceeds the wait limit");
+            assert_eq!(started.elapsed(), Duration::ZERO);
+            assert!(
+                matches!(err, TransportError::Http { body: Some(body), .. } if body == "provider error")
+            );
+        }
+    }
 }
