@@ -29,7 +29,7 @@ fn next_input() -> Event {
     }
 }
 
-fn check_child() {
+async fn check_child() {
     let (_, original) = console_mode().unwrap();
     let original_vt = original & ENABLE_VIRTUAL_TERMINAL_INPUT;
     // A host that does not answer the probes must stay in native input mode.
@@ -41,13 +41,18 @@ fn check_child() {
         original_vt
     );
 
-    crate::tui::set_modes().unwrap();
+    let mut tui = crate::tui::Tui::new(crate::tui::init().unwrap());
     assert_ne!(console_mode().unwrap().1 & ENABLE_VIRTUAL_TERMINAL_INPUT, 0);
     mark("@partial@");
     assert!(matches!(next_input(), Event::Key(k) if k.code == KeyCode::Char('g')));
-    let mut queued = VecDeque::new();
+    let rejected = tui
+        .with_restored(crate::tui::RestoreMode::KeepRaw, || async {
+            Err::<(), _>(color_eyre::eyre::eyre!("editor unexpectedly launched"))
+        })
+        .await
+        .unwrap_err();
     assert_eq!(
-        prepare_editor(&mut queued).unwrap_err().kind(),
+        rejected.downcast_ref::<io::Error>().unwrap().kind(),
         io::ErrorKind::WouldBlock
     );
     mark("@finish@");
@@ -58,27 +63,39 @@ fn check_child() {
 
     mark("@before@");
     assert!(event::poll(Duration::from_secs(3)).unwrap());
-    prepare_editor(&mut queued).unwrap();
+    tui.with_restored(crate::tui::RestoreMode::KeepRaw, || async {
+        assert_eq!(
+            console_mode().unwrap().1 & ENABLE_VIRTUAL_TERMINAL_INPUT,
+            original_vt
+        );
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let mut stream = tui.event_stream();
     assert!(
-        queued
-            .iter()
-            .any(|e| matches!(e, Ok(Event::Paste(text)) if text == "queued"))
+        matches!(stream.next_for_app(false).await, Some(crate::tui::TuiEvent::Paste(text)) if text == "queued")
     );
+    // No queued Enter reaches the returned draft.
+    let next_press = |mut stream: crate::tui::event_stream::TuiEventStream<_>| async move {
+        loop {
+            if let Some(crate::tui::TuiEvent::Key(key)) = stream.next_for_app(false).await
+                && key.kind == KeyEventKind::Press
+            {
+                return key;
+            }
+        }
+    };
     assert!(
-        !queued
-            .iter()
-            .any(|e| matches!(e, Ok(Event::Key(k)) if k.code == KeyCode::Enter))
+        tokio::time::timeout(Duration::from_millis(80), next_press(tui.event_stream()))
+            .await
+            .is_err()
     );
-
-    crate::tui::restore_keep_raw().unwrap();
-    assert_eq!(
-        console_mode().unwrap().1 & ENABLE_VIRTUAL_TERMINAL_INPUT,
-        original_vt
-    );
-    crate::tui::set_modes().unwrap();
     mark("@fresh@");
-    assert!(
-        matches!(next_input(), Event::Key(k) if k.code == KeyCode::Enter && k.modifiers.is_empty())
+    let key = next_press(tui.event_stream()).await;
+    assert_eq!(
+        (key.code, key.modifiers),
+        (KeyCode::Enter, KeyModifiers::NONE)
     );
     crate::tui::restore().unwrap();
     assert_eq!(
@@ -91,7 +108,7 @@ fn check_child() {
 #[tokio::test]
 async fn framed_paste_and_editor_handoff_in_conpty() {
     if std::env::var_os(CHILD).is_some() {
-        check_child();
+        check_child().await;
         return;
     }
     if !savfox_utils::pty::conpty_supported() {

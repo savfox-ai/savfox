@@ -445,6 +445,21 @@ mod tests {
         (broker, handle, draw_tx, draw_rx, terminal_focused)
     }
 
+    #[tokio::test]
+    async fn editor_draw_does_not_consume_a_waiting_key() {
+        let (broker, handle, draw_tx, draw_rx, focused) = setup();
+        let mut stream = make_stream(broker, draw_rx, focused);
+        handle.send(Ok(Event::Key(KeyCode::Enter.into())));
+        draw_tx.send(()).unwrap();
+        assert!(matches!(
+            stream.next_for_app(true).await,
+            Some(TuiEvent::Draw)
+        ));
+        assert!(
+            matches!(stream.next_for_app(false).await, Some(TuiEvent::Key(key)) if key.code == KeyCode::Enter)
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn key_event_skips_unmapped() {
         let (broker, handle, _draw_tx, draw_rx, terminal_focused) = setup();

@@ -1138,6 +1138,8 @@ impl App {
         let mut listen_for_sessions = true;
 
         let exit_reason = loop {
+            let editor_pending = cfg!(windows) && app.overlay.is_none()
+                && app.chat_screen.external_editor_state() != ExternalEditorState::Closed;
             let control = select! {
                 Some(event) = app_event_rx.recv() => {
                     app.handle_event(tui, event).await?
@@ -1156,7 +1158,7 @@ impl App {
                     }
                     AppRunControl::Continue
                 }
-                Some(event) = tui_events.next_for_app(cfg!(windows) && app.overlay.is_none() && app.chat_screen.external_editor_state() != ExternalEditorState::Closed) => {
+                Some(event) = tui_events.next_for_app(editor_pending) => {
                     app.handle_tui_event(tui, event).await?
                 }
                 // Listen on new session creation due to collab tools.

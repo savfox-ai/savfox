@@ -112,7 +112,7 @@ impl Command for DisableAlternateScroll {
 
 fn restore_common(should_disable_raw_mode: bool) -> Result<()> {
     #[cfg(windows)]
-    windows_console::restore()?;
+    let input_result = windows_console::restore();
     // Pop may fail on platforms that didn't support the push; ignore errors.
     let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
     execute!(stdout(), DisableBracketedPaste)?;
@@ -121,6 +121,8 @@ fn restore_common(should_disable_raw_mode: bool) -> Result<()> {
         disable_raw_mode()?;
     }
     let _ = execute!(stdout(), crossterm::cursor::Show);
+    #[cfg(windows)]
+    input_result?;
     Ok(())
 }
 
@@ -230,10 +232,13 @@ pub fn init() -> Result<Terminal> {
     let mut backend = CrosstermBackend::new(stdout());
 
     #[cfg(not(unix))]
-    let cursor_pos = cursor_position_with_crossterm(&mut backend)?;
+    let cursor_pos = cursor_position_with_crossterm(&mut backend).inspect_err(|_| {
+        let _ = restore();
+    })?;
 
-    let tui = CustomTerminal::with_options_and_cursor_position(backend, cursor_pos)?;
-    Ok(tui)
+    CustomTerminal::with_options_and_cursor_position(backend, cursor_pos).inspect_err(|_| {
+        let _ = restore();
+    })
 }
 
 #[cfg(not(unix))]
