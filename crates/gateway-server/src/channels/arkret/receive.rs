@@ -303,6 +303,7 @@ fn scope_service(scope: &garth::CursorScope) -> Option<arkret::DidCoreId> {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ScopeReadOperation {
     SnapshotHead(arkret::RealmId),
+    SidecarHead(arkret::CommitStreamRef),
     Checkpoint(arkret::CommitStreamRef),
     ForwardScan(arkret::CommitStreamRef),
     RecoveryAnchor(arkret::CommitStreamRef),
@@ -651,23 +652,23 @@ async fn recover_pending_content(
                         direction: arkret::StreamScanDirection::After(Some(recovery.after)),
                         limit: 200,
                     };
-                    let snapshot_response = read_budget
-                        .run(
-                            scope_service(&scope).as_ref(),
-                            ScopeReadOperation::SnapshotHead(request.realm_id.clone()),
-                            tokio::time::Instant::now(),
-                            async { Ok(own.snapshot_head(&request.realm_id).await?) },
-                        )
-                        .await?;
-                    recovery
-                        .replica
-                        .install_bound_snapshot(&snapshot_response)?;
-                    let snapshot = snapshot_response.into_value()?;
-                    request.limit = own_station_scan_limit(
+                    let cut = receive_cut(
+                        own,
                         &stream_ref,
-                        &snapshot.visible_stream_heads,
-                        recovery.after,
-                    )?;
+                        scope_service(&scope).as_ref(),
+                        read_budget,
+                    )
+                    .await?;
+                    cut.install(&mut recovery.replica)?;
+                    let (heads, _) = cut.coverage()?;
+                    request.limit = own_station_scan_limit(&stream_ref, heads, recovery.after)?
+                        .min(
+                            recovery
+                                .expected_head
+                                .stream_position
+                                .saturating_sub(recovery.after)
+                                .min(200) as u16,
+                        );
                     if request.limit == 0 {
                         break;
                     }
@@ -681,23 +682,23 @@ async fn recover_pending_content(
                         .await?;
                     // Refresh the covering current cut after the bounded page read,
                     // under the same own-Station session as the retained head.
-                    let after_response = read_budget
-                        .run(
-                            scope_service(&scope).as_ref(),
-                            ScopeReadOperation::SnapshotHead(request.realm_id.clone()),
-                            tokio::time::Instant::now(),
-                            async { Ok(own.snapshot_head(&request.realm_id).await?) },
-                        )
-                        .await?;
-                    recovery.replica.install_bound_snapshot(&after_response)?;
-                    let after = after_response.into_value()?;
+                    let after = receive_cut(
+                        own,
+                        &stream_ref,
+                        scope_service(&scope).as_ref(),
+                        read_budget,
+                    )
+                    .await?;
+                    cut.check_refresh(&after)?;
+                    cut.check_page_floor(response.value()?)?;
+                    after.check_page_floor(response.value()?)?;
+                    after.install(&mut recovery.replica)?;
+                    let (heads, generation) = after.coverage()?;
                     let admitted = recovery.replica.apply_bound_scan(own, response).await?;
+                    let (first_heads, first_generation) = cut.coverage()?;
                     for item in admitted.rows()? {
-                        require_own_station_scan_cut(
-                            item,
-                            &after.visible_stream_heads,
-                            after.governance_generation,
-                        )?;
+                        require_own_station_scan_cut(item, first_heads, first_generation)?;
+                        require_own_station_scan_cut(item, heads, generation)?;
                     }
                     let page_len = admitted.rows()?.len();
                     recovery.stage(admitted, &mut targets)?;
@@ -1564,19 +1565,142 @@ mod installed_scope_tests {
     }
 }
 
+type BoundCurrent = arkret::http_client::own_station_results::BoundOwnStationResponse<
+    arkret::RealmId,
+    arkret::RealmStateSnapshot,
+>;
+
+enum ReceiveCut {
+    Realm(BoundCurrent),
+    Sidecar {
+        page: arkret::http_client::own_station_results::BoundOwnStationResponse<
+            arkret::StreamScanRequestBody,
+            arkret::StreamScanResponseBody,
+        >,
+        head: arkret::CommitStreamHead,
+    },
+}
+
+impl ReceiveCut {
+    fn coverage(&self) -> anyhow::Result<(&[arkret::CommitStreamHead], u64)> {
+        match self {
+            Self::Realm(response) => {
+                let value = response.value()?;
+                Ok((&value.visible_stream_heads, value.governance_generation))
+            }
+            Self::Sidecar { page, head } => {
+                page.value()?;
+                Ok((std::slice::from_ref(head), 0))
+            }
+        }
+    }
+
+    fn install(
+        &self,
+        replica: &mut garth::own_station_results::OwnStationReplica,
+    ) -> anyhow::Result<()> {
+        if let Self::Realm(response) = self {
+            replica.install_bound_snapshot(response)?;
+        }
+        Ok(())
+    }
+
+    fn check_refresh(&self, after: &Self) -> anyhow::Result<()> {
+        if let (Self::Sidecar { head: first, .. }, Self::Sidecar { head: last, .. }) = (self, after)
+        {
+            anyhow::ensure!(
+                last.stream_ref == first.stream_ref
+                    && (last.stream_position > first.stream_position || last == first),
+                "Sidecar visible head rolled back or forked during its read"
+            );
+        }
+        Ok(())
+    }
+
+    fn check_page_floor(&self, actual: &arkret::StreamScanResponseBody) -> anyhow::Result<()> {
+        if let Self::Sidecar { page, .. } = self {
+            anyhow::ensure!(
+                page.value()?.readable_floor == actual.readable_floor,
+                "Sidecar readable floor changed during the same receive pass"
+            );
+            for row in &actual.committed_events {
+                anyhow::ensure!(
+                    arkret_wire::detached_signature_service_id(&row.commit().signature)?
+                        == page.session().account_id().station_id,
+                    "Sidecar Commit belongs to another home Station"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+// An installed private stream has a durable Add/Commit checkpoint. Its currently
+// readable last row bounds the scan without disclosing other streams or state.
+async fn receive_cut(
+    own: &arkret::http_client::own_station_results::OwnStationStateClient,
+    stream: &arkret::CommitStreamRef,
+    service: Option<&arkret::DidCoreId>,
+    budget: &mut ScopeReadBudget,
+) -> anyhow::Result<ReceiveCut> {
+    let realm = stream.realm_id();
+    if !matches!(stream, arkret::CommitStreamRef::Sidecar { .. }) {
+        let snapshot = budget
+            .run(
+                service,
+                ScopeReadOperation::SnapshotHead(realm.clone()),
+                tokio::time::Instant::now(),
+                async { Ok(own.snapshot_head(realm).await?) },
+            )
+            .await?;
+        return Ok(ReceiveCut::Realm(snapshot));
+    }
+    let request = arkret::StreamScanRequestBody {
+        realm_id: realm.clone(),
+        stream_ref: stream.clone(),
+        direction: arkret::StreamScanDirection::Before(None),
+        limit: 1,
+    };
+    let page = budget
+        .run(
+            service,
+            ScopeReadOperation::SidecarHead(stream.clone()),
+            tokio::time::Instant::now(),
+            async { Ok(own.scan_commit_stream(&request).await?) },
+        )
+        .await?;
+    let value = page.value()?;
+    value.validate_for_request(&request)?;
+    let [last] = value.committed_events.as_slice() else {
+        return Err(ScopeVisibilityPending.into());
+    };
+    let commit = last.commit();
+    commit.verify_commit_id_matches_content()?;
+    anyhow::ensure!(
+        value.readable_floor.is_some()
+            && commit.governance_generation == 0
+            && arkret_wire::detached_signature_service_id(&commit.signature)?
+                == own.session()?.account_id().station_id,
+        "personal Sidecar head lacks its native readable floor or generation"
+    );
+    let head = arkret::CommitStreamHead {
+        stream_ref: stream.clone(),
+        stream_position: commit.stream_position,
+        commit_id: commit.commit_id.clone(),
+    };
+    Ok(ReceiveCut::Sidecar { page, head })
+}
+
 async fn restore_visible_checkpoint(
     own: &arkret::http_client::own_station_results::OwnStationStateClient,
     replica: &mut garth::own_station_results::OwnStationReplica,
     previous: &arkret::CommitStreamHead,
-    snapshot: &arkret::http_client::own_station_results::BoundOwnStationResponse<
-        arkret::RealmId,
-        arkret::RealmStateSnapshot,
-    >,
+    cut: &ReceiveCut,
     service: Option<&arkret::DidCoreId>,
     read_budget: &mut ScopeReadBudget,
 ) -> anyhow::Result<u16> {
-    replica.install_bound_snapshot(snapshot)?;
-    let heads = &snapshot.value()?.visible_stream_heads;
+    cut.install(replica)?;
+    let (heads, _) = cut.coverage()?;
     if !heads
         .iter()
         .any(|head| head.stream_ref == previous.stream_ref)
@@ -1597,7 +1721,16 @@ async fn restore_visible_checkpoint(
         .await?;
     // Recheck the same current cut against the now re-admitted exact original;
     // a snapshot at the checkpoint position must not substitute another head.
-    replica.install_bound_snapshot(snapshot)?;
+    cut.install(replica)?;
+    let (heads, _) = cut.coverage()?;
+    anyhow::ensure!(
+        heads
+            .iter()
+            .find(|head| head.stream_ref == previous.stream_ref)
+            .is_some_and(|head| head.stream_position != previous.stream_position
+                || head.commit_id == previous.commit_id),
+        "receive cut forks its re-admitted checkpoint"
+    );
     Ok(limit)
 }
 
@@ -1647,35 +1780,34 @@ async fn scan_installed_scopes(
                 let previous = checkpoint
                     .as_ref()
                     .context("installed Agent scope has no durable checkpoint")?;
-                let snapshot_response = read_budget
-                    .run(
-                        scope_service(&scope).as_ref(),
-                        ScopeReadOperation::SnapshotHead(realm_id.clone()),
-                        tokio::time::Instant::now(),
-                        async { Ok(own.snapshot_head(&realm_id).await?) },
-                    )
-                    .await?;
-                let limit = restore_visible_checkpoint(
+                let cut = receive_cut(
                     own,
-                    &mut replica,
-                    &previous.head,
-                    &snapshot_response,
+                    &stream_ref,
                     scope_service(&scope).as_ref(),
                     read_budget,
                 )
                 .await?;
-                let snapshot = snapshot_response.into_value()?;
+                let limit = restore_visible_checkpoint(
+                    own,
+                    &mut replica,
+                    &previous.head,
+                    &cut,
+                    scope_service(&scope).as_ref(),
+                    read_budget,
+                )
+                .await?;
                 own.check_session()?;
-                crypto_store
-                    .record_verified_mls_current_entries(&realm_id, &snapshot.current_state_entries)
-                    .map_err(receive_crypto_error)?;
-                crypto_store
-                    .record_verified_direct_conversation_current_entries(
-                        &realm_id,
-                        &actor,
-                        &snapshot.current_state_entries,
-                    )
-                    .map_err(receive_crypto_error)?;
+                if let ReceiveCut::Realm(snapshot) = &cut {
+                    let entries = &snapshot.value()?.current_state_entries;
+                    crypto_store
+                        .record_verified_mls_current_entries(&realm_id, entries)
+                        .map_err(receive_crypto_error)?;
+                    crypto_store
+                        .record_verified_direct_conversation_current_entries(
+                            &realm_id, &actor, entries,
+                        )
+                        .map_err(receive_crypto_error)?;
+                }
                 let baseline_through = checkpoint
                     .as_ref()
                     .context("installed Agent scope has no durable accepted Welcome checkpoint")?
@@ -1702,16 +1834,18 @@ async fn scan_installed_scopes(
                 let page = response.value()?.clone();
                 // Freeze a current cut after the page read, under the same
                 // own-Station session binding as the page and durable head.
-                let after_response = read_budget
-                    .run(
-                        scope_service(&scope).as_ref(),
-                        ScopeReadOperation::SnapshotHead(realm_id.clone()),
-                        tokio::time::Instant::now(),
-                        async { Ok(own.snapshot_head(&realm_id).await?) },
-                    )
-                    .await?;
-                replica.install_bound_snapshot(&after_response)?;
-                let after = after_response.into_value()?;
+                let after = receive_cut(
+                    own,
+                    &stream_ref,
+                    scope_service(&scope).as_ref(),
+                    read_budget,
+                )
+                .await?;
+                cut.check_refresh(&after)?;
+                cut.check_page_floor(&page)?;
+                after.check_page_floor(&page)?;
+                after.install(&mut replica)?;
+                let (heads, generation) = after.coverage()?;
                 let admitted = replica.apply_bound_scan(own, response).await?;
                 admitted.rows()?;
                 if page.committed_events.is_empty() {
@@ -1729,12 +1863,10 @@ async fn scan_installed_scopes(
                         "Agent scan does not extend the durable verified Commit head"
                     );
                 }
+                let (first_heads, first_generation) = cut.coverage()?;
                 for item in &page.committed_events {
-                    require_own_station_scan_cut(
-                        item,
-                        &after.visible_stream_heads,
-                        after.governance_generation,
-                    )?;
+                    require_own_station_scan_cut(item, first_heads, first_generation)?;
+                    require_own_station_scan_cut(item, heads, generation)?;
                 }
                 // Validate the whole page before its first write. Split the baseline
                 // prefix from live work; each unit and exact head persist atomically.
@@ -1993,7 +2125,13 @@ mod recovery_tests {
                     assert!(count > 0);
                     request.extend_from_slice(&buffer[..count]);
                 }
-                let body = if let Some(key) = body.get("__signer_key") {
+                let body = if let Some(expected) = body.get("__expected_scan") {
+                    assert!(headers.starts_with("post /_arkret/self/streams/scan "));
+                    let wire: Value =
+                        serde_json::from_slice(&request[header_end..header_end + len]).unwrap();
+                    assert_eq!(&wire, expected);
+                    body["response"].clone()
+                } else if let Some(key) = body.get("__signer_key") {
                     let request: arkret::SignerKeysQueryRequestBody =
                         serde_json::from_slice(&request[header_end..header_end + len]).unwrap();
                     serde_json::to_value(arkret::SignerKeyQueryResponseBody {
@@ -2083,6 +2221,81 @@ mod recovery_tests {
     }
 
     #[tokio::test]
+    async fn installed_personal_sidecar_resumes_above_floor_with_target_scans_only() {
+        let (event, _) = target();
+        let stream = arkret::CommitStreamRef::Sidecar {
+            realm_id: event.realm_id.clone(),
+            sidecar_id: arkret::SidecarId::from_event_id(&event.event_id),
+        };
+        let mut base = fixture_commit(&event, 7, Some(arkret::RealmCommitId::from_digest([6; 32])));
+        base.stream_ref = stream.clone();
+        seal_fixture_commit(&mut base);
+        let mut tail = fixture_commit(&event, 8, Some(base.commit_id.clone()));
+        tail.stream_ref = stream.clone();
+        seal_fixture_commit(&mut tail);
+        let previous = arkret::CommitStreamHead {
+            stream_ref: stream.clone(),
+            stream_position: 7,
+            commit_id: base.commit_id.clone(),
+        };
+        let page = |row: &arkret::RealmCommit, truncated| {
+            json!({
+                "committed_events":[{"commit": row, "event_disclosure": {"status":"withheld"}}],
+                "readable_floor": {"oldest_position":7, "floor_commit_id":base.commit_id, "floor_reason":"membership_join"},
+                "truncated":truncated
+            })
+        };
+        let expected = |direction, response| {
+            json!({"__expected_scan": arkret::StreamScanRequestBody {
+            realm_id: event.realm_id.clone(), stream_ref: stream.clone(), direction, limit: 1 }, "response":response})
+        };
+        let (own, _, server) = http(vec![
+            expected(arkret::StreamScanDirection::Before(None), page(&tail, true)),
+            expected(
+                arkret::StreamScanDirection::Before(Some(8)),
+                page(&base, false),
+            ),
+            expected(
+                arkret::StreamScanDirection::After(Some(7)),
+                page(&tail, false),
+            ),
+            expected(arkret::StreamScanDirection::Before(None), page(&tail, true)),
+        ]);
+        let mut budget = ScopeReadBudget::default();
+        let mut replica =
+            garth::own_station_results::OwnStationReplica::new(event.realm_id.clone());
+        let cut = receive_cut(&own, &stream, None, &mut budget).await.unwrap();
+        let limit =
+            restore_visible_checkpoint(&own, &mut replica, &previous, &cut, None, &mut budget)
+                .await
+                .unwrap();
+        assert_eq!(limit, 1);
+        let request = arkret::StreamScanRequestBody {
+            realm_id: event.realm_id.clone(),
+            stream_ref: stream.clone(),
+            direction: arkret::StreamScanDirection::After(Some(7)),
+            limit,
+        };
+        let response = own.scan_commit_stream(&request).await.unwrap();
+        let after = receive_cut(&own, &stream, None, &mut budget).await.unwrap();
+        cut.check_page_floor(response.value().unwrap()).unwrap();
+        after.check_page_floor(response.value().unwrap()).unwrap();
+        let admitted = replica.apply_bound_scan(&own, response).await.unwrap();
+        let (heads, generation) = after.coverage().unwrap();
+        require_own_station_scan_cut(&admitted.rows().unwrap()[0], heads, generation).unwrap();
+        assert_eq!(replica.head(&stream).unwrap().commit_id, tail.commit_id);
+        assert!(replica.snapshot().is_none());
+        assert!(
+            replica
+                .head(&arkret::CommitStreamRef::Realm {
+                    realm_id: event.realm_id
+                })
+                .is_none()
+        );
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn hidden_installed_stream_waits_for_current_before_exact_checkpoint_read() {
         let (event, _) = target();
         let realm_commit = fixture_commit(&event, 0, None);
@@ -2112,7 +2325,7 @@ mod recovery_tests {
         let mut budget = ScopeReadBudget::default();
         let mut replica =
             garth::own_station_results::OwnStationReplica::new(event.realm_id.clone());
-        let hidden = own.snapshot_head(&event.realm_id).await.unwrap();
+        let hidden = ReceiveCut::Realm(own.snapshot_head(&event.realm_id).await.unwrap());
         let error =
             restore_visible_checkpoint(&own, &mut replica, &previous, &hidden, None, &mut budget)
                 .await
@@ -2120,7 +2333,7 @@ mod recovery_tests {
         assert!(error.is::<ScopeVisibilityPending>());
         assert!(replica.head(&previous.stream_ref).is_none());
         assert!(budget.attempts.is_empty());
-        let visible = own.snapshot_head(&event.realm_id).await.unwrap();
+        let visible = ReceiveCut::Realm(own.snapshot_head(&event.realm_id).await.unwrap());
         assert_eq!(
             restore_visible_checkpoint(&own, &mut replica, &previous, &visible, None, &mut budget,)
                 .await
@@ -2146,7 +2359,7 @@ mod recovery_tests {
             scan_snapshot(&event.realm_id, vec![fork]),
             json!({"committed_events":[{"commit":commit,"event_disclosure":{"status":"withheld"}}],"readable_floor":{"oldest_position":0,"floor_commit_id":commit.commit_id,"floor_reason":"stream_start"},"truncated":false}),
         ]);
-        let snapshot = own.snapshot_head(&event.realm_id).await.unwrap();
+        let snapshot = ReceiveCut::Realm(own.snapshot_head(&event.realm_id).await.unwrap());
         let mut replica = garth::own_station_results::OwnStationReplica::new(event.realm_id);
         let error = restore_visible_checkpoint(
             &own,
@@ -2173,7 +2386,7 @@ mod recovery_tests {
         };
         let (own, source, server) =
             http(vec![scan_snapshot(&event.realm_id, vec![previous.clone()])]);
-        let snapshot = own.snapshot_head(&event.realm_id).await.unwrap();
+        let snapshot = ReceiveCut::Realm(own.snapshot_head(&event.realm_id).await.unwrap());
         let old = source.snapshot().unwrap();
         *source.0.lock().unwrap() = OwnStationSessionSnapshot::new(
             old.binding().clone(),
