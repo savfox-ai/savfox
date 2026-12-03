@@ -85,12 +85,12 @@ pub(crate) struct ListSelectionView {
     initial_selected_idx: Option<usize>,
 }
 
-struct SelectionLayout {
+struct SelectionLayout<'a> {
     content: Rect,
     footer: Rect,
     slices: [Rect; 4],
     header_height: u16,
-    note_lines: Option<Vec<Line<'static>>>,
+    note_lines: Option<Vec<Line<'a>>>,
     rows: Vec<GenericDisplayRow>,
 }
 
@@ -293,7 +293,7 @@ impl ListSelectionView {
         total_width.saturating_sub(2)
     }
 
-    fn layout(&self, area: Rect) -> SelectionLayout {
+    fn layout(&self, area: Rect) -> SelectionLayout<'_> {
         let note_width = area.width.saturating_sub(2);
         let note_lines = self
             .footer_note
