@@ -14,7 +14,7 @@ use savfox_core::config::channel_store::{
 };
 use serde_json::json;
 
-fn main() -> Result<()> {
+pub(crate) fn main() -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?

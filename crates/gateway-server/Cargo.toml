@@ -10,6 +10,10 @@ documentation.workspace = true
 name = "savfox_gateway_server"
 path = "src/lib.rs"
 
+[[example]]
+name = "arkret_gateway_conformance"
+required-features = ["arkret"]
+
 [lints]
 workspace = true
 
