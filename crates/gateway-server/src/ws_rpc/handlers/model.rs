@@ -279,15 +279,6 @@ fn model_test_extract_models_array(payload: &Value) -> Option<&Vec<Value>> {
         .or_else(|| payload.as_array())
 }
 
-fn model_test_extract_request_id(headers: &reqwest::header::HeaderMap) -> Option<String> {
-    headers
-        .get("x-request-id")
-        .or_else(|| headers.get("x-oai-request-id"))
-        .or_else(|| headers.get("cf-ray"))
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
-}
-
 fn model_test_truncate_oneline(input: &str, max_chars: usize) -> String {
     let collapsed = input.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() <= max_chars {
@@ -455,7 +446,7 @@ async fn model_test_fetch_remote_models(
     })?;
 
     let status = response.status();
-    let request_id = model_test_extract_request_id(response.headers());
+    let request_id = savfox_core::api_bridge::response_request_id(response.headers()).map(str::to_owned);
     let body = response.text().await.unwrap_or_default();
 
     Ok(RemoteModelsHttpResponse {
