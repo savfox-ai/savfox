@@ -446,7 +446,8 @@ async fn model_test_fetch_remote_models(
     })?;
 
     let status = response.status();
-    let request_id = savfox_core::api_bridge::response_request_id(response.headers()).map(str::to_owned);
+    let request_id =
+        savfox_core::api_bridge::response_request_id(response.headers()).map(str::to_owned);
     let body = response.text().await.unwrap_or_default();
 
     Ok(RemoteModelsHttpResponse {

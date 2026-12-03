@@ -282,7 +282,8 @@ async fn fetch_remote_models(
         .await
         .map_err(|err| format!("connection request failed for {url}: {err}"))?;
     let status = response.status();
-    let request_id = savfox_core::api_bridge::response_request_id(response.headers()).map(str::to_owned);
+    let request_id =
+        savfox_core::api_bridge::response_request_id(response.headers()).map(str::to_owned);
     let body = response.text().await.unwrap_or_default();
 
     if provider_api_debug_enabled() {
