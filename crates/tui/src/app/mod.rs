@@ -886,7 +886,6 @@ impl App {
         is_first_run: bool,
         ollama_chat_support_notice: Option<DeprecationNoticeEvent>,
     ) -> Result<AppExitInfo> {
-        use tokio_stream::StreamExt;
         let (app_event_tx, mut app_event_rx) = unbounded_channel();
         let app_event_tx = AppEventSender::new(app_event_tx);
         emit_deprecation_notice(&app_event_tx, ollama_chat_support_notice);
@@ -1130,8 +1129,7 @@ impl App {
             }
         }
 
-        let tui_events = tui.event_stream();
-        tokio::pin!(tui_events);
+        let mut tui_events = tui.event_stream();
 
         crate::ascii_logo::set_terminal_title("Savfox");
         tui.frame_requester().schedule_frame();
@@ -1158,7 +1156,7 @@ impl App {
                     }
                     AppRunControl::Continue
                 }
-                Some(event) = tui_events.next() => {
+                Some(event) = tui_events.next_for_app(cfg!(windows) && app.overlay.is_none() && app.chat_screen.external_editor_state() != ExternalEditorState::Closed) => {
                     app.handle_tui_event(tui, event).await?
                 }
                 // Listen on new session creation due to collab tools.

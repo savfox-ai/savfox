@@ -120,7 +120,7 @@ impl<S: EventSource + Default> EventBroker<S> {
 #[derive(Default)]
 pub struct CrosstermEventSource {
     stream: crossterm::event::EventStream,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     queued: std::collections::VecDeque<EventResult>,
 }
 
@@ -138,14 +138,34 @@ impl EventBroker<CrosstermEventSource> {
     }
 }
 
+#[cfg(windows)]
+impl EventBroker<CrosstermEventSource> {
+    pub(super) fn pause_for_editor(&self) -> std::collections::VecDeque<EventResult> {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match std::mem::replace(&mut *state, EventBrokerState::Paused) {
+            EventBrokerState::Running(source) => source.queued,
+            _ => Default::default(),
+        }
+    }
+
+    pub(super) fn resume_with_input(&self, queued: std::collections::VecDeque<EventResult>) {
+        self.resume_with(EventBrokerState::Running(CrosstermEventSource { queued, ..Default::default() }));
+    }
+}
+
 impl EventSource for CrosstermEventSource {
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<EventResult>> {
         let source = self.get_mut();
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(event) = source.queued.pop_front() {
             return Poll::Ready(Some(event));
         }
-        Pin::new(&mut source.stream).poll_next(cx)
+        #[cfg(windows)]
+        let _ = super::windows_console::ensure_mode();
+        let result = Pin::new(&mut source.stream).poll_next(cx);
+        #[cfg(windows)]
+        if result.is_pending() { let _ = super::windows_console::ensure_mode(); }
+        result
     }
 }
 
@@ -238,6 +258,15 @@ impl<S: EventSource + Default + Unpin> TuiEventStream<S> {
             if let Some(mapped) = poll_result.and_then(|event| self.map_crossterm_event(event)) {
                 return Poll::Ready(Some(mapped));
             }
+        }
+    }
+
+    /// Service redraws while a pending editor handoff owns queued keyboard input.
+    pub(crate) async fn next_for_app(&mut self, draw_only: bool) -> Option<TuiEvent> {
+        if draw_only {
+            std::future::poll_fn(|cx| self.poll_draw_event(cx)).await
+        } else {
+            tokio_stream::StreamExt::next(self).await
         }
     }
 

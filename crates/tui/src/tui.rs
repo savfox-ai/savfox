@@ -1,6 +1,5 @@
 use std::future::Future;
 use std::io::{IsTerminal, Result, Stdout, stdin, stdout};
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fmt, panic};
@@ -20,19 +19,20 @@ use ratatui::layout::{Offset, Position, Rect};
 use ratatui::text::Line;
 use savfox_core::config::types::NotificationMethod;
 use tokio::sync::broadcast;
-use tokio_stream::Stream;
 
 pub use self::frame_requester::FrameRequester;
 use crate::custom_terminal;
 use crate::custom_terminal::Terminal as CustomTerminal;
 use crate::notifications::{DesktopNotificationBackend, detect_backend};
-use crate::tui::event_stream::{EventBroker, TuiEventStream};
+use crate::tui::event_stream::{CrosstermEventSource, EventBroker, TuiEventStream};
 #[cfg(unix)]
 use crate::tui::job_control::SuspendContext;
 
 #[cfg(any(unix, test))]
 mod editor_palette;
 mod event_stream;
+#[cfg(windows)]
+mod windows_console;
 mod frame_rate_limiter;
 mod frame_requester;
 #[cfg(unix)]
@@ -61,6 +61,10 @@ pub fn set_modes() -> Result<()> {
     );
 
     let _ = execute!(stdout(), EnableFocusChange);
+    #[cfg(windows)]
+    if let Err(err) = windows_console::start() {
+        tracing::debug!(%err, "Windows paste mode negotiation failed");
+    }
     Ok(())
 }
 
@@ -107,6 +111,8 @@ impl Command for DisableAlternateScroll {
 }
 
 fn restore_common(should_disable_raw_mode: bool) -> Result<()> {
+    #[cfg(windows)]
+    windows_console::restore()?;
     // Pop may fail on platforms that didn't support the push; ignore errors.
     let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
     execute!(stdout(), DisableBracketedPaste)?;
@@ -193,8 +199,10 @@ pub fn init() -> Result<Terminal> {
     if !stdout().is_terminal() {
         return Err(std::io::Error::other("stdout is not a terminal"));
     }
+    #[cfg(windows)]
+    flush_terminal_input_buffer();
     set_modes()?;
-
+    #[cfg(not(windows))]
     flush_terminal_input_buffer();
 
     set_panic_hook();
@@ -372,12 +380,20 @@ impl Tui {
     /// This pauses crossterm's stdin polling by dropping the underlying event stream, restores
     /// terminal modes (optionally keeping raw mode enabled), then re-applies Savfox TUI modes and
     /// flushes pending stdin input before resuming events.
-    pub async fn with_restored<R, F, Fut>(&mut self, mode: RestoreMode, f: F) -> R
+    pub async fn with_restored<R, F, Fut>(&mut self, mode: RestoreMode, f: F) -> color_eyre::Result<R>
     where
         F: FnOnce() -> Fut,
-        Fut: Future<Output = R>,
+        Fut: Future<Output = color_eyre::Result<R>>,
     {
         // Pause crossterm events to avoid stdin conflicts with external program `f`.
+        #[cfg(windows)]
+        let mut queued = self.event_broker.pause_for_editor();
+        #[cfg(windows)]
+        if let Err(err) = windows_console::prepare_editor(&mut queued) {
+            self.event_broker.resume_with_input(queued);
+            return Err(err.into());
+        }
+        #[cfg(not(windows))]
         self.pause_events();
 
         // Leave alt screen if active to avoid conflicts with external program `f`.
@@ -392,11 +408,14 @@ impl Tui {
 
         let output = f().await;
 
+        #[cfg(windows)]
+        flush_terminal_input_buffer();
         if let Err(err) = set_modes() {
             tracing::warn!("failed to re-enable terminal modes after external program: {err}");
         }
         // After the external program `f` finishes, reset terminal state and flush any buffered
         // keypresses.
+        #[cfg(not(windows))]
         flush_terminal_input_buffer();
 
         if was_alt_screen {
@@ -409,7 +428,9 @@ impl Tui {
         } else {
             self.resume_events();
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        self.event_broker.resume_with_input(queued);
+        #[cfg(not(any(unix, windows)))]
         self.resume_events();
         output
     }
@@ -441,7 +462,7 @@ impl Tui {
         }
     }
 
-    pub fn event_stream(&self) -> Pin<Box<dyn Stream<Item = TuiEvent> + Send + 'static>> {
+    pub(crate) fn event_stream(&self) -> TuiEventStream<CrosstermEventSource> {
         #[cfg(unix)]
         let stream = TuiEventStream::new(
             self.event_broker.clone(),
@@ -456,7 +477,7 @@ impl Tui {
             self.draw_tx.subscribe(),
             self.terminal_focused.clone(),
         );
-        Box::pin(stream)
+        stream
     }
 
     /// Enter alternate screen and expand the viewport to full terminal size, saving the current
