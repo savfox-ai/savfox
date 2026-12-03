@@ -279,15 +279,6 @@ fn model_test_extract_models_array(payload: &Value) -> Option<&Vec<Value>> {
         .or_else(|| payload.as_array())
 }
 
-fn model_test_extract_request_id(headers: &reqwest::header::HeaderMap) -> Option<String> {
-    headers
-        .get("x-request-id")
-        .or_else(|| headers.get("x-oai-request-id"))
-        .or_else(|| headers.get("cf-ray"))
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
-}
-
 fn model_test_truncate_oneline(input: &str, max_chars: usize) -> String {
     let collapsed = input.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() <= max_chars {
@@ -455,7 +446,8 @@ async fn model_test_fetch_remote_models(
     })?;
 
     let status = response.status();
-    let request_id = model_test_extract_request_id(response.headers());
+    let request_id =
+        savfox_core::api_bridge::response_request_id(response.headers()).map(str::to_owned);
     let body = response.text().await.unwrap_or_default();
 
     Ok(RemoteModelsHttpResponse {
@@ -475,6 +467,9 @@ fn model_test_http_failure_message(prefix: &str, response: &RemoteModelsHttpResp
     let body_preview = model_test_truncate_oneline(&response.body, 240);
     if !body_preview.is_empty() {
         message.push_str(&format!(": {body_preview}"));
+    }
+    if let Some(request_id) = response.request_id.as_deref() {
+        message.push_str(&format!(", request id: {request_id}"));
     }
     message
 }
@@ -1368,6 +1363,24 @@ mod security_tests {
     use super::*;
     use crate::channel::GatewayBridgeArgs;
     use crate::session::{GatewaySessionManager, SessionStore};
+
+    #[test]
+    fn remote_model_failure_includes_the_request_id_only_when_available() {
+        let mut response = RemoteModelsHttpResponse {
+            url: "https://example.test/models".into(),
+            status: reqwest::StatusCode::TOO_MANY_REQUESTS,
+            request_id: None,
+            body: "try later".into(),
+        };
+        let prefix = "Connection failed";
+        let expected = "Connection failed: HTTP 429 Too Many Requests: try later";
+        assert_eq!(model_test_http_failure_message(prefix, &response), expected);
+        response.request_id = Some("provider-id".into());
+        assert_eq!(
+            model_test_http_failure_message(prefix, &response),
+            format!("{expected}, request id: provider-id")
+        );
+    }
 
     async fn test_channel(home: &std::path::Path) -> Arc<GatewayChannel> {
         for root in [home.to_path_buf(), home.join("skills")] {
