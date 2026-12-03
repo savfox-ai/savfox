@@ -1225,7 +1225,9 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
             // Give the stream writer the exact reply used by fallback delivery.
             drop(lifecycle_guard);
             let streamed = if let Some(tx) = stream_tx {
-                let _ = tx.send(StreamEvent::Complete { reply: reply.clone() });
+                let _ = tx.send(StreamEvent::Complete {
+                    reply: reply.clone(),
+                });
                 drop(tx);
                 if let Some(handle) = stream_handle {
                     handle.await.unwrap_or(false)
