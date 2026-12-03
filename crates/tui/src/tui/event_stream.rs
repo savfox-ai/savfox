@@ -85,6 +85,7 @@ impl<S: EventSource + Default> EventBroker<S> {
     }
 
     /// Drop the underlying event source
+    #[cfg(any(not(windows), test))]
     pub fn pause_events(&self) {
         let mut state = self
             .state
@@ -94,6 +95,7 @@ impl<S: EventSource + Default> EventBroker<S> {
     }
 
     /// Create a new instance of the underlying event source
+    #[cfg(any(not(windows), test))]
     pub fn resume_events(&self) {
         self.resume_with(EventBrokerState::Start);
     }
@@ -141,7 +143,10 @@ impl EventBroker<CrosstermEventSource> {
 #[cfg(windows)]
 impl EventBroker<CrosstermEventSource> {
     pub(super) fn pause_for_editor(&self) -> std::collections::VecDeque<EventResult> {
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match std::mem::replace(&mut *state, EventBrokerState::Paused) {
             EventBrokerState::Running(source) => source.queued,
             _ => Default::default(),
@@ -149,7 +154,10 @@ impl EventBroker<CrosstermEventSource> {
     }
 
     pub(super) fn resume_with_input(&self, queued: std::collections::VecDeque<EventResult>) {
-        self.resume_with(EventBrokerState::Running(CrosstermEventSource { queued, ..Default::default() }));
+        self.resume_with(EventBrokerState::Running(CrosstermEventSource {
+            queued,
+            ..Default::default()
+        }));
     }
 }
 
@@ -164,7 +172,9 @@ impl EventSource for CrosstermEventSource {
         let _ = super::windows_console::ensure_mode();
         let result = Pin::new(&mut source.stream).poll_next(cx);
         #[cfg(windows)]
-        if result.is_pending() { let _ = super::windows_console::ensure_mode(); }
+        if result.is_pending() {
+            let _ = super::windows_console::ensure_mode();
+        }
         result
     }
 }

@@ -23,14 +23,21 @@ fn console_mode() -> io::Result<(HANDLE, u32)> {
     // SAFETY: the process owns its standard input and mode points to writable storage.
     let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
     let mut mode = 0;
-    if handle.is_null() || handle == INVALID_HANDLE_VALUE || unsafe { GetConsoleMode(handle, &mut mode) } == 0 {
+    if handle.is_null()
+        || handle == INVALID_HANDLE_VALUE
+        || unsafe { GetConsoleMode(handle, &mut mode) } == 0
+    {
         return Err(io::Error::last_os_error());
     }
     Ok((handle, mode))
 }
 
 fn set_vt(handle: HANDLE, mode: u32, enabled: bool) -> io::Result<()> {
-    let next = if enabled { mode | ENABLE_VIRTUAL_TERMINAL_INPUT } else { mode & !ENABLE_VIRTUAL_TERMINAL_INPUT };
+    let next = if enabled {
+        mode | ENABLE_VIRTUAL_TERMINAL_INPUT
+    } else {
+        mode & !ENABLE_VIRTUAL_TERMINAL_INPUT
+    };
     // SAFETY: handle and mode were obtained from the same live console.
     if next != mode && unsafe { SetConsoleMode(handle, next) } == 0 {
         return Err(io::Error::last_os_error());
@@ -48,14 +55,25 @@ fn set_reporting(mode: Win32InputMode) -> io::Result<()> {
 }
 
 pub(super) fn start() -> io::Result<()> {
-    let mut slot = SESSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if slot.is_some() { return Ok(()); }
+    start_with(|| event::prepare_windows_framed_paste(Duration::from_millis(150)))
+}
+
+fn start_with(probe: impl FnOnce() -> io::Result<Option<Win32InputMode>>) -> io::Result<()> {
+    let mut slot = SESSION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slot.is_some() {
+        return Ok(());
+    }
     let (handle, mode) = console_mode()?;
     set_vt(handle, mode, false)?;
-    let session = slot.insert(InputSession { original_vt: mode & ENABLE_VIRTUAL_TERMINAL_INPUT != 0, original_reporting: None });
-    if let Some(original) = event::prepare_windows_framed_paste(Duration::from_millis(150))? {
-        session.original_reporting = Some(original);
+    let session = slot.insert(InputSession {
+        original_vt: mode & ENABLE_VIRTUAL_TERMINAL_INPUT != 0,
+        original_reporting: None,
+    });
+    if let Some(original) = probe()? {
         set_reporting(Win32InputMode::Enabled)?;
+        session.original_reporting = Some(original);
         if let Err(err) = set_vt(handle, mode & !ENABLE_VIRTUAL_TERMINAL_INPUT, true) {
             set_reporting(original)?;
             session.original_reporting = None;
@@ -66,7 +84,10 @@ pub(super) fn start() -> io::Result<()> {
 }
 
 pub(super) fn ensure_mode() -> io::Result<()> {
-    if let Some(session) = *SESSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+    if let Some(session) = *SESSION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
         let (handle, mode) = console_mode()?;
         set_vt(handle, mode, session.original_reporting.is_some())?;
     }
@@ -74,11 +95,15 @@ pub(super) fn ensure_mode() -> io::Result<()> {
 }
 
 pub(super) fn restore() -> io::Result<()> {
-    let mut slot = SESSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut slot = SESSION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(session) = *slot {
         let (handle, mode) = console_mode()?;
         set_vt(handle, mode, session.original_vt)?;
-        if let Some(original) = session.original_reporting { set_reporting(original)?; }
+        if let Some(original) = session.original_reporting {
+            set_reporting(original)?;
+        }
         *slot = None;
     }
     Ok(())
@@ -87,13 +112,20 @@ pub(super) fn restore() -> io::Result<()> {
 /// Preserve input decoded beside Ctrl+G. Only a plain Enter queued before
 /// the editor opened could submit its returned draft accidentally.
 pub(super) fn prepare_editor(queued: &mut VecDeque<io::Result<Event>>) -> io::Result<()> {
-    let busy = || io::Error::new(io::ErrorKind::WouldBlock, "terminal input is incomplete; finish the paste before opening the editor");
+    let busy = || {
+        io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "terminal input is incomplete; finish the paste before opening the editor",
+        )
+    };
     if !event::prepare_windows_input_handoff(Duration::from_millis(250))? {
         return Err(busy());
     }
     for _ in 0..256 {
         if !event::poll(Duration::ZERO)? {
-            if !event::prepare_windows_input_handoff(Duration::ZERO)? { return Err(busy()); }
+            if !event::prepare_windows_input_handoff(Duration::ZERO)? {
+                return Err(busy());
+            }
             queued.retain(|item| !matches!(item, Ok(Event::Key(key)) if key.code == KeyCode::Enter && key.modifiers == KeyModifiers::NONE));
             return Ok(());
         }
@@ -101,3 +133,6 @@ pub(super) fn prepare_editor(queued: &mut VecDeque<io::Result<Event>>) -> io::Re
     }
     Err(busy())
 }
+
+#[cfg(test)]
+mod tests;

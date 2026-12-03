@@ -31,12 +31,12 @@ use crate::tui::job_control::SuspendContext;
 #[cfg(any(unix, test))]
 mod editor_palette;
 mod event_stream;
-#[cfg(windows)]
-mod windows_console;
 mod frame_rate_limiter;
 mod frame_requester;
 #[cfg(unix)]
 mod job_control;
+#[cfg(windows)]
+mod windows_console;
 
 /// A type alias for the terminal type used in this application
 pub type Terminal = CustomTerminal<CrosstermBackend<Stdout>>;
@@ -365,12 +365,14 @@ impl Tui {
     }
 
     // Drop crossterm EventStream to avoid stdin conflicts with other processes.
+    #[cfg(not(windows))]
     pub fn pause_events(&mut self) {
         self.event_broker.pause_events();
     }
 
     // Resume crossterm EventStream to resume stdin polling.
     // Inverse of `pause_events`.
+    #[cfg(not(windows))]
     pub fn resume_events(&mut self) {
         self.event_broker.resume_events();
     }
@@ -380,7 +382,11 @@ impl Tui {
     /// This pauses crossterm's stdin polling by dropping the underlying event stream, restores
     /// terminal modes (optionally keeping raw mode enabled), then re-applies Savfox TUI modes and
     /// flushes pending stdin input before resuming events.
-    pub async fn with_restored<R, F, Fut>(&mut self, mode: RestoreMode, f: F) -> color_eyre::Result<R>
+    pub async fn with_restored<R, F, Fut>(
+        &mut self,
+        mode: RestoreMode,
+        f: F,
+    ) -> color_eyre::Result<R>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = color_eyre::Result<R>>,
@@ -403,6 +409,15 @@ impl Tui {
         }
 
         if let Err(err) = mode.restore() {
+            #[cfg(windows)]
+            {
+                if was_alt_screen {
+                    let _ = self.enter_alt_screen();
+                }
+                self.event_broker.resume_with_input(queued);
+                return Err(err.into());
+            }
+            #[cfg(not(windows))]
             tracing::warn!("failed to restore terminal modes before external program: {err}");
         }
 

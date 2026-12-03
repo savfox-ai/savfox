@@ -89,6 +89,8 @@ The TUI uses standard terminal keybindings. Navigation and input follow typical 
 
 On Unix terminals with enhanced keyboard input and default-color reporting, returning from the external editor refreshes the conversation colors. If the terminal does not reply in time, Savfox keeps its last known colors.
 
+On Windows terminals that report support for bracketed paste and Win32 keys, a multiline paste stays together and Shift+Enter inserts a newline. If a paste is incomplete when you open the external editor, finish the paste and open the editor again.
+
 ## Tips
 
 - Use `Ctrl+C` to interrupt a running agent turn
