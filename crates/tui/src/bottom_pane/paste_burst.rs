@@ -1,6 +1,6 @@
 //! Paste-burst detection for terminals without bracketed paste.
 //!
-//! On some platforms (notably Windows), pastes often arrive as a rapid stream of
+//! On terminals without negotiated paste framing, pastes can arrive as a rapid stream of
 //! `KeyCode::Char` and `KeyCode::Enter` key events rather than as a single "paste" event.
 //! In that mode, the composer needs to:
 //!

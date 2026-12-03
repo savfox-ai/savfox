@@ -7,7 +7,7 @@
 //! - Promoting typed slash commands into atomic elements when the command name is completed.
 //! - Handling submit vs newline on Enter.
 //! - Turning raw key streams into explicit paste operations on platforms where terminals don't
-//!   provide reliable bracketed paste (notably Windows).
+//!   provide reliable bracketed paste.
 //!
 //! # Key Event Routing
 //!
@@ -42,7 +42,7 @@
 //!
 //! # Non-bracketed Paste Bursts
 //!
-//! On some terminals (especially on Windows), pastes arrive as a rapid sequence of
+//! When the terminal cannot frame pastes, including on legacy Windows consoles, pastes arrive as a rapid sequence of
 //! `KeyCode::Char` and `KeyCode::Enter` key events instead of a single paste event.
 //!
 //! To avoid misinterpreting these bursts as real typing (and to prevent transient UI effects like
