@@ -1,10 +1,10 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use itertools::Itertools as _;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Stylize;
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Widget};
+use ratatui::text::Line;
+use ratatui::widgets::{Paragraph, StatefulWidgetRef, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use super::CancellationEvent;
@@ -12,8 +12,10 @@ use super::bottom_pane_view::BottomPaneView;
 use super::popup_consts::MAX_POPUP_ROWS;
 use super::scroll_state::ScrollState;
 use super::selection_popup_common::{
-    GenericDisplayRow, measure_rows_height, render_menu_surface, render_rows, wrap_styled_line,
+    GenericDisplayRow, measure_rows_height, menu_surface_inset, render_menu_surface, render_rows,
+    wrap_styled_line,
 };
+use super::textarea::TextArea;
 use crate::app_event_sender::AppEventSender;
 use crate::key_hint::KeyBinding;
 use crate::render::renderable::{ColumnRenderable, Renderable};
@@ -74,13 +76,22 @@ pub(crate) struct ListSelectionView {
     complete: bool,
     app_event_tx: AppEventSender,
     is_searchable: bool,
-    search_query: String,
+    search_query: TextArea,
     search_placeholder: Option<String>,
     max_visible_rows: usize,
     filtered_indices: Vec<usize>,
     last_selected_actual_idx: Option<usize>,
     header: Box<dyn Renderable>,
     initial_selected_idx: Option<usize>,
+}
+
+struct SelectionLayout<'a> {
+    content: Rect,
+    footer: Rect,
+    slices: [Rect; 4],
+    header_height: u16,
+    note_lines: Option<Vec<Line<'a>>>,
+    rows: Vec<GenericDisplayRow>,
 }
 
 impl ListSelectionView {
@@ -104,7 +115,7 @@ impl ListSelectionView {
             complete: false,
             app_event_tx,
             is_searchable: params.is_searchable,
-            search_query: String::new(),
+            search_query: TextArea::new(),
             search_placeholder: if params.is_searchable {
                 params.search_placeholder
             } else {
@@ -141,7 +152,7 @@ impl ListSelectionView {
             .or_else(|| self.initial_selected_idx.take());
 
         if self.is_searchable && !self.search_query.is_empty() {
-            let query_lower = self.search_query.to_lowercase();
+            let query_lower = self.search_query.text().to_lowercase();
             self.filtered_indices = self
                 .items
                 .iter()
@@ -269,7 +280,8 @@ impl ListSelectionView {
 
     #[cfg(test)]
     pub(crate) fn set_search_query(&mut self, query: String) {
-        self.search_query = query;
+        self.search_query.set_text_clearing_elements(&query);
+        self.search_query.set_cursor(query.len());
         self.apply_filter();
     }
 
@@ -279,6 +291,49 @@ impl ListSelectionView {
 
     fn rows_width(total_width: u16) -> u16 {
         total_width.saturating_sub(2)
+    }
+
+    fn layout(&self, area: Rect) -> SelectionLayout<'_> {
+        let note_width = area.width.saturating_sub(2);
+        let note_lines = self
+            .footer_note
+            .as_ref()
+            .map(|note| wrap_styled_line(note, note_width));
+        let note_height = note_lines.as_ref().map_or(0, |lines| lines.len() as u16);
+        let footer_rows = note_height + u16::from(self.footer_hint.is_some());
+        let [content_area, footer_area] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(footer_rows)]).areas(area);
+
+        let inner = menu_surface_inset(content_area);
+
+        let header_height = self
+            .header
+            // Subtract 4 for the padding on the left and right of the header.
+            .desired_height(content_area.width.saturating_sub(4));
+        let rows = self.build_rows();
+        let rows_width = Self::rows_width(content_area.width);
+        let rows_height = measure_rows_height(
+            &rows,
+            &self.state,
+            self.max_visible_rows,
+            rows_width.saturating_add(1),
+        );
+        let slices = Layout::vertical([
+            Constraint::Max(header_height),
+            Constraint::Max(1),
+            Constraint::Length(if self.is_searchable { 1 } else { 0 }),
+            Constraint::Length(rows_height),
+        ])
+        .areas(inner);
+
+        SelectionLayout {
+            content: content_area,
+            footer: footer_area,
+            slices,
+            header_height,
+            note_lines,
+            rows,
+        }
     }
 
     fn skip_disabled_down(&mut self) {
@@ -318,6 +373,9 @@ impl ListSelectionView {
 
 impl BottomPaneView for ListSelectionView {
     fn handle_key_event(&mut self, key_event: KeyEvent) {
+        if key_event.kind == KeyEventKind::Release {
+            return;
+        }
         match key_event {
             // Some terminals (or configurations) send Control key chords as
             // C0 control characters without reporting the CONTROL modifier.
@@ -360,27 +418,9 @@ impl BottomPaneView for ListSelectionView {
                 ..
             } if !self.is_searchable => self.move_down(),
             KeyEvent {
-                code: KeyCode::Backspace,
-                ..
-            } if self.is_searchable => {
-                self.search_query.pop();
-                self.apply_filter();
-            }
-            KeyEvent {
                 code: KeyCode::Esc, ..
             } => {
                 self.on_ctrl_c();
-            }
-            KeyEvent {
-                code: KeyCode::Char(c),
-                modifiers,
-                ..
-            } if self.is_searchable
-                && !modifiers.contains(KeyModifiers::CONTROL)
-                && !modifiers.contains(KeyModifiers::ALT) =>
-            {
-                self.search_query.push(c);
-                self.apply_filter();
             }
             KeyEvent {
                 code: KeyCode::Char(c),
@@ -409,8 +449,34 @@ impl BottomPaneView for ListSelectionView {
                 modifiers: KeyModifiers::NONE,
                 ..
             } => self.accept(),
+            KeyEvent { code: KeyCode::Enter, .. }
+            | KeyEvent { code: KeyCode::Char('j' | 'm'), modifiers: KeyModifiers::CONTROL, .. } => {}
+            KeyEvent { code: KeyCode::Char(c), .. } if c.is_control() => {}
+            key if self.is_searchable => {
+                self.search_query.input(key);
+                self.apply_filter();
+            }
             _ => {}
         }
+    }
+
+    fn handle_paste(&mut self, pasted: String) -> bool {
+        if !self.is_searchable {
+            return false;
+        }
+        let query: String = pasted
+            .lines()
+            .join(" ")
+            .chars()
+            .map(|c| if matches!(c, '\r' | '\t') { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect();
+        if query.is_empty() {
+            return false;
+        }
+        self.search_query.insert_str(&query);
+        self.apply_filter();
+        true
     }
 
     fn is_complete(&self) -> bool {
@@ -453,44 +519,33 @@ impl Renderable for ListSelectionView {
         height
     }
 
+    fn cursor_pos(&self, area: Rect) -> Option<(u16, u16)> {
+        if !self.is_searchable {
+            return None;
+        }
+        let [_, _, search, _] = self.layout(area).slices;
+        if search.is_empty() {
+            return None;
+        }
+        let (x, y) = self.search_query.cursor_pos(search)?;
+        Some((x.min(search.right() - 1), y))
+    }
+
     fn render(&self, area: Rect, buf: &mut Buffer) {
         if area.height == 0 || area.width == 0 {
             return;
         }
 
-        let note_width = area.width.saturating_sub(2);
-        let note_lines = self
-            .footer_note
-            .as_ref()
-            .map(|note| wrap_styled_line(note, note_width));
-        let note_height = note_lines.as_ref().map_or(0, |lines| lines.len() as u16);
-        let footer_rows = note_height + u16::from(self.footer_hint.is_some());
-        let [content_area, footer_area] =
-            Layout::vertical([Constraint::Fill(1), Constraint::Length(footer_rows)]).areas(area);
-
-        let outer_content_area = content_area;
-        // Paint the shared menu surface and then layout inside the returned inset.
-        let content_area = render_menu_surface(outer_content_area, buf);
-
-        let header_height = self
-            .header
-            // Subtract 4 for the padding on the left and right of the header.
-            .desired_height(outer_content_area.width.saturating_sub(4));
-        let rows = self.build_rows();
-        let rows_width = Self::rows_width(outer_content_area.width);
-        let rows_height = measure_rows_height(
-            &rows,
-            &self.state,
-            self.max_visible_rows,
-            rows_width.saturating_add(1),
-        );
-        let [header_area, _, search_area, list_area] = Layout::vertical([
-            Constraint::Max(header_height),
-            Constraint::Max(1),
-            Constraint::Length(if self.is_searchable { 1 } else { 0 }),
-            Constraint::Length(rows_height),
-        ])
-        .areas(content_area);
+        let SelectionLayout {
+            content,
+            footer: footer_area,
+            slices: [header_area, _, search_area, list_area],
+            header_height,
+            note_lines,
+            rows,
+        } = self.layout(area);
+        render_menu_surface(content, buf);
+        let rows_width = Self::rows_width(content.width);
 
         if header_area.height < header_height {
             let [header_area, elision_area] =
@@ -505,16 +560,20 @@ impl Renderable for ListSelectionView {
         }
 
         if self.is_searchable {
-            Line::from(self.search_query.clone()).render(search_area, buf);
-            let query_span: Span<'static> = if self.search_query.is_empty() {
+            if self.search_query.is_empty() {
                 self.search_placeholder
-                    .as_ref()
-                    .map(|placeholder| placeholder.clone().dim())
-                    .unwrap_or_else(|| "".into())
+                    .as_deref()
+                    .unwrap_or_default()
+                    .dim()
+                    .render(search_area, buf);
             } else {
-                self.search_query.clone().into()
-            };
-            Line::from(query_span).render(search_area, buf);
+                StatefulWidgetRef::render_ref(
+                    &&self.search_query,
+                    search_area,
+                    buf,
+                    &mut Default::default(),
+                );
+            }
         }
 
         if list_area.height > 0 {
@@ -535,6 +594,7 @@ impl Renderable for ListSelectionView {
         }
 
         if footer_area.height > 0 {
+            let note_height = note_lines.as_ref().map_or(0, |lines| lines.len() as u16);
             let [note_area, hint_area] = Layout::vertical([
                 Constraint::Length(note_height),
                 Constraint::Length(if self.footer_hint.is_some() { 1 } else { 0 }),
@@ -688,6 +748,54 @@ mod tests {
             "list_selection_footer_note_wraps",
             render_lines_with_width(&view, 40)
         );
+    }
+
+    #[test]
+    fn pastes_and_edits_a_single_line_at_the_query_cursor() {
+        let mut view = make_selection_view(None);
+        view.is_searchable = true;
+        view.items[0].search_value = Some("model/中文-v2".into());
+        view.items[1].search_value = Some("commit 9c2".into());
+        assert!(view.handle_paste("model/-v2".into()));
+        view.handle_key_event(KeyCode::End.into());
+        for _ in 0..3 {
+            view.handle_key_event(KeyCode::Left.into());
+        }
+        assert!(view.handle_paste("中文".into()));
+        assert_eq!(view.search_query.text(), "model/中文-v2");
+        assert_eq!(view.filtered_indices, vec![0]);
+        view.handle_key_event(KeyCode::Backspace.into());
+        view.handle_key_event(KeyCode::Delete.into());
+        assert_eq!(view.search_query.text(), "model/中v2");
+        assert!(view.filtered_indices.is_empty());
+
+        view.set_search_query(String::new());
+        assert!(view.handle_paste("commit\r\n9c2\n".into()));
+        view.handle_key_event(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
+        assert_eq!(view.search_query.text(), "commit 9c2");
+        assert_eq!(view.filtered_indices, vec![1]);
+        assert!(!view.is_complete());
+        view.handle_key_event(KeyCode::Enter.into());
+        assert_eq!(view.take_last_selected_index(), Some(1));
+    }
+
+    #[test]
+    fn query_cursor_tracks_wide_text_in_narrow_lists() {
+        let mut view = make_selection_view(None);
+        let area = Rect::new(0, 0, 12, 9);
+        assert!(view.cursor_pos(area).is_none());
+        assert!(!view.handle_paste("ignored".into()));
+        view.is_searchable = true;
+        assert!(view.handle_paste("一二三四五六七八九".into()));
+        let (x, y) = view.cursor_pos(area).unwrap();
+        let [_, _, search, _] = view.layout(area).slices;
+        assert!(search.contains((x, y).into()));
+        view.handle_key_event(KeyCode::Home.into());
+        assert_eq!(view.cursor_pos(area), Some((search.x, search.y)));
+        view.handle_key_event(KeyCode::Right.into());
+        assert_eq!(view.cursor_pos(area), Some((search.x + 2, search.y)));
+        view.handle_key_event(KeyCode::Esc.into());
+        assert!(view.is_complete());
     }
 
     #[test]

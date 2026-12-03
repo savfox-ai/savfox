@@ -1,6 +1,5 @@
 use std::future::Future;
 use std::io::{IsTerminal, Result, Stdout, stdin, stdout};
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fmt, panic};
@@ -20,13 +19,12 @@ use ratatui::layout::{Offset, Position, Rect};
 use ratatui::text::Line;
 use savfox_core::config::types::NotificationMethod;
 use tokio::sync::broadcast;
-use tokio_stream::Stream;
 
 pub use self::frame_requester::FrameRequester;
 use crate::custom_terminal;
 use crate::custom_terminal::Terminal as CustomTerminal;
 use crate::notifications::{DesktopNotificationBackend, detect_backend};
-use crate::tui::event_stream::{EventBroker, TuiEventStream};
+use crate::tui::event_stream::{CrosstermEventSource, EventBroker, TuiEventStream};
 #[cfg(unix)]
 use crate::tui::job_control::SuspendContext;
 
@@ -37,12 +35,28 @@ mod frame_rate_limiter;
 mod frame_requester;
 #[cfg(unix)]
 mod job_control;
+#[cfg(windows)]
+mod windows_console;
 
 /// A type alias for the terminal type used in this application
 pub type Terminal = CustomTerminal<CrosstermBackend<Stdout>>;
 
+fn can_request_bracketed_paste() -> bool {
+    #[cfg(windows)]
+    {
+        EnableBracketedPaste.is_ansi_code_supported()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
 pub fn set_modes() -> Result<()> {
-    execute!(stdout(), EnableBracketedPaste)?;
+    let paste_requested = can_request_bracketed_paste();
+    if paste_requested {
+        execute!(stdout(), EnableBracketedPaste)?;
+    }
 
     enable_raw_mode()?;
     // Enable keyboard enhancement flags so modifiers for keys like Enter are disambiguated.
@@ -61,6 +75,10 @@ pub fn set_modes() -> Result<()> {
     );
 
     let _ = execute!(stdout(), EnableFocusChange);
+    #[cfg(windows)]
+    if let Err(err) = windows_console::start(paste_requested) {
+        tracing::debug!(%err, "Windows paste mode negotiation failed");
+    }
     Ok(())
 }
 
@@ -107,14 +125,20 @@ impl Command for DisableAlternateScroll {
 }
 
 fn restore_common(should_disable_raw_mode: bool) -> Result<()> {
+    #[cfg(windows)]
+    let input_result = windows_console::restore();
     // Pop may fail on platforms that didn't support the push; ignore errors.
     let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
-    execute!(stdout(), DisableBracketedPaste)?;
+    if can_request_bracketed_paste() {
+        execute!(stdout(), DisableBracketedPaste)?;
+    }
     let _ = execute!(stdout(), DisableFocusChange);
     if should_disable_raw_mode {
         disable_raw_mode()?;
     }
     let _ = execute!(stdout(), crossterm::cursor::Show);
+    #[cfg(windows)]
+    input_result?;
     Ok(())
 }
 
@@ -193,8 +217,10 @@ pub fn init() -> Result<Terminal> {
     if !stdout().is_terminal() {
         return Err(std::io::Error::other("stdout is not a terminal"));
     }
+    #[cfg(windows)]
+    flush_terminal_input_buffer();
     set_modes()?;
-
+    #[cfg(not(windows))]
     flush_terminal_input_buffer();
 
     set_panic_hook();
@@ -222,10 +248,13 @@ pub fn init() -> Result<Terminal> {
     let mut backend = CrosstermBackend::new(stdout());
 
     #[cfg(not(unix))]
-    let cursor_pos = cursor_position_with_crossterm(&mut backend)?;
+    let cursor_pos = cursor_position_with_crossterm(&mut backend).inspect_err(|_| {
+        let _ = restore();
+    })?;
 
-    let tui = CustomTerminal::with_options_and_cursor_position(backend, cursor_pos)?;
-    Ok(tui)
+    CustomTerminal::with_options_and_cursor_position(backend, cursor_pos).inspect_err(|_| {
+        let _ = restore();
+    })
 }
 
 #[cfg(not(unix))]
@@ -357,12 +386,14 @@ impl Tui {
     }
 
     // Drop crossterm EventStream to avoid stdin conflicts with other processes.
+    #[cfg(not(windows))]
     pub fn pause_events(&mut self) {
         self.event_broker.pause_events();
     }
 
     // Resume crossterm EventStream to resume stdin polling.
     // Inverse of `pause_events`.
+    #[cfg(not(windows))]
     pub fn resume_events(&mut self) {
         self.event_broker.resume_events();
     }
@@ -372,12 +403,24 @@ impl Tui {
     /// This pauses crossterm's stdin polling by dropping the underlying event stream, restores
     /// terminal modes (optionally keeping raw mode enabled), then re-applies Savfox TUI modes and
     /// flushes pending stdin input before resuming events.
-    pub async fn with_restored<R, F, Fut>(&mut self, mode: RestoreMode, f: F) -> R
+    pub async fn with_restored<R, F, Fut>(
+        &mut self,
+        mode: RestoreMode,
+        f: F,
+    ) -> color_eyre::Result<R>
     where
         F: FnOnce() -> Fut,
-        Fut: Future<Output = R>,
+        Fut: Future<Output = color_eyre::Result<R>>,
     {
         // Pause crossterm events to avoid stdin conflicts with external program `f`.
+        #[cfg(windows)]
+        let mut queued = self.event_broker.pause_for_editor();
+        #[cfg(windows)]
+        if let Err(err) = windows_console::prepare_editor(&mut queued) {
+            self.event_broker.resume_with_input(queued);
+            return Err(err.into());
+        }
+        #[cfg(not(windows))]
         self.pause_events();
 
         // Leave alt screen if active to avoid conflicts with external program `f`.
@@ -387,16 +430,28 @@ impl Tui {
         }
 
         if let Err(err) = mode.restore() {
+            #[cfg(windows)]
+            {
+                if was_alt_screen {
+                    let _ = self.enter_alt_screen();
+                }
+                self.event_broker.resume_with_input(queued);
+                return Err(err.into());
+            }
+            #[cfg(not(windows))]
             tracing::warn!("failed to restore terminal modes before external program: {err}");
         }
 
         let output = f().await;
 
+        #[cfg(windows)]
+        flush_terminal_input_buffer();
         if let Err(err) = set_modes() {
             tracing::warn!("failed to re-enable terminal modes after external program: {err}");
         }
         // After the external program `f` finishes, reset terminal state and flush any buffered
         // keypresses.
+        #[cfg(not(windows))]
         flush_terminal_input_buffer();
 
         if was_alt_screen {
@@ -409,7 +464,9 @@ impl Tui {
         } else {
             self.resume_events();
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        self.event_broker.resume_with_input(queued);
+        #[cfg(not(any(unix, windows)))]
         self.resume_events();
         output
     }
@@ -441,7 +498,7 @@ impl Tui {
         }
     }
 
-    pub fn event_stream(&self) -> Pin<Box<dyn Stream<Item = TuiEvent> + Send + 'static>> {
+    pub(crate) fn event_stream(&self) -> TuiEventStream<CrosstermEventSource> {
         #[cfg(unix)]
         let stream = TuiEventStream::new(
             self.event_broker.clone(),
@@ -456,7 +513,7 @@ impl Tui {
             self.draw_tx.subscribe(),
             self.terminal_focused.clone(),
         );
-        Box::pin(stream)
+        stream
     }
 
     /// Enter alternate screen and expand the viewport to full terminal size, saving the current

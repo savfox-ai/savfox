@@ -21,9 +21,13 @@ The TUI provides:
 - **Approval modals** — Accept or reject commands and file edits
 - **Status indicators** — Loading animations and progress feedback
 
+In WSL, use the image-paste shortcut shown in the shortcut guide. VS Code uses `Alt+V`; Windows Terminal uses `Ctrl+Alt+V`. Savfox can read an image through Windows PowerShell even when WSL does not import the Windows PATH.
+
 When a message is queued during a turn, Savfox copies its local images into the Savfox home directory. Moving or editing the originals leaves the queued message intact. Discarding an unsent draft releases its copies. Sent images remain available to session history.
 
 Set `tui.max_conversation_width = 96` to wrap the conversation, transcript, and prompt at 96 columns. The setting accepts 20–65,535 columns. A narrower terminal uses its available width. Omit the setting to use the full terminal width.
+
+Searchable lists such as the model, branch, and commit pickers accept pasted text at the cursor. Use Left and Right to edit the query, Up and Down to select a result, Enter to accept, and Esc to close.
 
 ## Session Management
 
@@ -88,6 +92,8 @@ The interactive mode supports slash commands for quick actions. Type `/` in the 
 The TUI uses standard terminal keybindings. Navigation and input follow typical terminal conventions.
 
 On Unix terminals with enhanced keyboard input and default-color reporting, returning from the external editor refreshes the conversation colors. If the terminal does not reply in time, Savfox keeps its last known colors.
+
+On Windows terminals that report support for bracketed paste and Win32 keys, a multiline paste stays together and Shift+Enter inserts a newline. If a paste is incomplete when you open the external editor, finish the paste and open the editor again.
 
 ## Tips
 
