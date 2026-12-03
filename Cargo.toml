@@ -150,6 +150,7 @@ hmac = { version = "0.13", default-features = false }
 hostname-validator = "1"
 html2text = "0.17"
 http = "1"
+httpdate = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["full"] }
 hyper-rustls = { version = "0.27", default-features = false, features = [
