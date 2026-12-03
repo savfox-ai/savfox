@@ -54,11 +54,7 @@ fn set_reporting(mode: Win32InputMode) -> io::Result<()> {
     out.flush()
 }
 
-pub(super) fn start() -> io::Result<()> {
-    start_with(|| event::prepare_windows_framed_paste(Duration::from_millis(150)))
-}
-
-fn start_with(probe: impl FnOnce() -> io::Result<Option<Win32InputMode>>) -> io::Result<()> {
+pub(super) fn start(paste_requested: bool) -> io::Result<()> {
     let mut slot = SESSION
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -71,7 +67,9 @@ fn start_with(probe: impl FnOnce() -> io::Result<Option<Win32InputMode>>) -> io:
         original_vt: mode & ENABLE_VIRTUAL_TERMINAL_INPUT != 0,
         original_reporting: None,
     });
-    if let Some(original) = probe()? {
+    if paste_requested
+        && let Some(original) = event::prepare_windows_framed_paste(Duration::from_millis(150))?
+    {
         set_reporting(Win32InputMode::Enabled)?;
         session.original_reporting = Some(original);
         if let Err(err) = set_vt(handle, mode & !ENABLE_VIRTUAL_TERMINAL_INPUT, true) {

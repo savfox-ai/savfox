@@ -41,8 +41,22 @@ mod windows_console;
 /// A type alias for the terminal type used in this application
 pub type Terminal = CustomTerminal<CrosstermBackend<Stdout>>;
 
+fn can_request_bracketed_paste() -> bool {
+    #[cfg(windows)]
+    {
+        EnableBracketedPaste.is_ansi_code_supported()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
 pub fn set_modes() -> Result<()> {
-    execute!(stdout(), EnableBracketedPaste)?;
+    let paste_requested = can_request_bracketed_paste();
+    if paste_requested {
+        execute!(stdout(), EnableBracketedPaste)?;
+    }
 
     enable_raw_mode()?;
     // Enable keyboard enhancement flags so modifiers for keys like Enter are disambiguated.
@@ -62,7 +76,7 @@ pub fn set_modes() -> Result<()> {
 
     let _ = execute!(stdout(), EnableFocusChange);
     #[cfg(windows)]
-    if let Err(err) = windows_console::start() {
+    if let Err(err) = windows_console::start(paste_requested) {
         tracing::debug!(%err, "Windows paste mode negotiation failed");
     }
     Ok(())
@@ -115,7 +129,9 @@ fn restore_common(should_disable_raw_mode: bool) -> Result<()> {
     let input_result = windows_console::restore();
     // Pop may fail on platforms that didn't support the push; ignore errors.
     let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
-    execute!(stdout(), DisableBracketedPaste)?;
+    if can_request_bracketed_paste() {
+        execute!(stdout(), DisableBracketedPaste)?;
+    }
     let _ = execute!(stdout(), DisableFocusChange);
     if should_disable_raw_mode {
         disable_raw_mode()?;

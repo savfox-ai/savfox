@@ -32,8 +32,8 @@ fn next_input() -> Event {
 async fn check_child() {
     let (_, original) = console_mode().unwrap();
     let original_vt = original & ENABLE_VIRTUAL_TERMINAL_INPUT;
-    // A host that does not answer the probes must stay in native input mode.
-    start_with(|| Ok(None)).unwrap();
+    // A legacy console without ANSI paste support must stay in native input mode.
+    start(false).unwrap();
     assert_eq!(console_mode().unwrap().1 & ENABLE_VIRTUAL_TERMINAL_INPUT, 0);
     restore().unwrap();
     assert_eq!(
