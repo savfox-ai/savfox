@@ -1958,6 +1958,7 @@ mod recovery_tests {
         .with_provider_identity(Default::default());
         let source = Arc::new(Source(StdMutex::new(session)));
         let raw = arkret::http_client::ClientBuilder::new(url::Url::parse(&base).unwrap())
+            .http_client(reqwest::Client::builder().no_proxy().build().unwrap())
             .allow_insecure_localhost()
             .auth(arkret::http_client::Auth::Bearer("test-grant".into()))
             .build()
