@@ -1087,15 +1087,16 @@ mod tests {
         let preview = "the answer is provisional";
         let reply = "the answer is definitive!";
         assert_eq!(preview.len(), reply.len());
-        tx.send(StreamEvent::Delta(preview.into())).unwrap();
+        tx.send(StreamEvent::Delta(preview.into()))
+            .expect("writer accepts preview");
         tokio::time::timeout(Duration::from_secs(2), state.initial.notified())
             .await
-            .unwrap();
+            .expect("preview reaches the sink");
         tx.send(StreamEvent::Complete {
             reply: reply.into(),
         })
-        .unwrap();
-        assert!(handle.await.unwrap());
+        .expect("writer accepts completion");
+        assert!(handle.await.expect("writer completes"));
         assert_eq!(&*state.delivered.lock().await, reply);
         assert_eq!(state.attempts.load(Ordering::SeqCst), 1);
     }
@@ -1109,7 +1110,7 @@ mod tests {
         tx.send(StreamEvent::Complete {
             reply: reply.into(),
         })
-        .unwrap();
+        .expect("writer accepts completion without preview");
         assert!(writer.run(rx).await);
         assert_eq!(&*state.delivered.lock().await, reply);
     }
@@ -1122,15 +1123,16 @@ mod tests {
             let (tx, rx) = mpsc::unbounded_channel();
             let handle = tokio::spawn(writer.run(rx));
             tx.send(StreamEvent::Delta("this prefix is already visible".into()))
-                .unwrap();
+                .expect("writer accepts preview");
             tokio::time::timeout(Duration::from_secs(2), state.initial.notified())
                 .await
-                .unwrap();
+                .expect("preview reaches the sink");
             if let Some(reply) = final_reply {
-                tx.send(StreamEvent::Complete { reply }).unwrap();
+                tx.send(StreamEvent::Complete { reply })
+                    .expect("writer accepts oversized completion");
             }
             drop(tx);
-            assert!(!handle.await.unwrap());
+            assert!(!handle.await.expect("writer completes"));
             assert_eq!(state.deleted.load(Ordering::SeqCst), 1);
         }
     }
