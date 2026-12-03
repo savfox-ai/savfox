@@ -4564,7 +4564,7 @@ async fn turn_complete_clears_unified_exec_processes() {
 
 #[tokio::test]
 async fn max_conversation_width_keeps_the_prompt_and_cursor_together_on_resize() {
-    let (mut chat, _, _) = make_chat_screen_manual(None).await;
+    let (mut chat, ..) = make_chat_screen_manual(None).await;
     chat.set_composer_text(
         "resize this long draft across multiple rows ".repeat(3),
         Vec::new(),

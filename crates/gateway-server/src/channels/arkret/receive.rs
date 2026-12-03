@@ -2636,12 +2636,7 @@ pub(super) fn native_installed_shared_scopes(
     Ok(
         installed_scan_scopes(state, cursors, &actor, service, &endpoint)?
             .into_iter()
-            .filter(|stream| {
-                matches!(
-                    stream,
-                    arkret::CommitStreamRef::Realm { .. }
-                )
-            })
+            .filter(|stream| matches!(stream, arkret::CommitStreamRef::Realm { .. }))
             .collect(),
     )
 }

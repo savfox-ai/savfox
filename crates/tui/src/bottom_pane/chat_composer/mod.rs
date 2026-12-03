@@ -42,8 +42,9 @@
 //!
 //! # Non-bracketed Paste Bursts
 //!
-//! When the terminal cannot frame pastes, including on legacy Windows consoles, pastes arrive as a rapid sequence of
-//! `KeyCode::Char` and `KeyCode::Enter` key events instead of a single paste event.
+//! When the terminal cannot frame pastes, including on legacy Windows consoles, pastes arrive as a
+//! rapid sequence of `KeyCode::Char` and `KeyCode::Enter` key events instead of a single paste
+//! event.
 //!
 //! To avoid misinterpreting these bursts as real typing (and to prevent transient UI effects like
 //! shortcut overlays toggling on a pasted `?`), we feed "plain" character events into

@@ -1138,7 +1138,8 @@ impl App {
         let mut listen_for_sessions = true;
 
         let exit_reason = loop {
-            let editor_pending = cfg!(windows) && app.overlay.is_none()
+            let editor_pending = cfg!(windows)
+                && app.overlay.is_none()
                 && app.chat_screen.external_editor_state() != ExternalEditorState::Closed;
             let control = select! {
                 Some(event) = app_event_rx.recv() => {

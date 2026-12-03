@@ -395,8 +395,10 @@ where
 
 #[cfg(test)]
 mod upload_tests {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
+
     use super::*;
-    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role, frame::coding::CloseCode};
 
     async fn pair() -> (
         WebSocketStream<tokio::io::DuplexStream>,

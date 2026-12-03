@@ -363,10 +363,7 @@ impl NativeReceiver {
             return Ok(());
         }
         anyhow::ensure!(
-            matches!(
-                event.scope_ref,
-                arkret::ScopeRef::Realm { .. }
-            ),
+            matches!(event.scope_ref, arkret::ScopeRef::Realm { .. }),
             "native factory handles only shared MessageCreate"
         );
 

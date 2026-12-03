@@ -27,10 +27,11 @@ pub use cli::Cli;
 ///
 /// * `score` – Relevance score returned by `nucleo`.
 /// * `path`  – Path to the matched file (relative to the search directory).
-/// * `indices` – Optional zero-based grapheme-cluster indices in the relative path that matched the query. These are only filled
-///   when the caller of [`run`] sets `options.compute_indices` to `true`. The indices vector
-///   follows the guidance from `nucleo::pattern::Pattern::indices`: they are unique and sorted in
-///   ascending order so that callers can use them directly for highlighting.
+/// * `indices` – Optional zero-based grapheme-cluster indices in the relative path that matched the
+///   query. These are only filled when the caller of [`run`] sets `options.compute_indices` to
+///   `true`. The indices vector follows the guidance from `nucleo::pattern::Pattern::indices`: they
+///   are unique and sorted in ascending order so that callers can use them directly for
+///   highlighting.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct FileMatch {
     pub score: u32,

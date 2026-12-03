@@ -468,7 +468,8 @@ pub struct Tui {
     #[serde(default)]
     pub experimental_mode: Option<ModeKind>,
 
-    /// Maximum width of the conversation and prompt in terminal columns. Unset uses the available width.
+    /// Maximum width of the conversation and prompt in terminal columns. Unset uses the available
+    /// width.
     #[serde(default, deserialize_with = "deserialize_max_conversation_width")]
     #[schemars(range(min = 20, max = 65535))]
     pub max_conversation_width: Option<u16>,

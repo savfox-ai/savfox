@@ -353,10 +353,7 @@ impl NativeReplySlot {
         self.controller.validate()?;
         self.caller.validate()?;
         anyhow::ensure!(
-            matches!(
-                self.scope,
-                arkret::ScopeRef::Realm { .. }
-            ),
+            matches!(self.scope, arkret::ScopeRef::Realm { .. }),
             "native reply requires a shared scope"
         );
         anyhow::ensure!(
@@ -483,10 +480,7 @@ impl NativeReplyOnboardingReceipt {
                 "native bootstrap has no accepted position"
             );
             anyhow::ensure!(
-                matches!(
-                    bootstrap.stream_ref,
-                    arkret::CommitStreamRef::Realm { .. }
-                ),
+                matches!(bootstrap.stream_ref, arkret::CommitStreamRef::Realm { .. }),
                 "native bootstrap requires a shared stream"
             );
             let lane = arkret::canonical::canonical_sha256(&(&self.agent, &bootstrap.stream_ref))?;

@@ -1,4 +1,5 @@
-//! Read editor-return color replies through Crossterm so keys and bracketed paste keep their framing.
+//! Read editor-return color replies through Crossterm so keys and bracketed paste keep their
+//! framing.
 use std::collections::VecDeque;
 use std::io;
 
@@ -10,8 +11,9 @@ use crate::terminal_probe::DefaultColors;
 
 #[cfg(unix)]
 pub(super) async fn refresh(input: &mut VecDeque<io::Result<Event>>) -> Option<DefaultColors> {
-    use crossterm::event::TerminalEventStream;
     use std::io::Write;
+
+    use crossterm::event::TerminalEventStream;
 
     let mut events = TerminalEventStream::default();
     let deadline = tokio::time::Instant::now() + crate::terminal_probe::DEFAULT_TIMEOUT;
@@ -80,9 +82,11 @@ async fn collect(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::time::Duration;
+
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use super::*;
 
     fn reply(slot: u8, value: u8) -> io::Result<TerminalEvent> {
         Ok(TerminalEvent::Color {

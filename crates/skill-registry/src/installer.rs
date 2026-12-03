@@ -624,8 +624,9 @@ mod validation_tests {
 
     #[tokio::test]
     async fn registry_zip_keeps_old_content_and_metadata_until_install_succeeds() {
-        use super::{SkillInstaller, SkillPackage};
         use std::io::{Cursor, Write};
+
+        use super::{SkillInstaller, SkillPackage};
 
         let home = tempfile::tempdir().unwrap();
         let installer = SkillInstaller::new(home.path().to_owned());

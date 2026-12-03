@@ -108,11 +108,13 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::cell::Cell;
+
     use http::{HeaderMap, HeaderValue, Method, StatusCode};
     use pretty_assertions::assert_eq;
-    use std::cell::Cell;
     use tokio::time::Instant;
+
+    use super::*;
 
     fn response(status: StatusCode, advice: &str) -> TransportError {
         let mut headers = HeaderMap::new();

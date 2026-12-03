@@ -1,10 +1,10 @@
 use std::io::Cursor;
-
-use crate::archive::{extract_entry, normalized_entry_name, replace_from_archive};
 use std::path::{Path, PathBuf};
 
 use tracing::info;
 use zip::ZipArchive;
+
+use crate::archive::{extract_entry, normalized_entry_name, replace_from_archive};
 
 /// Strategy for handling conflicts when installing skills from a zip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1123,7 +1123,9 @@ mod tests {
             method.as_str(),
         );
         super::super::super::outbound::sign_outbound_event(&mut authored, &signer).unwrap();
-        let scope = ScopeRef::Realm { realm_id: authored.realm_id.clone() };
+        let scope = ScopeRef::Realm {
+            realm_id: authored.realm_id.clone(),
+        };
         MlsCreatorBootstrapIntent::new_with_endpoint(
             actor,
             scope.clone(),

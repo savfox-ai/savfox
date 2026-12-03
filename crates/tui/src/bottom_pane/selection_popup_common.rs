@@ -462,8 +462,9 @@ pub(crate) fn measure_rows_height(
 }
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ratatui::style::Modifier;
+
+    use super::*;
 
     #[test]
     fn search_highlights_whole_graphemes_for_both_index_units() {
