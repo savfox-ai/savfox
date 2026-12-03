@@ -468,6 +468,9 @@ fn model_test_http_failure_message(prefix: &str, response: &RemoteModelsHttpResp
     if !body_preview.is_empty() {
         message.push_str(&format!(": {body_preview}"));
     }
+    if let Some(request_id) = response.request_id.as_deref() {
+        message.push_str(&format!(", request id: {request_id}"));
+    }
     message
 }
 
@@ -1360,6 +1363,24 @@ mod security_tests {
     use super::*;
     use crate::channel::GatewayBridgeArgs;
     use crate::session::{GatewaySessionManager, SessionStore};
+
+    #[test]
+    fn remote_model_failure_includes_the_request_id_only_when_available() {
+        let mut response = RemoteModelsHttpResponse {
+            url: "https://example.test/models".into(),
+            status: reqwest::StatusCode::TOO_MANY_REQUESTS,
+            request_id: None,
+            body: "try later".into(),
+        };
+        let prefix = "Connection failed";
+        let expected = "Connection failed: HTTP 429 Too Many Requests: try later";
+        assert_eq!(model_test_http_failure_message(prefix, &response), expected);
+        response.request_id = Some("provider-id".into());
+        assert_eq!(
+            model_test_http_failure_message(prefix, &response),
+            format!("{expected}, request id: provider-id")
+        );
+    }
 
     async fn test_channel(home: &std::path::Path) -> Arc<GatewayChannel> {
         for root in [home.to_path_buf(), home.join("skills")] {
