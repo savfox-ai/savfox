@@ -30,6 +30,8 @@ use crate::tui::event_stream::{EventBroker, TuiEventStream};
 #[cfg(unix)]
 use crate::tui::job_control::SuspendContext;
 
+#[cfg(any(unix, test))]
+mod editor_palette;
 mod event_stream;
 mod frame_rate_limiter;
 mod frame_requester;
@@ -275,6 +277,32 @@ pub struct Tui {
     notification_backend: Option<DesktopNotificationBackend>,
     // When false, enter_alt_screen() becomes a no-op (for Zellij scrollback support)
     alt_screen_enabled: bool,
+    pub(crate) max_conversation_width: Option<u16>,
+}
+
+/// Fit the drawable area to the current terminal without changing its physical size.
+pub(crate) fn fit_viewport<B: Backend<Error = std::io::Error> + std::io::Write>(
+    terminal: &mut CustomTerminal<B>,
+    height: u16,
+    max_width: Option<u16>,
+) -> Result<()> {
+    let size = terminal.size()?;
+
+    let mut area = terminal.viewport_area;
+    area.height = height.min(size.height);
+    area.width = size.width.min(max_width.unwrap_or(u16::MAX));
+    // If the viewport has expanded, scroll everything else up to make room.
+    if area.bottom() > size.height {
+        terminal
+            .backend_mut()
+            .scroll_region_up(0..area.top(), area.bottom() - size.height)?;
+        area.y = size.height - area.height;
+    }
+    if area != terminal.viewport_area {
+        terminal.clear()?;
+        terminal.set_viewport_area(area);
+    }
+    Ok(())
 }
 
 impl Tui {
@@ -303,6 +331,7 @@ impl Tui {
             enhanced_keys_supported,
             notification_backend: Some(detect_backend(NotificationMethod::default())),
             alt_screen_enabled: true,
+            max_conversation_width: None,
         }
     }
 
@@ -374,6 +403,13 @@ impl Tui {
             let _ = self.enter_alt_screen();
         }
 
+        #[cfg(unix)]
+        if self.enhanced_keys_supported && crate::terminal_palette::default_colors().is_some() {
+            self.event_broker.resume_after_editor().await;
+        } else {
+            self.resume_events();
+        }
+        #[cfg(not(unix))]
         self.resume_events();
         output
     }
@@ -466,9 +502,30 @@ impl Tui {
         self.frame_requester().schedule_frame();
     }
 
+    pub(crate) fn conversation_width(&self, available: u16) -> u16 {
+        available.min(self.max_conversation_width.unwrap_or(u16::MAX))
+    }
+
+    pub(crate) fn draw_conversation(
+        &mut self,
+        height: u16,
+        draw_fn: impl FnOnce(&mut custom_terminal::Frame),
+    ) -> Result<()> {
+        self.draw_with_width(height, self.max_conversation_width, draw_fn)
+    }
+
     pub fn draw(
         &mut self,
         height: u16,
+        draw_fn: impl FnOnce(&mut custom_terminal::Frame),
+    ) -> Result<()> {
+        self.draw_with_width(height, None, draw_fn)
+    }
+
+    fn draw_with_width(
+        &mut self,
+        height: u16,
+        max_width: Option<u16>,
         draw_fn: impl FnOnce(&mut custom_terminal::Frame),
     ) -> Result<()> {
         // If we are resuming from ^Z, we need to prepare the resume action now so we can apply it
@@ -494,24 +551,9 @@ impl Tui {
                 terminal.clear()?;
             }
 
-            let size = terminal.size()?;
-
-            let mut area = terminal.viewport_area;
-            area.height = height.min(size.height);
-            area.width = size.width;
-            // If the viewport has expanded, scroll everything else up to make room.
-            if area.bottom() > size.height {
-                terminal
-                    .backend_mut()
-                    .scroll_region_up(0..area.top(), area.bottom() - size.height)?;
-                area.y = size.height - area.height;
-            }
-            if area != terminal.viewport_area {
-                // TODO(nornagon): probably this could be collapsed with the clear +
-                // set_viewport_area above.
-                terminal.clear()?;
-                terminal.set_viewport_area(area);
-            }
+            fit_viewport(terminal, height, max_width)?;
+            #[cfg(unix)]
+            let area = terminal.viewport_area;
 
             if !self.pending_history_lines.is_empty() {
                 crate::insert_history::insert_history_lines(

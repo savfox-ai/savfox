@@ -528,8 +528,9 @@ struct CellRenderable {
 
 impl Renderable for CellRenderable {
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        let p =
-            Paragraph::new(Text::from(self.cell.transcript_lines(area.width))).style(self.style);
+        let p = Paragraph::new(Text::from(self.cell.transcript_lines(area.width)))
+            .style(self.style)
+            .wrap(Wrap { trim: false });
         p.render(area, buf);
     }
 
@@ -788,7 +789,7 @@ impl TranscriptOverlay {
                 other => self.view.handle_key_event(tui, other),
             },
             TuiEvent::Draw => {
-                tui.draw(u16::MAX, |frame| {
+                tui.draw_conversation(u16::MAX, |frame| {
                     self.render(frame.area(), frame.buffer);
                 })?;
                 Ok(())
@@ -1114,6 +1115,33 @@ mod tests {
 
         let snapshot = buffer_to_text(&buf, area);
         assert_snapshot!("transcript_overlay_apply_patch_scroll_vt100", snapshot);
+    }
+
+    #[test]
+    fn max_conversation_width_wraps_the_fullscreen_transcript_without_losing_the_tail() {
+        let mut overlay = TranscriptOverlay::new(vec![Arc::new(TestCell {
+            lines: vec![Line::from(
+                "one two three four five six seven eight nine ten tail-marker",
+            )],
+        })]);
+        let mut term = crate::custom_terminal::Terminal::with_options(
+            crate::test_backend::VT100Backend::new(80, 15),
+        )
+        .unwrap();
+        crate::tui::fit_viewport(&mut term, u16::MAX, Some(24)).unwrap();
+        term.draw(|frame| overlay.render(frame.area(), frame.buffer_mut()))
+            .unwrap();
+        let screen = term.backend().vt100().screen();
+        assert!(
+            screen.contents().contains("tail-marker"),
+            "{}",
+            screen.contents()
+        );
+        for row in 0..15 {
+            for col in 24..80 {
+                assert!(!screen.cell(row, col).unwrap().has_contents());
+            }
+        }
     }
 
     #[test]

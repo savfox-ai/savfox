@@ -240,7 +240,7 @@ impl App {
     /// Useful when switching sessions to ensure prior history remains visible.
     pub(crate) fn render_transcript_once(&mut self, tui: &mut tui::Tui) {
         if !self.transcript_cells.is_empty() {
-            let width = tui.terminal.last_known_screen_size.width;
+            let width = tui.conversation_width(tui.terminal.last_known_screen_size.width);
             for cell in &self.transcript_cells {
                 tui.insert_history_lines(cell.display_lines(width));
             }
@@ -354,7 +354,7 @@ impl App {
         {
             let active_key = self.chat_screen.active_cell_transcript_key();
             let chat_screen = &self.chat_screen;
-            tui.draw(u16::MAX, |frame| {
+            tui.draw_conversation(u16::MAX, |frame| {
                 let width = frame.area().width.max(1);
                 t.sync_live_tail(width, active_key, |w| {
                     chat_screen.active_cell_transcript_lines(w)

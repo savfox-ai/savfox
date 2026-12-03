@@ -23,6 +23,8 @@ The TUI provides:
 
 When a message is queued during a turn, Savfox copies its local images into the Savfox home directory. Moving or editing the originals leaves the queued message intact. Discarding an unsent draft releases its copies. Sent images remain available to session history.
 
+Set `tui.max_conversation_width = 96` to wrap the conversation, transcript, and prompt at 96 columns. The setting accepts 20–65,535 columns. A narrower terminal uses its available width. Omit the setting to use the full terminal width.
+
 ## Session Management
 
 ### Resume
@@ -84,6 +86,8 @@ The interactive mode supports slash commands for quick actions. Type `/` in the 
 ## Keyboard Shortcuts
 
 The TUI uses standard terminal keybindings. Navigation and input follow typical terminal conventions.
+
+On Unix terminals with enhanced keyboard input and default-color reporting, returning from the external editor refreshes the conversation colors. If the terminal does not reply in time, Savfox keeps its last known colors.
 
 ## Tips
 

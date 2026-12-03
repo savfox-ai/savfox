@@ -371,6 +371,9 @@ pub struct Config {
     /// - `never`: Never use alternate screen (inline mode, preserves scrollback).
     pub tui_alternate_screen: AltScreenMode,
 
+    /// Maximum conversation and prompt width in terminal columns.
+    pub tui_max_conversation_width: Option<u16>,
+
     /// The directory that should be treated as the current working directory
     /// for the session. All relative paths inside the business-logic layer are
     /// resolved against this path.
@@ -1799,6 +1802,7 @@ impl Config {
             animations: cfg.tui.as_ref().map(|t| t.animations).unwrap_or(true),
             show_tooltips: cfg.tui.as_ref().map(|t| t.show_tooltips).unwrap_or(true),
             experimental_mode: cfg.tui.as_ref().and_then(|t| t.experimental_mode),
+            tui_max_conversation_width: cfg.tui.as_ref().and_then(|t| t.max_conversation_width),
             tui_alternate_screen: cfg
                 .tui
                 .as_ref()
@@ -2065,9 +2069,26 @@ model = { id = "zhipuai-coding-plan/glm-5", provider = { id = "zhipuai-coding-pl
                 animations: true,
                 show_tooltips: true,
                 experimental_mode: None,
+                max_conversation_width: None,
                 alternate_screen: AltScreenMode::Auto,
             }
         );
+    }
+
+    #[test]
+    fn tui_max_conversation_width_validates_column_bounds() {
+        for (value, expected) in [("20", 20), ("96", 96), ("65535", u16::MAX)] {
+            let cfg =
+                toml::from_str::<ConfigToml>(&format!("[tui]\nmax_conversation_width = {value}"))
+                    .unwrap();
+            assert_eq!(cfg.tui.unwrap().max_conversation_width, Some(expected));
+        }
+        for value in ["0", "19", "65536", "-1"] {
+            assert!(
+                toml::from_str::<ConfigToml>(&format!("[tui]\nmax_conversation_width = {value}"))
+                    .is_err()
+            );
+        }
     }
 
     #[test]
