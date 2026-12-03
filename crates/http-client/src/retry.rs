@@ -118,7 +118,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::RETRY_AFTER,
-            HeaderValue::from_str(advice).unwrap(),
+            HeaderValue::from_str(advice).expect("valid test header"),
         );
         TransportError::Http {
             status,
@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn retry_after_parses_http_dates_and_ignores_invalid_values() {
         let date = "Wed, 21 Oct 2015 07:28:00 GMT";
-        let deadline = httpdate::parse_http_date(date).unwrap();
+        let deadline = httpdate::parse_http_date(date).expect("valid test date");
         let err = response(StatusCode::TOO_MANY_REQUESTS, date);
         assert_eq!(
             rate_limit_retry_after(&err, deadline - Duration::from_secs(7)),
@@ -176,7 +176,7 @@ mod tests {
             },
         )
         .await
-        .unwrap_err();
+        .expect_err("retries exhaust the attempt limit");
         assert_eq!(count.get(), 2);
         assert_eq!(started.elapsed(), Duration::from_secs(5));
         assert!(matches!(err, TransportError::Http {status: s, ..} if s == status));
@@ -197,7 +197,7 @@ mod tests {
             },
         )
         .await
-        .unwrap();
+        .expect("the second attempt succeeds");
         assert_eq!(result, 1);
         assert!(start.elapsed() >= Duration::from_millis(90));
     }
@@ -216,7 +216,7 @@ mod tests {
             },
         )
         .await
-        .unwrap_err();
+        .expect_err("429 retries are disabled");
         assert!(matches!(err, TransportError::Http { .. }));
         assert_eq!(started.elapsed(), Duration::ZERO);
     }
@@ -237,7 +237,7 @@ mod tests {
                 },
             )
             .await
-            .unwrap_err();
+            .expect_err("the provider cooldown exceeds the wait limit");
             assert_eq!(started.elapsed(), Duration::ZERO);
             assert!(
                 matches!(err, TransportError::Http { body: Some(body), .. } if body == "provider error")
