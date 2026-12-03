@@ -5919,18 +5919,16 @@ impl ChatScreen {
             .set_personality_command_enabled(self.config.features.enabled(Feature::Personality));
     }
 
-    fn current_model_supports_personality(&self) -> bool {
-        let model = self.current_model();
+    fn current_catalog_model(&self) -> Option<savfox_protocol::openai_models::ModelInfo> {
         self.models_manager
-            .try_list_models(&self.config)
+            .try_get_catalog_model_info(self.current_model(), &self.config)
             .ok()
-            .and_then(|models| {
-                models
-                    .into_iter()
-                    .find(|preset| preset.slug == model)
-                    .map(|preset| preset.supports_personality)
-            })
-            .unwrap_or(false)
+            .flatten()
+    }
+
+    fn current_model_supports_personality(&self) -> bool {
+        self.current_catalog_model()
+            .is_some_and(|model| model.supports_personality())
     }
 
     /// Return whether the effective model currently advertises image-input support.
@@ -5938,17 +5936,8 @@ impl ChatScreen {
     /// We intentionally default to `true` when model metadata cannot be read so transient catalog
     /// failures do not hard-block user input in the UI.
     fn current_model_supports_images(&self) -> bool {
-        let model = self.current_model();
-        self.models_manager
-            .try_list_models(&self.config)
-            .ok()
-            .and_then(|models| {
-                models
-                    .into_iter()
-                    .find(|preset| preset.slug == model)
-                    .map(|preset| preset.input_modalities.contains(&InputModality::Image))
-            })
-            .unwrap_or(true)
+        self.current_catalog_model()
+            .is_none_or(|model| model.input_modalities.contains(&InputModality::Image))
     }
 
     fn sync_image_paste_enabled(&mut self) {

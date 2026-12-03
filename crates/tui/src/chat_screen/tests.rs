@@ -2805,6 +2805,20 @@ async fn user_turn_includes_personality_from_config() {
         }),
     });
     model.used_fallback_model_metadata = false;
+    model.input_modalities = vec![InputModality::Text];
+    let mut other_model = model.clone();
+    other_model.model_messages = None;
+    other_model.input_modalities.push(InputModality::Image);
+    std::fs::write(
+        models_dir.join("other-account.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "id": "other-account",
+            "provider_id": "test-provider",
+            "models": [other_model]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     std::fs::write(
         models_dir.join("test-provider.json"),
         serde_json::to_vec_pretty(&serde_json::json!({
@@ -2822,19 +2836,22 @@ async fn user_turn_includes_personality_from_config() {
         chat.config.savfox_home.clone(),
         chat.auth_manager.clone(),
     ));
-    let listed = manager
+    manager
         .list_models(&chat.config, RefreshStrategy::Offline)
         .await;
-    assert!(
-        listed
-            .iter()
-            .any(|preset| preset.slug == "test-model" && preset.supports_personality),
-        "test catalog must explicitly advertise personality support"
-    );
     chat.models_manager = manager;
     chat.set_feature_enabled(Feature::Personality, true);
     chat.session_id = Some(SessionId::new());
+    chat.config.model_provider_id = "other-account".to_owned();
     chat.set_model("test-model");
+    assert!(!chat.current_model_supports_personality());
+    assert!(chat.current_model_supports_images());
+    chat.config.model_provider_id = "test-provider".to_owned();
+    chat.set_model("test-provider/test-model");
+    assert!(chat.current_model_supports_personality());
+    assert!(!chat.current_model_supports_images());
+    chat.set_model("test-model");
+    assert!(!chat.current_model_supports_images());
     chat.set_personality(Personality::Friendly);
 
     chat.bottom_pane
@@ -3897,7 +3914,7 @@ async fn reasoning_popup_uses_active_catalog_metadata_for_selected_slug() {
     let (mut chat, _rx, _op_rx) = make_chat_screen_manual(None).await;
 
     set_chatgpt_auth(&mut chat);
-    chat.config.model_provider_id = "chatgpt".to_owned();
+    chat.config.model_provider_id = "openai".to_owned();
     let mut catalog_model =
         ModelsManager::construct_model_info_offline("catalog-reasoning-model", &chat.config);
     catalog_model.default_reasoning_level = Some(ReasoningEffortConfig::Medium);
