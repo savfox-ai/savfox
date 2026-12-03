@@ -168,7 +168,7 @@ mod tests {
         headers.append("x-request-id", HeaderValue::from_static(" "));
         headers.insert(
             "x-oai-request-id",
-            HeaderValue::from_bytes(&[0xff]).unwrap(),
+            HeaderValue::from_bytes(&[0xff]).expect("opaque test header"),
         );
         assert_eq!(response_request_id(&headers), None);
         headers.insert("x-ms-request-id", HeaderValue::from_static(" azure "));
