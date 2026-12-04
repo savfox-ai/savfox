@@ -926,6 +926,66 @@ impl ArkretHttpClient {
             .context("Agent client has no accepted own-Station session")
     }
 
+    /// Return true once this binding's inventory has been inspected or is inapplicable.
+    /// Recording the inventory never asserts decryption or terminal cleanup.
+    pub async fn discover_replacement_inventory(
+        &self,
+        account: &super::ArkretAccountConfig,
+        store: &super::FileArkretCryptoStore,
+    ) -> anyhow::Result<bool> {
+        if !account.has_requested_scope(
+            arkret::ServiceOperationId::SELF_MLS_CONTENT_RECOVERY_RESOURCE_GET_V1,
+        ) || !account.has_requested_scope(arkret::ServiceOperationId::SELF_BLOB_RESOURCE_GET_V1)
+        {
+            return Ok(true);
+        }
+        let source = self.own_station()?;
+        let authorization = EventId::new(
+            account
+                .authorized_event_ref
+                .as_deref()
+                .context("missing native Agent authorization")?,
+        )?;
+        let client = source.http_client()?;
+        let prep = client.self_mls_content_recovery(&authorization).await?;
+        source.check_session()?;
+        prep.validate_for_authorization(&authorization)?;
+        let expected_method = account
+            .verification_method
+            .as_deref()
+            .context("missing Agent method")?;
+        let key = load_ed25519_signing_key(account.key_ref.as_ref().context("missing Agent key")?)?;
+        anyhow::ensure!(
+            prep.replacement.actor_id.as_account_id() == Some(&account.actor_account_id)
+                && matches!(&prep.replacement.endpoint, arkret::MlsWelcomeRecipientEndpoint::AgentRuntime { verification_method } if verification_method.as_str() == expected_method)
+                && prep.replacement.signature_key_base64url
+                    == arkret::canonical::base64url_encode(key.verifying_key().as_bytes())
+                && prep.pcr_cut.event_id == authorization,
+            "replacement preparation differs from this approved runtime"
+        );
+        if prep.state == arkret_models_crypto::ContentRecoveryPreparationState::Pending {
+            return Ok(false);
+        }
+        let mut state = store.load()?;
+        if let Some(inventory) = &state.replacement_inventory {
+            if inventory.replacement == prep.replacement && inventory.pcr_cut == prep.pcr_cut {
+                anyhow::ensure!(
+                    Some(arkret::BlobRef::from_bytes(
+                        &arkret::canonical::canonical_json_bytes(inventory)?
+                    )) == prep.inventory_blob_ref,
+                    "frozen replacement inventory changed"
+                );
+                return Ok(true);
+            }
+        }
+        let (_, inventory) =
+            garth::own_station_results::read_prepared_recovery_inventory(source, &prep).await?;
+        source.check_session()?;
+        state.replacement_inventory = Some(inventory);
+        store.save(&mut state)?;
+        Ok(true)
+    }
+
     /// A missing optional observation is distinct from an invalid local session.
     pub fn participation_observation(
         &self,

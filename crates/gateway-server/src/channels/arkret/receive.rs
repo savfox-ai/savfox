@@ -135,6 +135,7 @@ pub(super) async fn drive(
     let mut last_auth_warning = None;
     let mut recovery_due = tokio::time::Instant::now();
     let mut recovery_progress = std::collections::BTreeMap::new();
+    let mut inventory_discovery = InventoryDiscovery::new();
     let mut recovery_retries = ScopeMaintenanceRetries::default();
     let mut scan_retries = ScopeMaintenanceRetries::default();
     let mut read_budget = ScopeReadBudget::default();
@@ -149,6 +150,7 @@ pub(super) async fn drive(
                     run_account_key_lifecycle_maintenance(&client, channel, account,
                         &account_store, &crypto_store, "agent_receive").await;
                     if tokio::time::Instant::now() >= recovery_due {
+                    inventory_discovery.poll(&client, account, &crypto_store).await;
                         recover_pending_content(&client, channel, account, &account_store, &crypto_store, &mut recovery_progress, &mut recovery_retries, &mut read_budget).await?;
                         recovery_due = tokio::time::Instant::now() + Duration::from_secs(20);
                     }
@@ -208,6 +210,45 @@ fn receive_crypto_error(error: anyhow::Error) -> anyhow::Error {
         error.context(ReceiveStorageFailure)
     } else {
         error
+    }
+}
+
+struct InventoryDiscovery {
+    next: Option<tokio::time::Instant>,
+    retries: arkret::RetrySchedule,
+}
+
+impl InventoryDiscovery {
+    fn new() -> Self {
+        Self {
+            next: Some(tokio::time::Instant::now()),
+            retries: arkret::RetrySchedule::arkret_default()
+                .with_jitter(arkret::SPEC_JITTER_RATIO, rand::random()),
+        }
+    }
+
+    async fn poll(
+        &mut self,
+        client: &ArkretHttpClient,
+        account: &ArkretAccountConfig,
+        store: &FileArkretCryptoStore,
+    ) {
+        if self.next.is_none_or(|at| tokio::time::Instant::now() < at) {
+            return;
+        }
+        match client.discover_replacement_inventory(account, store).await {
+            Ok(true) => self.next = None,
+            Ok(false) => self.next = Some(tokio::time::Instant::now()),
+            Err(error) => {
+                let now = tokio::time::Instant::now();
+                self.next = Some(
+                    now + self
+                        .retries
+                        .next_delay_with_hint(scope_retry_hint(&error, now)),
+                );
+                tracing::debug!("arkret: replacement inventory discovery deferred");
+            }
+        }
     }
 }
 
@@ -2808,6 +2849,7 @@ pub(super) async fn drive_native(
     presence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut recovery_due = tokio::time::Instant::now();
     let mut progress = std::collections::BTreeMap::new();
+    let mut inventory_discovery = InventoryDiscovery::new();
     let mut recovery_retries = ScopeMaintenanceRetries::default();
     let mut scan_retries = ScopeMaintenanceRetries::default();
     let mut budget = ScopeReadBudget::default();
@@ -2820,6 +2862,7 @@ pub(super) async fn drive_native(
                 receiver.process_inbox(provider,credentials,&client,channel,account,&account_store,&crypto_store).await?;
                 run_account_key_lifecycle_maintenance(&client,channel,account,&account_store,&crypto_store,"native_receive").await;
                 if tokio::time::Instant::now() >= recovery_due {
+                    inventory_discovery.poll(&client, account, &crypto_store).await;
                     if let Some(key_ref) = account.key_ref.as_ref() {
                         for scope in crypto_store.pending_creator_bootstrap_scopes()? {
                             if let Err(error) = client.resume_creator_bootstrap(&crypto_store, &scope, key_ref).await {
