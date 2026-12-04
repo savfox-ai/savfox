@@ -288,6 +288,9 @@ pub struct ArkretCryptoStateFile {
     /// Recipient ciphertext retained for local opening after an interrupted handoff.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement_delivery: Option<(arkret_models_crypto::AgentRecoveryDelivery, Vec<u8>)>,
+    /// Frozen signed completion for idempotent resubmission after a lost response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_completion: Option<arkret::Event>,
     /// Authenticated raw records permit lossless quarantine of damaged units.
     #[serde(default)]
     pub creator_bootstrap_records: BTreeMap<String, Value>,
@@ -363,6 +366,7 @@ impl ArkretCryptoStateFile {
             generation: 0,
             replacement_inventory: None,
             replacement_delivery: None,
+            replacement_completion: None,
             creator_bootstrap_records: BTreeMap::new(),
             creator_bootstrap_queue: BTreeMap::new(),
             creator_bootstrap_ready: BTreeMap::new(),
