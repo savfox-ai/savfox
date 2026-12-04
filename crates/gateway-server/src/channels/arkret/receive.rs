@@ -246,7 +246,15 @@ impl InventoryDiscovery {
                         .retries
                         .next_delay_with_hint(scope_retry_hint(&error, now)),
                 );
-                tracing::debug!("arkret: replacement inventory discovery deferred");
+                let stage = error.chain().map(ToString::to_string).find(|s| matches!(s.as_str(),
+                    "read preparation" | "read inventory" | "read delivery" | "open delivery"
+                    | "read cleanup" | "prepare completion" | "submit completion" | "save recovery state"))
+                    .unwrap_or_else(|| "verify recovery material".into());
+                let status = match error.downcast_ref::<arkret::http_client::Error>() {
+                    Some(arkret::http_client::Error::Api { status, .. }) => Some(*status),
+                    _ => None,
+                };
+                tracing::warn!(%stage, ?status, "arkret: replacement inventory discovery deferred");
             }
         }
     }
