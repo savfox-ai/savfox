@@ -238,7 +238,7 @@ impl InventoryDiscovery {
         }
         match client.discover_replacement_inventory(account, store).await {
             Ok(true) => self.next = None,
-            Ok(false) => self.next = Some(tokio::time::Instant::now()),
+            Ok(false) => self.next = Some(tokio::time::Instant::now() + self.retries.next_delay_with_hint(None)),
             Err(error) => {
                 let now = tokio::time::Instant::now();
                 self.next = Some(

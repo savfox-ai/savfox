@@ -967,21 +967,29 @@ impl ArkretHttpClient {
             return Ok(false);
         }
         let mut state = store.load()?;
-        if let Some(inventory) = &state.replacement_inventory {
-            if inventory.replacement == prep.replacement && inventory.pcr_cut == prep.pcr_cut {
-                anyhow::ensure!(
-                    Some(arkret::BlobRef::from_bytes(
-                        &arkret::canonical::canonical_json_bytes(inventory)?
-                    )) == prep.inventory_blob_ref,
-                    "frozen replacement inventory changed"
-                );
-                return Ok(true);
-            }
+        if let Some(inventory) = state.replacement_inventory.as_ref().filter(|inv|
+            inv.replacement == prep.replacement && inv.pcr_cut == prep.pcr_cut) {
+            anyhow::ensure!(Some(arkret::BlobRef::from_bytes(
+                &arkret::canonical::canonical_json_bytes(inventory)?
+            )) == prep.inventory_blob_ref, "frozen replacement inventory changed");
+        } else {
+            let (_, inventory) = garth::own_station_results::read_prepared_recovery_inventory(source, &prep).await?;
+            source.check_session()?;
+            state.replacement_inventory = Some(inventory);
+            state.replacement_delivery = None;
+            store.save(&mut state)?;
         }
-        let (_, inventory) =
-            garth::own_station_results::read_prepared_recovery_inventory(source, &prep).await?;
+        let Some(delivery) = &prep.agent_delivery else {
+            return Ok(false);
+        };
+        if let Some((saved, bytes)) = &state.replacement_delivery {
+            anyhow::ensure!(saved == delivery && arkret::BlobRef::from_bytes(bytes) == saved.sealed_manifest_ref,
+                "retained replacement delivery differs from the original episode");
+            return Ok(true);
+        }
+        let bytes = garth::own_station_results::read_agent_delivery_bytes(source, &prep).await?;
         source.check_session()?;
-        state.replacement_inventory = Some(inventory);
+        state.replacement_delivery = Some((delivery.clone(), bytes));
         store.save(&mut state)?;
         Ok(true)
     }
