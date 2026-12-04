@@ -982,12 +982,14 @@ impl ArkretHttpClient {
         let Some(delivery) = &prep.agent_delivery else {
             return Ok(false);
         };
+        let key_ref = account.key_ref.as_ref().context("missing Agent key")?;
         if let Some((saved, bytes)) = &state.replacement_delivery {
-            anyhow::ensure!(saved == delivery && arkret::BlobRef::from_bytes(bytes) == saved.sealed_manifest_ref,
-                "retained replacement delivery differs from the original episode");
+            anyhow::ensure!(saved == delivery, "retained delivery belongs to another custodian commit");
+            store.open_replacement_manifest(key_ref, key.verifying_key().as_bytes(), &prep, bytes)?;
             return Ok(true);
         }
         let bytes = garth::own_station_results::read_agent_delivery_bytes(source, &prep).await?;
+        store.open_replacement_manifest(key_ref, key.verifying_key().as_bytes(), &prep, &bytes)?;
         source.check_session()?;
         state.replacement_delivery = Some((delivery.clone(), bytes));
         store.save(&mut state)?;

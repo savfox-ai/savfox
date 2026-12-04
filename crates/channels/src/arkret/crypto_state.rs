@@ -709,15 +709,33 @@ impl FileArkretCryptoStore {
     }
 
     pub fn recovery_key_store(home: &Path, key_ref: &super::ArkretKeyRef) -> anyhow::Result<Self> {
+        Ok(Self::new(home, Self::recovery_credential_scope(key_ref)?))
+    }
+
+    fn recovery_credential_scope(key_ref: &super::ArkretKeyRef) -> anyhow::Result<String> {
         use sha2::Digest as _;
         let super::ArkretKeyRef::Keyring { service, account } = key_ref else {
             anyhow::bail!("Agent recovery requires the managed runtime key reference");
         };
         let name = serde_json::to_vec(&(service, account))?;
-        Ok(Self::new(
-            home,
-            format!("agent-recovery-{}", hex::encode(sha2::Sha256::digest(name))),
-        ))
+        Ok(format!("agent-recovery-{}", hex::encode(sha2::Sha256::digest(name))))
+    }
+
+    pub(super) fn open_replacement_manifest(
+        &self,
+        key_ref: &super::ArkretKeyRef,
+        signing_public: &[u8; 32],
+        prepared: &arkret_models_crypto::ContentRecoveryPreparation,
+        sealed: &[u8],
+    ) -> anyhow::Result<zeroize::Zeroizing<Vec<u8>>> {
+        use zeroize::Zeroizing;
+        let scope = Self::recovery_credential_scope(key_ref)?;
+        let encoded = Zeroizing::new(self.credential_store.load(RECOVERY_KEY_SERVICE, &scope)?
+            .context("replacement recovery credential unavailable")?);
+        let keys = Zeroizing::new(URL_SAFE_NO_PAD.decode(encoded.as_bytes())?);
+        anyhow::ensure!(keys.len() == 64 && &keys[..32] == signing_public,
+            "recovery credential belongs to another signing key");
+        Ok(arkret_crypto::content_history::open_agent_recovery_manifest(prepared, &keys[32..], sealed)?)
     }
 
     /// The credential belongs to the same local slot as the signing key. It
