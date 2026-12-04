@@ -2129,6 +2129,9 @@ pub(crate) async fn unbind_arkret_account(
         .key_ref
         .as_ref()
         .context("Agent unbind requires the authorized runtime key reference")?;
+    FileArkretCryptoStore::recovery_key_store(savfox_home, key_ref)?
+        .delete_recovery_recipient()
+        .context("delete retired Agent recovery recipient from the platform credential vault")?;
     savfox_channels::arkret::delete_ed25519_key_ref_from_keyring(key_ref)
         .context("delete retired Agent runtime key from the platform credential vault")?;
 
