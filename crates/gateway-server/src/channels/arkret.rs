@@ -5660,7 +5660,7 @@ mod tests {
             claim_id: arkret::identifiers::KeypackageClaimId::new(claim_id.to_owned()).unwrap(),
             recipient_durable_receipt: arkret::RecipientMlsDurableReceipt {
                 domain: arkret::NonEmptyString::new("ak.recipient-mls-durable-receipt.v1").unwrap(),
-                claim_request_id: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC0x").unwrap(),
+                claim_request_id: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
                 keypackage_ref: arkret::NonEmptyString::new(keypackage_ref).unwrap(),
                 recipient: arkret::RecipientMlsDurableSigner::Device {
                     recipient_account_id: arkret::AccountId::new(
