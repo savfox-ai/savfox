@@ -435,47 +435,115 @@ crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "dba8
 [patch."https://github.com/arkret-org/garth.git"]
 arkret-test-kit = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
 arkret-crypto = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-auth={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-canonical={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-event-draft={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-hlc={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-http-client={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-identifiers={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-identity={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-keystore={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-models-collaboration={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-models-crypto={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-models-discovery={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-models-identity={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-models-integration={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-policy={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-retry={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-signatures={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-wire={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
+arkret-auth = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/auth" }
+arkret-canonical = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/canonical" }
+arkret-event-draft = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/event-draft" }
+arkret-hlc = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/hlc" }
+arkret-http-client = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/http-client" }
+arkret-identifiers = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/identifiers" }
+arkret-identity = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/identity" }
+arkret-keystore = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/keystore" }
+arkret-models-collaboration = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/models-collaboration" }
+arkret-models-crypto = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/models-crypto" }
+arkret-models-discovery = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/models-discovery" }
+arkret-models-identity = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/models-identity" }
+arkret-models-integration = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/models-integration" }
+arkret-policy = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/policy" }
+arkret-retry = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/retry" }
+arkret-signatures = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/signatures" }
+arkret-wire = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/wire" }
 
+
+garth = { path = "D:/Works/arkret-org/.codex-tmp/topic40/garth" }
 [patch."https://github.com/arkret-org/bridges.git"]
 arkret-test-kit = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
 arkret-models-crypto = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
 garth = { git = "https://github.com/arkret-org/garth.git", rev = "f2c2409731fe25529372c10223e850e68b57a127" }
-arkret={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-canonical={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-egress-reqwest={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-event-draft={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-identifiers={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-models-collaboration={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-models-discovery={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-models-integration={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-retry={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-signatures={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
-arkret-wire={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "c87b3f22ed6cd3058640be0ed41eddea980d1b04" }
+arkret = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/sdk" }
+arkret-canonical = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/canonical" }
+arkret-egress-reqwest = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/egress-reqwest" }
+arkret-event-draft = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/event-draft" }
+arkret-identifiers = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/identifiers" }
+arkret-models-collaboration = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/models-collaboration" }
+arkret-models-discovery = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/models-discovery" }
+arkret-models-integration = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/models-integration" }
+arkret-retry = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/retry" }
+arkret-signatures = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/signatures" }
+arkret-wire = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/wire" }
 
 # ── Build profiles ──────────────────────────────────────────────────────────
 
 # Speed up debug builds: optimize dependencies but not workspace crates
 
+
+arkret-bridge-runtime = { path = "D:/Works/arkret-org/.codex-tmp/topic40/bridges/crates/runtime" }
 [profile.dev.package."*"]
 opt-level = 1
 
 # Faster debug builds: fewer codegen units = faster linking
 [profile.dev]
 debug = "line-tables-only"
+
+[patch."https://github.com/arkret-org/arkret-rust-sdk.git"]
+
+arkret = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/sdk" }
+
+arkret-auth = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/auth" }
+
+arkret-bootstrap = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/bootstrap" }
+
+arkret-canonical = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/canonical" }
+
+arkret-crypto = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/crypto" }
+
+arkret-egress-policy = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/egress-policy" }
+
+arkret-egress-reqwest = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/egress-reqwest" }
+
+arkret-event-draft = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/event-draft" }
+
+arkret-hlc = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/hlc" }
+
+arkret-http-client = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/http-client" }
+
+arkret-identifiers = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/identifiers" }
+
+arkret-identity = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/identity" }
+
+arkret-keystore = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/keystore" }
+
+arkret-locale = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/locale" }
+
+arkret-mls = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/mls" }
+
+arkret-models-collaboration = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/models-collaboration" }
+
+arkret-models-crypto = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/models-crypto" }
+
+arkret-models-discovery = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/models-discovery" }
+
+arkret-models-identity = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/models-identity" }
+
+arkret-models-integration = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/models-integration" }
+
+arkret-policy = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/policy" }
+
+arkret-push-policy = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/push-policy" }
+
+arkret-retry = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/retry" }
+
+arkret-schema = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/schema" }
+
+arkret-signatures = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/signatures" }
+
+arkret-state = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/state" }
+
+arkret-wire = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/wire" }
+
+arkret-rate-limit = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/rate-limit" }
+
+arkret-schema-conformance = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/schema-conformance" }
+
+arkret-server = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/server" }
+
+arkret-test-kit = { path = "D:/Works/arkret-org/.codex-tmp/topic40/arkret-rust-sdk/crates/test-kit" }
