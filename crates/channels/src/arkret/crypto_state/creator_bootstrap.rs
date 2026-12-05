@@ -10,6 +10,30 @@ fn scope_key(scope: &ScopeRef) -> anyhow::Result<String> {
     Ok(serde_json::to_string(scope)?)
 }
 
+fn frozen_creator_submission(
+    record: &MlsCreatorBootstrapRecord,
+) -> anyhow::Result<arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody> {
+    let unit = record
+        .epoch_zero()
+        .context("creator lost epoch-zero material")?;
+    let queued = record
+        .queued_genesis()
+        .context("creator lost signed original")?;
+    let material = arkret::MlsGroupStateMaterial::from_bytes(
+        unit.group_info_bytes(),
+        unit.ratchet_tree_bytes(),
+    );
+    material.decode_for_event(queued.signed_genesis().event())?;
+    Ok(
+        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+            arkret::EventAdmissionSubmission::with_genesis_material(
+                queued.signed_genesis().event().clone(),
+                material,
+            ),
+        ),
+    )
+}
+
 impl FileArkretCryptoStore {
     pub fn pending_creator_bootstrap_scopes(&self) -> anyhow::Result<Vec<ScopeRef>> {
         let state = self.load()?;
@@ -806,31 +830,6 @@ impl ArkretHttpClient {
                 }
                 State::Epoch0StatePersisted => {
                     let unit = record.epoch_zero().context("creator lost private unit")?;
-                    let payload = unit.payload()?;
-                    for (bytes, reference) in [
-                        (unit.group_info_bytes(), payload.group_info_ref),
-                        (unit.ratchet_tree_bytes(), payload.ratchet_tree_ref),
-                    ] {
-                        let metadata = arkret::BlobUploadMetadata {
-                            realm_id: Some(scope.realm_id().clone()),
-                            content_digest: Some(arkret::Hash::new(
-                                arkret::canonical::sha256_digest(bytes),
-                            )?),
-                            size_bytes: bytes.len() as u64,
-                            media_type: Some("application/octet-stream".into()),
-                            filename: None,
-                            encryption: None,
-                        };
-                        let uploaded = self
-                            .inner
-                            .blob_upload_bytes(&metadata, bytes.to_vec())
-                            .await?;
-                        anyhow::ensure!(
-                            uploaded.blob_ref == reference
-                                && self.inner.blob_download(&reference, None).await? == bytes,
-                            "creator public upload does not match original material"
-                        );
-                    }
                     let mut signed = unit.unsigned_genesis().clone();
                     super::super::outbound::sign_outbound_event_with_key(
                         &mut signed,
@@ -893,8 +892,7 @@ impl ArkretHttpClient {
                         if store.creator_bootstrap_record(scope)?.as_ref() != Some(&record) {
                             continue;
                         }
-                        let request = arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
-                            arkret::EventAdmissionSubmission::new(queued.signed_genesis().event().clone()));
+                        let request = frozen_creator_submission(&record)?;
                         let request = arkret::VerifiedSubmission::verify(request, |_| {
                             Ok(producer_context.clone())
                         })?;
@@ -1454,6 +1452,20 @@ mod tests {
         );
         let queued = read();
         verify_frozen_creator_producer(&queued, &key).unwrap();
+        let request = frozen_creator_submission(&queued).unwrap();
+        let SelfAuthoritySubmitRequestBody::Event(submission) = &request else {
+            panic!("creator must submit a single Genesis");
+        };
+        assert_eq!(submission.event, *signed.event());
+        let material = submission.mls_group_state_material.as_ref().unwrap();
+        let (info, tree) = material.decode_for_event(&submission.event).unwrap();
+        assert_eq!(info, queued.epoch_zero().unwrap().group_info_bytes());
+        assert_eq!(tree, queued.epoch_zero().unwrap().ratchet_tree_bytes());
+        assert_eq!(
+            arkret::canonical::canonical_json_bytes(&request).unwrap(),
+            arkret::canonical::canonical_json_bytes(&frozen_creator_submission(&read()).unwrap())
+                .unwrap(),
+        );
         let original = arkret::canonical::canonical_json_bytes(signed.event()).unwrap();
         assert_eq!(
             store
