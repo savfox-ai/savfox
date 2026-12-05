@@ -1,7 +1,7 @@
 //! Applet namespace helpers.
 //!
 //! Grammar (Arkret spec [`applet-schema.md`
-//! §2](../../../../../../arkret/arkret-spec/spec/v1/zh/extensions/applet-schema.md)):
+//! §2](https://github.com/arkret-org/arkret/blob/main/spec/v1/zh/extensions/applet-schema.md)):
 //!
 //! * `*` matches one segment — one or more chars that are not a separator for the domain.
 //! * `**` matches one or more `/`-separated segments but never crosses a `:` (SDK T-SDK-7 / S-13
