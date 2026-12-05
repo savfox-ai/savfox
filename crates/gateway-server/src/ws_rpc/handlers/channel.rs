@@ -2755,9 +2755,12 @@ pub(crate) async fn handle_channels_arkret_runtime_key_request(
             "Arkret agent channel config has no runtime account to pair".to_owned(),
         )
     })?;
-    let request =
-        savfox_channels::arkret::build_arkret_runtime_key_request_json(account, chrono::Utc::now())
-            .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
+    let request = savfox_channels::arkret::build_arkret_recoverable_runtime_key_request(
+        account,
+        chrono::Utc::now(),
+        &channel.config().savfox_home,
+    )
+    .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
     let approval =
         submit_arkret_runtime_key_approval_request(channel.http_client(), account, request)
             .await

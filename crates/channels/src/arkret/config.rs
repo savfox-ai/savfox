@@ -933,6 +933,24 @@ pub fn build_arkret_runtime_key_request_json(
     account: &ArkretAccountConfig,
     now: DateTime<Utc>,
 ) -> anyhow::Result<Value> {
+    build_runtime_key_request(account, now, None)
+}
+
+/// The gateway uses its existing home and credential vault for the receiving
+/// key. The signed candidate carries only its public half.
+pub fn build_arkret_recoverable_runtime_key_request(
+    account: &ArkretAccountConfig,
+    now: DateTime<Utc>,
+    savfox_home: &std::path::Path,
+) -> anyhow::Result<Value> {
+    build_runtime_key_request(account, now, Some(savfox_home))
+}
+
+fn build_runtime_key_request(
+    account: &ArkretAccountConfig,
+    now: DateTime<Utc>,
+    savfox_home: Option<&std::path::Path>,
+) -> anyhow::Result<Value> {
     let bootstrap = account.inkson_bootstrap.as_ref().ok_or_else(|| {
         anyhow::anyhow!(
             "Arkret agent '{}' missing inksonBootstrap for runtime key request",
@@ -961,15 +979,36 @@ pub fn build_arkret_runtime_key_request_json(
             .with_context(|| format!("Arkret agent '{}' runtime key request", account.id))?;
     let signing_key = load_ed25519_signing_key(key_ref)?;
     let proof_expires_at = runtime_key_proof_expires_at(now, bootstrap.pairing_expires_at);
-    let request = arkret_signatures::agent::RuntimeKeyRequestBuilder::new_with_verification_method(
-        &signing_key,
-        bootstrap.clone(),
-        &verification_method,
-    )
-    .proof_created_at(now)
-    .proof_expires_at(proof_expires_at)
-    .build_approval_request()
-    .map_err(|err| anyhow::anyhow!("agent runtime key request: {err}"))?;
+    let mut builder =
+        arkret_signatures::agent::RuntimeKeyRequestBuilder::new_with_verification_method(
+            &signing_key,
+            bootstrap.clone(),
+            &verification_method,
+        )
+        .proof_created_at(now)
+        .proof_expires_at(proof_expires_at);
+    if let Some(home) = savfox_home {
+        use arkret_models_collaboration::events_payloads::agent::{
+            AgentKeyAuthorizePayloadRuntimeAttestation, AgentKeyRuntimeAttestationKind,
+        };
+        let vault = super::FileArkretCryptoStore::recovery_key_store(home, key_ref)?;
+        // Persist the recipient before submitting this candidate so a vault
+        // outage cannot activate a replacement that can never open its delivery.
+        let public = arkret_wire::Base64UrlString::new(
+            vault.recovery_recipient(signing_key.verifying_key().as_bytes())?,
+        )
+        .map_err(anyhow::Error::msg)?;
+        builder = builder.runtime_attestation(AgentKeyAuthorizePayloadRuntimeAttestation {
+            kind: AgentKeyRuntimeAttestationKind::SelfAsserted,
+            software: None,
+            version: None,
+            attestation_ref: None,
+            recipient_hpke_key_base64url: Some(public),
+        });
+    }
+    let request = builder
+        .build_approval_request()
+        .map_err(|err| anyhow::anyhow!("agent runtime key request: {err}"))?;
     let mut request = serde_json::to_value(request.body)
         .map_err(|err| anyhow::anyhow!("serialize agent runtime key request: {err}"))?;
     request

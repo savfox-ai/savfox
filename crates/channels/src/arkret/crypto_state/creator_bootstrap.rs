@@ -1452,7 +1452,14 @@ mod tests {
             panic!("expected a Genesis Event submission");
         };
         assert_eq!(submission.event, *signed.event());
-        assert!(submission.mls_group_state_material.is_some());
+        let material = submission.mls_group_state_material.as_ref().unwrap();
+        let (info, tree) = material.decode_for_event(&submission.event).unwrap();
+        assert_eq!(info, queued.epoch_zero().unwrap().group_info_bytes());
+        assert_eq!(tree, queued.epoch_zero().unwrap().ratchet_tree_bytes());
+        assert_eq!(
+            arkret::canonical::canonical_json_bytes(&request).unwrap(),
+            arkret::canonical::canonical_json_bytes(&creator_submission(&read()).unwrap()).unwrap(),
+        );
         let original = arkret::canonical::canonical_json_bytes(&request).unwrap();
         assert_eq!(
             store

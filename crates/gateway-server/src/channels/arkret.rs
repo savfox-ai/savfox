@@ -646,6 +646,10 @@ async fn run_account_listener(
         }
     };
     let crypto_store = FileArkretCryptoStore::for_account(&savfox_home, &channel.id, &account.id);
+    if let Err(err) = crypto_store.expire_history_requests(Utc::now()).await {
+        record_listener_failure(&channel, &account, "history_custody_expiry_failed", &err);
+        return;
+    }
     if let Err(err) = crypto_store.ensure_created() {
         warn!(
             "arkret: account '{}' crypto state unavailable at {}: {err:#}",
@@ -1439,7 +1443,8 @@ async fn check_queued_publication(
     >,
     String,
 > {
-    async {
+    let mut stage = "verify_original";
+    let result = async {
         let verified = verify_runtime_publication(request, account)?;
         let arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
             submission,
@@ -1448,6 +1453,7 @@ async fn check_queued_publication(
             anyhow::bail!("Agent reply queue requires a MessageCreate");
         };
         let event = &submission.event;
+        stage = "runtime_binding";
         anyhow::ensure!(
             event.kind == "ak.message.create"
                 && queued_message_matches_runtime(event, account, store)?,
@@ -1460,9 +1466,11 @@ async fn check_queued_publication(
                 "signed Sidecar reply lacks private exchange metadata"
             );
         }
+        stage = "route_session";
         let client = service
             .for_message_route(&event.scope_ref, &event.realm_id, &strand)
             .await?;
+        stage = "route_authority";
         check_message_route(
             &client,
             store,
@@ -1474,8 +1482,34 @@ async fn check_queued_publication(
         .await?;
         anyhow::Ok(verified)
     }
-    .await
-    .map_err(|error| error.to_string())
+    .await;
+    result.map_err(|error| {
+        // Diagnose retained work using only static stages and registered
+        // problem codes. Never expose the signed request or private body.
+        let problem = error.chain().find_map(|cause| {
+            match cause.downcast_ref::<arkret::http_client::Error>() {
+                Some(arkret::http_client::Error::Api { status, error }) => Some((*status, error)),
+                _ => None,
+            }
+        });
+        let http_status = problem.as_ref().map_or(0, |(status, _)| *status);
+        let wire_code = problem
+            .as_ref()
+            .and_then(|(_, problem)| problem.error_code())
+            .map(|code| code.as_str())
+            .unwrap_or("none");
+        let reason_code = problem
+            .as_ref()
+            .and_then(|(_, problem)| problem.extensions.get("reason_code"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|code| arkret::ReasonCode::is_registered(code))
+            .unwrap_or("none");
+        warn!(
+            stage,
+            http_status, wire_code, reason_code, "arkret: queued reply publication deferred"
+        );
+        error.to_string()
+    })
 }
 
 async fn refresh_queued_replies(
@@ -1863,6 +1897,10 @@ async fn run_account_key_lifecycle_maintenance(
     crypto_store: &FileArkretCryptoStore,
     reason: &'static str,
 ) {
+    if let Err(error) = crypto_store.expire_history_requests(Utc::now()).await {
+        warn!(channel_id = %channel.id, account_id = %account.id, "arkret: history request expiry deferred: {error}");
+        return;
+    }
     publish_account_mls_key_packages(client, channel, account, crypto_store).await;
     drain_account_device_messages(
         client,
@@ -2129,6 +2167,9 @@ pub(crate) async fn unbind_arkret_account(
         .key_ref
         .as_ref()
         .context("Agent unbind requires the authorized runtime key reference")?;
+    FileArkretCryptoStore::recovery_key_store(savfox_home, key_ref)?
+        .delete_recovery_recipient()
+        .context("delete retired Agent recovery recipient from the platform credential vault")?;
     savfox_channels::arkret::delete_ed25519_key_ref_from_keyring(key_ref)
         .context("delete retired Agent runtime key from the platform credential vault")?;
 
@@ -3155,6 +3196,7 @@ async fn handle_parsed_account_events(
                     crypto_store,
                     channel,
                     account,
+                    account_store,
                     gateway_channel,
                     session_store,
                 )
@@ -3381,6 +3423,28 @@ async fn hydrate_conversation_before_trigger(
             return Ok(());
         }
     };
+    if matches!(trigger.scope_ref, arkret::ScopeRef::Realm { .. })
+        && !crypto_store.realm_is_direct_conversation(&trigger.realm_id)?
+    {
+        let content = client.for_realm(&realm_id).await?;
+        ensure_realm_content_strategy(&content, crypto_store, &realm_id).await?;
+        let original = garth::own_station_results::read_window_dependency_by_event_id(
+            content.own_station()?,
+            &EventId::new(trigger.event_id.clone())?,
+        )
+        .await?;
+        let full = original.full()?;
+        let cut = arkret::CommittedEventRef {
+            event_id: full.event.event_id.clone(),
+            commit_id: full.commit.commit_id.clone(),
+            stream_ref: full.commit.stream_ref.clone(),
+            stream_position: full.commit.stream_position,
+        };
+        content
+            .recover_ordinary_history(crypto_store, account, &cut, &outcome.events)
+            .await?;
+        original.session()?;
+    }
     let parsed = parse_backfill_events_for_account(&realm_id, outcome.events, account);
     // Boxing is intentional: hydration reuses the exact signature/decryption
     // pipeline while the `Hydrate` mode prevents this recursive pass from
@@ -3628,6 +3692,7 @@ async fn try_handle_encrypted_account_skip(
     crypto_store: &FileArkretCryptoStore,
     channel: &ArkretChannelConfig,
     account: &ArkretAccountConfig,
+    account_store: &garth::FileStore,
     gateway_channel: &Arc<GatewayChannel>,
     session_store: &Arc<SessionStore>,
 ) -> anyhow::Result<bool> {
@@ -3761,9 +3826,7 @@ async fn try_handle_encrypted_account_skip(
     if !matches!(payload.original.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
         ensure_realm_content_strategy(client, crypto_store, &payload.original.realm_id).await?;
     }
-    let direct_source = if !native_sidecar
-        && crypto_store.realm_is_direct_conversation(payload.original.realm_id.as_str())?
-    {
+    let direct_source = if !native_sidecar {
         let source = garth::own_station_results::read_window_dependency_by_event_id(
             client.own_station()?,
             &payload.original.event_id,
@@ -3771,7 +3834,7 @@ async fn try_handle_encrypted_account_skip(
         .await?;
         anyhow::ensure!(
             source.full()?.event == payload.original,
-            "Direct content differs from its exact accepted original"
+            "shared content differs from its exact accepted original"
         );
         Some(source)
     } else {
@@ -3909,6 +3972,20 @@ async fn try_handle_encrypted_account_skip(
                 mentioned_account_ids: structured_mention_account_ids(&content),
                 sidecar_exchange,
             };
+            if inbound_mode == AccountInboundMode::Trigger && !native_sidecar {
+                hydrate_conversation_before_trigger(
+                    provider,
+                    client,
+                    &event,
+                    channel,
+                    account,
+                    account_store,
+                    crypto_store,
+                    gateway_channel,
+                    session_store,
+                )
+                .await?;
+            }
             if native_sidecar {
                 dispatch_to_agent(
                     provider,
@@ -4877,8 +4954,10 @@ pub(crate) async fn send_to_arkret_account(
                     return Ok(event_id.to_string());
                 }
                 anyhow::bail!(
-                    "producer submission is not committed; durable state is {:?}",
-                    item.status
+                    "producer submission is not committed; durable state is {:?}; attempts={}; transport_started={:?}",
+                    item.status,
+                    item.attempts,
+                    item.transport_started
                 );
             }
             _ => {}
