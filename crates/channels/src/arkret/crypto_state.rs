@@ -32,7 +32,9 @@ use serde_json::Value;
 use super::signer::{ArkretKeyRef, load_ed25519_signing_key};
 
 mod creator_bootstrap;
+mod history;
 mod sidecar_root;
+use history::HistorySecret;
 
 /// A local encrypted-state read or write failed.
 /// The original cause is retained in the anyhow error chain.
@@ -282,6 +284,8 @@ pub struct ArkretCryptoStateFile {
     pub scope_id: String,
     #[serde(default)]
     pub generation: u64,
+    #[serde(default)]
+    history_secrets: BTreeMap<String, HistorySecret>,
     /// The native replacement's authenticated private census. It records discovery only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement_inventory: Option<arkret_models_crypto::ContentRecoveryInventory>,
@@ -364,6 +368,7 @@ impl ArkretCryptoStateFile {
             version: STATE_VERSION.to_owned(),
             scope_id,
             generation: 0,
+            history_secrets: BTreeMap::new(),
             replacement_inventory: None,
             replacement_delivery: None,
             replacement_completion: None,
@@ -722,7 +727,10 @@ impl FileArkretCryptoStore {
             anyhow::bail!("Agent recovery requires the managed runtime key reference");
         };
         let name = serde_json::to_vec(&(service, account))?;
-        Ok(format!("agent-recovery-{}", hex::encode(sha2::Sha256::digest(name))))
+        Ok(format!(
+            "agent-recovery-{}",
+            hex::encode(sha2::Sha256::digest(name))
+        ))
     }
 
     pub(super) fn open_replacement_manifest(
@@ -734,12 +742,23 @@ impl FileArkretCryptoStore {
     ) -> anyhow::Result<zeroize::Zeroizing<Vec<u8>>> {
         use zeroize::Zeroizing;
         let scope = Self::recovery_credential_scope(key_ref)?;
-        let encoded = Zeroizing::new(self.credential_store.load(RECOVERY_KEY_SERVICE, &scope)?
-            .context("replacement recovery credential unavailable")?);
+        let encoded = Zeroizing::new(
+            self.credential_store
+                .load(RECOVERY_KEY_SERVICE, &scope)?
+                .context("replacement recovery credential unavailable")?,
+        );
         let keys = Zeroizing::new(URL_SAFE_NO_PAD.decode(encoded.as_bytes())?);
-        anyhow::ensure!(keys.len() == 64 && &keys[..32] == signing_public,
-            "recovery credential belongs to another signing key");
-        Ok(arkret_crypto::content_history::open_agent_recovery_manifest(prepared, &keys[32..], sealed)?)
+        anyhow::ensure!(
+            keys.len() == 64 && &keys[..32] == signing_public,
+            "recovery credential belongs to another signing key"
+        );
+        Ok(
+            arkret_crypto::content_history::open_agent_recovery_manifest(
+                prepared,
+                &keys[32..],
+                sealed,
+            )?,
+        )
     }
 
     /// The credential belongs to the same local slot as the signing key. It
@@ -2678,6 +2697,9 @@ impl FileArkretCryptoStore {
         input: &super::ArkretEventContent,
     ) -> anyhow::Result<EncryptedPayload> {
         let state = self.load()?;
+        if let Some(material) = self.retained_history_material(input)? {
+            return input.resolve(material);
+        }
         let record = state
             .mls_group_states
             .get(input.group_id.as_str())
@@ -2741,6 +2763,12 @@ impl FileArkretCryptoStore {
             reference.event_id == input.original.event_id,
             "content differs from its accepted original"
         );
+        if let Some(content) = self.decrypt_retained_history(reference, input)? {
+            return Ok(ArkretDecryptDetailedOutcome::Decrypted {
+                content,
+                consume_bindings: Vec::new(),
+            });
+        }
         self.try_decrypt_native_shared_reply(reference, &self.resolve_event_content(input)?)
     }
 

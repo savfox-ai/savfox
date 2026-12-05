@@ -3158,6 +3158,7 @@ async fn handle_parsed_account_events(
                     crypto_store,
                     channel,
                     account,
+                    account_store,
                     gateway_channel,
                     session_store,
                 )
@@ -3384,6 +3385,28 @@ async fn hydrate_conversation_before_trigger(
             return Ok(());
         }
     };
+    if matches!(trigger.scope_ref, arkret::ScopeRef::Realm { .. })
+        && !crypto_store.realm_is_direct_conversation(&trigger.realm_id)?
+    {
+        let content = client.for_realm(&realm_id).await?;
+        ensure_realm_content_strategy(&content, crypto_store, &realm_id).await?;
+        let original = garth::own_station_results::read_window_dependency_by_event_id(
+            content.own_station()?,
+            &EventId::new(trigger.event_id.clone())?,
+        )
+        .await?;
+        let full = original.full()?;
+        let cut = arkret::CommittedEventRef {
+            event_id: full.event.event_id.clone(),
+            commit_id: full.commit.commit_id.clone(),
+            stream_ref: full.commit.stream_ref.clone(),
+            stream_position: full.commit.stream_position,
+        };
+        content
+            .recover_ordinary_history(crypto_store, account, &cut, &outcome.events)
+            .await?;
+        original.session()?;
+    }
     let parsed = parse_backfill_events_for_account(&realm_id, outcome.events, account);
     // Boxing is intentional: hydration reuses the exact signature/decryption
     // pipeline while the `Hydrate` mode prevents this recursive pass from
@@ -3631,6 +3654,7 @@ async fn try_handle_encrypted_account_skip(
     crypto_store: &FileArkretCryptoStore,
     channel: &ArkretChannelConfig,
     account: &ArkretAccountConfig,
+    account_store: &garth::FileStore,
     gateway_channel: &Arc<GatewayChannel>,
     session_store: &Arc<SessionStore>,
 ) -> anyhow::Result<bool> {
@@ -3764,9 +3788,7 @@ async fn try_handle_encrypted_account_skip(
     if !matches!(payload.original.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
         ensure_realm_content_strategy(client, crypto_store, &payload.original.realm_id).await?;
     }
-    let direct_source = if !native_sidecar
-        && crypto_store.realm_is_direct_conversation(payload.original.realm_id.as_str())?
-    {
+    let direct_source = if !native_sidecar {
         let source = garth::own_station_results::read_window_dependency_by_event_id(
             client.own_station()?,
             &payload.original.event_id,
@@ -3774,7 +3796,7 @@ async fn try_handle_encrypted_account_skip(
         .await?;
         anyhow::ensure!(
             source.full()?.event == payload.original,
-            "Direct content differs from its exact accepted original"
+            "shared content differs from its exact accepted original"
         );
         Some(source)
     } else {
@@ -3912,6 +3934,20 @@ async fn try_handle_encrypted_account_skip(
                 mentioned_account_ids: structured_mention_account_ids(&content),
                 sidecar_exchange,
             };
+            if inbound_mode == AccountInboundMode::Trigger && !native_sidecar {
+                hydrate_conversation_before_trigger(
+                    provider,
+                    client,
+                    &event,
+                    channel,
+                    account,
+                    account_store,
+                    crypto_store,
+                    gateway_channel,
+                    session_store,
+                )
+                .await?;
+            }
             if native_sidecar {
                 dispatch_to_agent(
                     provider,

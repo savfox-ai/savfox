@@ -36,6 +36,7 @@ use url::Url;
 use super::config::ArkretAccountConfig;
 use super::session::ArkretSession;
 use super::signer::{ArkretKeyRef, load_ed25519_signing_key};
+mod history;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -947,7 +948,10 @@ impl ArkretHttpClient {
                 .context("missing native Agent authorization")?,
         )?;
         let client = source.http_client()?;
-        let prep = client.self_mls_content_recovery(&authorization).await.context("read preparation")?;
+        let prep = client
+            .self_mls_content_recovery(&authorization)
+            .await
+            .context("read preparation")?;
         source.check_session()?;
         prep.validate_for_authorization(&authorization)?;
         let expected_method = account
@@ -967,13 +971,22 @@ impl ArkretHttpClient {
             return Ok(false);
         }
         let mut state = store.load()?;
-        if let Some(inventory) = state.replacement_inventory.as_ref().filter(|inv|
-            inv.replacement == prep.replacement && inv.pcr_cut == prep.pcr_cut) {
-            anyhow::ensure!(Some(arkret::BlobRef::from_bytes(
-                &arkret::canonical::canonical_json_bytes(inventory)?
-            )) == prep.inventory_blob_ref, "frozen replacement inventory changed");
+        if let Some(inventory) = state
+            .replacement_inventory
+            .as_ref()
+            .filter(|inv| inv.replacement == prep.replacement && inv.pcr_cut == prep.pcr_cut)
+        {
+            anyhow::ensure!(
+                Some(arkret::BlobRef::from_bytes(
+                    &arkret::canonical::canonical_json_bytes(inventory)?
+                )) == prep.inventory_blob_ref,
+                "frozen replacement inventory changed"
+            );
         } else {
-            let (_, inventory) = garth::own_station_results::read_prepared_recovery_inventory(source, &prep).await.context("read inventory")?;
+            let (_, inventory) =
+                garth::own_station_results::read_prepared_recovery_inventory(source, &prep)
+                    .await
+                    .context("read inventory")?;
             source.check_session()?;
             state.replacement_inventory = Some(inventory);
             state.replacement_delivery = None;
@@ -985,14 +998,27 @@ impl ArkretHttpClient {
         };
         let key_ref = account.key_ref.as_ref().context("missing Agent key")?;
         if state.replacement_delivery.is_none() {
-            let bytes = garth::own_station_results::read_agent_delivery_bytes(source, &prep).await.context("read delivery")?;
+            let bytes = garth::own_station_results::read_agent_delivery_bytes(source, &prep)
+                .await
+                .context("read delivery")?;
             state.replacement_delivery = Some((delivery.clone(), bytes));
             store.save(&mut state).context("save recovery state")?;
         }
-        let (saved, bytes) = state.replacement_delivery.as_ref().context("missing delivery")?;
-        anyhow::ensure!(saved == delivery, "retained delivery differs from preparation");
-        let opened = store.open_replacement_manifest(key_ref, key.verifying_key().as_bytes(), &prep, bytes).context("open delivery")?;
-        let inventory = state.replacement_inventory.as_ref().context("missing replacement inventory")?;
+        let (saved, bytes) = state
+            .replacement_delivery
+            .as_ref()
+            .context("missing delivery")?;
+        anyhow::ensure!(
+            saved == delivery,
+            "retained delivery differs from preparation"
+        );
+        let opened = store
+            .open_replacement_manifest(key_ref, key.verifying_key().as_bytes(), &prep, bytes)
+            .context("open delivery")?;
+        let inventory = state
+            .replacement_inventory
+            .as_ref()
+            .context("missing replacement inventory")?;
         if opened.as_slice() != b"[]" || !inventory.entries.is_empty() {
             return Ok(false);
         }
@@ -1005,29 +1031,44 @@ impl ArkretHttpClient {
             AuthoredEvent::from_verified_with_digest_suite(event.clone(), suite)?
         } else {
             let cleanup = arkret_models_crypto::ContentCleanupInventory {
-                inventory_digest: arkret_crypto::content_history::recovery_inventory_digest(inventory)?,
+                inventory_digest: arkret_crypto::content_history::recovery_inventory_digest(
+                    inventory,
+                )?,
                 scope_cleanups: Vec::new(),
             };
             let expected = arkret::canonical::canonical_json_bytes(&cleanup)?;
             let reference = arkret::BlobRef::from_bytes(&expected);
-            let received = client.blob_download(&reference, None).await.context("read cleanup")?;
+            let received = client
+                .blob_download(&reference, None)
+                .await
+                .context("read cleanup")?;
             source.check_session()?;
-            anyhow::ensure!(expected == received, "native cleanup differs from empty inventory");
+            anyhow::ensure!(
+                expected == received,
+                "native cleanup differs from empty inventory"
+            );
             let record = arkret_models_crypto::AgentRuntimeRecovery {
                 replacement: prep.replacement.clone(),
                 pcr_cut: prep.pcr_cut.clone(),
                 custodian_commit: delivery.custodian_commit.clone(),
                 restored_event_count: 0,
                 state: arkret_models_crypto::ContentRecoveryState::Ready,
-                inventory_blob_ref: prep.inventory_blob_ref.clone().context("missing inventory address")?,
-                cleanup_inventory_digest: Some(arkret_crypto::content_history::recovery_cleanup_digest(inventory, &cleanup)?),
+                inventory_blob_ref: prep
+                    .inventory_blob_ref
+                    .clone()
+                    .context("missing inventory address")?,
+                cleanup_inventory_digest: Some(
+                    arkret_crypto::content_history::recovery_cleanup_digest(inventory, &cleanup)?,
+                ),
                 cleanup_blob_ref: Some(reference),
                 cleanup_completed: true,
             };
             let mut event = arkret::TypedEventDraft::<arkret::event_spec::MlsHistoryRecovery>::new(
-                arkret::ScopeRef::realm(realm.clone()), prep.replacement.actor_id.clone(),
+                arkret::ScopeRef::realm(realm.clone()),
+                prep.replacement.actor_id.clone(),
                 arkret_models_crypto::HistoryRecoveryProgress::AgentRuntime(record),
-            )?.author_with_digest_suite(Utc::now(), suite)?;
+            )?
+            .author_with_digest_suite(Utc::now(), suite)?;
             super::outbound::sign_outbound_event_with_key(&mut event, key_ref, expected_method)?;
             state.replacement_completion = Some(event.event().clone());
             store.save(&mut state).context("save recovery state")?;
@@ -1035,17 +1076,25 @@ impl ArkretHttpClient {
         };
         let context = arkret::ProducerVerificationContext {
             actor: prep.replacement.actor_id,
-            verification_method: DidUrl::new(expected_method.to_owned()).map_err(anyhow::Error::msg)?,
+            verification_method: DidUrl::new(expected_method.to_owned())
+                .map_err(anyhow::Error::msg)?,
             public_key: arkret::signatures::PublicKeyMaterial::Ed25519Raw {
                 bytes: key.verifying_key().as_bytes().to_vec(),
             },
             digest_suite: suite,
         };
         source.check_session()?;
-        let submission = self.prepare_submission(&authored, &context).context("prepare completion")?;
-        let outcome = client.submit_event(&submission).await.context("submit completion")?;
+        let submission = self
+            .prepare_submission(&authored, &context)
+            .context("prepare completion")?;
+        let outcome = client
+            .submit_event(&submission)
+            .await
+            .context("submit completion")?;
         source.check_session()?;
-        outcome.validate_for_request(&AuthoritySubmitRequestBody::Event(submission.wire().clone()))?;
+        outcome.validate_for_request(&AuthoritySubmitRequestBody::Event(
+            submission.wire().clone(),
+        ))?;
         if let AuthoritySubmitResponseBody::Rejected { reason_code, .. } = outcome {
             anyhow::bail!("replacement completion rejected: {reason_code}");
         }
