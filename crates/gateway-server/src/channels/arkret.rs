@@ -646,6 +646,10 @@ async fn run_account_listener(
         }
     };
     let crypto_store = FileArkretCryptoStore::for_account(&savfox_home, &channel.id, &account.id);
+    if let Err(err) = crypto_store.expire_history_requests(Utc::now()).await {
+        record_listener_failure(&channel, &account, "history_custody_expiry_failed", &err);
+        return;
+    }
     if let Err(err) = crypto_store.ensure_created() {
         warn!(
             "arkret: account '{}' crypto state unavailable at {}: {err:#}",
@@ -1863,6 +1867,10 @@ async fn run_account_key_lifecycle_maintenance(
     crypto_store: &FileArkretCryptoStore,
     reason: &'static str,
 ) {
+    if let Err(error) = crypto_store.expire_history_requests(Utc::now()).await {
+        warn!(channel_id = %channel.id, account_id = %account.id, "arkret: history request expiry deferred: {error}");
+        return;
+    }
     publish_account_mls_key_packages(client, channel, account, crypto_store).await;
     drain_account_device_messages(
         client,

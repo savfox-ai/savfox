@@ -2,8 +2,10 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use arkret::EventPayloadExt as _;
 use garth::mls::content_history::{
-    HistoryExchangeVault, RetainedHistoryContentKey, RetainedHistoryKeyContext,
+    HistoryExchangeVault, PendingHistoryRequest, RetainedHistoryContentKey,
+    RetainedHistoryKeyContext,
 };
 use garth::{SecureKeyStore, SecureKeyStoreBackendInfo, SecureKeyStoreError, SecureKeyStoreResult};
 
@@ -105,6 +107,34 @@ impl SecureKeyStore for FileArkretCryptoStore {
 }
 
 impl FileArkretCryptoStore {
+    /// Expiry removes private request custody even when a conversation stays
+    /// hot and no new history request is needed. CAS preserves a concurrent
+    /// replacement request and retains the original public metadata.
+    pub async fn expire_history_requests(&self, now: DateTime<Utc>) -> anyhow::Result<()> {
+        for key in self.list_secret_keys(Some("history-request/v1/"))? {
+            let Some(bytes) = self.read_secret_bytes_durable(&key).await? else {
+                continue;
+            };
+            let pending: PendingHistoryRequest = serde_json::from_slice(bytes.as_slice())?;
+            if !pending.has_private_key() {
+                continue;
+            }
+            let request = pending.event().as_mls_history_request()?;
+            if request.expires_at > now {
+                continue;
+            }
+            let vault = HistoryExchangeVault::new(
+                self,
+                &request.recipient.actor_id,
+                &request.recipient.endpoint,
+            );
+            vault
+                .consume_request(&pending.event().scope_ref, &pending.event().event_id)
+                .await?;
+        }
+        Ok(())
+    }
+
     pub fn history_root_context(
         &self,
         scope: &ScopeRef,
@@ -251,6 +281,91 @@ impl FileArkretCryptoStore {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn expired_history_private_keys_are_removed_on_reopen_without_consuming_live_requests() {
+        let home = tempfile::tempdir().unwrap();
+        let keyring = Arc::new(savfox_keyring_store::tests::MockKeyringStore::default());
+        let open = || {
+            FileArkretCryptoStore::new(home.path(), "history-expiry".into())
+                .with_keyring_store(keyring.clone())
+        };
+        let store = open();
+        let id = |seed| EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [seed; 32]);
+        let scope = ScopeRef::realm(RealmId::from_event_id(&id(17)));
+        let actor = ActorId::account(arkret::AccountId::new(
+            DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
+            DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+        ));
+        let method = arkret::DidUrl::new("did:web:agent.example#runtime").unwrap();
+        let endpoint = arkret::MlsWelcomeRecipientEndpoint::AgentRuntime {
+            verification_method: method.clone(),
+        };
+        let signing = ed25519_dalek::SigningKey::from_bytes(&[81; 32]);
+        let hpke = arkret_crypto::hpke::generate_x25519_keypair().unwrap();
+        let at: DateTime<Utc> = "2026-12-05T00:00:00Z".parse().unwrap();
+        let request = arkret_models_crypto::HistoryRequest {
+            recipient: arkret_models_crypto::ContentEndpoint {
+                actor_id: actor.clone(),
+                endpoint: endpoint.clone(),
+                authorization_event_ref: id(45),
+                signature_key_base64url: arkret::canonical::base64url_encode(
+                    signing.verifying_key().as_bytes(),
+                ),
+            },
+            recipient_hpke_key_base64url: arkret::canonical::base64url_encode(hpke.public_key()),
+            history_cut: CommittedEventRef {
+                event_id: id(12),
+                commit_id: arkret::RealmCommitId::from_digest([7; 32]),
+                stream_ref: arkret::CommitStreamRef::from_scope(&scope, None).unwrap(),
+                stream_position: 0,
+            },
+            expires_at: at + chrono::Duration::seconds(600),
+            current_list_space_ids: None,
+        };
+        let mut authored = arkret::TypedEventDraft::<arkret::event_spec::MlsHistoryRequest>::new(
+            scope.clone(),
+            actor.clone(),
+            request,
+        )
+        .unwrap()
+        .author_with_digest_suite(at, arkret::canonical::DigestSuite::Sha256)
+        .unwrap();
+        let signer = arkret::signatures::Ed25519DetachedJwsSigner::new(signing, method.as_str());
+        crate::arkret::outbound::sign_outbound_event(&mut authored, &signer).unwrap();
+        let original = authored.into_event();
+        HistoryExchangeVault::new(&store, &actor, &endpoint)
+            .freeze_request(
+                PendingHistoryRequest::new(original.clone(), hpke.private_key()).unwrap(),
+                at,
+            )
+            .await
+            .unwrap();
+        store
+            .expire_history_requests(at + chrono::Duration::seconds(599))
+            .await
+            .unwrap();
+        assert!(
+            HistoryExchangeVault::new(&open(), &actor, &endpoint)
+                .request(&scope)
+                .await
+                .unwrap()
+                .unwrap()
+                .has_private_key()
+        );
+        open()
+            .expire_history_requests(at + chrono::Duration::seconds(600))
+            .await
+            .unwrap();
+        let reopened = open();
+        let expired = HistoryExchangeVault::new(&reopened, &actor, &endpoint)
+            .request(&scope)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(expired.event(), &original);
+        assert!(!expired.has_private_key());
+    }
+
     #[tokio::test]
     async fn history_custody_survives_reopen_and_competing_writers() {
         let home = tempfile::tempdir().unwrap();
