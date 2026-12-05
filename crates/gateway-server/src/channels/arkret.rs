@@ -1443,7 +1443,8 @@ async fn check_queued_publication(
     >,
     String,
 > {
-    async {
+    let mut stage = "verify_original";
+    let result = async {
         let verified = verify_runtime_publication(request, account)?;
         let arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
             submission,
@@ -1452,6 +1453,7 @@ async fn check_queued_publication(
             anyhow::bail!("Agent reply queue requires a MessageCreate");
         };
         let event = &submission.event;
+        stage = "runtime_binding";
         anyhow::ensure!(
             event.kind == "ak.message.create"
                 && queued_message_matches_runtime(event, account, store)?,
@@ -1464,9 +1466,11 @@ async fn check_queued_publication(
                 "signed Sidecar reply lacks private exchange metadata"
             );
         }
+        stage = "route_session";
         let client = service
             .for_message_route(&event.scope_ref, &event.realm_id, &strand)
             .await?;
+        stage = "route_authority";
         check_message_route(
             &client,
             store,
@@ -1478,8 +1482,34 @@ async fn check_queued_publication(
         .await?;
         anyhow::Ok(verified)
     }
-    .await
-    .map_err(|error| error.to_string())
+    .await;
+    result.map_err(|error| {
+        // Diagnose retained work using only static stages and registered
+        // problem codes. Never expose the signed request or private body.
+        let problem = error.chain().find_map(|cause| {
+            match cause.downcast_ref::<arkret::http_client::Error>() {
+                Some(arkret::http_client::Error::Api { status, error }) => Some((*status, error)),
+                _ => None,
+            }
+        });
+        let http_status = problem.as_ref().map_or(0, |(status, _)| *status);
+        let wire_code = problem
+            .as_ref()
+            .and_then(|(_, problem)| problem.error_code())
+            .map(|code| code.as_str())
+            .unwrap_or("none");
+        let reason_code = problem
+            .as_ref()
+            .and_then(|(_, problem)| problem.extensions.get("reason_code"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|code| arkret::ReasonCode::is_registered(code))
+            .unwrap_or("none");
+        warn!(
+            stage,
+            http_status, wire_code, reason_code, "arkret: queued reply publication deferred"
+        );
+        error.to_string()
+    })
 }
 
 async fn refresh_queued_replies(
@@ -4924,8 +4954,10 @@ pub(crate) async fn send_to_arkret_account(
                     return Ok(event_id.to_string());
                 }
                 anyhow::bail!(
-                    "producer submission is not committed; durable state is {:?}",
-                    item.status
+                    "producer submission is not committed; durable state is {:?}; attempts={}; transport_started={:?}",
+                    item.status,
+                    item.attempts,
+                    item.transport_started
                 );
             }
             _ => {}
