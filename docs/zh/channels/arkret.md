@@ -14,7 +14,7 @@ binding，不能继续发送 provisional 应用消息（v1 contact-and-direct-co
 隔离的空数据库验证新配对及首次发送，测试不能手动更改默认回复模式或修补会话状态。
 
 新建加密监听候选会明确申请 `ak.object.read` 和 `ak.event.read`，以读取当前会话快照所需的元数据。
-这是全局上界，不是资源 grant。旧 immutable provision 或 key 缺项时须明确迁移；
+这是全局上界，不是资源 grant。当前 key 缺项时须由控制器为同一 Agent 明确签发新的密钥授权；
 运行时不会改写已接受范围，也不会通过 refresh 补回权限。
 
 服务会话不授权所有内容资源。运行时用已绑定的资源会话、在同一冻结分页 cut 下读取的
@@ -80,20 +80,21 @@ KeyPackage、claim、Welcome、receipt 和 consume 操作都必须保持该绑�
 不申请延迟发布 lease。
 
 编辑已配对频道的交付模式等设置时，隐藏的旧核对码与密钥引用由服务器保留，不要求重新配对。选择 `interactive_chat` 接收聊天回复；`task_delivery` 用于任务交付。原权限数组保持不变；缺失、旧无版本名或 `query` 别名均明确拒绝，
-不会自动升级。新候选也只是申请，Station 仍须独立检查不可变 provision、当前 key
-与 session 三层上限。实际 session grant 必须保留配置所需的全部服务操作，并且不得
+不会自动升级。新候选也只是申请，Station 仍须独立检查出生身份、当前 key 上限
+与精确 session grant。实际 session grant 必须保留配置所需的全部服务操作，并且不得
 超出申请范围。没有资源授权时，授权方可以移除内容动作；消费已接受的原生 Sidecar
 请求时，运行时刷新并核对 committed-event 读取操作、精确 Agent AccountId 与 audience。
 资源 grant 和 action policy 仍独立约束写入与回复。缺失服务操作或超额授予均拒绝。最后成功 session 的缓存仅供诊断，不代表
-当前 key/provision 授权，也不能用于给已有 Agent 增加权限。
+当前 key 授权或出生身份凭据，也不能用于给已有 Agent 增加权限。
 
 保存交付模式后，已有对话的后续入站消息也使用新模式。两个模式使用独立的本地执行会话，
 仅共享已验证的远端对话历史。切换为聊天不会公开或续用旧任务的私有执行记录；切回任务模式
 会继续原任务会话。
 
-按服务返回的原因恢复：不可变 provision 缺项需新建 Agent；key 缺项需在 provision
-上限内重新授权；session 缺项需在两层上限内刷新 session。这些权限检查通过不表示
-独立的 Agent 身份与运行时迁移已经完成。
+按服务返回的原因恢复：出生承诺无效时恢复已验证的原身份；key 缺项时由控制器为
+同一 Agent 明确签发新的密钥授权，新授权可以超出出生申请，但不会扩张任何旧 key。
+session 缺项时须在当前 key 上限内重新 issue；refresh 只能收窄前一 grant，不能补回
+已移除的权限。这些检查不会迁移 Agent 身份或其治理权威。
 无效的旧绑定不会被报告成解绑成功。若旧身份或权限阻止安全撤销，Savfox 保留本地
 状态并要求 controller 侧恢复；只有真实解绑确认后才清除旧权限，并允许同一空频道
 槽位生成新的配对候选。

@@ -3647,7 +3647,7 @@ mod tests {
             arkret::Did::new("did:webvh:z6mkfixture:station.example").unwrap(),
             arkret::TrustDomainId::new("ak:trust_domain:station.example").unwrap(),
             arkret::ServiceKind::Station,
-            vec!["ak.operation_bundle.station.describe.v1".into()],
+            vec![],
             vec![arkret::TransportBinding::HttpJson {
                 base_url: "https://station.example/".into(),
                 extension_profile_required: (),
@@ -4858,8 +4858,13 @@ mod tests {
                     manifest: manifest.clone(),
                     page_index: index as u64,
                     records: vec![record.clone()],
-                    next_cursor: (index + 1 < records.len())
-                        .then(|| arkret::base64url_encode((index + 1).to_be_bytes())),
+                    has_more: index + 1 < records.len(),
+                    next_cursor: (index + 1 < records.len()).then(|| {
+                        format!(
+                            "ak:cursor:{}",
+                            arkret::base64url_encode((index + 1).to_be_bytes())
+                        )
+                    }),
                 };
                 arkret::project_mls_self_roster_authority_page(
                     page,

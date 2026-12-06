@@ -568,14 +568,12 @@ async fn run_account_listener_retry_loop<F, Fut>(
         });
         let recovery = migration_reason.as_deref().and_then(|reason| {
             if reason == "agent_requested_scope_commitment_invalid" {
-                Some("provision_new_agent")
+                Some("restore_verified_birth_commitment")
             } else {
                 savfox_gateway_shared::arkret::agent_scope_recovery(reason)
             }
         });
-        if let Some(recovery) = recovery
-            .filter(|recovery| *recovery != "issue_session_within_provision_and_key_ceilings")
-        {
+        if let Some(recovery) = recovery {
             update_listener_diagnostic(
                 &diagnostic_channel_id,
                 &diagnostic_account_id,
@@ -1355,7 +1353,8 @@ fn observed_message_selection(
     strand: &arkret::StrandId,
 ) -> Option<bool> {
     let now = Utc::now();
-    if observation.agent_account != account.actor_account_id
+    if scope.realm_id_opt() != Some(realm)
+        || observation.agent_account != account.actor_account_id
         || observation.controller_account != account.controller_account_id
         || observation.expires_at <= now
         || observation.observed_at > now
@@ -5998,7 +5997,6 @@ mod tests {
             ArkretListenerDiagnostic::new(&channel, &account),
         );
         for reason in [
-            "agent_provision_scope_migration_required",
             "agent_key_scope_reauthorization_required",
             "agent_session_scope_refresh_required",
         ] {
@@ -6090,7 +6088,7 @@ mod tests {
             Some("agent_key_scope_reauthorization_required")
         );
         let generic = garth::Error::Protocol(
-            "reason_code=agent_provision_scope_migration_required; rejected".to_owned(),
+            "reason_code=agent_key_scope_reauthorization_required; rejected".to_owned(),
         );
         assert_eq!(transport_service_reason(&generic), None);
         runtime_state().lock().unwrap().diagnostics.remove(&key);
@@ -6146,17 +6144,25 @@ mod tests {
                 .any(|action| action == "ak.message.create")
         );
         assert!(refreshed_grant_matches_account(&state, &account, read));
+        let unrequested = ServiceOperationId::ALL
+            .iter()
+            .find(|operation| {
+                !account
+                    .requested_scope
+                    .iter()
+                    .any(|action| action == operation.as_str())
+            })
+            .expect("an unrelated registered operation")
+            .as_str();
         // A grant that came back without the scope the action needs proves
         // nothing about that action.
         assert!(!refreshed_grant_matches_account(
             &state,
             &account,
-            ServiceOperationId::SELF_REALM_READ_EXPORT_V1
+            unrequested
         ));
 
-        state
-            .granted_scope
-            .push(ServiceOperationId::SELF_REALM_READ_EXPORT_V1.to_owned());
+        state.granted_scope.push(unrequested.to_owned());
         assert!(!refreshed_grant_matches_account(&state, &account, read));
         state.granted_scope = granted_operations.clone();
         state

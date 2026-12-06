@@ -1042,10 +1042,15 @@ mod credential_redaction_tests {
         let previous = json!({"mode":"agent", "inksonBootstrap":{"agent_id":"ak:did_core:web:agent.example"}, "authorizedEventRef":"accepted-key-authorization", "requestedScope":scope});
         let mut candidate = previous.clone();
         assert!(validate_existing_arkret_scope_edit(&previous, &candidate).is_ok());
+        let unrequested = arkret::ServiceOperationId::ALL
+            .iter()
+            .find(|operation| !scope.iter().any(|action| action == operation.as_str()))
+            .expect("an unrelated registered operation")
+            .as_str();
         candidate["requestedScope"]
             .as_array_mut()
             .unwrap()
-            .push(json!(arkret::ServiceOperationId::SELF_REALM_READ_EXPORT_V1));
+            .push(json!(unrequested));
         assert!(validate_existing_arkret_scope_edit(&previous, &candidate).is_err());
         candidate["authorizedEventRef"] = json!("replacement-authorization");
         assert!(validate_existing_arkret_scope_edit(&previous, &candidate).is_err());

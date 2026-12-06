@@ -74,7 +74,7 @@ impl FileArkretCryptoStore {
         root: &ContentRootBackupEntry,
         producer: &ContentEndpoint,
         account: &crate::arkret::ArkretAccountConfig,
-        prepared: &arkret_models_crypto::SidecarBackupPrepareResponseBody,
+        prepared: &arkret_models_crypto::SidecarBackupSeriesContextResponseBody,
     ) -> anyhow::Result<KeyBackup> {
         let _guard = self.acquire_mutation()?;
         let mut state = self.load()?;

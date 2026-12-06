@@ -1549,8 +1549,13 @@ mod strict_tests {
             },
             {
                 let mut excessive = actual.clone();
-                excessive.push(ServiceOperationId::SELF_REALM_READ_EXPORT_V1.to_owned());
-                excessive
+                let unrequested = ServiceOperationId::ALL
+                    .iter()
+                    .find(|operation| !actual.iter().any(|action| action == operation.as_str()))
+                    .expect("an unrelated registered operation");
+                excessive.push(unrequested.as_str().to_owned());
+                arkret_schema::agent_runtime_scope::complete_agent_runtime_scope(excessive)
+                    .expect("structurally complete overgrant")
             },
         ] {
             assert_ne!(

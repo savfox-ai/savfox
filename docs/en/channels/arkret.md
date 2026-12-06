@@ -21,8 +21,8 @@ in the test or repairing the conversation manually.
 
 New encrypted-listener candidates explicitly request `ak.object.read` as well as
 `ak.event.read`: current conversation snapshots need metadata permission. This
-is a global ceiling, not a resource grant. An older immutable provision or key
-without that action needs explicit migration; the runtime never adds it to an
+is a global ceiling, not a resource grant. A current key without that action needs a new explicit controller-signed
+authorization for the same Agent; the runtime never adds it to an
 accepted scope or recovers it through refresh.
 
 The service session does not authorize every content resource. The runtime uses
@@ -108,7 +108,7 @@ Online chat does not request delayed-publication leases by default.
 
 Editing delivery settings preserves the saved pairing, including redacted comparison codes and runtime-key references restored by the server. Use `interactive_chat` for chat replies and `task_delivery` for task delivery. Editing a saved pairing preserves its exact scope array. Missing, old unversioned
 or `query` aliases are rejected, not upgraded. A new candidate is only a request:
-the Station must still check immutable provision, current key and session ceilings.
+the Station must still check the birth identity, current key ceiling and exact session grant.
 The actual session grant must retain every configured service operation and remain
 within the requested scope. The authority may remove content actions when no resource
 grant applies; accepted native Sidecar consumption checks the refreshed committed-event
@@ -116,17 +116,20 @@ read operation together with the exact Agent AccountId and audience. Resource gr
 and action policy still independently authorize writes and replies. Missing service
 operations and widened grants are rejected.
 The cached last successful session scope is diagnostic history, not current key or
-provision authority, and never authorizes adding permissions to a saved Agent.
+birth identity authority, and never authorizes adding permissions to a saved Agent.
 
 A saved delivery-mode change applies to subsequent inbound messages in existing
 conversations. Each mode uses a separate local execution session, sharing only
 verified remote conversation history. Switching to chat does not publish or resume
 the private task rollout; switching back resumes the original task session.
 
-Use the service-reported recovery: provision a new Agent for a deficient immutable
-provision scope; reauthorize the key within that ceiling for a key-scope deficiency;
-refresh the session within both ceilings for a session-scope deficiency. These scope
-checks do not imply that the separate Agent identity/runtime migration is complete.
+Use the service-reported recovery. An invalid birth commitment requires restoring
+the verified original identity. A deficient key scope requires a new explicit
+controller-signed key authorization for the same Agent; that authorization may
+exceed the birth request without widening any older key. A deficient session needs
+a fresh issue within the current key ceiling. Refresh only narrows the predecessor
+grant and cannot restore removed permissions. These scope checks do not migrate
+the Agent identity or its governing authority.
 An invalid saved binding cannot be reported as successfully disconnected. If its
 old identity or scope prevents safe revocation, Savfox retains local state and
 requires controller-side recovery. Only a confirmed unbind clears the saved scope

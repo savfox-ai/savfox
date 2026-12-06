@@ -2481,8 +2481,17 @@ mod tests {
         for invalid in [
             {
                 let mut scope = requested_scope.clone();
-                scope.push(arkret::ServiceOperationId::SELF_REALM_READ_EXPORT_V1.to_owned());
-                scope
+                let unrequested = arkret::ServiceOperationId::ALL
+                    .iter()
+                    .find(|operation| {
+                        !requested_scope
+                            .iter()
+                            .any(|action| action == operation.as_str())
+                    })
+                    .expect("an unrelated registered operation");
+                scope.push(unrequested.as_str().to_owned());
+                arkret_schema::agent_runtime_scope::complete_agent_runtime_scope(scope)
+                    .expect("structurally complete overgrant")
             },
             {
                 let mut scope = requested_scope.clone();
@@ -3477,16 +3486,12 @@ mod tests {
     fn agent_scope_structured_service_reasons_keep_recovery_layers() {
         for (reason, recovery) in [
             (
-                "agent_provision_scope_migration_required",
-                "provision_new_agent",
-            ),
-            (
                 "agent_key_scope_reauthorization_required",
-                "reauthorize_key_within_provision_ceiling",
+                "controller_sign_new_explicit_key_authorization_same_agent",
             ),
             (
                 "agent_session_scope_refresh_required",
-                "issue_session_within_provision_and_key_ceilings",
+                "fresh_issue_within_current_key_ceiling_refresh_only_narrows_predecessor",
             ),
         ] {
             let envelope = arkret::Problem::from_code("failed_precondition", "rejected")

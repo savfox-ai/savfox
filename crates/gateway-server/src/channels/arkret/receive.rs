@@ -238,7 +238,10 @@ impl InventoryDiscovery {
         }
         match client.discover_replacement_inventory(account, store).await {
             Ok(true) => self.next = None,
-            Ok(false) => self.next = Some(tokio::time::Instant::now() + self.retries.next_delay_with_hint(None)),
+            Ok(false) => {
+                self.next =
+                    Some(tokio::time::Instant::now() + self.retries.next_delay_with_hint(None))
+            }
             Err(error) => {
                 let now = tokio::time::Instant::now();
                 self.next = Some(
@@ -246,9 +249,22 @@ impl InventoryDiscovery {
                         .retries
                         .next_delay_with_hint(scope_retry_hint(&error, now)),
                 );
-                let stage = error.chain().map(ToString::to_string).find(|s| matches!(s.as_str(),
-                    "read preparation" | "read inventory" | "read delivery" | "open delivery"
-                    | "read cleanup" | "prepare completion" | "submit completion" | "save recovery state"))
+                let stage = error
+                    .chain()
+                    .map(ToString::to_string)
+                    .find(|s| {
+                        matches!(
+                            s.as_str(),
+                            "read preparation"
+                                | "read inventory"
+                                | "read delivery"
+                                | "open delivery"
+                                | "read cleanup"
+                                | "prepare completion"
+                                | "submit completion"
+                                | "save recovery state"
+                        )
+                    })
                     .unwrap_or_else(|| "verify recovery material".into());
                 let status = match error.downcast_ref::<arkret::http_client::Error>() {
                     Some(arkret::http_client::Error::Api { status, .. }) => Some(*status),

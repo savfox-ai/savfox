@@ -38,7 +38,6 @@ pub fn agent_scope_recovery(reason: &str) -> Option<&'static str> {
     use arkret_wire::error_codes::ReasonCode;
 
     let layer = match ReasonCode::from_wire(reason) {
-        ReasonCode::AgentProvisionScopeMigrationRequired => AgentRuntimeScopeLayer::Provision,
         ReasonCode::AgentKeyScopeReauthorizationRequired => {
             AgentRuntimeScopeLayer::KeyAuthorization
         }
@@ -93,13 +92,14 @@ pub fn validate_agent_runtime_scope(actions: &[String]) -> Result<(), String> {
         }
     }
     // This checks the supplied candidate's completeness, not authority. The
-    // Station still independently checks immutable provision and key ceilings.
+    // Station independently verifies immutable birth identity and the exact
+    // accepted key ceiling. A new controller-signed key selects its own scope.
     if let Some(deficiency) =
         arkret_schema::agent_runtime_scope::assess_agent_runtime_provision_scope(actions)
             .map_err(|error| error.to_string())?
     {
         return Err(format!(
-            "Arkret scope migration required; missing operations: {}. Do not widen an existing provision, key or session scope.",
+            "Arkret runtime capability is incomplete; missing operations: {}. Review an explicit controller-signed key authorization on the same Agent. Existing keys and sessions retain their exact scopes.",
             deficiency.missing_operations.join(", ")
         ));
     }
@@ -147,9 +147,9 @@ mod tests {
                 .any(|action| action == ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1)
         );
         assert!(
-            !actions
+            ServiceOperationId::ALL
                 .iter()
-                .any(|action| action == ServiceOperationId::SELF_REALM_READ_EXPORT_V1)
+                .any(|operation| !actions.iter().any(|action| action == operation.as_str()))
         );
     }
 
@@ -196,15 +196,15 @@ mod tests {
     fn agent_scope_recovery_keeps_service_reported_layers_distinct() {
         assert_eq!(
             agent_scope_recovery("agent_provision_scope_migration_required"),
-            Some("provision_new_agent")
+            None
         );
         assert_eq!(
             agent_scope_recovery("agent_key_scope_reauthorization_required"),
-            Some("reauthorize_key_within_provision_ceiling")
+            Some("controller_sign_new_explicit_key_authorization_same_agent")
         );
         assert_eq!(
             agent_scope_recovery("agent_session_scope_refresh_required"),
-            Some("issue_session_within_provision_and_key_ceilings")
+            Some("fresh_issue_within_current_key_ceiling_refresh_only_narrows_predecessor")
         );
         assert_eq!(agent_scope_recovery("unregistered_reason"), None);
     }
@@ -215,7 +215,14 @@ mod tests {
         let requested = default_agent_runtime_scope().expect("complete default scope");
         assert!(session_scope_matches_request(&requested, &requested));
         let mut extra = requested.clone();
-        extra.push(ServiceOperationId::SELF_REALM_READ_EXPORT_V1.to_owned());
+        let unrequested = ServiceOperationId::ALL
+            .iter()
+            .find(|operation| !requested.iter().any(|action| action == operation.as_str()))
+            .expect("default scope must leave unrelated operations unrequested");
+        extra.push(unrequested.as_str().to_owned());
+        let extra = arkret_schema::agent_runtime_scope::complete_agent_runtime_scope(extra)
+            .expect("registered overgrant with a complete runtime floor");
+        validate_agent_runtime_scope(&extra).expect("overgrant is structurally valid");
         assert!(!session_scope_matches_request(&requested, &extra));
         let mut reduced = requested.clone();
         reduced.retain(|action| action != ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1);
