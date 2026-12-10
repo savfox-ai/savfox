@@ -447,7 +447,6 @@ impl AgentAuthenticatedTransportFactory {
                 strand_ids: strand.cloned().into_iter().collect(),
                 track_names: Vec::new(),
             },
-            None,
             SessionGrantDpopBindingProof {
                 proof_jwt: proof.header_value,
             },
@@ -1393,7 +1392,6 @@ impl ArkretHttpClient {
             requested_scope,
             agent_key_authorization_ref.clone(),
             agent_scope_request,
-            None,
             dpop_binding_proof,
             arkret::AgentSessionGrantProofInput {
                 challenge,
@@ -1497,6 +1495,14 @@ impl ArkretHttpClient {
             .describe()
             .await
             .map_err(|err| anyhow::anyhow!(err.to_string()))
+    }
+
+    /// `GET /_arkret/self/agents/{agent_id}` (`ak.self.agent.resource.get.v1`).
+    pub async fn agent_get(&self, agent_id: &str) -> anyhow::Result<arkret::AgentView> {
+        self.inner
+            .agent_get(agent_id)
+            .await
+            .map_err(|err| anyhow::anyhow!("arkret agent_get: {err}"))
     }
 
     /// `GET /_arkret/self/account/subscribe` — returns a user-scoped account
@@ -2236,7 +2242,6 @@ mod tests {
                 strand_ids: strands,
                 track_names: Vec::new(),
             },
-            None,
             SessionGrantDpopBindingProof {
                 proof_jwt: proof.header_value,
             },
@@ -2656,7 +2661,6 @@ mod tests {
                 strand_ids: Vec::new(),
                 track_names: Vec::new(),
             },
-            None,
             SessionGrantDpopBindingProof {
                 proof_jwt: "unit-only-dpop-binding".to_owned(),
             },

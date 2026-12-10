@@ -912,7 +912,7 @@ mod tests {
         assert_eq!(required_scope("channels.list"), Scope::Write);
         assert_eq!(required_scope("channels.create"), Scope::Write);
         assert_eq!(
-            required_scope("channels.arkret.runtime_key_request"),
+            required_scope("channels.arkret.runtime_key_claim"),
             Scope::Write
         );
         assert_eq!(

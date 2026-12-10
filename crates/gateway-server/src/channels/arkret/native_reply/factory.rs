@@ -164,7 +164,7 @@ fn native_account_configuration_digest(
         "principal_id": account.principal_id, "actor": account.actor_account_id,
         "controller": account.controller_account_id, "device_id": account.device_id,
         "key_ref": account.key_ref, "verification_method": account.verification_method,
-        "bootstrap": account.inkson_bootstrap, "authorized_event": account.authorized_event_ref,
+        "principal_control_realm_id": account.principal_control_realm_id, "authorized_event": account.authorized_event_ref,
         "scope": account.requested_scope, "signer_evidence": account.current_signer_evidence,
         "signer_resolution": account.signer_resolution_evidence_ref,
         "listen": account.listen, "send": account.send

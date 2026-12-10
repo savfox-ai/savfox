@@ -1747,110 +1747,190 @@ fn arkret_pairing(
 ) -> Box<dyn Widget> {
     let status = ctx.scope.bond(move || {
         let snapshot = values.get();
-        let bootstrap = snapshot
-            .get(&field_value_key("arkret", "inksonBootstrap"))
-            .cloned()
-            .unwrap_or_default();
         let mut lines = Vec::new();
-        if let Some((agent, station)) = arkret_bootstrap_summary_from_text(&bootstrap) {
+        if let Some(agent) = snapshot
+            .get(&field_value_key("arkret", "agentId"))
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+        {
+            let station = snapshot
+                .get(&field_value_key("arkret", "serviceId"))
+                .map(|value| value.trim())
+                .unwrap_or_default();
             lines.push(format!("Agent: {agent}\nStation: {station}"));
-        }
-        if let Some(code) = arkret_pairing_code_from_bootstrap_text(&bootstrap) {
-            lines.push(format!(
-                "Pairing code: {}",
-                format_arkret_pairing_code(&code)
-            ));
-        }
-        if let Some(expiry) = arkret_pairing_expiry_from_bootstrap_text(&bootstrap) {
-            lines.push(format!("Expires: {expiry}"));
         }
         if let Some(status) = snapshot.get("arkret.__pairing_message") {
             lines.push(status.clone());
         }
         lines.join("\n")
     });
-    let pair_ctx = ctx.clone();
-    let pair_generation = generation.clone();
-    let start =
-        sapid::button()
-            .label("Start pairing / Check approval")
-            .enabled(ctx.scope.bond(move || {
-                !busy.get()
-                    && !arkret_agent_is_bound("arkret", &values.get())
-                    && arkret_runtime_key_request_can_request("arkret", &values.get())
-            }))
-            .on_press(move || {
-                let ctx = pair_ctx.clone();
-                let generation = pair_generation.clone();
-                generation.set(generation.get().wrapping_add(1));
-                let current = generation.get();
-                ctx.clone().spawn(async move {
-                    ui::set(busy, true);
-                    ui::set(error, String::new());
-                    let result = pair_arkret(&ctx, values, generation.clone(), current).await;
-                    if generation.get() != current {
-                        return;
-                    }
-                    if let Err(message) = result {
-                        update(values, |values| {
-                            if !values.get(&arkret_pairing_state_key("arkret")).is_some_and(
-                                |state| matches!(state.as_str(), "save_failed" | "poll_failed"),
-                            ) {
-                                values
-                                    .insert(arkret_pairing_state_key("arkret"), "error".to_owned());
-                            }
-                        });
-                        ui::set(error, message);
-                    }
-                    ui::set(busy, false);
-                });
-            });
-    let stop_generation = generation.clone();
-    let stop = sapid::button()
-        .label("Stop waiting")
-        .enabled(values.map(|values| {
-            values
-                .get(&arkret_pairing_state_key("arkret"))
-                .is_some_and(|state| state == "waiting")
+    let sign_ctx = ctx.clone();
+    let sign_generation = generation.clone();
+    let sign_claim = sapid::button()
+        .label("Generate key & sign AgentRuntimeKeyClaim")
+        .enabled(ctx.scope.bond(move || {
+            !busy.get()
+                && !arkret_agent_is_bound("arkret", &values.get())
+                && arkret_runtime_key_claim_can_sign("arkret", &values.get())
         }))
         .on_press(move || {
-            stop_generation.set(stop_generation.get().wrapping_add(1));
-            ui::set(busy, false);
-            update(values, |values| {
-                finish_arkret_pairing_wait(
-                    values,
-                    &arkret_pairing_state_key("arkret"),
-                    "arkret.__pairing_message",
-                    "Stopped waiting. Check approval to resume this request.",
-                )
+            let ctx = sign_ctx.clone();
+            let generation = sign_generation.clone();
+            generation.set(generation.get().wrapping_add(1));
+            let current = generation.get();
+            ctx.clone().spawn(async move {
+                ui::set(busy, true);
+                ui::set(error, String::new());
+                let result =
+                    sign_arkret_runtime_key_claim(&ctx, values, generation.clone(), current).await;
+                if generation.get() != current {
+                    return;
+                }
+                if let Err(message) = result {
+                    ui::set(error, message);
+                }
+                ui::set(busy, false);
+            });
+        });
+    let verify_ctx = ctx.clone();
+    let verify_generation = generation.clone();
+    let verify_self = sapid::button()
+        .label("Verify runtime-self & Save")
+        .enabled(ctx.scope.bond(move || {
+            !busy.get()
+                && !arkret_agent_is_bound("arkret", &values.get())
+                && arkret_runtime_self_can_verify("arkret", &values.get())
+        }))
+        .on_press(move || {
+            let ctx = verify_ctx.clone();
+            let generation = verify_generation.clone();
+            generation.set(generation.get().wrapping_add(1));
+            let current = generation.get();
+            ctx.clone().spawn(async move {
+                ui::set(busy, true);
+                ui::set(error, String::new());
+                let result =
+                    verify_arkret_runtime_self(&ctx, values, generation.clone(), current).await;
+                if generation.get() != current {
+                    return;
+                }
+                if let Err(message) = result {
+                    update(values, |values| {
+                        if !values.get(&arkret_pairing_state_key("arkret")).is_some_and(
+                            |state| matches!(state.as_str(), "save_failed" | "poll_failed"),
+                        ) {
+                            values
+                                .insert(arkret_pairing_state_key("arkret"), "error".to_owned());
+                        }
+                    });
+                    ui::set(error, message);
+                }
+                ui::set(busy, false);
             });
         });
     let confirmed = ctx.scope.cage(false);
     let unbind_ctx = ctx.clone();
-    let unbind=sapid::button().label("Disconnect current agent").enabled(ctx.scope.bond(move ||confirmed.get() && !busy.get())).on_press(move || {
-        if !confirmed.get(){return;}let ctx=unbind_ctx.clone();let snapshot=values.get();
-        let channel=snapshot.get(&saved_channel_id_key("arkret")).cloned().unwrap_or_else(||"arkret".to_owned());
-        ctx.clone().spawn(async move {
-            ui::set(busy,true);
-            match ctx.rpc.call::<Value>("channels.arkret.unbind",Some(json!({"platform":"arkret","channel":channel}))).await {
-                Ok(result) if arkret_unbind_confirmed(&result)=>{
-                    update(values,|values| {
-                        for field in ["keyRef","inksonBootstrap","verificationMethod","authorizedEventRef","signerResolutionEvidenceRef","currentSignerEvidence","requestedScope"] {values.remove(&field_value_key("arkret",field));}
-                        values.insert(saved_arkret_binding_key("arkret"),"false".to_owned());values.remove(&arkret_pairing_state_key("arkret"));
-                        values.insert("arkret.__pairing_message".to_owned(),"Disconnected. Paste a new Inkson pairing link to connect another agent.".to_owned());
-                    });ui::set(confirmed,false);
-                },Ok(_)=>ui::set(error,"Disconnect was not confirmed; existing pairing retained".to_owned()),Err(message)=>ui::set(error,message)
-            }ui::set(busy,false);
+    let unbind = sapid::button()
+        .label("Disconnect current agent")
+        .enabled(ctx.scope.bond(move || confirmed.get() && !busy.get()))
+        .on_press(move || {
+            if !confirmed.get() {
+                return;
+            }
+            let ctx = unbind_ctx.clone();
+            let snapshot = values.get();
+            let channel = snapshot
+                .get(&saved_channel_id_key("arkret"))
+                .cloned()
+                .unwrap_or_else(|| "arkret".to_owned());
+            ctx.clone().spawn(async move {
+                ui::set(busy, true);
+                match ctx
+                    .rpc
+                    .call::<Value>(
+                        "channels.arkret.unbind",
+                        Some(json!({"platform":"arkret","channel":channel})),
+                    )
+                    .await
+                {
+                    Ok(result) if arkret_unbind_confirmed(&result) => {
+                        update(values, |values| {
+                            for field in [
+                                "keyRef",
+                                "verificationMethod",
+                                "authorizedEventRef",
+                                "signerResolutionEvidenceRef",
+                                "currentSignerEvidence",
+                                "requestedScope",
+                            ] {
+                                values.remove(&field_value_key("arkret", field));
+                            }
+                            values.insert(saved_arkret_binding_key("arkret"), "false".to_owned());
+                            values.remove(&arkret_pairing_state_key("arkret"));
+                            values.insert(
+                                "arkret.__pairing_message".to_owned(),
+                                "Disconnected. Configure a target Agent to sign a new AgentRuntimeKeyClaim.".to_owned(),
+                            );
+                        });
+                        ui::set(confirmed, false);
+                    }
+                    Ok(_) => ui::set(
+                        error,
+                        "Disconnect was not confirmed; existing authorization retained".to_owned(),
+                    ),
+                    Err(message) => ui::set(error, message),
+                }
+                ui::set(busy, false);
+            });
         });
-    });
     Box::new(col().class("card arkret-pairing").fill((
-        text().class("card-title").content("Inkson agent pairing"),
-        text().content("Compare the pairing code with Inkson before approving. Runtime private keys remain on the gateway."),
-        text().content(status),row().class("actions").fill((start,stop)),
-        sapid::checkbox().label("Confirm disconnecting the current agent").checked(confirmed).on_checked_change(move |checked|ui::set(confirmed,checked)),unbind)))
+        text().class("card-title").content("Arkret 0940 direct authorization"),
+        text().content("1) Configure target -> 2) Generate local key & sign AgentRuntimeKeyClaim -> 3) Authorize in Inkson & enter verificationMethod / authorizedEventRef -> 4) Verify runtime-self."),
+        text().content(status),
+        row().class("actions").fill((sign_claim, verify_self)),
+        sapid::checkbox()
+            .label("Confirm disconnecting the current agent")
+            .checked(confirmed)
+            .on_checked_change(move |checked| ui::set(confirmed, checked)),
+        unbind,
+    )))
 }
 
-async fn pair_arkret(
+async fn ensure_arkret_runtime_key_ref(
+    ctx: &AppContext,
+    values: FormValues,
+    kind: &str,
+    snapshot: &mut std::collections::HashMap<String, String>,
+    generation: &std::rc::Rc<std::cell::Cell<u64>>,
+    current: u64,
+) -> Result<bool, String> {
+    let key_ref_key = field_value_key(kind, "keyRef");
+    let needs_key = snapshot
+        .get(&key_ref_key)
+        .and_then(|value| serde_json::from_str::<Value>(value).ok())
+        .is_none_or(|value| value["kind"].as_str() != Some("keyring"));
+    if needs_key {
+        let params = arkret_runtime_key_ref_generation_params(kind, snapshot);
+        let response = ctx
+            .rpc
+            .call::<Value>("channels.arkret.generate_runtime_key_ref", Some(params))
+            .await?;
+        if generation.get() != current {
+            return Ok(false);
+        }
+        let key_ref = response
+            .get("key_ref")
+            .ok_or("No runtime key reference returned")?;
+        snapshot.insert(
+            key_ref_key,
+            serde_json::to_string(key_ref).map_err(|error| error.to_string())?,
+        );
+        ui::set(values, snapshot.clone());
+    }
+    Ok(true)
+}
+
+async fn sign_arkret_runtime_key_claim(
     ctx: &AppContext,
     values: FormValues,
     generation: std::rc::Rc<std::cell::Cell<u64>>,
@@ -1864,7 +1944,54 @@ async fn pair_arkret(
         .config_fields;
     let mut snapshot = values.try_get().map_err(|_| "Channel editor closed")?;
     if current_arkret_mode(kind, &snapshot) == "applet" {
-        return Err("Agent pairing is available in account mode".to_owned());
+        return Err("Agent authorization is available in agent mode".to_owned());
+    }
+    if !ensure_arkret_runtime_key_ref(ctx, values, kind, &mut snapshot, &generation, current).await? {
+        return Ok(());
+    }
+    let patch = build_channel_patch(kind, fields, &snapshot)?;
+    let mut remembered = snapshot.clone();
+    remember_arkret_scope_candidate(kind, &patch, &mut snapshot, &mut remembered)?;
+    ui::set(values, remembered);
+    let response = ctx
+        .rpc
+        .call::<Value>(
+            "channels.arkret.runtime_key_claim",
+            Some(json!({"platform": kind, "config": patch})),
+        )
+        .await?;
+    if generation.get() != current {
+        return Ok(());
+    }
+    let claim = response
+        .get("agent_runtime_key_claim")
+        .ok_or("No AgentRuntimeKeyClaim returned")?;
+    let claim_json = serde_json::to_string_pretty(claim).map_err(|error| error.to_string())?;
+    let digest = response["public_key_digest"].as_str().unwrap_or_default();
+    update(values, |values| {
+        values.insert(
+            "arkret.__pairing_message".to_owned(),
+            format!("Signed AgentRuntimeKeyClaim (digest {digest}):\n{claim_json}"),
+        );
+    });
+    Ok(())
+}
+
+async fn verify_arkret_runtime_self(
+    ctx: &AppContext,
+    values: FormValues,
+    generation: std::rc::Rc<std::cell::Cell<u64>>,
+    current: u64,
+) -> Result<(), String> {
+    let kind = "arkret";
+    let fields = &get_channel_types()
+        .iter()
+        .find(|platform| platform.id == kind)
+        .unwrap()
+        .config_fields;
+    let mut snapshot = values.try_get().map_err(|_| "Channel editor closed")?;
+    if current_arkret_mode(kind, &snapshot) == "applet" {
+        return Err("Agent authorization is available in agent mode".to_owned());
     }
     if snapshot
         .get(&arkret_pairing_state_key(kind))
@@ -1875,196 +2002,94 @@ async fn pair_arkret(
             values.remove(&arkret_pairing_state_key(kind));
             values.insert(
                 "arkret.__pairing_message".to_owned(),
-                "Agent paired and channel saved".to_owned(),
+                "Agent verified and channel saved".to_owned(),
             );
         });
         return Ok(());
     }
-    let bootstrap_key = field_value_key(kind, "inksonBootstrap");
-    let input = snapshot.get(&bootstrap_key).cloned().unwrap_or_default();
-    if input.trim().is_empty() {
-        return Err("Paste the Inkson pairing link or bootstrap first".to_owned());
-    }
-    if !input.trim_start().starts_with('{') {
-        let base = snapshot
-            .get(&field_value_key(kind, "baseUrl"))
-            .cloned()
-            .unwrap_or_default();
-        let response = ctx
-            .rpc
-            .call::<Value>(
-                "channels.arkret.resolve_pairing_bootstrap",
-                Some(json!({"input":input,"base_url":base})),
-            )
-            .await?;
-        if generation.get() != current {
-            return Ok(());
-        }
-        let bootstrap = response
-            .get("inkson_bootstrap")
-            .ok_or("No pairing bootstrap returned")?;
-        snapshot.insert(
-            bootstrap_key.clone(),
-            serde_json::to_string(bootstrap).map_err(|error| error.to_string())?,
-        );
-        ui::set(values, snapshot.clone());
-    }
-    apply_arkret_pairing_identity(kind, &mut snapshot)?;
-    ui::set(values, snapshot.clone());
-    let key_ref_key = field_value_key(kind, "keyRef");
-    let needs_key = snapshot
-        .get(&key_ref_key)
-        .and_then(|value| serde_json::from_str::<Value>(value).ok())
-        .is_none_or(|value| value["kind"].as_str() != Some("keyring"));
-    if needs_key {
-        let params = arkret_runtime_key_ref_generation_params(kind, &snapshot);
-        let response = ctx
-            .rpc
-            .call::<Value>("channels.arkret.generate_runtime_key_ref", Some(params))
-            .await?;
-        if generation.get() != current {
-            return Ok(());
-        }
-        let key_ref = response
-            .get("key_ref")
-            .ok_or("No runtime key reference returned")?;
-        snapshot.insert(
-            key_ref_key,
-            serde_json::to_string(key_ref).map_err(|error| error.to_string())?,
-        );
-        ui::set(values, snapshot.clone());
-    }
-    if generation.get() != current {
+    if !ensure_arkret_runtime_key_ref(ctx, values, kind, &mut snapshot, &generation, current).await? {
         return Ok(());
     }
     let patch = build_channel_patch(kind, fields, &snapshot)?;
     let mut remembered = snapshot.clone();
     remember_arkret_scope_candidate(kind, &patch, &mut snapshot, &mut remembered)?;
     ui::set(values, remembered);
-    let resume = snapshot
-        .get(&arkret_pairing_state_key(kind))
-        .is_some_and(|value| matches!(value.as_str(), "waiting" | "poll_failed"));
-    if !resume {
-        ctx.rpc
-            .call::<Value>(
-                "channels.arkret.runtime_key_request",
-                Some(json!({"platform":kind,"config":patch.clone()})),
-            )
-            .await?;
-    }
+    let payload = ctx
+        .rpc
+        .call::<Value>(
+            "channels.arkret.verify_runtime_self",
+            Some(json!({"platform": kind, "config": patch.clone()})),
+        )
+        .await?;
     if generation.get() != current {
         return Ok(());
     }
-    let code = snapshot
-        .get(&bootstrap_key)
-        .and_then(|input| arkret_pairing_code_from_bootstrap_text(input));
-    update(values, |values| {
-        values.insert(arkret_pairing_state_key(kind), "waiting".to_owned());
-        values.insert(
-            "arkret.__pairing_message".to_owned(),
-            arkret_waiting_for_approval_status(code.as_deref()),
-        );
-    });
-    loop {
-        crate::utils::sleep_ms(3_000).await;
-        if generation.get() != current || values.try_get().is_err() {
-            return Ok(());
-        }
-        let response = ctx
-            .rpc
-            .call::<Value>(
-                "channels.arkret.runtime_key_request_status",
-                Some(json!({"platform":kind,"config":patch.clone()})),
-            )
-            .await;
-        if generation.get() != current {
-            return Ok(());
-        }
-        let payload = match response {
-            Ok(payload) => payload,
+    if payload["approved"].as_bool() == Some(true) {
+        let authorized = payload["authorized_event_ref"]
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or("Runtime-self verification omitted authorized_event_ref")?;
+        let evidence = payload
+            .get("signer_resolution_evidence_ref")
+            .filter(|value| !value.is_null())
+            .ok_or("Runtime-self verification omitted signer_resolution_evidence_ref")?;
+        let signer = payload
+            .get("current_signer_evidence")
+            .filter(|value| !value.is_null())
+            .ok_or("Runtime-self verification omitted current_signer_evidence")?;
+        update(values, |values| {
+            values.insert(
+                field_value_key(kind, "authorizedEventRef"),
+                authorized.to_owned(),
+            );
+            values.insert(
+                field_value_key(kind, "signerResolutionEvidenceRef"),
+                evidence.to_string(),
+            );
+            values.insert(
+                field_value_key(kind, "currentSignerEvidence"),
+                signer.to_string(),
+            );
+            values.insert(arkret_pairing_state_key(kind), "finalizing".to_owned());
+        });
+        let snapshot = values.try_get().map_err(|_| "Channel editor closed")?;
+        match persist_channel_form(&ctx.rpc, kind, fields, &snapshot).await {
+            Ok(payload) => {
+                update(values, |values| {
+                    if let Some(id) = payload["config"]["id"].as_str() {
+                        values.insert(saved_channel_id_key(kind), id.to_owned());
+                    }
+                    values.remove(&arkret_pairing_state_key(kind));
+                    values.insert(
+                        "arkret.__pairing_message".to_owned(),
+                        "Agent runtime-self verified and channel saved".to_owned(),
+                    );
+                });
+                return Ok(());
+            }
             Err(error) => {
                 update(values, |values| {
-                    finish_arkret_pairing_wait(
-                        values,
-                        &arkret_pairing_state_key(kind),
-                        "arkret.__pairing_message",
-                        "Approval check failed. Check approval to retry.",
-                    )
+                    values.insert(arkret_pairing_state_key(kind), "save_failed".to_owned());
                 });
-                return Err(error);
+                return Err(format!(
+                    "Runtime-self verified, but saving failed: {error}. Retry verification to finish saving."
+                ));
             }
-        };
-        if payload["approved"].as_bool() == Some(true) {
-            let authorized = payload["authorized_event_ref"]
-                .as_str()
-                .filter(|value| !value.trim().is_empty())
-                .ok_or("Inkson approved without an authorization reference")?;
-            let evidence = payload
-                .get("signer_resolution_evidence_ref")
-                .filter(|value| !value.is_null())
-                .ok_or("Inkson approved without signer resolution evidence")?;
-            let signer = payload
-                .get("current_signer_evidence")
-                .filter(|value| !value.is_null())
-                .ok_or("Inkson approved without current signer evidence")?;
-            update(values, |values| {
-                values.insert(
-                    field_value_key(kind, "authorizedEventRef"),
-                    authorized.to_owned(),
-                );
-                values.insert(
-                    field_value_key(kind, "signerResolutionEvidenceRef"),
-                    evidence.to_string(),
-                );
-                values.insert(
-                    field_value_key(kind, "currentSignerEvidence"),
-                    signer.to_string(),
-                );
-                values.insert(arkret_pairing_state_key(kind), "finalizing".to_owned());
-            });
-            let snapshot = values.try_get().map_err(|_| "Channel editor closed")?;
-            match persist_channel_form(&ctx.rpc, kind, fields, &snapshot).await {
-                Ok(payload) => {
-                    update(values, |values| {
-                        if let Some(id) = payload["config"]["id"].as_str() {
-                            values.insert(saved_channel_id_key(kind), id.to_owned());
-                        }
-                        values.remove(&arkret_pairing_state_key(kind));
-                        values.insert(
-                            "arkret.__pairing_message".to_owned(),
-                            "Agent paired and channel saved".to_owned(),
-                        );
-                    });
-                    return Ok(());
-                }
-                Err(error) => {
-                    update(values, |values| {
-                        values.insert(arkret_pairing_state_key(kind), "save_failed".to_owned());
-                    });
-                    return Err(format!(
-                        "Approved in Inkson, but saving failed: {error}. Retry pairing to finish saving."
-                    ));
-                }
-            }
-        }
-        if payload["paired_by_other_runtime"].as_bool() == Some(true) {
-            return Err(
-                "Another runtime completed this pairing. Create a new pairing in Inkson."
-                    .to_owned(),
-            );
-        }
-        if payload["status"].as_str() == Some("deactivated") {
-            return Err("Agent was deactivated before pairing completed".to_owned());
-        }
-        if matches!(
-            payload["runtime_state"].as_str(),
-            Some("pairing_expired" | "ready")
-        ) {
-            return Err(
-                "Pairing expired before approval. Create a new pairing in Inkson.".to_owned(),
-            );
         }
     }
+    if payload["authorized_by_other_runtime"].as_bool() == Some(true) {
+        return Err(
+            "Agent currently authorizes a different runtime key; re-authorize this key first."
+                .to_owned(),
+        );
+    }
+    if payload["status"].as_str() == Some("deactivated") {
+        return Err("Agent is deactivated".to_owned());
+    }
+    Err(payload["message"]
+        .as_str()
+        .unwrap_or("Runtime-self verification did not confirm an authorized key")
+        .to_owned())
 }
 
 #[cfg(test)]

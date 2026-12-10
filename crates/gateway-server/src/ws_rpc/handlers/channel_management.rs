@@ -651,11 +651,7 @@ pub(in crate::ws_rpc) async fn handle_channels_config_save(
                     .authorized_event_ref
                     .as_deref()
                     .is_some_and(|reference| !reference.trim().is_empty());
-                let bound_agent = account
-                    .inkson_bootstrap
-                    .as_ref()
-                    .map(|bootstrap| bootstrap.agent_id.to_string())
-                    .unwrap_or_else(|| account.principal_id.clone());
+                let bound_agent = account.principal_id.clone();
                 if bound && bound_agent.trim() != incoming_agent.trim() {
                     return Err((
                         INVALID_REQUEST,

@@ -56,6 +56,7 @@ pub fn default_agent_runtime_scope() -> Result<Vec<String>, String> {
         ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1,
         ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1,
         ServiceOperationId::SELF_SIGNER_KEYS_READ_RESOLVE_V1,
+        ServiceOperationId::SELF_AGENT_RESOURCE_GET_V1,
         ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
         ServiceOperationId::SELF_KEYS_BACKUPS_READ_LIST_V1,
         ServiceOperationId::SELF_KEYS_BACKUPS_RESOURCE_REPLACE_V1,

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use anyhow::Context;
-use arkret::{AccountId, AgentPairingBootstrap, DeviceId, DidCoreId, DidUrl, ServiceOperationId};
+use arkret::{AccountId, DeviceId, DidCoreId, DidUrl, RealmId, ServiceOperationId};
 use chrono::{DateTime, Utc};
 pub use savfox_gateway_shared::arkret::default_agent_runtime_scope;
 use serde::{Deserialize, Serialize};
@@ -79,9 +79,6 @@ pub struct ArkretAccountConfig {
     /// Authorized runtime verification method id for agent_key_proof and event
     /// signing.
     pub verification_method: Option<String>,
-    /// Inkson pairing/bootstrap metadata consumed by savfox. This never
-    /// contains a private key.
-    pub inkson_bootstrap: Option<AgentPairingBootstrap>,
     /// Durable `ak.agent.key.authorize` reference proving the runtime key has
     /// been approved by the controller.
     pub authorized_event_ref: Option<String>,
@@ -101,6 +98,9 @@ pub struct ArkretAccountConfig {
     /// the authority identity: another account at the same principal must not
     /// pass the gate.
     pub controller_account_id: AccountId,
+    /// Control realm of the Agent's principal, bound into `0940`
+    /// `AgentRuntimeKeyClaim` direct authorization.
+    pub principal_control_realm_id: RealmId,
     /// Requested service/content runtime scope saved as typed list.
     pub requested_scope: Vec<String>,
     pub listen: bool,
@@ -145,7 +145,10 @@ impl ArkretChannelConfig {
         }
         const FIELDS: &[&str] = &[
             "mode",
-            "inksonBootstrap",
+            "baseUrl",
+            "serviceId",
+            "agentId",
+            "principalControlRealmId",
             "keyRef",
             "verificationMethod",
             "authorizedEventRef",
@@ -166,6 +169,43 @@ impl ArkretChannelConfig {
                 unknown.join(", ")
             );
         }
+        let base_url = raw
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Arkret agent config is missing baseUrl"))?;
+        url::Url::parse(base_url)
+            .map_err(|error| anyhow::anyhow!("Arkret agent baseUrl is invalid: {error}"))?;
+        let service_id = raw
+            .get("serviceId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Arkret agent config is missing serviceId"))?;
+        DidCoreId::new(service_id.to_owned()).map_err(|error| {
+            anyhow::anyhow!("Arkret agent serviceId is invalid: {error}")
+        })?;
+        let agent_id = raw
+            .get("agentId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Arkret agent config is missing agentId"))?;
+        DidCoreId::new(agent_id.to_owned()).map_err(|error| {
+            anyhow::anyhow!("Arkret agent agentId is invalid: {error}")
+        })?;
+        let principal_control_realm_id = raw
+            .get("principalControlRealmId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!("Arkret agent config is missing principalControlRealmId")
+            })?;
+        RealmId::new(principal_control_realm_id.to_owned()).map_err(|error| {
+            anyhow::anyhow!("Arkret agent principalControlRealmId is invalid: {error}")
+        })?;
         let controller_account_id = raw
             .get("controllerAccountId")
             .ok_or_else(|| anyhow::anyhow!("Arkret agent config is missing controllerAccountId"))?;
@@ -193,7 +233,9 @@ impl ArkretChannelConfig {
         let mut enabled = config.clone();
         enabled.enabled = true;
         let parsed = Self::from_channel_config(&enabled).ok_or_else(|| {
-            anyhow::anyhow!("Arkret agent config must contain a canonical inksonBootstrap object")
+            anyhow::anyhow!(
+                "Arkret agent config must contain valid baseUrl, serviceId, agentId, principalControlRealmId, and controllerAccountId"
+            )
         })?;
         if parsed.accounts.len() != 1 {
             anyhow::bail!("Arkret agent config must contain exactly one account");
@@ -268,19 +310,53 @@ impl ArkretChannelConfig {
         if raw.get("mode").and_then(Value::as_str) != Some("agent") {
             return None;
         }
-        let bootstrap = parse_inkson_bootstrap(raw.get("inksonBootstrap"));
-        let bootstrap = bootstrap?;
-        let principal_id = bootstrap.agent_id.to_string();
-        let pairing_request_id = bootstrap.pairing_request_id.to_string();
-        let device_id = derive_arkret_device_id(&[&principal_id, &pairing_request_id]);
-        // A saved channel slot may be paired again with a replacement runtime
+        let base_url = raw
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())?
+            .to_owned();
+        let service_id = DidCoreId::new(
+            raw.get("serviceId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())?
+                .to_owned(),
+        )
+        .ok()?;
+        let agent_id = DidCoreId::new(
+            raw.get("agentId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())?
+                .to_owned(),
+        )
+        .ok()?;
+        let principal_control_realm_id = RealmId::new(
+            raw.get("principalControlRealmId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())?
+                .to_owned(),
+        )
+        .ok()?;
+        let principal_id = agent_id.to_string();
+        let key_ref = raw.get("keyRef").and_then(ArkretKeyRef::from_value);
+        let key_slot = key_ref
+            .as_ref()
+            .map(|k| match k {
+                ArkretKeyRef::Keyring { account, .. } => account.as_str(),
+                _ => "default",
+            })
+            .unwrap_or("default");
+        let device_id = derive_arkret_device_id(&[&principal_id, service_id.as_str(), key_slot]);
+        // A saved channel slot may be authorized again with a replacement runtime
         // or a different Agent. Scope all durable account, cursor and crypto
-        // state to the concrete paired endpoint so the new binding can never
+        // state to the concrete target endpoint so the new binding can never
         // inherit Realm/MLS state from the previous principal.
         let account_id =
-            derive_agent_runtime_account_id(&config.id, &principal_id, &pairing_request_id);
-        let actor_account_id =
-            AccountId::new(bootstrap.agent_id.clone(), bootstrap.service_id.clone());
+            derive_agent_runtime_account_id(&config.id, &principal_id, service_id.as_str());
+        let actor_account_id = AccountId::new(agent_id, service_id.clone());
         let controller_account_id = parse_controller_account_id(raw)?;
         let account = ArkretAccountConfig {
             mode: ArkretAccountMode::Agent,
@@ -288,12 +364,11 @@ impl ArkretChannelConfig {
             principal_id,
             actor_account_id,
             device_id,
-            key_ref: raw.get("keyRef").and_then(ArkretKeyRef::from_value),
+            key_ref,
             verification_method: raw
                 .get("verificationMethod")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
-            inkson_bootstrap: Some(bootstrap.clone()),
             authorized_event_ref: raw
                 .get("authorizedEventRef")
                 .and_then(Value::as_str)
@@ -307,6 +382,7 @@ impl ArkretChannelConfig {
                 .cloned()
                 .and_then(|value| serde_json::from_value(value).ok()),
             controller_account_id,
+            principal_control_realm_id,
             requested_scope: parse_string_list(raw.get("requestedScope")),
             listen: true,
             send: true,
@@ -314,8 +390,8 @@ impl ArkretChannelConfig {
 
         Some(Self {
             id: config.id.clone(),
-            base_url: bootstrap.arkret_base_url,
-            service_id: Some(bootstrap.service_id.to_string()),
+            base_url,
+            service_id: Some(service_id.to_string()),
             delivery_mode: raw
                 .get("deliveryMode")
                 .and_then(Value::as_str)
@@ -436,19 +512,6 @@ impl ArkretAccountConfig {
         principal_id: &DidCoreId,
         require_authorization: bool,
     ) -> anyhow::Result<()> {
-        let bootstrap = if let Some(bootstrap) = self.inkson_bootstrap.as_ref() {
-            bootstrap
-        } else {
-            anyhow::bail!(
-                "Arkret agent '{}' missing inksonBootstrap; paste the Inkson pairing link or resolved bootstrap instead of a static session grant",
-                self.id
-            );
-        };
-        anyhow::ensure!(
-            &bootstrap.agent_id == principal_id,
-            "Arkret agent '{}' principal_id must equal the stable agent_id from inksonBootstrap",
-            self.id
-        );
         if self.key_ref.is_none() {
             anyhow::bail!(
                 "Arkret agent '{}' missing keyRef for the local agent runtime key",
@@ -459,21 +522,22 @@ impl ArkretAccountConfig {
             .verification_method
             .as_deref()
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                "Arkret agent '{}' missing authorized verificationMethod from the completed agent-key pairing",
+            .filter(|value| !value.is_empty());
+        if let Some(verification_method) = verification_method {
+            validate_agent_verification_method(principal_id, verification_method).with_context(
+                || {
+                    format!(
+                        "Arkret agent '{}' verificationMethod does not belong to its stable agent_id",
+                        self.id
+                    )
+                },
+            )?;
+        } else if require_authorization {
+            anyhow::bail!(
+                "Arkret agent '{}' missing authorized verificationMethod",
                 self.id
-            )
-            })?;
-        validate_agent_verification_method(principal_id, verification_method).with_context(
-            || {
-                format!(
-                    "Arkret agent '{}' verificationMethod does not belong to its stable agent_id",
-                    self.id
-                )
-            },
-        )?;
+            );
+        }
         let authorization_ref = self
             .authorized_event_ref
             .as_deref()
@@ -488,7 +552,7 @@ impl ArkretAccountConfig {
             })?;
         } else if require_authorization {
             anyhow::bail!(
-                "Arkret agent '{}' missing authorizedEventRef for ak.agent.key.authorize; pairing must complete before the channel can run",
+                "Arkret agent '{}' missing authorizedEventRef for ak.agent.key.authorize; authorization must complete before the channel can run",
                 self.id
             );
         }
@@ -522,7 +586,7 @@ impl ArkretAccountConfig {
                 );
             }
             if root.subject_id.as_str() != principal_id.as_str()
-                || root.verification_method.as_str() != verification_method
+                || verification_method.is_some_and(|vm| root.verification_method.as_str() != vm)
             {
                 anyhow::bail!(
                     "Arkret agent '{}' retained signer evidence for another runtime identity",
@@ -539,6 +603,12 @@ impl ArkretAccountConfig {
                 .key_ref
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Arkret agent '{}' missing keyRef", self.id))?;
+            let verification_method = verification_method.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Arkret agent '{}' missing verificationMethod for signer evidence check",
+                    self.id
+                )
+            })?;
             let local_key = ed25519_runtime_public_key(key_ref, verification_method)?;
             if evidence_key.as_str() != local_key.key.as_str() {
                 anyhow::bail!(
@@ -764,10 +834,6 @@ pub async fn delete_verified_runtime_scope(
     }
 }
 
-fn parse_inkson_bootstrap(value: Option<&Value>) -> Option<AgentPairingBootstrap> {
-    serde_json::from_value(value?.clone()).ok()
-}
-
 /// Derive a stable protocol-valid Arkret device id for a locally managed
 /// Savfox runtime identity.
 #[must_use]
@@ -922,172 +988,66 @@ pub async fn resolve_arkret_outbound_account_for_binding(
     Ok(Some((channel, account)))
 }
 
-fn runtime_key_proof_expires_at(
-    now: DateTime<Utc>,
-    pairing_expires_at: DateTime<Utc>,
-) -> DateTime<Utc> {
-    std::cmp::min(pairing_expires_at, now + chrono::Duration::seconds(300))
-}
-
-pub fn build_arkret_runtime_key_request_json(
+/// Build and sign a target-bound `0940` `AgentRuntimeKeyClaim` from the local
+/// runtime key without attaching a recovery HPKE attestation.
+pub fn build_arkret_runtime_key_claim(
     account: &ArkretAccountConfig,
     now: DateTime<Utc>,
-) -> anyhow::Result<Value> {
-    build_runtime_key_request(account, now, None)
+) -> anyhow::Result<arkret_wire::AgentRuntimeKeyClaim> {
+    build_runtime_key_claim(account, now, None)
 }
 
-/// The gateway uses its existing home and credential vault for the receiving
-/// key. The signed candidate carries only its public half.
-pub fn build_arkret_recoverable_runtime_key_request(
+/// Build and sign a target-bound `0940` `AgentRuntimeKeyClaim`, attaching the
+/// local HPKE recovery recipient key from `savfox_home`.
+pub fn build_arkret_recoverable_runtime_key_claim(
     account: &ArkretAccountConfig,
     now: DateTime<Utc>,
     savfox_home: &std::path::Path,
-) -> anyhow::Result<Value> {
-    build_runtime_key_request(account, now, Some(savfox_home))
+) -> anyhow::Result<arkret_wire::AgentRuntimeKeyClaim> {
+    build_runtime_key_claim(account, now, Some(savfox_home))
 }
 
-fn build_runtime_key_request(
+fn build_runtime_key_claim(
     account: &ArkretAccountConfig,
     now: DateTime<Utc>,
     savfox_home: Option<&std::path::Path>,
-) -> anyhow::Result<Value> {
-    let bootstrap = account.inkson_bootstrap.as_ref().ok_or_else(|| {
-        anyhow::anyhow!(
-            "Arkret agent '{}' missing inksonBootstrap for runtime key request",
-            account.id
-        )
-    })?;
+) -> anyhow::Result<arkret_wire::AgentRuntimeKeyClaim> {
     let key_ref = account.key_ref.as_ref().ok_or_else(|| {
         anyhow::anyhow!(
-            "Arkret agent '{}' missing keyRef for runtime key request",
+            "Arkret agent '{}' missing keyRef for runtime key claim",
             account.id
         )
     })?;
-    let verification_method = account
-        .verification_method
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Arkret agent '{}' missing verificationMethod for runtime key request",
-                account.id
-            )
-        })?;
-    let verification_method =
-        validate_agent_verification_method(&bootstrap.agent_id, verification_method)
-            .with_context(|| format!("Arkret agent '{}' runtime key request", account.id))?;
     let signing_key = load_ed25519_signing_key(key_ref)?;
-    let proof_expires_at = runtime_key_proof_expires_at(now, bootstrap.pairing_expires_at);
-    let mut builder =
-        arkret_signatures::agent::RuntimeKeyRequestBuilder::new_with_verification_method(
-            &signing_key,
-            bootstrap.clone(),
-            &verification_method,
-        )
-        .proof_created_at(now)
-        .proof_expires_at(proof_expires_at);
-    if let Some(home) = savfox_home {
-        use arkret_models_collaboration::events_payloads::agent::{
-            AgentKeyAuthorizePayloadRuntimeAttestation, AgentKeyRuntimeAttestationKind,
-        };
+    let runtime_attestation = if let Some(home) = savfox_home {
         let vault = super::FileArkretCryptoStore::recovery_key_store(home, key_ref)?;
-        // Persist the recipient before submitting this candidate so a vault
-        // outage cannot activate a replacement that can never open its delivery.
+        // Persist the recipient before emitting this claim so a vault outage
+        // cannot activate a replacement that can never open its delivery.
         let public = arkret_wire::Base64UrlString::new(
             vault.recovery_recipient(signing_key.verifying_key().as_bytes())?,
         )
         .map_err(anyhow::Error::msg)?;
-        builder = builder.runtime_attestation(AgentKeyAuthorizePayloadRuntimeAttestation {
-            kind: AgentKeyRuntimeAttestationKind::SelfAsserted,
+        Some(arkret_wire::AgentRuntimeAttestation {
+            kind: arkret_wire::AgentRuntimeAttestationKind::SelfAsserted,
             software: None,
             version: None,
             attestation_ref: None,
             recipient_hpke_key_base64url: Some(public),
-        });
-    }
-    let request = builder
-        .build_approval_request()
-        .map_err(|err| anyhow::anyhow!("agent runtime key request: {err}"))?;
-    let mut request = serde_json::to_value(request.body)
-        .map_err(|err| anyhow::anyhow!("serialize agent runtime key request: {err}"))?;
-    request
-        .as_object_mut()
-        .expect("typed agent runtime key request serializes as an object")
-        .remove("pairing_code");
-    Ok(request)
-}
-
-/// Build the open runtime-key-request status poll body plus the digest of the
-/// local runtime public key. The digest lets the caller compare the
-/// `authorized_public_key_digest` returned by the Arkret server against the
-/// local key: a mismatch means the pairing was completed by another runtime
-/// and MUST NOT be treated as this runtime's approval.
-///
-/// `identity/key-management.md` fixes a single v1 digest domain for this key:
-/// SHA-256 over the decoded 32-byte Ed25519 bytes, never over the `PublicKey`
-/// DTO / JWK / multibase / hex text, and no second DTO digest is retained. The
-/// returned digest is therefore the one the pairing request, the
-/// controller-signed `ak.agent.key.authorize` payload and the server's
-/// `authorized_public_key_digest` all name.
-pub fn build_arkret_runtime_key_status_request_json(
-    account: &ArkretAccountConfig,
-) -> anyhow::Result<(Value, String)> {
-    let bootstrap = account.inkson_bootstrap.as_ref().ok_or_else(|| {
-        anyhow::anyhow!(
-            "Arkret agent '{}' missing inksonBootstrap for runtime key status poll",
-            account.id
-        )
-    })?;
-    let key_ref = account.key_ref.as_ref().ok_or_else(|| {
-        anyhow::anyhow!(
-            "Arkret agent '{}' missing keyRef for runtime key status poll",
-            account.id
-        )
-    })?;
-    let verification_method = account
-        .verification_method
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Arkret agent '{}' missing verificationMethod for runtime key status poll",
-                account.id
-            )
-        })?;
-    let public_key = ed25519_runtime_public_key(key_ref, verification_method)?;
-    let verification_method_url = DidUrl::new(verification_method.to_owned()).map_err(|err| {
-        anyhow::anyhow!(
-            "Arkret agent '{}' has invalid verificationMethod for runtime key status poll: {err}",
-            account.id
-        )
-    })?;
-    let agent_id = DidCoreId::new(account.principal_id.clone()).map_err(|error| {
-        anyhow::anyhow!(
-            "Arkret agent '{}' has invalid stable agent_id for runtime key status poll: {error}",
-            account.id
-        )
-    })?;
-    arkret_signatures::agent::validate_agent_verification_method(
-        &agent_id,
-        &verification_method_url,
+        })
+    } else {
+        None
+    };
+    let expires_at = now + arkret_wire::AGENT_RUNTIME_KEY_CLAIM_MAX_LIFETIME;
+    arkret_signatures::agent::build_agent_runtime_key_claim(
+        &signing_key,
+        account.actor_account_id.clone(),
+        account.controller_account_id.clone(),
+        account.principal_control_realm_id.clone(),
+        runtime_attestation,
+        now,
+        expires_at,
     )
-    .map_err(|error| anyhow::anyhow!("Agent runtime key status identity binding: {error}"))?;
-    let local_public_key_digest = arkret_signatures::agent::validate_agent_runtime_public_key(
-        &public_key,
-        &verification_method_url,
-    )
-    .map_err(|err| anyhow::anyhow!("agent runtime public key digest: {err}"))?
-    .public_key_digest;
-    Ok((
-        serde_json::json!({
-            "pairing_request_id": bootstrap.pairing_request_id,
-            "pairing_code": bootstrap.pairing_code,
-            "agent_id": account.principal_id,
-        }),
-        local_public_key_digest.as_str().to_owned(),
-    ))
+    .map_err(|err| anyhow::anyhow!("agent runtime key claim: {err}"))
 }
 
 #[cfg(test)]
@@ -1100,7 +1060,7 @@ mod strict_tests {
 
     use super::*;
 
-    /// Pairing candidates have no retained signer evidence until approval.
+    /// Target candidates have no retained signer evidence until authorization.
     fn canonical_config(scope: Value) -> ChannelConfig {
         let principal_id = "ak:did_core:web:agent.example";
         ChannelConfig {
@@ -1111,14 +1071,10 @@ mod strict_tests {
             enabled: true,
             config: json!({
                 "mode": "agent",
-                "inksonBootstrap": {
-                    "arkret_base_url": "https://arkret.example.org",
-                    "service_id": "ak:did_core:web:arkret.example.org",
-                    "agent_id": principal_id,
-                    "pairing_request_id": "pair-bb",
-                    "pairing_code": "123456",
-                    "pairing_expires_at": "2026-07-25T09:05:35.700Z"
-                },
+                "baseUrl": "https://arkret.example.org",
+                "serviceId": "ak:did_core:web:arkret.example.org",
+                "agentId": principal_id,
+                "principalControlRealmId": RealmId::from_event_id(&arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [0x11; 32])),
                 "keyRef": {
                     "kind": "keyring",
                     "service": "savfox-arkret",
@@ -1244,8 +1200,7 @@ mod strict_tests {
             .expect("same pairing parses deterministically");
 
         let mut replacement_config = approved_config(default_scope());
-        replacement_config.config["inksonBootstrap"]["pairing_request_id"] =
-            json!("pair-replacement");
+        replacement_config.config["serviceId"] = json!("ak:did_core:web:other-station.example");
         replacement_config.config["verificationMethod"] =
             json!("did:web:agent.example#replacement-runtime");
         install_approved_evidence(&mut replacement_config);
@@ -1628,41 +1583,7 @@ mod strict_tests {
     }
 
     #[test]
-    fn noncanonical_pairing_timestamp_is_rejected() {
-        let mut config = canonical_config(default_scope());
-        config.config["inksonBootstrap"]["pairing_expires_at"] = json!("2026-07-25T09:05:35.7Z");
-        let error = ArkretChannelConfig::from_strict_agent_config(&config)
-            .expect_err("timestamp must be canonical");
-        assert!(error.to_string().contains("canonical inksonBootstrap"));
-    }
-
-    #[test]
-    fn runtime_key_proof_expiry_is_capped_to_five_minutes() {
-        let now = "2026-08-04T09:10:00.123Z"
-            .parse::<DateTime<Utc>>()
-            .expect("now");
-        let pairing_expires_at = "2026-08-04T09:20:00.123Z"
-            .parse::<DateTime<Utc>>()
-            .expect("pairing expiry");
-
-        assert_eq!(
-            runtime_key_proof_expires_at(now, pairing_expires_at),
-            "2026-08-04T09:15:00.123Z"
-                .parse::<DateTime<Utc>>()
-                .expect("proof expiry")
-        );
-
-        let shorter_pairing_expiry = "2026-08-04T09:12:00.456Z"
-            .parse::<DateTime<Utc>>()
-            .expect("short pairing expiry");
-        assert_eq!(
-            runtime_key_proof_expires_at(now, shorter_pairing_expiry),
-            shorter_pairing_expiry
-        );
-    }
-
-    #[test]
-    fn runtime_key_request_uses_the_capped_proof_expiry() {
+    fn runtime_key_claim_signs_and_verifies_within_900s_window() {
         let mut config = canonical_config(default_scope());
         config.config["keyRef"] = json!({
             "kind": "inline_seed_base64",
@@ -1673,32 +1594,23 @@ mod strict_tests {
             .parse::<DateTime<Utc>>()
             .expect("now");
 
-        let request = build_arkret_runtime_key_request_json(&parsed.accounts[0], now)
-            .expect("runtime key request");
+        let claim = build_arkret_runtime_key_claim(&parsed.accounts[0], now)
+            .expect("runtime key claim");
 
         assert_eq!(
-            request["proof_of_possession"]["created_at"],
+            arkret::canonical::format_timestamp_canonical(claim.proof_of_possession.created_at),
             "2026-07-25T08:55:35.700Z"
         );
         assert_eq!(
-            request["proof_of_possession"]["expires_at"],
-            "2026-07-25T09:00:35.700Z"
+            arkret::canonical::format_timestamp_canonical(claim.proof_of_possession.expires_at),
+            "2026-07-25T09:10:35.700Z"
         );
+        arkret_signatures::agent::verify_agent_runtime_key_claim(&claim, now)
+            .expect("claim PoP must verify");
     }
 
-    /// The status poll compares its local digest against the server's
-    /// `authorized_public_key_digest`. `identity/key-management.md` fixes a
-    /// single raw-key digest domain for v1 — SHA-256 over the decoded 32-byte
-    /// Ed25519 key, never over the PublicKey DTO / JWK / multibase / hex text,
-    /// and explicitly "no second DTO digest is retained" — so the local digest
-    /// must be that one and nothing else.
-    ///
-    /// `ValidatedAgentRuntimePublicKey` now carries that one domain as
-    /// `public_key_digest`. This test locks the positive identity end to end:
-    /// the digest the status poll compares is SHA-256 over the raw key of the
-    /// very key the submit path sends, so a legitimate approval compares equal.
     #[test]
-    fn runtime_key_status_digest_uses_the_single_raw_key_domain() {
+    fn runtime_key_claim_digest_matches_local_raw_key_domain() {
         let mut config = canonical_config(default_scope());
         config.config["keyRef"] = json!({
             "kind": "inline_seed_base64",
@@ -1706,40 +1618,21 @@ mod strict_tests {
         });
         let parsed = ArkretChannelConfig::from_channel_config(&config).expect("agent config");
         let account = &parsed.accounts[0];
-        let verification_method = DidUrl::new(account.verification_method.clone().expect("vm"))
-            .expect("canonical verification method");
+        let now = "2026-07-25T08:55:35.700Z"
+            .parse::<DateTime<Utc>>()
+            .expect("now");
 
-        let (_, local_digest) =
-            build_arkret_runtime_key_status_request_json(account).expect("status request");
-        let submit = build_arkret_runtime_key_request_json(
-            account,
-            "2026-07-25T08:55:35.700Z"
-                .parse::<DateTime<Utc>>()
-                .expect("now"),
+        let claim = build_arkret_runtime_key_claim(account, now).expect("claim");
+        let (_, claim_digest) =
+            arkret_signatures::agent::verify_agent_runtime_key_claim(&claim, now)
+                .expect("claim verifies");
+        let local_digest = super::super::signer::ed25519_runtime_public_key_digest(
+            account.key_ref.as_ref().unwrap(),
+            account.verification_method.as_deref().unwrap(),
         )
-        .expect("submit request");
-        let validated = arkret_signatures::agent::validate_agent_runtime_public_key(
-            &submit["public_key"],
-            &verification_method,
-        )
-        .expect("submitted public key is canonical");
+        .expect("local digest");
 
-        assert_eq!(local_digest, validated.public_key_digest.as_str());
-        assert_eq!(
-            local_digest,
-            arkret::canonical::digest(
-                arkret::canonical::DigestSuite::Sha256,
-                validated.raw_public_key
-            ),
-            "the local digest must be SHA-256 over the decoded 32-byte Ed25519 key"
-        );
-        assert_eq!(
-            local_digest,
-            arkret_signatures::agent::agent_runtime_public_key_digest(&submit["public_key"])
-                .expect("submitted public key digests")
-                .as_str(),
-            "the pairing request and the status poll name one digest, not two"
-        );
+        assert_eq!(local_digest, claim_digest.as_str());
     }
 
     /// The runtime public key is the SDK DTO, not a hand-written JSON object:

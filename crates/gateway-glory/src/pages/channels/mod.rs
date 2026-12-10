@@ -2,7 +2,6 @@
 mod view;
 use std::collections::HashMap;
 
-use arkret_models_collaboration::agent_operations::AgentPairingBootstrap;
 use glory::prelude::{col, each, row, text, when};
 use glory::{Cage, Scope, Widget};
 use savfox_gateway_shared::CHANNEL_SECRET_REDACTION_PLACEHOLDER;
@@ -614,16 +613,7 @@ fn build_channel_types() -> Vec<ChannelTypeInfo> {
                     placeholder: "agent".into(),
                     secret: false,
                     required: true,
-                    help: "Agent consumes a Inkson bootstrap and uses a local runtime key. Applet exposes Savfox as a registered Arkret Applet endpoint.",
-                },
-                ConfigField {
-                    key: "inksonBootstrap".into(),
-                    label: "Inkson pairing link".into(),
-                    field_type: FieldType::Text,
-                    placeholder: "https://arkret.example.org/_arkret/open/agent-pairing/resolve#token=...".into(),
-                    secret: false,
-                    required: false,
-                    help: "Paste the short pairing link from Inkson. Savfox resolves and stores the protocol bootstrap without showing its internal JSON.",
+                    help: "Agent consumes a local 0940 AgentRuntimeKeyClaim and verifies runtime-self. Applet exposes Savfox as a registered Arkret Applet endpoint.",
                 },
                 ConfigField {
                     key: "baseUrl".into(),
@@ -631,17 +621,35 @@ fn build_channel_types() -> Vec<ChannelTypeInfo> {
                     field_type: FieldType::Text,
                     placeholder: "https://arkret.example.org".into(),
                     secret: false,
-                    required: false,
-                    help: "Arkret server URL. Agent mode normally derives this from the Inkson bootstrap.",
+                    required: true,
+                    help: "Arkret server URL for Agent or Applet mode.",
                 },
                 ConfigField {
                     key: "serviceId".into(),
-                    label: "Arkret Service DID".into(),
+                    label: "Arkret Service Core ID".into(),
                     field_type: FieldType::Text,
-                    placeholder: "did:webvh:arkret.example.org".into(),
+                    placeholder: "ak:did_core:web:arkret.example.org".into(),
                     secret: false,
                     required: false,
-                    help: "Arkret service DID used as the agent_key_proof audience and DPoP-bound self endpoint service identity.",
+                    help: "Arkret Station DidCoreId used as the agentAccountId.station_id and agent_key_proof audience.",
+                },
+                ConfigField {
+                    key: "agentId".into(),
+                    label: "Agent Core ID".into(),
+                    field_type: FieldType::Text,
+                    placeholder: "ak:did_core:web:agent.example".into(),
+                    secret: false,
+                    required: false,
+                    help: "Stable DidCoreId of the Agent principal.",
+                },
+                ConfigField {
+                    key: "principalControlRealmId".into(),
+                    label: "Principal Control Realm ID".into(),
+                    field_type: FieldType::Text,
+                    placeholder: "ak:realm:01904100-0000-7000-8000-000000000001".into(),
+                    secret: false,
+                    required: false,
+                    help: "Control realm of the Agent principal bound into AgentRuntimeKeyClaim.",
                 },
                 ConfigField {
                     key: "deviceId".into(),
@@ -1500,34 +1508,6 @@ fn parse_json_config_field(label: &str, value: &str) -> Result<Value, String> {
     serde_json::from_str::<Value>(value).map_err(|err| format!("{label} must be valid JSON: {err}"))
 }
 
-fn parse_arkret_agent_pairing_bootstrap(value: Value) -> Result<AgentPairingBootstrap, String> {
-    let bootstrap: AgentPairingBootstrap = serde_json::from_value(value).map_err(|err| {
-        format!("Inkson Bootstrap JSON must match CKP-0008 AgentPairingBootstrap: {err}")
-    })?;
-    for (name, value) in [
-        ("arkret_base_url", bootstrap.arkret_base_url.as_str()),
-        ("service_id", bootstrap.service_id.as_str()),
-        ("agent_id", bootstrap.agent_id.as_str()),
-        ("pairing_request_id", bootstrap.pairing_request_id.as_str()),
-        ("pairing_code", bootstrap.pairing_code.as_str()),
-    ] {
-        if value.trim().is_empty() {
-            return Err(format!(
-                "Inkson Bootstrap JSON field {name} must not be empty."
-            ));
-        }
-    }
-    if bootstrap.pairing_code.len() != 8
-        || !bootstrap
-            .pairing_code
-            .bytes()
-            .all(|byte| byte.is_ascii_digit())
-    {
-        return Err("Inkson pairing code must contain exactly eight digits.".to_owned());
-    }
-    Ok(bootstrap)
-}
-
 fn field_value_key(channel_id: &str, field_key: &str) -> String {
     format!("{channel_id}.{field_key}")
 }
@@ -2088,7 +2068,7 @@ fn is_matrix_channel(fields: &[ConfigField]) -> bool {
 fn is_arkret_channel(fields: &[ConfigField]) -> bool {
     fields.iter().any(|field| field.key == "mode")
         && fields.iter().any(|field| field.key == "appletId")
-        && fields.iter().any(|field| field.key == "inksonBootstrap")
+        && fields.iter().any(|field| field.key == "agentId")
         && fields.iter().any(|field| field.key == "keyRef")
 }
 
@@ -2231,14 +2211,14 @@ fn field_display_required(
 ) -> bool {
     if ch_id == "arkret" {
         let mode = current_arkret_mode(ch_id, values);
-        if field.key == "serviceId" || field.key == "controllerPrincipalId" {
+        if field.key == "controllerPrincipalId" {
             return mode == "applet";
         }
-        if field.key == "controllerAccountId" {
+        if matches!(
+            field.key.as_str(),
+            "serviceId" | "agentId" | "principalControlRealmId" | "controllerAccountId"
+        ) {
             return mode != "applet";
-        }
-        if mode != "applet" && field.key == "inksonBootstrap" {
-            return true;
         }
     }
     field.required
@@ -2247,11 +2227,12 @@ fn field_display_required(
 fn is_arkret_account_only_field(field_key: &str) -> bool {
     matches!(
         field_key,
-        "inksonBootstrap"
+        "serviceId"
+            | "agentId"
+            | "principalControlRealmId"
             | "controllerAccountId"
             | "principalId"
             | "defaultRealmId"
-            | "agentId"
             | "externalAiEndpointConfig"
             | "listen"
             | "send"
@@ -2268,19 +2249,13 @@ fn is_arkret_agent_hidden_field(field_key: &str) -> bool {
     matches!(
         field_key,
         "advanced"
-            | "controllerAccountId"
-            | "verificationMethod"
-            | "baseUrl"
-            | "serviceId"
             | "arkretServerDid"
             | "principalId"
             | "defaultRealmId"
-            | "agentId"
             | "externalAiEndpointConfig"
             | "listen"
             | "send"
             | "requestedScope"
-            | "authorizedEventRef"
             | "keyRef"
             | "grantEventPath"
     )
@@ -2341,13 +2316,7 @@ fn is_arkret_advanced_field(field_key: &str, mode: &str) -> bool {
 fn should_skip_hidden_arkret_field(field_key: &str) -> bool {
     matches!(
         field_key,
-        "deviceId"
-            | "receiveEvents"
-            | "receiveEphemeral"
-            | "rateLimited"
-            | "keyRef"
-            | "verificationMethod"
-            | "authorizedEventRef"
+        "deviceId" | "receiveEvents" | "receiveEphemeral" | "rateLimited" | "keyRef"
     )
 }
 
@@ -2482,32 +2451,6 @@ fn build_arkret_channel_patch(
                     .map_err(|error| format!("Controller Account ID is invalid: {error}"))?;
                 patch[&field.key] = parsed;
             }
-            "inksonBootstrap" => {
-                if !value.starts_with('{') {
-                    return Err(
-                        "Resolve the Inkson pairing link before saving the Arkret agent channel."
-                            .to_string(),
-                    );
-                }
-                let parsed = parse_json_config_field("Inkson Bootstrap JSON", value)?;
-                if values.contains_key(&saved_channel_id_key(channel_id))
-                    && arkret_agent_is_bound(channel_id, values)
-                {
-                    // Saved configurations redact the consumed pairing code.
-                    // Editing delivery settings must preserve the accepted
-                    // runtime identity without starting a new pairing flow.
-                    let bootstrap: AgentPairingBootstrap = serde_json::from_value(parsed.clone())
-                        .map_err(|error| {
-                        format!("Saved Inkson Bootstrap is invalid: {error}")
-                    })?;
-                    if bootstrap.runtime_identity.is_some() {
-                        bootstrap.validated_runtime_identity()?;
-                    }
-                } else {
-                    parse_arkret_agent_pairing_bootstrap(parsed.clone())?;
-                }
-                patch[&field.key] = parsed;
-            }
             "managed_actor_authoring" => {
                 let parsed = parse_json_config_field("Managed Actor Custody", value)?;
                 if !parsed.is_object() {
@@ -2565,7 +2508,7 @@ fn build_arkret_channel_patch(
         {
             return Err("Saved Arkret pairing has no requestedScope; recover its exact scope before editing.".to_owned());
         }
-        apply_arkret_bootstrap_defaults(&mut patch)?;
+        apply_arkret_agent_target_defaults(&mut patch)?;
         validate_arkret_agent_runtime_request_inputs(
             &patch,
             values.contains_key(&saved_channel_id_key(channel_id))
@@ -2664,14 +2607,36 @@ fn validate_arkret_agent_runtime_request_inputs(
     preserve_saved_key: bool,
 ) -> Result<(), String> {
     if patch
-        .get("inksonBootstrap")
-        .and_then(Value::as_object)
-        .is_none_or(|object| object.is_empty())
+        .get("baseUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_none_or(str::is_empty)
     {
-        return Err(
-            "Arkret agent mode requires Inkson Bootstrap JSON before runtime key approval."
-                .to_string(),
-        );
+        return Err("Arkret agent mode requires Arkret Base URL.".to_string());
+    }
+    if patch
+        .get("serviceId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+    {
+        return Err("Arkret agent mode requires Arkret Service Core ID.".to_string());
+    }
+    if patch
+        .get("agentId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+    {
+        return Err("Arkret agent mode requires Agent Core ID.".to_string());
+    }
+    if patch
+        .get("principalControlRealmId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+    {
+        return Err("Arkret agent mode requires Principal Control Realm ID.".to_string());
     }
     if patch
         .get("keyRef")
@@ -2679,7 +2644,7 @@ fn validate_arkret_agent_runtime_request_inputs(
         .is_none_or(|object| object.is_empty())
     {
         return Err(
-            "Arkret agent mode needs a generated local runtime key. Click Request approval so Savfox can generate it automatically."
+            "Arkret agent mode needs a generated local runtime key. Sign AgentRuntimeKeyClaim so Savfox can generate it automatically."
                 .to_string(),
         );
     }
@@ -2705,11 +2670,12 @@ fn validate_arkret_agent_runtime_request_inputs(
                 .to_string(),
         );
     }
-    if patch
-        .get("verificationMethod")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .is_none_or(str::is_empty)
+    if (preserve_saved_key || !patch_value_empty(patch.get("authorizedEventRef")))
+        && patch
+            .get("verificationMethod")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_none_or(str::is_empty)
     {
         return Err(
             "Arkret agent mode needs the complete runtime verification method DID URL (did:*#fragment) for this Agent."
@@ -2719,32 +2685,7 @@ fn validate_arkret_agent_runtime_request_inputs(
     Ok(())
 }
 
-fn apply_arkret_bootstrap_defaults(patch: &mut Value) -> Result<(), String> {
-    let Some(bootstrap_value) = patch.get("inksonBootstrap").cloned() else {
-        return Ok(());
-    };
-    let Ok(bootstrap) = parse_arkret_agent_pairing_bootstrap(bootstrap_value) else {
-        return Ok(());
-    };
-    if bootstrap.runtime_identity.is_some() {
-        let identity = bootstrap.validated_runtime_identity()?;
-        if patch_value_empty(patch.get("controllerAccountId")) {
-            patch["controllerAccountId"] = json!(identity.controller_account_id);
-        }
-        if patch_value_empty(patch.get("verificationMethod")) {
-            patch["verificationMethod"] = json!(identity.verification_method);
-        }
-    }
-
-    if patch_value_empty(patch.get("baseUrl")) {
-        patch["baseUrl"] = Value::Null;
-    }
-    if patch_value_empty(patch.get("serviceId")) {
-        patch["serviceId"] = Value::Null;
-    }
-    if patch_value_empty(patch.get("principalId")) {
-        patch["principalId"] = Value::Null;
-    }
+fn apply_arkret_agent_target_defaults(patch: &mut Value) -> Result<(), String> {
     if patch_value_empty(patch.get("requestedScope")) {
         if !patch_value_empty(patch.get("authorizedEventRef")) {
             return Err("Existing Arkret authorization has no saved requestedScope; recover its exact scope or provision a new Agent instead of adding defaults.".to_owned());
@@ -2752,19 +2693,25 @@ fn apply_arkret_bootstrap_defaults(patch: &mut Value) -> Result<(), String> {
         patch["requestedScope"] =
             json!(savfox_gateway_shared::arkret::default_agent_runtime_scope()?);
     }
-    let agent_id = bootstrap.agent_id.to_string();
-    let existing_verification_method = patch
-        .get("verificationMethod")
+    if let Some(agent_id) = patch
+        .get("agentId")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|value| !value.is_empty());
-    if let Some(verification_method) = existing_verification_method
-        && !arkret_verification_method_matches_agent(verification_method, &agent_id)
+        .filter(|value| !value.is_empty())
     {
-        return Err(
-            "Runtime key DID URL must be a complete did:*#fragment whose controller projects to the paired stable Agent ID."
-                .to_owned(),
-        );
+        let existing_verification_method = patch
+            .get("verificationMethod")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if let Some(verification_method) = existing_verification_method
+            && !arkret_verification_method_matches_agent(verification_method, agent_id)
+        {
+            return Err(
+                "Runtime key DID URL must be a complete did:*#fragment whose controller projects to the configured Agent Core ID."
+                    .to_owned(),
+            );
+        }
     }
     Ok(())
 }
@@ -2778,13 +2725,11 @@ fn arkret_verification_method_matches_agent(verification_method: &str, agent_id:
 
 fn clear_arkret_agent_obsolete_fields(patch: &mut Value) {
     for key in [
-        "baseUrl",
-        "serviceId",
+        "inksonBootstrap",
         "arkretServerDid",
         "deviceId",
         "principalId",
         "defaultRealmId",
-        "agentId",
         "externalAiEndpointConfig",
         "listen",
         "send",
@@ -2911,146 +2856,57 @@ fn arkret_agent_is_bound(
     has_authorization && !finalization_incomplete
 }
 
-fn arkret_bootstrap_summary_from_text(input: &str) -> Option<(String, String)> {
-    let bootstrap = serde_json::from_str::<Value>(input.trim())
-        .ok()
-        .and_then(|value| serde_json::from_value::<AgentPairingBootstrap>(value).ok())?;
-    Some((bootstrap.agent_id.to_string(), bootstrap.arkret_base_url))
-}
-
-fn format_arkret_pairing_code(code: &str) -> String {
-    let characters = code.trim().chars().collect::<Vec<_>>();
-    if characters.len() <= 4 {
-        return characters.into_iter().collect();
-    }
-    characters
-        .chunks(4)
-        .map(|chunk| chunk.iter().collect::<String>())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn arkret_runtime_key_request_can_request(
+fn arkret_runtime_key_claim_can_sign(
     channel_id: &str,
     values: &std::collections::HashMap<String, String>,
 ) -> bool {
-    values
-        .get(&field_value_key(channel_id, "inksonBootstrap"))
-        .map(|value| value.trim())
-        .is_some_and(|value| !value.is_empty())
-}
-
-fn apply_arkret_pairing_identity(
-    channel_id: &str,
-    values: &mut std::collections::HashMap<String, String>,
-) -> Result<(), String> {
-    let input = values
-        .get(&field_value_key(channel_id, "inksonBootstrap"))
-        .ok_or_else(|| "Pairing input is required.".to_owned())?;
-    let bootstrap = parse_arkret_agent_pairing_bootstrap(
-        serde_json::from_str(input)
-            .map_err(|error| format!("Invalid pairing bootstrap: {error}"))?,
-    )?;
-    let identity = bootstrap.validated_runtime_identity()?;
-    values.insert(
-        field_value_key(channel_id, "controllerAccountId"),
-        serde_json::to_string(&identity.controller_account_id)
-            .map_err(|error| error.to_string())?,
-    );
-    values.insert(
-        field_value_key(channel_id, "verificationMethod"),
-        identity.verification_method.to_string(),
-    );
-    Ok(())
-}
-
-fn arkret_pairing_code_from_bootstrap_text(input: &str) -> Option<String> {
-    let input = input.trim();
-    if input.is_empty() || !input.starts_with('{') {
-        return None;
-    }
-    serde_json::from_str::<Value>(input)
-        .ok()
-        .and_then(|value| parse_arkret_agent_pairing_bootstrap(value).ok())
-        .map(|bootstrap| bootstrap.pairing_code)
-        .filter(|value| !value.trim().is_empty())
-}
-
-fn arkret_pairing_expiry_from_bootstrap_text(input: &str) -> Option<String> {
-    serde_json::from_str::<Value>(input.trim())
-        .ok()
-        .and_then(|value| {
-            value
-                .get("pairing_expires_at")
-                .or_else(|| value.get("pairingExpiresAt"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
+    ["baseUrl", "serviceId", "agentId", "principalControlRealmId", "controllerAccountId"]
+        .into_iter()
+        .all(|field| {
+            values
+                .get(&field_value_key(channel_id, field))
+                .map(|value| value.trim())
+                .is_some_and(|value| !value.is_empty())
         })
 }
 
-/// Waiting-state status line for the pairing approval poll. Repeats the
-/// pairing code next to the spinner text so the user can compare it against
-/// the Inkson approval prompt without scrolling back to the bootstrap field.
-fn arkret_waiting_for_approval_status(pairing_code: Option<&str>) -> String {
-    match pairing_code {
-        Some(code) => format!(
-            "Waiting for Inkson approval... Compare pairing code {code} with the Inkson prompt."
-        ),
-        None => "Waiting for Inkson approval...".to_owned(),
-    }
+fn arkret_runtime_self_can_verify(
+    channel_id: &str,
+    values: &std::collections::HashMap<String, String>,
+) -> bool {
+    arkret_runtime_key_claim_can_sign(channel_id, values)
+        && ["keyRef", "verificationMethod", "authorizedEventRef"]
+            .into_iter()
+            .all(|field| {
+                values
+                    .get(&field_value_key(channel_id, field))
+                    .map(|value| value.trim())
+                    .is_some_and(|value| !value.is_empty())
+            })
 }
 
-fn finish_arkret_pairing_wait(
-    values: &mut std::collections::HashMap<String, String>,
-    state_key: &str,
-    status_key: &str,
-    message: &str,
-) {
-    values.insert(state_key.to_owned(), "poll_failed".to_owned());
-    values.insert(status_key.to_owned(), message.to_owned());
-}
-
-/// Build local keyring generation parameters from the validated pairing identity.
+/// Build local keyring generation parameters from the configured target identity.
 fn arkret_runtime_key_ref_generation_params(
     channel_id: &str,
     values: &std::collections::HashMap<String, String>,
 ) -> Value {
-    let bootstrap = values
-        .get(&field_value_key(channel_id, "inksonBootstrap"))
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .and_then(|value| serde_json::from_str::<Value>(value).ok())
-        .and_then(|value| parse_arkret_agent_pairing_bootstrap(value).ok());
-    let bootstrap_principal = bootstrap
-        .as_ref()
-        .map(|bootstrap| bootstrap.agent_id.to_string());
-    let principal_id = bootstrap_principal.or_else(|| {
-        values
-            .get(&field_value_key(channel_id, "principalId"))
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-    });
-    let verification_method = bootstrap.as_ref().and_then(|bootstrap| {
-        let agent_id = bootstrap.agent_id.to_string();
+    let agent_id = values
+        .get(&field_value_key(channel_id, "agentId"))
+        .or_else(|| values.get(&field_value_key(channel_id, "principalId")))
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let verification_method = agent_id.as_deref().and_then(|agent_id| {
         values
             .get(&field_value_key(channel_id, "verificationMethod"))
             .map(|value| value.trim())
-            .filter(|value| arkret_verification_method_matches_agent(value, &agent_id))
+            .filter(|value| arkret_verification_method_matches_agent(value, agent_id))
             .map(str::to_owned)
     });
 
     let mut params = serde_json::Map::new();
     params.insert("platform".to_owned(), json!("arkret"));
-    if let Some(principal_id) = principal_id {
-        params.insert("agent_id".to_owned(), json!(principal_id));
-    }
-    if let Some(pairing_request_id) = bootstrap
-        .as_ref()
-        .map(|bootstrap| bootstrap.pairing_request_id.to_string())
-    {
-        params.insert("pairing_request_id".to_owned(), json!(pairing_request_id));
+    if let Some(agent_id) = agent_id {
+        params.insert("agent_id".to_owned(), json!(agent_id));
     }
     if let Some(verification_method) = verification_method {
         params.insert("verification_method".to_owned(), json!(verification_method));
@@ -3108,16 +2964,20 @@ mod tests {
         let mut values = default_channel_values("arkret", &fields);
         insert_controller_account(&mut values);
         values.insert(
-            field_value_key("arkret", "inksonBootstrap"),
-            json!({
-                "arkret_base_url":"https://arkret.example.org",
-                "service_id":"ak:did_core:web:arkret.example.org",
-                "agent_id":"ak:did_core:web:agent.example",
-                "pairing_request_id":"new-pairing",
-                "pairing_code":"01234567",
-                "pairing_expires_at":"2026-09-02T00:00:00.000Z"
-            })
-            .to_string(),
+            field_value_key("arkret", "baseUrl"),
+            "https://arkret.example.org".to_owned(),
+        );
+        values.insert(
+            field_value_key("arkret", "serviceId"),
+            "ak:did_core:web:arkret.example.org".to_owned(),
+        );
+        values.insert(
+            field_value_key("arkret", "agentId"),
+            "ak:did_core:web:agent.example".to_owned(),
+        );
+        values.insert(
+            field_value_key("arkret", "principalControlRealmId"),
+            "ak:realm:01904100-0000-7000-8000-000000000001".to_owned(),
         );
         values.insert(
             field_value_key("arkret", "keyRef"),
@@ -3224,7 +3084,8 @@ mod tests {
             "arkret",
             &fields,
             &json!({"config":{
-                "mode":"agent", "inksonBootstrap":null, "keyRef":null,
+                "mode":"agent", "baseUrl":null, "serviceId":null, "agentId":null,
+                "principalControlRealmId":null, "keyRef":null,
                 "verificationMethod":null, "authorizedEventRef":null, "requestedScope":null
             }}),
         );
@@ -3290,26 +3151,9 @@ mod tests {
         );
     }
 
-    fn sdk_inkson_bootstrap_value() -> Value {
-        json!({
-            "arkret_base_url": "https://arkret.example.org",
-            "service_id": "ak:did_core:web:arkret.example.org",
-            "agent_id": "ak:did_core:web:agent.example",
-            "pairing_request_id": "pair-123",
-            "pairing_code": "01234567",
-            "pairing_expires_at": "2026-07-06T12:00:00.000Z"
-        })
-    }
-
-    fn sdk_inkson_bootstrap_json() -> String {
-        serde_json::to_string(&sdk_inkson_bootstrap_value()).expect("bootstrap JSON")
-    }
-
     #[test]
-    fn paired_channel_delivery_edit_preserves_identity_with_redacted_pairing_code() {
+    fn saved_channel_delivery_edit_preserves_identity_with_redacted_key() {
         let (fields, mut values) = agent_scope_form();
-        let mut bootstrap = sdk_inkson_bootstrap_value();
-        bootstrap["pairing_code"] = json!(CHANNEL_SECRET_REDACTION_PLACEHOLDER);
         values.insert(
             saved_channel_id_key("arkret"),
             "arkret-aa-runtime".to_owned(),
@@ -3322,10 +3166,6 @@ mod tests {
                 "account":CHANNEL_SECRET_REDACTION_PLACEHOLDER
             })
             .to_string(),
-        );
-        values.insert(
-            field_value_key("arkret", "inksonBootstrap"),
-            bootstrap.to_string(),
         );
         values.insert(
             field_value_key("arkret", "authorizedEventRef"),
@@ -3347,62 +3187,6 @@ mod tests {
             patch["authorizedEventRef"],
             values[&field_value_key("arkret", "authorizedEventRef")]
         );
-        values.remove(&field_value_key("arkret", "authorizedEventRef"));
-        assert!(
-            build_channel_patch("arkret", &fields, &values)
-                .unwrap_err()
-                .contains("eight digits")
-        );
-    }
-
-    #[test]
-    fn arkret_pairing_resolved_identity_prepares_complete_patch_without_manual_fields() {
-        let fields = arkret_fields();
-        let mut values = default_channel_values("arkret", &fields);
-        let mut bootstrap = sdk_inkson_bootstrap_value();
-        bootstrap["runtime_identity"] = json!({
-            "controller_account_id": {
-                "principal_id": "ak:did_core:web:controller.example",
-                "station_id": "ak:did_core:web:station.example"
-            },
-            "verification_method": "did:web:agent.example#runtime-pairing"
-        });
-        values.insert(
-            field_value_key("arkret", "inksonBootstrap"),
-            bootstrap.to_string(),
-        );
-        apply_arkret_pairing_identity("arkret", &mut values).unwrap();
-        values.insert(
-            field_value_key("arkret", "keyRef"),
-            json!({"kind":"keyring", "service":"savfox-arkret", "account":"runtime"}).to_string(),
-        );
-        let patch = build_channel_patch("arkret", &fields, &values).unwrap();
-        assert_eq!(
-            patch["controllerAccountId"],
-            bootstrap["runtime_identity"]["controller_account_id"]
-        );
-        assert_eq!(
-            patch["verificationMethod"],
-            "did:web:agent.example#runtime-pairing"
-        );
-        bootstrap["runtime_identity"]["verification_method"] =
-            json!("did:web:other.example#runtime-pairing");
-        values.insert(
-            field_value_key("arkret", "inksonBootstrap"),
-            bootstrap.to_string(),
-        );
-        assert!(apply_arkret_pairing_identity("arkret", &mut values).is_err());
-    }
-
-    #[test]
-    fn arkret_pairing_missing_identity_reports_missing_binding() {
-        let mut values = std::collections::HashMap::new();
-        values.insert(
-            field_value_key("arkret", "inksonBootstrap"),
-            sdk_inkson_bootstrap_json(),
-        );
-        let error = apply_arkret_pairing_identity("arkret", &mut values).unwrap_err();
-        assert!(error.contains("did not provide runtime identity"));
     }
 
     #[test]
@@ -3549,37 +3333,6 @@ mod tests {
     }
 
     #[test]
-    fn arkret_pairing_link_uses_single_line_input() {
-        let field = arkret_fields()
-            .into_iter()
-            .find(|field| field.key == "inksonBootstrap")
-            .expect("Inkson pairing link field");
-
-        assert_eq!(field.label, "Inkson pairing link");
-        assert_eq!(field.field_type, FieldType::Text);
-    }
-
-    #[test]
-    fn arkret_pairing_code_is_grouped_for_comparison() {
-        assert_eq!(format_arkret_pairing_code("82294626"), "8229 4626");
-        assert_eq!(format_arkret_pairing_code("00112233"), "0011 2233");
-        assert_eq!(
-            arkret_pairing_expiry_from_bootstrap_text(&sdk_inkson_bootstrap_json()).as_deref(),
-            Some("2026-07-06T12:00:00.000Z")
-        );
-    }
-
-    #[test]
-    fn arkret_pairing_bootstrap_rejects_non_eight_digit_codes() {
-        for code in ["1234567", "123456789", "abcd1234", "AAAAAAAAAAAAAAAAAAAAAA"] {
-            let mut bootstrap = sdk_inkson_bootstrap_value();
-            bootstrap["pairing_code"] = json!(code);
-            assert!(parse_arkret_agent_pairing_bootstrap(bootstrap).is_err());
-        }
-        assert!(parse_arkret_agent_pairing_bootstrap(sdk_inkson_bootstrap_value()).is_ok());
-    }
-
-    #[test]
     fn arkret_status_labels_separate_pairing_from_runtime() {
         assert_eq!(arkret_pairing_state_label("paired"), "Paired");
         assert_eq!(arkret_pairing_state_label("active"), "Paired");
@@ -3593,6 +3346,11 @@ mod tests {
         values.insert(
             field_value_key("arkret", "authorizedEventRef"),
             "ak:event:01904100-0000-8000-8000-000000000099".to_owned(),
+        );
+        values.insert(
+            field_value_key("arkret", "requestedScope"),
+            json!(savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap())
+                .to_string(),
         );
 
         assert!(arkret_agent_is_bound("arkret", &values));
@@ -3608,27 +3366,7 @@ mod tests {
     }
 
     #[test]
-    fn arkret_bootstrap_summary_exposes_only_connection_identity() {
-        let summary = arkret_bootstrap_summary_from_text(&sdk_inkson_bootstrap_json())
-            .expect("bootstrap summary");
-
-        assert_eq!(summary.0, "ak:did_core:web:agent.example");
-        assert_eq!(summary.1, "https://arkret.example.org");
-    }
-
-    #[test]
-    fn arkret_bootstrap_parser_rejects_old_scope_payload_fields() {
-        let mut value = sdk_inkson_bootstrap_value();
-        value["requested_scope"] = json!({"actions": ["ak.event.read"]});
-
-        let err = parse_arkret_agent_pairing_bootstrap(value)
-            .expect_err("legacy scope payload must be rejected");
-
-        assert!(err.contains("unknown field"));
-    }
-
-    #[test]
-    fn arkret_simple_account_hides_low_level_fields() {
+    fn arkret_simple_account_exposes_0940_target_fields_and_hides_low_level_fields() {
         let fields = arkret_fields();
         let values = default_channel_values("arkret", &fields);
         let visible = |key: &str| {
@@ -3638,23 +3376,23 @@ mod tests {
                 .is_some_and(|field| field_is_visible("arkret", field, &values))
         };
 
-        assert!(visible("inksonBootstrap"));
+        assert!(visible("baseUrl"));
+        assert!(visible("serviceId"));
+        assert!(visible("agentId"));
+        assert!(visible("principalControlRealmId"));
+        assert!(visible("controllerAccountId"));
+        assert!(visible("verificationMethod"));
+        assert!(visible("authorizedEventRef"));
         assert!(visible("runtimeKeyRequest"));
         assert!(!visible("authorizationResult"));
         assert!(!visible("keyRef"));
-        assert!(!visible("verificationMethod"));
-        assert!(!visible("controllerAccountId"));
-        assert!(!visible("authorizedEventRef"));
         assert!(!visible("advanced"));
-        assert!(!visible("baseUrl"));
-        assert!(!visible("serviceId"));
         assert!(!visible("arkretServerDid"));
         assert!(!visible("principalId"));
         assert!(!visible("externalAiEndpointConfig"));
         assert!(!visible("accessToken"));
         assert!(!visible("loginChallenge"));
         assert!(!visible("defaultRealmId"));
-        assert!(!visible("agentId"));
         assert!(!visible("listen"));
         assert!(!visible("send"));
         assert!(!visible("deviceId"));
@@ -3675,15 +3413,11 @@ mod tests {
         };
 
         assert!(!visible("advanced"));
-        assert!(!visible("baseUrl"));
-        assert!(!visible("serviceId"));
         assert!(!visible("principalId"));
         assert!(!visible("defaultRealmId"));
-        assert!(!visible("agentId"));
         assert!(!visible("externalAiEndpointConfig"));
         assert!(!visible("requestedScope"));
         assert!(!visible("keyRef"));
-        assert!(!visible("authorizedEventRef"));
         assert!(!visible("deviceId"));
         assert!(!visible("loginChallenge"));
     }
@@ -3742,8 +3476,8 @@ mod tests {
         let mut values = default_channel_values("arkret", &fields);
         insert_controller_account(&mut values);
 
-        assert!(!field_is_visible("arkret", base_url_field, &values));
-        assert!(!field_is_visible("arkret", service_id_field, &values));
+        assert!(field_is_visible("arkret", base_url_field, &values));
+        assert!(field_is_visible("arkret", service_id_field, &values));
 
         values.insert(field_value_key("arkret", "mode"), "applet".to_owned());
         assert_eq!(
@@ -3758,7 +3492,7 @@ mod tests {
             field_display_label("arkret", service_id_field, &values),
             "Applet Service DID"
         );
-        assert!(field_display_required("arkret", service_id_field, &values));
+        assert!(!field_display_required("arkret", service_id_field, &values));
     }
 
     #[test]
@@ -3769,7 +3503,9 @@ mod tests {
             "config": {
                 "mode": "agent",
                 "baseUrl": "https://arkret.example.org",
-                "inksonBootstrap": sdk_inkson_bootstrap_value(),
+                "serviceId": "ak:did_core:web:arkret.example.org",
+                "agentId": "ak:did_core:web:agent.example",
+                "principalControlRealmId": "ak:realm:01904100-0000-7000-8000-000000000001",
                 "principalId": "ak:did_core:web:agent.example",
                 "defaultRealmId": "ak:realm:abc",
                 "keyRef": { "kind": "env", "var": "SAVFOX_ARKRET_AGENT_KEY" },
@@ -3787,73 +3523,57 @@ mod tests {
     }
 
     #[test]
-    fn arkret_runtime_key_request_can_start_without_internal_identity_fields() {
+    fn arkret_runtime_key_claim_can_sign_from_target_config_without_authorization_fields() {
         let fields = arkret_fields();
         let mut values = default_channel_values("arkret", &fields);
+        insert_controller_account(&mut values);
         values.insert(
-            field_value_key("arkret", "inksonBootstrap"),
-            sdk_inkson_bootstrap_json(),
+            field_value_key("arkret", "baseUrl"),
+            "https://arkret.example.org".to_owned(),
         );
+        values.insert(
+            field_value_key("arkret", "serviceId"),
+            "ak:did_core:web:arkret.example.org".to_owned(),
+        );
+        values.insert(
+            field_value_key("arkret", "agentId"),
+            "ak:did_core:web:agent.example".to_owned(),
+        );
+        values.insert(
+            field_value_key("arkret", "principalControlRealmId"),
+            "ak:realm:01904100-0000-7000-8000-000000000001".to_owned(),
+        );
+        assert!(arkret_runtime_key_claim_can_sign("arkret", &values));
+        assert!(!arkret_runtime_self_can_verify("arkret", &values));
         values.insert(
             field_value_key("arkret", "keyRef"),
             r#"{"kind":"keyring","service":"savfox-arkret","account":"runtime-support"}"#
                 .to_owned(),
         );
-        assert!(arkret_runtime_key_request_can_request("arkret", &values));
         values.insert(
             field_value_key("arkret", "verificationMethod"),
             "did:web:agent.example#runtime-1".to_owned(),
         );
-        assert!(arkret_runtime_key_request_can_request("arkret", &values));
-    }
-
-    #[test]
-    fn arkret_runtime_key_request_can_start_from_pairing_link_for_auto_resolve() {
-        let fields = arkret_fields();
-        let mut values = default_channel_values("arkret", &fields);
         values.insert(
-            field_value_key("arkret", "inksonBootstrap"),
-            "https://arkret.example.org/_arkret/open/agent-pairing/resolve#token=abcdefghijklmnopqrstuvwxyz"
-                .to_owned(),
+            field_value_key("arkret", "authorizedEventRef"),
+            "ak:event:01904100-0000-8000-8000-000000000099".to_owned(),
         );
-        assert!(arkret_runtime_key_request_can_request("arkret", &values));
-        values.insert(field_value_key("arkret", "inksonBootstrap"), String::new());
-        assert!(!arkret_runtime_key_request_can_request("arkret", &values));
+        values.insert(
+            field_value_key("arkret", "requestedScope"),
+            json!(savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap())
+                .to_string(),
+        );
+        assert!(arkret_runtime_self_can_verify("arkret", &values));
     }
 
     #[test]
-    fn arkret_pairing_failure_unlocks_retry_without_discarding_runtime_key() {
-        let state_key = arkret_pairing_state_key("arkret");
-        let status_key = field_value_key("arkret", "runtimeKeyRequest");
-        let key_ref_key = field_value_key("arkret", "keyRef");
-        let mut values = std::collections::HashMap::from([
-            (state_key.clone(), "waiting".to_owned()),
-            (
-                field_value_key("arkret", "inksonBootstrap"),
-                "pairing-link".to_owned(),
-            ),
-            (key_ref_key.clone(), "existing-runtime-key".to_owned()),
-        ]);
-        finish_arkret_pairing_wait(&mut values, &state_key, &status_key, "Status check failed");
-        assert_eq!(
-            values.get(&state_key).map(String::as_str),
-            Some("poll_failed")
-        );
-        assert!(arkret_runtime_key_request_can_request("arkret", &values));
-        assert_eq!(
-            values.get(&key_ref_key).map(String::as_str),
-            Some("existing-runtime-key")
-        );
-    }
-
-    #[test]
-    fn arkret_runtime_key_ref_generation_params_use_bootstrap_core_and_verified_method() {
+    fn arkret_runtime_key_ref_generation_params_use_target_agent_id_and_verified_method() {
         let fields = arkret_fields();
         let mut values = default_channel_values("arkret", &fields);
         insert_controller_account(&mut values);
         values.insert(
-            field_value_key("arkret", "inksonBootstrap"),
-            sdk_inkson_bootstrap_json(),
+            field_value_key("arkret", "agentId"),
+            "ak:did_core:web:agent.example".to_owned(),
         );
         values.insert(
             field_value_key("arkret", "principalId"),
@@ -3872,7 +3592,6 @@ mod tests {
 
         assert_eq!(params["platform"], "arkret");
         assert_eq!(params["agent_id"], "ak:did_core:web:agent.example");
-        assert_eq!(params["pairing_request_id"], "pair-123");
         assert_eq!(
             params["verification_method"],
             "did:web:agent.example#runtime-1"
@@ -3883,38 +3602,12 @@ mod tests {
 
     #[test]
     fn arkret_agent_patch_rejects_missing_key_ref() {
-        let fields = arkret_fields();
-        let mut values = default_channel_values("arkret", &fields);
-        insert_controller_account(&mut values);
-        values.insert(
-            field_value_key("arkret", "inksonBootstrap"),
-            sdk_inkson_bootstrap_json(),
-        );
+        let (fields, mut values) = agent_scope_form();
+        values.remove(&field_value_key("arkret", "keyRef"));
 
         let err = build_channel_patch("arkret", &fields, &values).expect_err("missing keyRef");
 
         assert!(err.contains("local runtime key"));
-    }
-
-    #[test]
-    fn arkret_agent_patch_rejects_unresolved_pairing_link() {
-        let fields = arkret_fields();
-        let mut values = default_channel_values("arkret", &fields);
-        insert_controller_account(&mut values);
-        values.insert(
-            field_value_key("arkret", "inksonBootstrap"),
-            "https://arkret.example.org/_arkret/open/agent-pairing/resolve#token=abcdefghijklmnopqrstuvwxyz"
-                .to_owned(),
-        );
-        values.insert(
-            field_value_key("arkret", "keyRef"),
-            r#"{"kind":"env","var":"SAVFOX_ARKRET_AGENT_KEY"}"#.to_owned(),
-        );
-
-        let err = build_channel_patch("arkret", &fields, &values)
-            .expect_err("unresolved pairing link must not be saved");
-
-        assert!(err.contains("Resolve the Inkson pairing link"));
     }
 
     #[test]
@@ -3923,16 +3616,20 @@ mod tests {
         let mut values = default_channel_values("arkret", &fields);
         insert_controller_account(&mut values);
         values.insert(
-            field_value_key("arkret", "inksonBootstrap"),
-            sdk_inkson_bootstrap_json(),
-        );
-        values.insert(
             field_value_key("arkret", "baseUrl"),
-            "https://stale.example.org".to_owned(),
+            "https://arkret.example.org".to_owned(),
         );
         values.insert(
             field_value_key("arkret", "serviceId"),
-            "did:webvh:stale.example.org".to_owned(),
+            "ak:did_core:web:arkret.example.org".to_owned(),
+        );
+        values.insert(
+            field_value_key("arkret", "agentId"),
+            "ak:did_core:web:agent.example".to_owned(),
+        );
+        values.insert(
+            field_value_key("arkret", "principalControlRealmId"),
+            "ak:realm:01904100-0000-7000-8000-000000000001".to_owned(),
         );
         values.insert(
             field_value_key("arkret", "principalId"),
@@ -3963,7 +3660,6 @@ mod tests {
             field_value_key("arkret", "defaultRealmId"),
             "ak:realm:legacy".to_owned(),
         );
-        values.insert(field_value_key("arkret", "agentId"), "legacy".to_owned());
         values.insert(
             field_value_key("arkret", "externalAiEndpointConfig"),
             r#"{"provider":"external","model":"agent-model","base_url":"https://ai.example/v1"}"#
@@ -3988,14 +3684,17 @@ mod tests {
         assert!(patch["send"].is_null());
         assert!(patch["deviceId"].is_null());
         assert!(patch["defaultRealmId"].is_null());
-        assert!(patch["agentId"].is_null());
+        assert!(patch["inksonBootstrap"].is_null());
         assert_eq!(
             patch["requestedScope"],
             json!(savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap())
         );
+        assert_eq!(patch["baseUrl"], json!("https://arkret.example.org"));
+        assert_eq!(patch["serviceId"], json!("ak:did_core:web:arkret.example.org"));
+        assert_eq!(patch["agentId"], json!("ak:did_core:web:agent.example"));
         assert_eq!(
-            patch["inksonBootstrap"]["pairing_request_id"],
-            json!("pair-123")
+            patch["principalControlRealmId"],
+            json!("ak:realm:01904100-0000-7000-8000-000000000001")
         );
         assert_eq!(
             patch["keyRef"],
@@ -4012,8 +3711,6 @@ mod tests {
             json!("ak:event:01904100-0000-8000-8000-000000000099")
         );
         assert!(patch["principalId"].is_null());
-        assert!(patch["baseUrl"].is_null());
-        assert!(patch["serviceId"].is_null());
         assert!(patch["appletId"].is_null());
         assert!(patch["namespaces"].is_null());
     }
@@ -4034,23 +3731,8 @@ mod tests {
 
     #[test]
     fn arkret_account_patch_ignores_hidden_external_ai_endpoint_config() {
-        let fields = arkret_fields();
-        let mut values = default_channel_values("arkret", &fields);
-        insert_controller_account(&mut values);
+        let (fields, mut values) = agent_scope_form();
         values.insert(field_value_key("arkret", "advanced"), "true".to_owned());
-        values.insert(
-            field_value_key("arkret", "inksonBootstrap"),
-            sdk_inkson_bootstrap_json(),
-        );
-        values.insert(
-            field_value_key("arkret", "verificationMethod"),
-            "did:web:agent.example#runtime-1".to_owned(),
-        );
-        values.insert(
-            field_value_key("arkret", "keyRef"),
-            r#"{"kind":"keyring","service":"savfox-arkret","account":"runtime-support"}"#
-                .to_owned(),
-        );
         values.insert(
             field_value_key("arkret", "externalAiEndpointConfig"),
             r#""not-object""#.to_owned(),
@@ -4063,13 +3745,7 @@ mod tests {
 
     #[test]
     fn arkret_agent_patch_rejects_legacy_runtime_key_sources() {
-        let fields = arkret_fields();
-        let mut values = default_channel_values("arkret", &fields);
-        insert_controller_account(&mut values);
-        values.insert(
-            field_value_key("arkret", "inksonBootstrap"),
-            sdk_inkson_bootstrap_json(),
-        );
+        let (fields, mut values) = agent_scope_form();
         values.insert(
             field_value_key("arkret", "keyRef"),
             r#"{"kind":"env","var":"SAVFOX_ARKRET_AGENT_KEY"}"#.to_owned(),
@@ -4082,39 +3758,28 @@ mod tests {
     }
 
     #[test]
-    fn arkret_bootstrap_does_not_manufacture_runtime_verification_method() {
-        let fields = arkret_fields();
-        let mut values = default_channel_values("arkret", &fields);
-        insert_controller_account(&mut values);
+    fn arkret_target_does_not_manufacture_runtime_verification_method() {
+        let (fields, mut values) = agent_scope_form();
+        values.remove(&field_value_key("arkret", "verificationMethod"));
         values.insert(
-            field_value_key("arkret", "inksonBootstrap"),
-            sdk_inkson_bootstrap_json(),
+            field_value_key("arkret", "authorizedEventRef"),
+            "ak:event:01904100-0000-8000-8000-000000000099".to_owned(),
         );
         values.insert(
-            field_value_key("arkret", "keyRef"),
-            r#"{"kind":"keyring","service":"savfox-arkret","account":"runtime-support"}"#
-                .to_owned(),
+            field_value_key("arkret", "requestedScope"),
+            json!(savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap())
+                .to_string(),
         );
 
         let error = build_channel_patch("arkret", &fields, &values)
-            .expect_err("bootstrap core id cannot manufacture a complete DID URL");
+            .expect_err("target core id cannot manufacture a complete DID URL");
 
         assert!(error.contains("complete runtime verification method DID URL"));
     }
 
     #[test]
-    fn arkret_bootstrap_rejects_foreign_verification_method_without_clearing_authorization() {
-        let fields = arkret_fields();
-        let mut values = default_channel_values("arkret", &fields);
-        values.insert(
-            field_value_key("arkret", "inksonBootstrap"),
-            sdk_inkson_bootstrap_json(),
-        );
-        values.insert(
-            field_value_key("arkret", "keyRef"),
-            r#"{"kind":"keyring","service":"savfox-arkret","account":"runtime-support"}"#
-                .to_owned(),
-        );
+    fn arkret_target_rejects_foreign_verification_method_without_clearing_authorization() {
+        let (fields, mut values) = agent_scope_form();
         values.insert(
             field_value_key("arkret", "verificationMethod"),
             "did:webvh:example.org:agents:stale#runtime-1".to_owned(),
@@ -4128,11 +3793,16 @@ mod tests {
             json!(savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap())
                 .to_string(),
         );
+        values.insert(
+            field_value_key("arkret", "requestedScope"),
+            json!(savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap())
+                .to_string(),
+        );
 
         let error = build_channel_patch("arkret", &fields, &values)
             .expect_err("foreign method must fail closed");
 
-        assert!(error.contains("controller projects to the paired stable Agent ID"));
+        assert!(error.contains("controller projects to the configured Agent Core ID"));
     }
 
     #[test]

@@ -5,9 +5,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, ensure};
 use savfox_channels::arkret::{
-    ArkretChannelConfig, ArkretKeyRef, FileArkretCryptoStore,
-    build_arkret_runtime_key_request_json, default_agent_runtime_scope,
-    delete_ed25519_key_ref_from_keyring, get_or_generate_ed25519_key_ref_in_keyring,
+    ArkretChannelConfig, ArkretKeyRef, FileArkretCryptoStore, build_arkret_runtime_key_claim,
+    default_agent_runtime_scope, delete_ed25519_key_ref_from_keyring,
+    get_or_generate_ed25519_key_ref_in_keyring,
 };
 use savfox_core::config::channel_store::{
     ChannelConfig, delete_channel_config, get_channel_config, save_channel_config,
@@ -37,9 +37,19 @@ async fn run() -> Result<()> {
     let operation = &args[1];
     let home = PathBuf::from(&args[2]);
     let input: serde_json::Value = serde_json::from_slice(&std::fs::read(&args[3])?)?;
-    let bootstrap: arkret::AgentPairingBootstrap =
-        serde_json::from_value(input["bootstrap"].clone())?;
+    let base_url = input["base_url"]
+        .as_str()
+        .context("target base_url missing")?
+        .to_owned();
+    let service_id: arkret::DidCoreId = serde_json::from_value(input["service_id"].clone())?;
+    let agent_id: arkret::DidCoreId = serde_json::from_value(input["agent_id"].clone())?;
     let controller: arkret::AccountId = serde_json::from_value(input["controller"].clone())?;
+    let principal_control_realm_id: arkret::RealmId =
+        serde_json::from_value(input["principal_control_realm_id"].clone())?;
+    let verification_method = input
+        .get("verification_method")
+        .and_then(|value| value.as_str())
+        .map(str::to_owned);
     let output = PathBuf::from(&args[4]);
     let service = &args[5];
     ensure!(
@@ -47,7 +57,7 @@ async fn run() -> Result<()> {
         "worker requires its owned vault namespace"
     );
     let channel_id = "arkret-binding-worker";
-    let account = bootstrap.pairing_request_id.to_string();
+    let account = format!("{}-{}", agent_id.as_str(), service_id.as_str());
     let existing = get_channel_config(&home, channel_id).await?;
     if operation == "cleanup" {
         delete_ed25519_key_ref_from_keyring(&ArkretKeyRef::Keyring {
@@ -109,21 +119,27 @@ async fn run() -> Result<()> {
             } else {
                 ensure!(existing.is_none(), "create cannot replace a saved channel");
             }
-            let method = bootstrap
-                .validated_runtime_identity()
-                .map_err(anyhow::Error::msg)?
-                .verification_method
-                .clone();
             let key = get_or_generate_ed25519_key_ref_in_keyring(service.clone(), account)?;
+            let mut channel_json = json!({
+                "mode": "agent",
+                "baseUrl": base_url,
+                "serviceId": service_id,
+                "agentId": agent_id,
+                "principalControlRealmId": principal_control_realm_id,
+                "keyRef": key,
+                "controllerAccountId": controller,
+                "requestedScope": default_agent_runtime_scope().map_err(anyhow::Error::msg)?
+            });
+            if let Some(method) = verification_method {
+                channel_json["verificationMethod"] = json!(method);
+            }
             let config = ChannelConfig {
                 id: channel_id.into(),
                 kind: "arkret".into(),
                 slug: "binding-worker".into(),
                 name: "Binding worker".into(),
                 enabled: true,
-                config: json!({"mode":"agent", "inksonBootstrap":bootstrap,
-                    "keyRef":key,"verificationMethod":method,"controllerAccountId":controller,
-                    "requestedScope":default_agent_runtime_scope().map_err(anyhow::Error::msg)?}),
+                config: channel_json,
                 router: None,
                 dm_policy: None,
                 group_policy: None,
@@ -150,21 +166,13 @@ async fn run() -> Result<()> {
             "owned key was not deleted"
         );
         ensure!(
-            build_arkret_runtime_key_request_json(runtime, chrono::Utc::now()).is_err(),
+            build_arkret_runtime_key_claim(runtime, chrono::Utc::now()).is_err(),
             "runtime generated a replacement while the bound key was absent"
         );
         std::fs::write(output, b"{\"bound_key_missing_stopped_request\":true}")?;
         return Ok(());
     }
-    let mut request = build_arkret_runtime_key_request_json(runtime, chrono::Utc::now())?;
-    request
-        .as_object_mut()
-        .context("SDK runtime request object")?
-        .insert(
-            "pairing_code".into(),
-            serde_json::to_value(&bootstrap.pairing_code)?,
-        );
-    let request: arkret::AgentRuntimeApprovalRequestBody = serde_json::from_value(request)?;
-    std::fs::write(output, arkret::canonical::canonical_json_bytes(&request)?)?;
+    let claim = build_arkret_runtime_key_claim(runtime, chrono::Utc::now())?;
+    std::fs::write(output, arkret::canonical::canonical_json_bytes(&claim)?)?;
     Ok(())
 }

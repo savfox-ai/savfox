@@ -2710,7 +2710,7 @@ async fn handle_arkret_channel_test(
 }
 
 #[cfg(not(feature = "arkret"))]
-pub(crate) async fn handle_channels_arkret_runtime_key_request(
+pub(crate) async fn handle_channels_arkret_runtime_key_claim(
     _params: &Value,
     _channel: &Arc<GatewayChannel>,
 ) -> RpcResult {
@@ -2721,7 +2721,7 @@ pub(crate) async fn handle_channels_arkret_runtime_key_request(
 }
 
 #[cfg(feature = "arkret")]
-pub(crate) async fn handle_channels_arkret_runtime_key_request(
+pub(crate) async fn handle_channels_arkret_runtime_key_claim(
     parameters: &Value,
     channel: &Arc<GatewayChannel>,
 ) -> RpcResult {
@@ -2752,95 +2752,31 @@ pub(crate) async fn handle_channels_arkret_runtime_key_request(
     .ok_or_else(|| {
         (
             INVALID_REQUEST,
-            "Arkret agent channel config has no runtime account to pair".to_owned(),
+            "Arkret agent channel config has no runtime account for claim generation".to_owned(),
         )
     })?;
-    let request = savfox_channels::arkret::build_arkret_recoverable_runtime_key_request(
+    let now = chrono::Utc::now();
+    let claim = savfox_channels::arkret::build_arkret_recoverable_runtime_key_claim(
         account,
-        chrono::Utc::now(),
+        now,
         &channel.config().savfox_home,
     )
     .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
-    let approval =
-        submit_arkret_runtime_key_approval_request(channel.http_client(), account, request)
-            .await
-            .map_err(|err| (INVALID_REQUEST, err))?;
+    let (_, public_key_digest) = arkret_signatures::agent::verify_agent_runtime_key_claim(&claim, now)
+        .map_err(|err| (INVALID_REQUEST, format!("verify signed runtime key claim: {err}")))?;
     Ok(json!({
         "platform": "arkret",
         "ok": true,
         "mode": "agent",
         "account_id": account.id.as_str(),
-        "approval_request_id": approval.approval_request_id,
-        "status": approval.status,
-        "message": "Arkret runtime key approval request sent to Inkson",
+        "public_key_digest": public_key_digest.as_str(),
+        "agent_runtime_key_claim": claim,
+        "message": "Signed AgentRuntimeKeyClaim locally; authorize it on the controller before verifying runtime-self",
     }))
 }
 
-#[cfg(feature = "arkret")]
-fn canonical_arkret_request_body(
-    value: &impl serde::Serialize,
-    context: &str,
-) -> Result<Vec<u8>, String> {
-    arkret::canonical::canonical_json_bytes(value)
-        .map_err(|err| format!("serialize canonical {context}: {err}"))
-}
-
-#[cfg(feature = "arkret")]
-async fn submit_arkret_runtime_key_approval_request(
-    client: &reqwest::Client,
-    account: &savfox_channels::arkret::ArkretAccountConfig,
-    request: Value,
-) -> Result<arkret::AgentRuntimeApprovalResponseBody, String> {
-    let bootstrap = account
-        .inkson_bootstrap
-        .as_ref()
-        .ok_or_else(|| "Arkret agent account has no resolved Inkson bootstrap".to_owned())?;
-    let mut body = request;
-    let object = body
-        .as_object_mut()
-        .ok_or_else(|| "Arkret runtime key request must be a JSON object".to_owned())?;
-    object.insert(
-        "pairing_code".to_owned(),
-        json!(bootstrap.pairing_code.clone()),
-    );
-    let typed: arkret::AgentRuntimeApprovalRequestBody = serde_json::from_value(body.clone())
-        .map_err(|err| {
-            format!("Arkret runtime approval request does not match the spec body: {err}")
-        })?;
-    let request_body = canonical_arkret_request_body(&typed, "Arkret runtime approval request")?;
-    let endpoint = format!(
-        "{}/_arkret/open/agent-pairing/runtime-key-requests",
-        bootstrap.arkret_base_url.trim_end_matches('/')
-    );
-    let response = client
-        .post(&endpoint)
-        .header(
-            "Arkret-Operation",
-            arkret::ServiceOperationId::OPEN_AGENT_PAIRING_COMMAND_SUBMIT_RUNTIME_KEY_REQUEST_V1,
-        )
-        .header(CONTENT_TYPE, "application/json")
-        .body(request_body)
-        .send()
-        .await
-        .map_err(|err| format!("submit Arkret runtime approval request failed: {err}"))?;
-    let status = response.status();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|err| format!("read Arkret runtime approval response failed: {err}"))?;
-    if !status.is_success() {
-        let detail = String::from_utf8_lossy(&bytes);
-        let detail = detail.chars().take(300).collect::<String>();
-        return Err(format!(
-            "Arkret runtime approval endpoint returned HTTP {status}: {detail}"
-        ));
-    }
-    serde_json::from_slice::<arkret::AgentRuntimeApprovalResponseBody>(&bytes)
-        .map_err(|err| format!("Arkret runtime approval endpoint returned invalid outcome: {err}"))
-}
-
 #[cfg(not(feature = "arkret"))]
-pub(crate) async fn handle_channels_arkret_runtime_key_request_status(
+pub(crate) async fn handle_channels_arkret_verify_runtime_self(
     _params: &Value,
     _channel: &Arc<GatewayChannel>,
 ) -> RpcResult {
@@ -2851,7 +2787,7 @@ pub(crate) async fn handle_channels_arkret_runtime_key_request_status(
 }
 
 #[cfg(feature = "arkret")]
-pub(crate) async fn handle_channels_arkret_runtime_key_request_status(
+pub(crate) async fn handle_channels_arkret_verify_runtime_self(
     parameters: &Value,
     channel: &Arc<GatewayChannel>,
 ) -> RpcResult {
@@ -2882,30 +2818,64 @@ pub(crate) async fn handle_channels_arkret_runtime_key_request_status(
     .ok_or_else(|| {
         (
             INVALID_REQUEST,
-            "Arkret agent channel config has no runtime account to poll".to_owned(),
+            "Arkret agent channel config has no runtime account to verify".to_owned(),
         )
     })?;
-    let (request, local_public_key_digest) =
-        savfox_channels::arkret::build_arkret_runtime_key_status_request_json(account)
+    let key_ref = account.key_ref.as_ref().ok_or_else(|| {
+        (
+            INVALID_REQUEST,
+            format!("Arkret agent '{}' missing keyRef", account.id),
+        )
+    })?;
+    let verification_method = account
+        .verification_method
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                INVALID_REQUEST,
+                format!(
+                    "Arkret agent '{}' missing authorized verificationMethod",
+                    account.id
+                ),
+            )
+        })?;
+    let local_public_key_digest =
+        savfox_channels::arkret::ed25519_runtime_public_key_digest(key_ref, verification_method)
             .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
-    let outcome = poll_arkret_runtime_key_status(channel.http_client(), account, request)
+    let client = crate::channels::arkret::construct_arkret_runtime_self_client(
+        &channel.config().savfox_home,
+        &parsed,
+        account,
+    )
+    .await
+    .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
+    let agent_view = client
+        .agent_get(&account.principal_id)
         .await
-        .map_err(|err| (INVALID_REQUEST, err))?;
-    // Two orthogonal axes (key-management.md §3.6.1): `status` is the lifecycle
-    // intent (active/paused/deactivated); `runtime_state` is the derived runtime
-    // readiness (pending_runtime_key/ready/replacing/pairing_expired).
-    let status = outcome.lifecycle;
-    let runtime_state = outcome.runtime_state;
-    let authorized_public_key_digest = outcome
+        .map_err(|err| (INVALID_REQUEST, format!("ak.self.agent.resource.get.v1 failed: {err:#}")))?;
+    let key_state = agent_view.key_state.as_ref().ok_or_else(|| {
+        (
+            INVALID_REQUEST,
+            "ak.self.agent.resource.get.v1 response omitted key_state".to_owned(),
+        )
+    })?;
+    let authorized_public_key_digest = key_state
         .authorized_public_key_digest
         .as_ref()
         .map(arkret::Hash::as_str);
     let key_digest_matches =
         authorized_public_key_digest.map(|digest| digest == local_public_key_digest);
-    let (approved, ready, paired_by_other_runtime) =
-        arkret_runtime_key_status_flags(status, key_digest_matches);
+    let status = agent_view.agent.lifecycle;
+    let approved = matches!(
+        status,
+        arkret::AgentLifecycleState::Active | arkret::AgentLifecycleState::Paused
+    ) && key_digest_matches == Some(true);
+    let ready = status == arkret::AgentLifecycleState::Active && key_digest_matches == Some(true);
+    let authorized_by_other_runtime = key_digest_matches == Some(false);
     if approved {
-        let method = outcome
+        let method = key_state
             .authorized_verification_method
             .as_ref()
             .ok_or_else(|| {
@@ -2914,7 +2884,7 @@ pub(crate) async fn handle_channels_arkret_runtime_key_request_status(
                     "active Agent omitted its verification method".to_owned(),
                 )
             })?;
-        let evidence = outcome.current_signer_evidence.as_ref().ok_or_else(|| {
+        let evidence = key_state.current_signer_evidence.as_ref().ok_or_else(|| {
             (
                 INVALID_REQUEST,
                 "active Agent omitted its signer evidence".to_owned(),
@@ -2929,29 +2899,25 @@ pub(crate) async fn handle_channels_arkret_runtime_key_request_status(
         }
         if signer.subject_id.as_str() != account.principal_id
             || &signer.verification_method != method
-            || account.verification_method.as_deref() != Some(method.as_str())
+            || verification_method != method.as_str()
         {
             return Err((
                 INVALID_REQUEST,
-                "active Agent signer evidence does not match the paired runtime identity"
+                "active Agent signer evidence does not match the configured runtime identity"
                     .to_owned(),
             ));
         }
     }
     let message = if ready {
-        "Runtime key approved by Inkson; agent is active"
+        "Runtime-self verification succeeded; agent is active"
     } else if status == arkret::AgentLifecycleState::Paused && approved {
-        "Runtime key approved, but the agent is paused; resume it in Inkson before starting Savfox"
-    } else if paired_by_other_runtime {
-        "Pairing was completed by a different runtime key; this Savfox key was not authorized"
+        "Runtime key authorized, but the agent is paused; resume it in Inkson before starting Savfox"
+    } else if authorized_by_other_runtime {
+        "Agent currently authorizes a different runtime key; this Savfox key is not active"
     } else if status == arkret::AgentLifecycleState::Deactivated {
         "Agent was deactivated"
     } else {
-        match runtime_state {
-            arkret::AgentRuntimeState::PendingRuntimeKey => "Waiting for Inkson approval",
-            arkret::AgentRuntimeState::PairingExpired => "Pairing request expired before approval",
-            _ => "Unknown pairing status",
-        }
+        "Runtime key is not yet authorized on the Arkret server"
     };
     Ok(json!({
         "platform": "arkret",
@@ -2959,268 +2925,16 @@ pub(crate) async fn handle_channels_arkret_runtime_key_request_status(
         "mode": "agent",
         "account_id": account.id.as_str(),
         "status": status.as_wire_str(),
-        "runtime_state": runtime_state.as_wire_str(),
         "approved": approved,
         "ready": ready,
         "key_digest_matches": key_digest_matches,
-        "paired_by_other_runtime": paired_by_other_runtime,
-        "authorized_event_ref": outcome.authorized_event_ref,
-        "signer_resolution_evidence_ref": outcome.signer_resolution_evidence_ref,
-        "current_signer_evidence": outcome.current_signer_evidence,
+        "authorized_by_other_runtime": authorized_by_other_runtime,
+        "authorized_event_ref": key_state.authorized_event_ref,
+        "signer_resolution_evidence_ref": key_state.signer_resolution_evidence_ref,
+        "current_signer_evidence": key_state.current_signer_evidence,
+        "verification_method": key_state.authorized_verification_method,
         "message": message,
     }))
-}
-
-#[cfg(feature = "arkret")]
-fn arkret_runtime_key_status_flags(
-    status: arkret::AgentLifecycleState,
-    key_digest_matches: Option<bool>,
-) -> (bool, bool, bool) {
-    let approved = matches!(
-        status,
-        arkret::AgentLifecycleState::Active | arkret::AgentLifecycleState::Paused
-    ) && key_digest_matches == Some(true);
-    let ready = status == arkret::AgentLifecycleState::Active && key_digest_matches == Some(true);
-    let paired_by_other_runtime = key_digest_matches == Some(false);
-    (approved, ready, paired_by_other_runtime)
-}
-
-#[cfg(feature = "arkret")]
-async fn poll_arkret_runtime_key_status(
-    client: &reqwest::Client,
-    account: &savfox_channels::arkret::ArkretAccountConfig,
-    request: Value,
-) -> Result<arkret::AgentRuntimeApprovalStatusResponseBody, String> {
-    let bootstrap = account
-        .inkson_bootstrap
-        .as_ref()
-        .ok_or_else(|| "Arkret agent account has no resolved Inkson bootstrap".to_owned())?;
-    let typed: arkret::AgentRuntimeApprovalStatusRequestBody = serde_json::from_value(request)
-        .map_err(|err| {
-            format!("Arkret runtime key status request does not match the spec body: {err}")
-        })?;
-    let request_body = canonical_arkret_request_body(&typed, "Arkret runtime key status request")?;
-    let endpoint = format!(
-        "{}/_arkret/open/agent-pairing/runtime-key-requests/status",
-        bootstrap.arkret_base_url.trim_end_matches('/')
-    );
-    let response = client
-        .post(&endpoint)
-        .header(
-            "Arkret-Operation",
-            arkret::ServiceOperationId::OPEN_AGENT_PAIRING_READ_RUNTIME_KEY_REQUEST_STATUS_V1,
-        )
-        .header(CONTENT_TYPE, "application/json")
-        .body(request_body)
-        .send()
-        .await
-        .map_err(|err| format!("poll Arkret runtime key status failed: {err}"))?;
-    let status = response.status();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|err| format!("read Arkret runtime key status response failed: {err}"))?;
-    if !status.is_success() {
-        let detail = String::from_utf8_lossy(&bytes);
-        let detail = detail.chars().take(300).collect::<String>();
-        return Err(format!(
-            "Arkret runtime key status endpoint returned HTTP {status}: {detail}"
-        ));
-    }
-    let outcome = serde_json::from_slice::<arkret::AgentRuntimeApprovalStatusResponseBody>(&bytes)
-        .map_err(|err| {
-            format!("Arkret runtime key status endpoint returned invalid outcome: {err}")
-        })?;
-    outcome
-        .validate_signer_evidence_delivery()
-        .map_err(|err| format!("Arkret runtime key status outcome failed validation: {err}"))?;
-    Ok(outcome)
-}
-
-#[cfg(not(feature = "arkret"))]
-pub(crate) async fn handle_channels_arkret_resolve_pairing_bootstrap(
-    _params: &Value,
-    _channel: &Arc<GatewayChannel>,
-) -> RpcResult {
-    Err((
-        INVALID_REQUEST,
-        "Arkret support is not enabled in this build".to_owned(),
-    ))
-}
-
-#[cfg(feature = "arkret")]
-pub(crate) async fn handle_channels_arkret_resolve_pairing_bootstrap(
-    parameters: &Value,
-    channel: &Arc<GatewayChannel>,
-) -> RpcResult {
-    let input = parameters
-        .get("input")
-        .or_else(|| parameters.get("pairing_link"))
-        .or_else(|| parameters.get("pairingLink"))
-        .or_else(|| parameters.get("pairing_token"))
-        .or_else(|| parameters.get("pairingToken"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            (
-                INVALID_REQUEST,
-                "Arkret pairing link or token is required".to_owned(),
-            )
-        })?;
-    if input.starts_with('{') {
-        let value = serde_json::from_str::<Value>(input)
-            .map_err(|err| (INVALID_REQUEST, format!("invalid bootstrap JSON: {err}")))?;
-        let bootstrap =
-            validate_arkret_pairing_bootstrap_value(value).map_err(|err| (INVALID_REQUEST, err))?;
-        return Ok(json!({
-            "platform": "arkret",
-            "ok": true,
-            "mode": "agent",
-            "inkson_bootstrap": bootstrap,
-            "message": "Arkret pairing bootstrap is already resolved",
-        }));
-    }
-
-    let base_url = parameters
-        .get("base_url")
-        .or_else(|| parameters.get("baseUrl"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let (resolve_url, pairing_token) =
-        arkret_pairing_resolve_target(input, base_url).map_err(|err| (INVALID_REQUEST, err))?;
-    let bootstrap = fetch_arkret_pairing_bootstrap(
-        channel.http_client(),
-        resolve_url.as_str(),
-        pairing_token.as_str(),
-    )
-    .await
-    .map_err(|err| (INVALID_REQUEST, err))?;
-    Ok(json!({
-        "platform": "arkret",
-        "ok": true,
-        "mode": "agent",
-        "inkson_bootstrap": bootstrap,
-        "message": "Arkret pairing link resolved",
-    }))
-}
-
-#[cfg(feature = "arkret")]
-fn arkret_pairing_resolve_target(
-    input: &str,
-    base_url: Option<&str>,
-) -> Result<(String, String), String> {
-    let input = input.trim();
-    if let Ok(mut url) = Url::parse(input) {
-        let path = url.path().trim_end_matches('/');
-        if path != "/_arkret/open/agent-pairing/resolve" {
-            return Err(
-                "Arkret pairing link must target /_arkret/open/agent-pairing/resolve".to_owned(),
-            );
-        }
-        if url.query().is_some() {
-            return Err("Arkret pairing token must be in the URL fragment, not query".to_owned());
-        }
-        let token = url
-            .fragment()
-            .and_then(arkret_pairing_token_from_fragment)
-            .ok_or_else(|| "Arkret pairing link fragment must contain token".to_owned())?;
-        if !is_arkret_pairing_token_shape(&token) {
-            return Err("Arkret pairing token shape is invalid".to_owned());
-        }
-        url.set_fragment(None);
-        return Ok((url.to_string(), token));
-    }
-
-    let token = input
-        .strip_prefix("token=")
-        .unwrap_or(input)
-        .trim()
-        .to_owned();
-    if !is_arkret_pairing_token_shape(&token) {
-        return Err(
-            "Arkret pairing input must be a resolver link or a base64url pairing token".to_owned(),
-        );
-    }
-    let base_url =
-        base_url.ok_or_else(|| "Arkret Base URL is required for token-only input".to_owned())?;
-    let resolve_url = format!(
-        "{}/_arkret/open/agent-pairing/resolve",
-        base_url.trim_end_matches('/')
-    );
-    Url::parse(&resolve_url).map_err(|err| format!("Arkret Base URL is invalid: {err}"))?;
-    Ok((resolve_url, token))
-}
-
-#[cfg(feature = "arkret")]
-fn arkret_pairing_token_from_fragment(fragment: &str) -> Option<String> {
-    form_urlencoded::parse(fragment.as_bytes())
-        .find(|(key, _)| key == "token")
-        .map(|(_, value)| value.into_owned())
-}
-
-#[cfg(feature = "arkret")]
-fn is_arkret_pairing_token_shape(value: &str) -> bool {
-    (22..=512).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-}
-
-#[cfg(feature = "arkret")]
-async fn fetch_arkret_pairing_bootstrap(
-    client: &reqwest::Client,
-    resolve_url: &str,
-    pairing_token: &str,
-) -> Result<Value, String> {
-    let body = serde_json::to_vec(&json!({ "pairing_token": pairing_token }))
-        .map_err(|err| format!("serialize pairing resolver request: {err}"))?;
-    let response = client
-        .post(resolve_url)
-        .header(
-            "Arkret-Operation",
-            arkret::ServiceOperationId::OPEN_AGENT_PAIRING_READ_RESOLVE_V1,
-        )
-        .header(CONTENT_TYPE, "application/json")
-        .body(body)
-        .send()
-        .await
-        .map_err(|err| {
-            tracing::warn!(url = %resolve_url, error = ?err, "Arkret pairing resolver request failed");
-            format!("resolve Arkret pairing link failed: {err}")
-        })?;
-    let status = response.status();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|err| format!("read Arkret pairing resolver response failed: {err}"))?;
-    if !status.is_success() {
-        let detail = String::from_utf8_lossy(&bytes);
-        let detail = detail.chars().take(240).collect::<String>();
-        return Err(format!(
-            "Arkret pairing resolver returned HTTP {status}: {detail}"
-        ));
-    }
-    let value = serde_json::from_slice::<Value>(&bytes)
-        .map_err(|err| format!("Arkret pairing resolver returned invalid JSON: {err}"))?;
-    validate_arkret_pairing_bootstrap_value(value)
-}
-
-#[cfg(feature = "arkret")]
-fn validate_arkret_pairing_bootstrap_value(value: Value) -> Result<Value, String> {
-    let bootstrap: arkret::AgentPairingBootstrap =
-        serde_json::from_value(value.clone()).map_err(|err| {
-            format!("Arkret pairing resolver returned invalid AgentPairingBootstrap: {err}")
-        })?;
-    if bootstrap.pairing_request_id.trim().is_empty()
-        || bootstrap.pairing_code.trim().is_empty()
-        || bootstrap.arkret_base_url.trim().is_empty()
-    {
-        return Err("Arkret pairing bootstrap contains empty required fields".to_owned());
-    }
-    bootstrap.validated_runtime_identity()?;
-    Ok(value)
 }
 
 #[cfg(not(feature = "arkret"))]
@@ -4364,18 +4078,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "arkret")]
-    fn sdk_inkson_bootstrap() -> serde_json::Value {
-        json!({
-            "arkret_base_url": "https://arkret.example.org",
-            "service_id": "ak:did_core:web:arkret.example.org",
-            "agent_id": "ak:did_core:web:agent.example",
-            "pairing_request_id": "agent_pairing_request:01904100-0000-7000-8000-000000000001",
-            "pairing_code": "12345678",
-            "pairing_expires_at": "2999-01-01T00:00:00.000Z"
-        })
-    }
-
     /// Exact verificationMethod authorized for this Agent runtime key.
     ///
     /// It is supplied independently as a complete DID URL and is never derived
@@ -4394,7 +4096,15 @@ mod tests {
             "arkret",
             json!({
                 "mode": "agent",
-                "inksonBootstrap": sdk_inkson_bootstrap(),
+                "baseUrl": "https://arkret.example.org",
+                "serviceId": "ak:did_core:web:arkret.example.org",
+                "agentId": "ak:did_core:web:agent.example",
+                "principalControlRealmId": arkret::RealmId::from_event_id(
+                    &arkret::EventId::from_digest(
+                        arkret::canonical::DigestSuite::Sha256,
+                        [0x11; 32]
+                    )
+                ),
                 "keyRef": {
                     "kind": "inline_seed_base64",
                     "value": base64::engine::general_purpose::STANDARD_NO_PAD.encode(signing_key.to_bytes())
@@ -4429,152 +4139,6 @@ mod tests {
             authenticated_signer_evidence: evidence,
         });
         config
-    }
-
-    #[cfg(feature = "arkret")]
-    #[tokio::test]
-    async fn arkret_pairing_resolver_sends_operation_selector() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind resolver");
-        let endpoint = format!(
-            "http://{}/_arkret/open/agent-pairing/resolve",
-            listener.local_addr().unwrap()
-        );
-        let token = "abcdefghijklmnopqrstuvwxyz";
-        let expected_body = serde_json::to_vec(&json!({ "pairing_token": token })).unwrap();
-        let mut bootstrap = sdk_inkson_bootstrap();
-        bootstrap["runtime_identity"] = json!({
-            "controller_account_id": {
-                "principal_id": "ak:did_core:web:controller.example",
-                "station_id": "ak:did_core:web:station.example"
-            },
-            "verification_method": "did:web:agent.example#runtime-pairing"
-        });
-        let response_body = serde_json::to_string(&bootstrap).unwrap();
-        let server = async {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let header_end = loop {
-                let mut buf = [0_u8; 1024];
-                let len = stream.read(&mut buf).await.unwrap();
-                assert!(len > 0, "request ended before its body arrived");
-                request.extend_from_slice(&buf[..len]);
-                if let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n")
-                    && request.len() >= end + 4 + expected_body.len()
-                {
-                    break end;
-                }
-            };
-            let headers = String::from_utf8_lossy(&request[..header_end]).to_ascii_lowercase();
-            assert!(headers.starts_with("post /_arkret/open/agent-pairing/resolve http/1.1\r\n"));
-            assert_eq!(
-                headers
-                    .lines()
-                    .filter(|line| line.starts_with("arkret-operation:"))
-                    .collect::<Vec<_>>(),
-                vec!["arkret-operation: ak.open.agent_pairing.read.resolve.v1"]
-            );
-            assert!(headers.contains("content-type: application/json"));
-            assert_eq!(&request[header_end + 4..], expected_body.as_slice());
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
-                response_body.len()
-            );
-            stream.write_all(response.as_bytes()).await.unwrap();
-        };
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            let ((), result) = tokio::join!(
-                server,
-                super::fetch_arkret_pairing_bootstrap(&client, &endpoint, token)
-            );
-            assert_eq!(result.expect("resolve bootstrap"), bootstrap);
-        })
-        .await
-        .expect("pairing resolver timed out");
-    }
-
-    #[cfg(feature = "arkret")]
-    #[test]
-    fn arkret_pairing_resolver_target_accepts_fragment_link() {
-        let token = "abcdefghijklmnopqrstuvwxyz_123456";
-        let link = format!("https://local.host/_arkret/open/agent-pairing/resolve#token={token}");
-
-        let (resolve_url, parsed_token) =
-            arkret_pairing_resolve_target(&link, None).expect("resolve target");
-
-        assert_eq!(
-            resolve_url,
-            "https://local.host/_arkret/open/agent-pairing/resolve"
-        );
-        assert_eq!(parsed_token, token);
-    }
-
-    #[cfg(feature = "arkret")]
-    #[test]
-    fn arkret_pairing_resolver_target_rejects_query_token() {
-        let token = "abcdefghijklmnopqrstuvwxyz_123456";
-        let link = format!("https://local.host/_arkret/open/agent-pairing/resolve?token={token}");
-
-        let err = arkret_pairing_resolve_target(&link, None).expect_err("query token must fail");
-
-        assert!(err.contains("fragment"));
-    }
-
-    #[cfg(feature = "arkret")]
-    #[test]
-    fn arkret_pairing_resolver_target_accepts_token_with_base_url() {
-        let token = "abcdefghijklmnopqrstuvwxyz_123456";
-
-        let (resolve_url, parsed_token) =
-            arkret_pairing_resolve_target(token, Some("https://local.host/"))
-                .expect("resolve target");
-
-        assert_eq!(
-            resolve_url,
-            "https://local.host/_arkret/open/agent-pairing/resolve"
-        );
-        assert_eq!(parsed_token, token);
-    }
-
-    #[cfg(feature = "arkret")]
-    #[test]
-    fn arkret_pairing_bootstrap_validation_rejects_legacy_scope_payload() {
-        let mut value = sdk_inkson_bootstrap();
-        value["requested_scope"] = json!({ "actions": ["ak.event.read"] });
-
-        let err = validate_arkret_pairing_bootstrap_value(value)
-            .expect_err("legacy bootstrap fields must fail validation");
-
-        assert!(err.contains("unknown field"));
-    }
-
-    #[cfg(feature = "arkret")]
-    #[test]
-    fn arkret_pairing_resolver_requires_valid_runtime_identity() {
-        let mut value = sdk_inkson_bootstrap();
-        assert!(
-            validate_arkret_pairing_bootstrap_value(value.clone())
-                .unwrap_err()
-                .contains("resolve a new pairing link")
-        );
-        value["runtime_identity"] = json!({
-            "controller_account_id": {
-                "principal_id": "ak:did_core:web:controller.example",
-                "station_id": "ak:did_core:web:station.example"
-            },
-            "verification_method": "did:web:agent.example#runtime-pairing"
-        });
-        assert_eq!(
-            validate_arkret_pairing_bootstrap_value(value.clone()).unwrap(),
-            value
-        );
-        value["runtime_identity"]["verification_method"] =
-            json!("did:web:foreign.example#runtime-pairing");
-        assert!(validate_arkret_pairing_bootstrap_value(value).is_err());
     }
 
     #[test]
@@ -4647,8 +4211,14 @@ mod tests {
             json!({
                 "mode": "agent",
                 "baseUrl": "https://arkret.example.org",
-                "inksonBootstrap": sdk_inkson_bootstrap(),
-                "principalId": "ak:did_core:web:agent.example",
+                "serviceId": "ak:did_core:web:arkret.example.org",
+                "agentId": "ak:did_core:web:agent.example",
+                "principalControlRealmId": arkret::RealmId::from_event_id(
+                    &arkret::EventId::from_digest(
+                        arkret::canonical::DigestSuite::Sha256,
+                        [0x11; 32]
+                    )
+                ),
                 "keyRef": { "kind": "env", "var": "SAVFOX_ARKRET_AGENT_KEY" },
                 "verificationMethod": "did:web:agent.example#runtime-1"
             }),
@@ -4673,8 +4243,13 @@ mod tests {
                 "mode": "agent",
                 "baseUrl": "https://arkret.example.org",
                 "serviceId": "ak:did_core:web:arkret.example.org",
-                "inksonBootstrap": sdk_inkson_bootstrap(),
-                "principalId": "ak:did_core:web:agent.example",
+                "agentId": "ak:did_core:web:agent.example",
+                "principalControlRealmId": arkret::RealmId::from_event_id(
+                    &arkret::EventId::from_digest(
+                        arkret::canonical::DigestSuite::Sha256,
+                        [0x11; 32]
+                    )
+                ),
                 "keyRef": { "kind": "env", "var": "SAVFOX_ARKRET_AGENT_KEY" },
                 "verificationMethod": "did:web:agent.example#runtime-1",
                 "authorizedEventRef": "ak:event:AQABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",

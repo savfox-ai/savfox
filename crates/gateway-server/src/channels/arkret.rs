@@ -1868,12 +1868,10 @@ fn account_cursor_service_id(
     channel: &ArkretChannelConfig,
     account: &ArkretAccountConfig,
 ) -> Option<String> {
-    channel.service_id.clone().or_else(|| {
-        account
-            .inkson_bootstrap
-            .as_ref()
-            .map(|bootstrap| bootstrap.service_id.to_string())
-    })
+    channel
+        .service_id
+        .clone()
+        .or_else(|| Some(account.actor_account_id.station_id.to_string()))
 }
 
 fn account_subscription_service_id(
@@ -4553,6 +4551,19 @@ async fn construct_account_provider_for_onboarding(
     )
 }
 
+pub(crate) async fn construct_arkret_runtime_self_client(
+    savfox_home: &std::path::Path,
+    channel: &ArkretChannelConfig,
+    account: &ArkretAccountConfig,
+) -> anyhow::Result<ArkretHttpClient> {
+    let (provider, _) =
+        construct_native_account_provider_inner(savfox_home, channel, account, true).await?;
+    let store = FileArkretCryptoStore::for_account(savfox_home, &channel.id, &account.id);
+    ArkretHttpClient::from_provider(&provider, &store)
+        .await
+        .map_err(|error| anyhow::anyhow!("construct Arkret runtime-self client: {error}"))
+}
+
 async fn construct_native_account_provider_inner(
     savfox_home: &std::path::Path,
     channel: &ArkretChannelConfig,
@@ -4575,17 +4586,10 @@ async fn construct_native_account_provider_inner(
     let authorization_ref = account.authorized_event_ref.as_deref().ok_or_else(|| {
         anyhow::anyhow!("Arkret agent '{}' missing authorizedEventRef", account.id)
     })?;
-    let audience = account
-        .inkson_bootstrap
-        .as_ref()
-        .map(|bootstrap| bootstrap.service_id.to_string())
-        .or_else(|| channel.service_id.clone())
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Arkret agent '{}' missing serviceId for agent_key_proof audience",
-                account.id
-            )
-        })?;
+    let audience = channel
+        .service_id
+        .clone()
+        .unwrap_or_else(|| account.actor_account_id.station_id.to_string());
     anyhow::ensure!(
         account.actor_account_id.principal_id.as_str() == account.principal_id,
         "Agent config principal differs from its full Account"
@@ -5169,7 +5173,6 @@ mod tests {
             device_id: "ak:device:01904100-0000-7000-8000-000000000001".into(),
             key_ref: None,
             verification_method: None,
-            inkson_bootstrap: None,
             authorized_event_ref: None,
             signer_resolution_evidence_ref: None,
             current_signer_evidence: None,
@@ -5178,6 +5181,10 @@ mod tests {
                 arkret::DidCoreId::new("ak:did_core:webvh:z6mkfixture:controller-station.example")
                     .unwrap(),
             ),
+            principal_control_realm_id: RealmId::from_event_id(&arkret::EventId::from_digest(
+                arkret::canonical::DigestSuite::Sha256,
+                [0x11; 32],
+            )),
             requested_scope: vec![
                 ServiceOperationId::SELF_COMMITTED_EVENT_STREAM_SUBSCRIBE_V1.into(),
                 ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1.into(),

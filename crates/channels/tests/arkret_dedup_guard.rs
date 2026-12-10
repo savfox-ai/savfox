@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const FORBIDDEN_DEFINITION_PREFIXES: &[&str] = &["struct ", "enum ", "type "];
-const SDK_MODEL_NAME: &str = "AgentPairingBootstrap";
+const SDK_MODEL_NAME: &str = "AgentRuntimeKeyClaim";
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let entries = fs::read_dir(dir)
@@ -22,7 +22,7 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn savfox_does_not_reintroduce_agent_pairing_bootstrap_shadow_type() {
+fn savfox_does_not_reintroduce_agent_runtime_key_claim_shadow_type() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = manifest_dir
         .parent()
@@ -57,7 +57,7 @@ fn savfox_does_not_reintroduce_agent_pairing_bootstrap_shadow_type() {
 
     assert!(
         violations.is_empty(),
-        "Savfox must use the SDK AgentPairingBootstrap model instead of a local \
+        "Savfox must use the SDK AgentRuntimeKeyClaim model instead of a local \
          shadow DTO. Violations:\n{}",
         violations.join("\n")
     );

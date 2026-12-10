@@ -735,13 +735,15 @@ mod tests {
             device_id: "ak:device:01".into(),
             key_ref: None,
             verification_method: None,
-            inkson_bootstrap: None,
             authorized_event_ref: None,
             signer_resolution_evidence_ref: None,
             current_signer_evidence: None,
             controller_account_id: arkret::AccountId::new(
                 arkret::DidCoreId::new("ak:did_core:web:example.org:users:alice").unwrap(),
                 arkret::DidCoreId::new("ak:did_core:web:example.org:stations:alice-phone").unwrap(),
+            ),
+            principal_control_realm_id: arkret::RealmId::from_event_id(
+                &arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [0x11; 32]),
             ),
             requested_scope: vec!["ak.event.read".into()],
             listen: true,

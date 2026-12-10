@@ -268,14 +268,11 @@ pub(crate) async fn dispatch_rpc(
         "channels.logout" => Box::pin(handle_channels_logout(&params, channel)),
         "channels.test" => Box::pin(handle_channels_test(&params, channel)),
         "channels.arkret.inspect" => Box::pin(handle_channels_arkret_inspect(&params, channel)),
-        "channels.arkret.runtime_key_request" => {
-            Box::pin(handle_channels_arkret_runtime_key_request(&params, channel))
+        "channels.arkret.runtime_key_claim" => {
+            Box::pin(handle_channels_arkret_runtime_key_claim(&params, channel))
         }
-        "channels.arkret.runtime_key_request_status" => Box::pin(
-            handle_channels_arkret_runtime_key_request_status(&params, channel),
-        ),
-        "channels.arkret.resolve_pairing_bootstrap" => Box::pin(
-            handle_channels_arkret_resolve_pairing_bootstrap(&params, channel),
+        "channels.arkret.verify_runtime_self" => Box::pin(
+            handle_channels_arkret_verify_runtime_self(&params, channel),
         ),
         "channels.arkret.generate_runtime_key_ref" => Box::pin(
             handle_channels_arkret_generate_runtime_key_ref(&params, channel),
