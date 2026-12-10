@@ -61,11 +61,6 @@ requiring `authorizedEventRef`. That reference is returned after Inkson approves
 the runtime key; it is still mandatory before the saved channel can run. Pairing
 errors include the underlying validation reason.
 
-Pairing resolution, runtime key approval submission, and approval status polling
-send the exact versioned `Arkret-Operation` header required by the Station.
-If pairing reports `operation_selector_required`, rebuild and restart the gateway
-with this support before retrying.
-
 In Agent mode, paste the Inkson pairing link and click **Start pairing**. Controller
 Account ID and Runtime key DID URL are internal values obtained automatically from
 the resolver's `runtime_identity` object. Savfox then generates the local key and

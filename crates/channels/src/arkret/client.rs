@@ -2003,12 +2003,6 @@ impl ArkretNativeCredentialSource {
             HeaderValue::from_str(&format!("DPoP {}", state.session_grant.as_str()))?,
         );
         headers.insert("dpop", HeaderValue::from_str(&dpop.header_value)?);
-        headers.insert(
-            "arkret-operation",
-            HeaderValue::from_static(
-                arkret::ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1,
-            ),
-        );
         let url = Url::parse(&canonical_url)?;
         let authority = url[url::Position::BeforeHost..url::Position::AfterPort].to_owned();
         let parts = SignedRequestParts {

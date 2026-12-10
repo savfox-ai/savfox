@@ -45,10 +45,6 @@ DPAPI 保护加密仓库，不再占用 Windows Credential Manager 条目。`key
 `authorizedEventRef`。该引用在 Inkson 批准运行时密钥后返回；保存后的频道启动时
 仍必须具备该引用。配对错误会显示具体的校验失败原因。
 
-配对链接解析、运行时密钥审批提交和审批状态轮询均发送 Station 要求的精确版本
-`Arkret-Operation` 请求头。如果配对提示 `operation_selector_required`，请先使用
-包含此支持的代码重新构建并重启网关，再重试配对。
-
 Agent 模式下粘贴 Inkson pairing link 后即可点击 **Start pairing**。Controller Account ID
 和 Runtime key DID URL 是内部字段，由链接解析响应中的 `runtime_identity` 自动提供，
 随后 Savfox 生成本地密钥并请求 Inkson 审批。若服务仍只返回旧的六字段 bootstrap，

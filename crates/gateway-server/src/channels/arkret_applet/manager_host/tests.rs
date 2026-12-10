@@ -50,18 +50,11 @@ fn provision(root: &Path, edge: &ArkretEdge, key: u8) -> PathBuf {
 }
 
 async fn describe(host: &ManagerHost) -> arkret::ServiceDescribe {
-    let mut headers = salvo::http::HeaderMap::new();
-    headers.insert(
-        "arkret-operation",
-        arkret::ServiceOperationId::SERVER_READ_DESCRIBE_V1
-            .parse()
-            .unwrap(),
-    );
     let (status, _, body) = host
         .receive(
             salvo::http::Method::GET,
             "https://savfox.example/_arkret/describe".parse().unwrap(),
-            headers,
+            salvo::http::HeaderMap::new(),
             Vec::new(),
         )
         .await

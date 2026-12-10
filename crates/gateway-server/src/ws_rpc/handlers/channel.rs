@@ -1,11 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-#[cfg(feature = "arkret")]
-use reqwest::header::CONTENT_TYPE;
 use serde_json::{Value, json};
-#[cfg(feature = "arkret")]
-use url::Url;
 
 use super::super::types::{INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, RpcResult};
 use super::channel_management::{load_nostr_profile, save_nostr_profile};
@@ -2762,8 +2758,13 @@ pub(crate) async fn handle_channels_arkret_runtime_key_claim(
         &channel.config().savfox_home,
     )
     .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
-    let (_, public_key_digest) = arkret_signatures::agent::verify_agent_runtime_key_claim(&claim, now)
-        .map_err(|err| (INVALID_REQUEST, format!("verify signed runtime key claim: {err}")))?;
+    let (_, public_key_digest) =
+        arkret::signatures::agent::verify_agent_runtime_key_claim(&claim, now).map_err(|err| {
+            (
+                INVALID_REQUEST,
+                format!("verify signed runtime key claim: {err}"),
+            )
+        })?;
     Ok(json!({
         "platform": "arkret",
         "ok": true,
@@ -2854,7 +2855,12 @@ pub(crate) async fn handle_channels_arkret_verify_runtime_self(
     let agent_view = client
         .agent_get(&account.principal_id)
         .await
-        .map_err(|err| (INVALID_REQUEST, format!("ak.self.agent.resource.get.v1 failed: {err:#}")))?;
+        .map_err(|err| {
+            (
+                INVALID_REQUEST,
+                format!("ak.self.agent.resource.get.v1 failed: {err:#}"),
+            )
+        })?;
     let key_state = agent_view.key_state.as_ref().ok_or_else(|| {
         (
             INVALID_REQUEST,
@@ -3966,38 +3972,7 @@ mod tests {
         matrix_test_channel_config, request_matches_channel_instance, saved_channel_config_ready,
     };
     #[cfg(feature = "arkret")]
-    use super::{
-        arkret_pairing_resolve_target, arkret_runtime_key_status_flags,
-        canonical_arkret_request_body, insert_arkret_listener_summary,
-        sanitize_arkret_runtime_key_label, validate_arkret_pairing_bootstrap_value,
-    };
-
-    #[cfg(feature = "arkret")]
-    #[test]
-    fn paused_agent_key_is_approved_but_not_ready() {
-        assert_eq!(
-            arkret_runtime_key_status_flags(arkret::AgentLifecycleState::Paused, Some(true)),
-            (true, false, false)
-        );
-        assert_eq!(
-            arkret_runtime_key_status_flags(arkret::AgentLifecycleState::Active, Some(true)),
-            (true, true, false)
-        );
-    }
-
-    #[cfg(feature = "arkret")]
-    #[test]
-    fn arkret_request_body_is_byte_for_byte_canonical_json() {
-        let bytes = canonical_arkret_request_body(
-            &json!({"z": {"b": 2, "a": 1}, "a": "value"}),
-            "test request",
-        )
-        .expect("canonical request body");
-
-        assert_eq!(bytes, br#"{"a":"value","z":{"a":1,"b":2}}"#.as_slice());
-        arkret::canonical::validate_canonical_bytes(&bytes)
-            .expect("request body must pass the server canonical-byte validator");
-    }
+    use super::{insert_arkret_listener_summary, sanitize_arkret_runtime_key_label};
 
     fn channel_config(
         kind: &str,

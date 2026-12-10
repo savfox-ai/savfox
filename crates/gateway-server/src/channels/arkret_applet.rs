@@ -357,6 +357,25 @@ async fn forward_applet_with_body(
 
 #[handler]
 async fn applet_request(req: &mut Request, res: &mut Response) {
+    let path = req.uri().path();
+    let method = req.method().as_str();
+    if arkret::ServiceOperationId::from_http_request(method, path).is_none() {
+        let other_method = if method == "GET" { "POST" } else { "GET" };
+        let (code, detail) =
+            if arkret::ServiceOperationId::from_http_request(other_method, path).is_some() {
+                (
+                    arkret_wire::ErrorCode::MethodNotAllowed,
+                    "Applet route does not support this method",
+                )
+            } else {
+                (
+                    arkret_wire::ErrorCode::UnrecognizedEndpoint,
+                    "No registered Applet route matches this path",
+                )
+            };
+        render_applet_problem(res, code, detail);
+        return;
+    }
     let Some(state) = resolve_public_applet(req, res) else {
         return;
     };
@@ -744,7 +763,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn completion_route_preserves_shared_selector_and_body_limits() {
+    async fn applet_routes_dispatch_without_selector_and_enforce_body_limits() {
         use salvo::test::{ResponseExt as _, TestClient};
         let tmp = tempfile::tempdir().unwrap();
         let key = tmp.path().join("service-key");
@@ -807,6 +826,19 @@ mod tests {
                 .push(arkret_applet_router())
                 .push(arkret_principal_router()),
         );
+        let mut response = TestClient::post("https://savfox.example/_arkret/edge/applet/unknown")
+            .send(&service)
+            .await;
+        assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
+        let problem: arkret::Problem = response.take_json().await.unwrap();
+        assert_eq!(problem.code(), "unrecognized_endpoint");
+        let mut response =
+            TestClient::get("https://savfox.example/_arkret/edge/applet/transactions")
+                .send(&service)
+                .await;
+        assert_eq!(response.status_code, Some(StatusCode::METHOD_NOT_ALLOWED));
+        let problem: arkret::Problem = response.take_json().await.unwrap();
+        assert_eq!(problem.code(), "method_not_allowed");
         let mut response =
             TestClient::post("https://savfox.example/_arkret/edge/applet/transactions")
                 .add_header("Destination-Service-Id", &applet.service_id, true)
@@ -815,14 +847,9 @@ mod tests {
                 .await;
         assert_eq!(response.status_code, Some(StatusCode::BAD_REQUEST));
         let problem: arkret::Problem = response.take_json().await.unwrap();
-        assert_eq!(problem.code(), "operation_selector_required");
+        assert_eq!(problem.code(), "schema_violation");
         let response = TestClient::post("https://savfox.example/_arkret/edge/applet/transactions")
             .add_header("Destination-Service-Id", &applet.service_id, true)
-            .add_header(
-                "Arkret-Operation",
-                "ak.edge.applet.command.transaction.v1",
-                true,
-            )
             .body(vec![
                 b' ';
                 arkret_bridge_runtime::web::MAX_APPLET_TRANSACTION_BODY_BYTES
@@ -844,18 +871,14 @@ mod tests {
                 "{path}"
             );
             let problem: arkret::Problem = response.take_json().await.unwrap();
-            assert_eq!(problem.code(), "operation_selector_required");
+            assert_eq!(problem.code(), "schema_violation", "{path}");
         }
         let mut response = TestClient::get("https://savfox.example/_arkret/describe")
             .add_header("Destination-Service-Id", &applet.service_id, true)
-            .add_header(
-                "Arkret-Operation",
-                arkret::ServiceOperationId::SERVER_READ_DESCRIBE_V1,
-                true,
-            )
             .send(&service)
             .await;
         assert_eq!(response.status_code, Some(StatusCode::OK));
+        assert!(!response.headers().contains_key("arkret-operation"));
         let description: arkret::ServiceDescribe = response.take_json().await.unwrap();
         description.validate().unwrap();
         assert_eq!(description.service_resolution.did, applet.service_did);
@@ -863,11 +886,6 @@ mod tests {
             "https://savfox.example{}",
             arkret::canonical_service_resolution_path(&identity.service_id)
         ))
-        .add_header(
-            "Arkret-Operation",
-            arkret::ServiceOperationId::OPEN_SERVICE_READ_RESOLUTION_V1,
-            true,
-        )
         .send(&service)
         .await;
         assert_eq!(response.status_code, Some(StatusCode::OK));
