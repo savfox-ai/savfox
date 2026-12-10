@@ -99,8 +99,7 @@ impl FileArkretCryptoStore {
         if let Some(packet) = state.pending_sidecar_roots.get(key) {
             anyhow::ensure!(
                 packet.actor_id == producer.actor_id
-                    && packet.custody_authorization_ref.as_ref()
-                        == Some(&prepared.custody_authorization_ref)
+                    && packet.custody_authorization_ref.is_none()
                     && packet
                         .signature_proof
                         .agent_authorization_event_ref

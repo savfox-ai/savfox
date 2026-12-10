@@ -203,13 +203,15 @@ fn ordinary_device_claim_signs_the_winning_receipt_and_generation() {
         issued_at: f.now,
         expires_at: f.fields.expires_at,
         signature: signature(f.target.verification_method.as_str(), 8, b""),
-        post_join_claim_limit: Some(1),
+        post_join_claim_max_count: Some(1),
     };
-    reservation.signature = signature(
-        f.target.verification_method.as_str(),
-        8,
-        &reservation.signing_bytes().unwrap(),
-    );
+    let signing_input = reservation.signing_bytes().unwrap();
+    let signing_json = signing_input
+        .strip_prefix(b"ak.mls_join_reservation.v1\n")
+        .unwrap();
+    let transcript: serde_json::Value = serde_json::from_slice(signing_json).unwrap();
+    assert_eq!(transcript["post_join_claim_max_count"], 1);
+    reservation.signature = signature(f.target.verification_method.as_str(), 8, &signing_input);
     let mut commitment = MlsJoinCommitment {
         reservation,
         claim_attestation: None,

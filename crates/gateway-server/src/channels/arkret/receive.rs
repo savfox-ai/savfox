@@ -255,14 +255,7 @@ impl InventoryDiscovery {
                     .find(|s| {
                         matches!(
                             s.as_str(),
-                            "read preparation"
-                                | "read inventory"
-                                | "read delivery"
-                                | "open delivery"
-                                | "read cleanup"
-                                | "prepare completion"
-                                | "submit completion"
-                                | "save recovery state"
+                            "read preparation" | "read inventory" | "save recovery state"
                         )
                     })
                     .unwrap_or_else(|| "verify recovery material".into());

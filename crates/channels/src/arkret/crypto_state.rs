@@ -289,12 +289,6 @@ pub struct ArkretCryptoStateFile {
     /// The native replacement's authenticated private census. It records discovery only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement_inventory: Option<arkret_models_crypto::ContentRecoveryInventory>,
-    /// Recipient ciphertext retained for local opening after an interrupted handoff.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replacement_delivery: Option<(arkret_models_crypto::AgentRecoveryDelivery, Vec<u8>)>,
-    /// Frozen signed completion for idempotent resubmission after a lost response.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replacement_completion: Option<arkret::Event>,
     /// Authenticated raw records permit lossless quarantine of damaged units.
     #[serde(default)]
     pub creator_bootstrap_records: BTreeMap<String, Value>,
@@ -370,8 +364,6 @@ impl ArkretCryptoStateFile {
             generation: 0,
             history_secrets: BTreeMap::new(),
             replacement_inventory: None,
-            replacement_delivery: None,
-            replacement_completion: None,
             creator_bootstrap_records: BTreeMap::new(),
             creator_bootstrap_queue: BTreeMap::new(),
             creator_bootstrap_ready: BTreeMap::new(),
@@ -731,34 +723,6 @@ impl FileArkretCryptoStore {
             "agent-recovery-{}",
             hex::encode(sha2::Sha256::digest(name))
         ))
-    }
-
-    pub(super) fn open_replacement_manifest(
-        &self,
-        key_ref: &super::ArkretKeyRef,
-        signing_public: &[u8; 32],
-        prepared: &arkret_models_crypto::ContentRecoveryPreparation,
-        sealed: &[u8],
-    ) -> anyhow::Result<zeroize::Zeroizing<Vec<u8>>> {
-        use zeroize::Zeroizing;
-        let scope = Self::recovery_credential_scope(key_ref)?;
-        let encoded = Zeroizing::new(
-            self.credential_store
-                .load(RECOVERY_KEY_SERVICE, &scope)?
-                .context("replacement recovery credential unavailable")?,
-        );
-        let keys = Zeroizing::new(URL_SAFE_NO_PAD.decode(encoded.as_bytes())?);
-        anyhow::ensure!(
-            keys.len() == 64 && &keys[..32] == signing_public,
-            "recovery credential belongs to another signing key"
-        );
-        Ok(
-            arkret_crypto::content_history::open_agent_recovery_manifest(
-                prepared,
-                &keys[32..],
-                sealed,
-            )?,
-        )
     }
 
     /// The credential belongs to the same local slot as the signing key. It
