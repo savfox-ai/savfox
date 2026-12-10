@@ -378,12 +378,16 @@ async fn unknown_applet_target_renders_registered_not_found() {
             .push(super::super::arkret_applet_router())
             .push(super::super::arkret_principal_router()),
     );
-    for path in [
-        "/_arkret/edge/applet/transactions",
-        "/_arkret/describe",
-        "/_arkret/open/services/ak:did_core:web:unconfigured-applet-target.example/resolution",
+    use salvo::test::TestClient;
+
+    for request in [
+        TestClient::post("https://savfox.example/_arkret/edge/applet/transactions"),
+        TestClient::get("https://savfox.example/_arkret/describe"),
+        TestClient::get(
+            "https://savfox.example/_arkret/open/services/ak:did_core:web:unconfigured-applet-target.example/resolution",
+        ),
     ] {
-        let mut response = salvo::test::TestClient::get(format!("https://savfox.example{path}"))
+        let mut response = request
             .add_header(
                 "Destination-Service-Id",
                 "ak:did_core:web:unconfigured-applet-target.example",
