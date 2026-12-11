@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const registry = 'registry+https://github.com/rust-lang/crates.io-index';
-const versions = { glory: '0.10.0', kartis: '0.10.0', sapid: '0.10.0' };
+const versions = { glory: '0.11.0', kartis: '0.11.0', sapid: '0.11.0' };
 
 function lockedUiSources(lockfile) {
   const sources = {};

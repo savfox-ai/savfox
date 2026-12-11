@@ -6,7 +6,7 @@
 
 ## 依赖与存储位置
 
-工作区使用 crates.io 发布的 Glory、Kartis 与 Sapid，版本均为 `0.10.0`。
+工作区使用 crates.io 发布的 Glory、Kartis 与 Sapid，版本均为 `0.11.0`。
 `Cargo.toml` 要求这三个确切版本，`Cargo.lock` 固定 registry 来源与校验和，
 使本地、CI 和 Docker 使用相同版本。共享兄弟目录不是构建输入，
 这三个包不使用 Git 依赖或本地路径覆盖。

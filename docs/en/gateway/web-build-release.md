@@ -7,7 +7,7 @@ remain owned by the gateway.
 
 ## Dependencies and storage
 
-The workspace requires Glory, Kartis and Sapid `0.10.0` from crates.io.
+The workspace requires Glory, Kartis and Sapid `0.11.0` from crates.io.
 `Cargo.toml` requires these exact versions, and `Cargo.lock` pins their registry
 sources and checksums for reproducible local, CI and Docker builds.
 Sibling checkouts are not build inputs. No Git or local path overrides are used

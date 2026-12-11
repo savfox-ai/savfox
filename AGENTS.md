@@ -138,9 +138,9 @@ The Glory frontend uses Sapid's semantic icon widgets and SVG assets. Give icon-
 
 ### Frontend dependencies
 
-- Glory: crates.io version `0.10.0`.
-- Kartis: crates.io version `0.10.0`.
-- Sapid: crates.io version `0.10.0`.
+- Glory: crates.io version `0.11.0`.
+- Kartis: crates.io version `0.11.0`.
+- Sapid: crates.io version `0.11.0`.
 - `Cargo.toml` requires these exact versions; `Cargo.lock` pins their registry sources and checksums. Do not introduce Git dependencies, local path fallbacks or modify shared framework checkouts to make a build pass.
 - `scripts/build-web.cjs` resolves Sapid CSS from Cargo metadata and verifies all three crates.io sources and versions; `.github/actions/ui-sources` reports the locked versions in CI.
 - Build browser artifacts with `scripts/build-web.ps1`; it verifies Cargo's actual target directory and requires a matching wasm-bindgen CLI.

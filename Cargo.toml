@@ -362,9 +362,9 @@ arkret-bridge-runtime = { version = "0.3.0", git = "https://github.com/arkret-or
 arkret-test-kit = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "5786047b205e1a731082c398d7489620c8b34736" }
 
 # Browser UI: use exact crates.io releases with checksums pinned in Cargo.lock.
-glory = { version = "=0.10.0", default-features = false, features = ["web", "ssr"] }
-kartis = "=0.10.0"
-sapid = { version = "=0.10.0", features = ["code", "json", "dates", "files"] }
+glory = { version = "=0.11.0", default-features = false, features = ["web", "ssr"] }
+kartis = "=0.11.0"
+sapid = { version = "=0.11.0", features = ["code", "json", "dates", "files"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = "0.3"
