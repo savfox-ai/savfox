@@ -63,7 +63,7 @@ npm 安装需要保留可选依赖；目前支持 Linux x64/ARM64、macOS x64/AR
 
 MSVC 链接曾报告一次 LNK1102 内存不足；保持正常配置、使用 `-j 1` 串行重试成功，没有修改 linker、debug profile 或全局缓存路径。Cargo 仍提示第三方 `proc-macro-error2 2.0.1` 的未来兼容性维护项，未通过忽略新告警来通过严格检查。
 
-运行明细见 [Rust 测试汇总](../../../target/review-runtime-summary.json)、[Node 测试日志](../../../target/review-node-tests.log)、[严格 Clippy 日志](../../../target/review-final-clippy-confirm.log)。这些文件位于正常 target 目录，属于本地验证产物。
+运行明细见 Rust 测试汇总（`target/review-runtime-summary.json`）、Node 测试日志（`target/review-node-tests.log`）、严格 Clippy 日志（`target/review-final-clippy-confirm.log`）。这些文件位于正常 target 目录，属于本地验证产物。
 
 本轮没有执行 `cargo test --workspace`、全 feature 矩阵、Linux/macOS 运行测试、完整浏览器工作流、真实负载基准或 Windows elevated sandbox 的完整部署集成；Unix 的 I/O 排空与孙进程取消专项回归需由对应平台 CI 执行。以上通过结果限定于所列检查和用例。
 
