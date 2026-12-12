@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::io::{BufRead, Read};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -121,6 +121,183 @@ struct HistoryPage {
     messages: Vec<Value>,
     messages_total: usize,
     rollout_items: usize,
+    #[cfg(test)]
+    bytes_read: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Position {
+    index: usize,
+    offset: u64,
+    length: usize,
+}
+
+#[derive(Default)]
+struct RoleIndex {
+    response: bool,
+    positions: Vec<Position>,
+}
+
+impl RoleIndex {
+    fn push(&mut self, pos: Position, response: bool) {
+        if response && !self.response {
+            self.positions.clear();
+            self.response = true;
+        }
+        if response == self.response {
+            self.positions.push(pos);
+        }
+    }
+}
+
+// Cache offsets. A short suffix guards against a truncated file growing back between reads.
+// Process lifetime is the projection version. A restart rebuilds from the JSONL.
+#[derive(Default)]
+struct HistoryIndex {
+    users: RoleIndex,
+    assistants: RoleIndex,
+    items: usize,
+    session: bool,
+    length: u64,
+    complete: bool,
+    stamp: Option<std::fs::Metadata>,
+    tail: Vec<u8>,
+}
+
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        a.dev() == b.dev() && a.ino() == b.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        a.created()
+            .is_ok_and(|created| Some(created) == b.created().ok())
+    }
+}
+
+struct HistoryReader {
+    file: std::fs::File,
+    bytes: u64,
+}
+
+impl HistoryReader {
+    fn read_at(&mut self, start: u64, length: usize) -> std::io::Result<Vec<u8>> {
+        self.file.seek(SeekFrom::Start(start))?;
+        let mut bytes = vec![0; length];
+        self.file.read_exact(&mut bytes)?;
+        self.bytes += length as u64;
+        Ok(bytes)
+    }
+
+    fn item(&mut self, pos: Position) -> std::io::Result<RolloutItem> {
+        Ok(serde_json::from_slice::<RolloutLine>(&self.read_at(pos.offset, pos.length)?)?.item)
+    }
+
+    fn refresh(&mut self, idx: &mut HistoryIndex) -> std::io::Result<()> {
+        let stamp = self.file.metadata()?;
+        let size = stamp.len();
+        let reusable = idx.stamp.as_ref().is_some_and(|old| {
+            same_file(old, &stamp)
+                && ((idx.length < size && idx.complete)
+                    || (idx.length == size
+                        && old
+                            .modified()
+                            .is_ok_and(|t| Some(t) == stamp.modified().ok())))
+        });
+        if !reusable
+            || self.read_at(idx.length - idx.tail.len() as u64, idx.tail.len())? != idx.tail
+        {
+            *idx = HistoryIndex::default();
+        }
+        if idx.length < size {
+            self.file.seek(SeekFrom::Start(idx.length))?;
+            let mut reader = std::io::BufReader::new((&mut self.file).take(size - idx.length));
+            let mut bytes = Vec::new();
+            while idx.length < size {
+                bytes.clear();
+                let length = reader.read_until(b'\n', &mut bytes)?;
+                if length == 0 {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                let pos = Position {
+                    index: idx.items,
+                    offset: idx.length,
+                    length,
+                };
+                self.bytes += length as u64;
+                idx.length += length as u64;
+                idx.complete = bytes.ends_with(b"\n");
+                if let Ok(line) = serde_json::from_slice::<RolloutLine>(&bytes) {
+                    idx.session |= matches!(line.item, RolloutItem::SessionMeta(_));
+                    idx.items += 1;
+                    if let Some((role, _, source)) = history_message(&line.item) {
+                        let target = if role == "user" {
+                            &mut idx.users
+                        } else {
+                            &mut idx.assistants
+                        };
+                        target.push(pos, source != "event");
+                    }
+                }
+            }
+            let n = size.min(128);
+            idx.tail = self.read_at(size - n, n as usize)?;
+            idx.stamp = Some(stamp);
+        }
+        if !idx.session {
+            return Err(std::io::Error::other(
+                "failed to parse session ID from rollout file",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn with_index<T>(
+    path: &Path,
+    read: impl FnOnce(&mut HistoryReader, &HistoryIndex) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    // Take ownership before doing I/O so unrelated sessions never wait on file reads.
+    static CACHE: std::sync::Mutex<VecDeque<(PathBuf, HistoryIndex)>> =
+        std::sync::Mutex::new(VecDeque::new());
+    let mut reader = HistoryReader {
+        file: std::fs::File::open(path)?,
+        bytes: 0,
+    };
+    let mut idx = {
+        let mut cache = CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache
+            .iter()
+            .position(|(key, _)| key == path)
+            .and_then(|i| cache.remove(i))
+            .map(|(_, idx)| idx)
+            .unwrap_or_default()
+    };
+    reader.refresh(&mut idx)?;
+    let result = read(&mut reader, &idx)?;
+    // Bound retained memory even for a stream of distinct, very large rollouts.
+    if idx.users.positions.capacity() + idx.assistants.positions.capacity() <= 1_048_576 {
+        let mut cache = CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.retain(|(key, _)| key != path);
+        cache.push_front((path.to_owned(), idx));
+        let mut remaining = 1_048_576usize;
+        cache.truncate(32);
+        cache.retain(|(_, idx)| {
+            let slots = idx.users.positions.capacity() + idx.assistants.positions.capacity();
+            if slots > remaining {
+                return false;
+            }
+            remaining -= slots;
+            true
+        });
+    }
+    Ok(result)
 }
 
 fn read_history_page(
@@ -131,117 +308,62 @@ fn read_history_page(
 ) -> std::io::Result<HistoryPage> {
     let filter = source_channel
         .map(str::trim)
-        .filter(|source| !source.is_empty());
-    let mut messages = VecDeque::new();
-    let mut messages_total = 0;
-    let mut user_index = 0;
-    let rollout_items = project_history(path, |index, role, text, source| {
-        messages_total += 1;
-        let provenance = if role == "user" {
-            let provenance = entry.and_then(|entry| entry.provenance.get(user_index));
-            user_index += 1;
-            provenance
-        } else {
-            None
-        };
-        // Without metadata the old implementation did not apply a filter.
-        if entry.is_some()
-            && let Some(filter) = filter
-            && (role != "user"
-                || !provenance.is_some_and(|p| p.channel.eq_ignore_ascii_case(filter)))
-        {
-            return;
+        .filter(|s| !s.is_empty() && entry.is_some());
+    with_index(path, |reader, idx| {
+        let mut messages = Vec::new();
+        let mut users = idx.users.positions.iter().enumerate().rev().peekable();
+        let mut assistants = idx.assistants.positions.iter().rev().peekable();
+        while messages.len() < limit {
+            let (pos, provenance) = if filter.is_some()
+                || users.peek().map(|(_, p)| p.index) > assistants.peek().map(|p| p.index)
+            {
+                let Some((i, pos)) = users.next() else {
+                    break;
+                };
+                let provenance = entry.and_then(|e| e.provenance.get(i));
+                if let Some(filter) = filter
+                    && !provenance.is_some_and(|p| p.channel.eq_ignore_ascii_case(filter))
+                {
+                    continue;
+                }
+                (pos, provenance)
+            } else {
+                let Some(pos) = assistants.next() else {
+                    break;
+                };
+                (pos, None)
+            };
+            let item = reader.item(*pos)?;
+            let (role, text, source) = history_message(&item)
+                .ok_or_else(|| std::io::Error::other("rollout changed during page read"))?;
+            let mut message = json!({"index":pos.index,"role":role,"text":text,"source":source});
+            if let Some(p) = provenance {
+                message["provenance"] = serde_json::to_value(p)?;
+            }
+            messages.push(message);
         }
-        if limit == 0 {
-            return;
-        }
-        let mut message = json!({"index":index,"role":role,"text":text,"source":source});
-        if let Some(provenance) = provenance {
-            message["provenance"] = serde_json::to_value(provenance).unwrap_or(Value::Null);
-        }
-        if messages.len() == limit {
-            messages.pop_front();
-        }
-        messages.push_back(message);
-    })?;
-    Ok(HistoryPage {
-        messages: messages.into_iter().collect(),
-        messages_total,
-        rollout_items,
+        messages.reverse();
+        Ok(HistoryPage {
+            messages,
+            messages_total: idx.users.positions.len() + idx.assistants.positions.len(),
+            rollout_items: idx.items,
+            #[cfg(test)]
+            bytes_read: reader.bytes,
+        })
     })
 }
 
-// Both the tail and the first-user label use this one chronological projection.
-// The first streaming pass selects response-vs-event precedence for each role;
-// the second emits only selected messages within the same frozen file length.
-// Memory is bounded by the caller's aggregate and the longest JSONL record.
-fn project_history(
-    path: &Path,
-    mut visit: impl FnMut(usize, &str, String, &'static str),
-) -> std::io::Result<usize> {
-    let length = std::fs::metadata(path)?.len();
-    let mut response_users = false;
-    let mut response_assistants = false;
-    let mut has_session = false;
-    let mut rollout_items = 0;
-    scan_history(path, length, |_, item| {
-        rollout_items += 1;
-        has_session |= matches!(item, RolloutItem::SessionMeta(_));
-        if let Some((role, _, source)) = history_message(&item)
-            && source != "event"
-        {
-            response_users |= role == "user";
-            response_assistants |= role == "assistant";
-        }
-    })?;
-    if !has_session {
-        return Err(std::io::Error::other(
-            "failed to parse session ID from rollout file",
-        ));
-    }
-    scan_history(path, length, |index, item| {
-        let Some((role, text, source)) = history_message(&item) else {
-            return;
-        };
-        if source != "event"
-            || !((role == "user" && response_users) || (role == "assistant" && response_assistants))
-        {
-            visit(index, role, text, source);
-        }
-    })?;
-    Ok(rollout_items)
-}
-
 fn read_history_label(path: &Path) -> std::io::Result<Option<String>> {
-    let mut label = None;
-    project_history(path, |_, role, text, _| {
-        if label.is_none() && role == "user" {
-            label = normalize_session_label(&text);
+    with_index(path, |reader, idx| {
+        for &pos in &idx.users.positions {
+            if let Some(("user", text, _)) = history_message(&reader.item(pos)?)
+                && let Some(label) = normalize_session_label(&text)
+            {
+                return Ok(Some(label));
+            }
         }
-    })?;
-    Ok(label)
-}
-
-fn scan_history(
-    path: &Path,
-    length: u64,
-    mut visit: impl FnMut(usize, RolloutItem),
-) -> std::io::Result<()> {
-    let file = std::fs::File::open(path)?;
-    let mut reader = std::io::BufReader::new(file.take(length));
-    let mut line = String::new();
-    let mut index = 0;
-    loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
-            break;
-        }
-        if let Ok(line) = serde_json::from_str::<RolloutLine>(&line) {
-            visit(index, line.item);
-            index += 1;
-        }
-    }
-    Ok(())
+        Ok(None)
+    })
 }
 
 fn history_message(item: &RolloutItem) -> Option<(&str, String, &'static str)> {
@@ -469,6 +591,62 @@ mod tests {
                 .expect("remote thread is not a core rollout candidate"),
             None
         );
+    }
+
+    #[test]
+    fn history_page_io_depends_on_page_size_after_indexing() {
+        let event = RolloutItem::EventMsg(EventMsg::AgentMessage(AgentMessageEvent {
+            message: "answer".into(),
+        }));
+        for size in [1000, 10000] {
+            let mut file = history_file(&vec![event.clone(); size]);
+            let length = file.as_file().metadata().unwrap().len();
+            let cold = read_history_page(file.path(), 20, None, None).unwrap();
+            let hot = read_history_page(file.path(), 20, None, None).unwrap();
+            assert_eq!(cold.messages, hot.messages);
+            assert_eq!(hot.messages_total, size);
+            assert!(hot.bytes_read < 4096);
+            let response = RolloutItem::Compacted(CompactedItem {
+                message: "latest".into(),
+                replacement_history: None,
+            });
+            writeln!(
+                file,
+                "{}",
+                serde_json::to_string(&RolloutLine {
+                    timestamp: "test".into(),
+                    item: response
+                })
+                .unwrap()
+            )
+            .unwrap();
+            let appended = read_history_page(file.path(), 20, None, None).unwrap();
+            assert_eq!(appended.messages_total, 1);
+            assert_eq!(appended.messages[0]["text"], "latest");
+            assert!(appended.bytes_read < 1024);
+            println!(
+                "rows={size} old={} cold={} hot={} append={}",
+                length * 2,
+                cold.bytes_read,
+                hot.bytes_read,
+                appended.bytes_read
+            );
+            file.as_file().set_len(length).unwrap();
+            assert_eq!(
+                read_history_page(file.path(), 20, None, None)
+                    .unwrap()
+                    .messages,
+                cold.messages
+            );
+            let replacement = history_file(&[event.clone()]);
+            std::fs::copy(replacement.path(), file.path()).unwrap();
+            assert_eq!(
+                read_history_page(file.path(), 20, None, None)
+                    .unwrap()
+                    .messages_total,
+                1
+            );
+        }
     }
 
     #[test]
