@@ -36,7 +36,11 @@ impl HybridSearch {
             .await
             .map_err(|e| SearchError::EmbeddingError(e.to_string()))?;
 
-        let query_embedding = &embedding_result.embeddings[0];
+        let [query_embedding] = embedding_result.embeddings.as_slice() else {
+            return Err(SearchError::EmbeddingError(
+                "expected one query vector".into(),
+            ));
+        };
 
         let vector_results = storage
             .search_similar(query_embedding, limit * 2)
@@ -115,8 +119,7 @@ impl HybridSearch {
         let max_keyword_score = keyword_results
             .iter()
             .map(|(_, s)| *s)
-            .fold(0.0_f32, f32::max)
-            .max(0.001);
+            .fold(f32::EPSILON, f32::max);
 
         for (chunk, score) in vector_results {
             let normalized = score / max_vector_score;

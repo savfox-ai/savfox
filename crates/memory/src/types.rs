@@ -107,6 +107,10 @@ pub enum EmbeddingProviderConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryIndexMeta {
+    #[serde(default)]
+    pub algorithm: u32,
+    #[serde(default)]
+    pub sessions: bool,
     pub model: String,
     pub provider: String,
     pub chunk_tokens: usize,
@@ -117,3 +121,15 @@ pub struct MemoryIndexMeta {
 
 pub const SNIPPET_MAX_CHARS: usize = 700;
 pub const EMBEDDING_BATCH_MAX_TOKENS: usize = 8000;
+
+impl MemoryIndexMeta {
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.algorithm == other.algorithm
+            && self.sessions == other.sessions
+            && self.model == other.model
+            && self.provider == other.provider
+            && self.chunk_tokens == other.chunk_tokens
+            && self.chunk_overlap == other.chunk_overlap
+            && self.vector_dims == other.vector_dims
+    }
+}

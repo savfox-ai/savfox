@@ -109,12 +109,14 @@ impl EmbeddingProvider for CustomHttpEmbeddingProvider {
         let parsed: OpenAILikeEmbeddingResponse = serde_json::from_value(body)
             .map_err(|e| EmbeddingError::InvalidResponse(e.to_string()))?;
 
-        let mut embeddings = vec![Vec::new(); texts.len()];
-        for item in parsed.data {
-            if item.index < texts.len() {
-                embeddings[item.index] = item.embedding;
-            }
-        }
+        let embeddings = super::ordered_embeddings(
+            texts.len(),
+            self.vector_dims(),
+            parsed
+                .data
+                .into_iter()
+                .map(|item| (item.index, item.embedding)),
+        )?;
 
         Ok(EmbeddingResult {
             embeddings,
