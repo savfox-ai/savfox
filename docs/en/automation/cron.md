@@ -2,6 +2,12 @@
 
 The gateway includes a built-in cron service for scheduling recurring tasks.
 
+## Persistence failures
+
+The gateway commits changes to `cron/jobs.json` before acknowledging an add, update or removal. A storage failure returns HTTP 500 or a JSON-RPC internal error and keeps the previous snapshot. A missing file starts an empty store. If an existing file cannot be read or parsed, gateway startup fails. Restore or repair that file before restarting.
+
+A manual run can report a storage error after the payload has already run. Check the run history and external effects before retrying.
+
 ## Schedule Types
 
 ### At (one-time)
