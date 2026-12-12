@@ -1,9 +1,10 @@
-use std::io::{BufRead, BufReader, Write};
-use std::process::ChildStdout;
+use std::io::{BufRead, Write};
 use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use anyhow::Context;
 use savfox_app_server_protocol::{
@@ -17,8 +18,71 @@ use serde::Serialize;
 use crate::output::{LabelColor, Output};
 use crate::state::{PendingRequest, ReaderEvent, State};
 
+pub(crate) type Messages = Receiver<std::io::Result<JsonRpcMessage>>;
+
+// One owner reads stdout for the whole process, including bootstrap. A slow
+// consumer pushes back on the pipe instead of accumulating unbounded output.
+pub(crate) fn read_messages(
+    input: impl BufRead + Send + 'static,
+    output: Output,
+    filtered: bool,
+) -> Messages {
+    let (tx, rx) = mpsc::sync_channel(32);
+    thread::spawn(move || {
+        for line in input.lines() {
+            let line = match line {
+                Ok(line) => line,
+                Err(err) => {
+                    let _ = tx.send(Err(err));
+                    break;
+                }
+            };
+            if !line.is_empty() && !filtered {
+                let _ = output.server_line(&line);
+            }
+            if let Ok(message) = serde_json::from_str(&line)
+                && tx.send(Ok(message)).is_err()
+            {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+pub(crate) fn wait_for_response(
+    messages: &Messages,
+    id: &savfox_app_server_protocol::RequestId,
+    deadline: Instant,
+    mut on_request: impl FnMut(JSONRPCRequest) -> anyhow::Result<()>,
+) -> anyhow::Result<JSONRPCResponse> {
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            anyhow::bail!("timeout awaiting response {id:?}");
+        }
+        let message = match messages.recv_timeout(deadline - now) {
+            Ok(message) => message.context("read server output")?,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                anyhow::bail!("timeout awaiting response {id:?}")
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                anyhow::bail!("server closed stdout while awaiting response {id:?}")
+            }
+        };
+        match message {
+            JsonRpcMessage::Response(r) if &r.id == id => return Ok(r),
+            JsonRpcMessage::Error(e) if &e.id == id => {
+                anyhow::bail!("RPC {id:?} failed ({}): {}", e.error.code, e.error.message)
+            }
+            JsonRpcMessage::Request(request) => on_request(request)?,
+            _ => {}
+        }
+    }
+}
+
 pub fn start_reader(
-    mut stdout: BufReader<ChildStdout>,
+    messages: Messages,
     stdin: Arc<Mutex<Option<std::process::ChildStdin>>>,
     state: Arc<Mutex<State>>,
     events: Sender<ReaderEvent>,
@@ -38,28 +102,14 @@ pub fn start_reader(
             FileChangeApprovalDecision::Decline
         };
 
-        let mut buffer = String::new();
-
-        loop {
-            buffer.clear();
-            match stdout.read_line(&mut buffer) {
-                Ok(0) => break,
-                Ok(_) => {}
+        for message in messages {
+            let message = match message {
+                Ok(msg) => msg,
                 Err(err) => {
                     let _ = output.client_line(&format!("failed to read from server: {err}"));
                     break;
                 }
-            }
-
-            let line = buffer.trim_end_matches(['\n', '\r']);
-            if !line.is_empty() && !filtered_output {
-                let _ = output.server_line(line);
-            }
-
-            let Ok(message) = serde_json::from_str::<JsonRpcMessage>(line) else {
-                continue;
             };
-
             match message {
                 JsonRpcMessage::Request(request) => {
                     if let Err(err) = handle_server_request(
@@ -86,13 +136,23 @@ pub fn start_reader(
                             output.client_line(&format!("failed to filter notification: {err}"));
                     }
                 }
-                _ => {}
+                JsonRpcMessage::Error(e) => {
+                    state
+                        .lock()
+                        .expect("state lock poisoned")
+                        .pending
+                        .remove(&e.id);
+                    let _ = output.client_line(&format!(
+                        "RPC {:?} failed ({}): {}",
+                        e.id, e.error.code, e.error.message
+                    ));
+                }
             }
         }
     })
 }
 
-fn handle_server_request(
+pub(crate) fn handle_server_request(
     request: JSONRPCRequest,
     command_decision: &CommandExecutionApprovalDecision,
     file_decision: &FileChangeApprovalDecision,
@@ -321,4 +381,72 @@ fn send_response<T: Serialize>(
     stdin.write_all(line.as_bytes()).context("write response")?;
     stdin.flush().context("flush response")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use savfox_app_server_protocol::RequestId;
+    use std::time::Duration;
+
+    #[test]
+    fn matching_initialize_error_does_not_require_eof() {
+        let (tx, rx) = mpsc::channel();
+        let error = serde_json::from_str(
+            r#"{"id":1,"error":{"code":-32000,"message":"cannot initialize"}}"#,
+        )
+        .expect("valid error reply");
+        tx.send(Ok(error)).expect("queue error reply");
+        let err = wait_for_response(
+            &rx,
+            &RequestId::Integer(1),
+            Instant::now() + Duration::from_secs(1),
+            |_| Ok(()),
+        )
+        .expect_err("matching error must fail");
+        assert!(err.to_string().contains("(-32000): cannot initialize"));
+        drop(tx);
+    }
+
+    #[test]
+    fn pump_survives_unrelated_errors_and_reverse_requests() {
+        let lines = br#"{"id":2,"error":{"code":-32000,"message":"other"}}
+{"id":9,"method":"approval"}
+{"id":1,"result":true}
+{"method":"later"}
+"#;
+        let rx = read_messages(&lines[..], Output::new(), true);
+        let mut requests = Vec::new();
+        let reply = wait_for_response(
+            &rx,
+            &RequestId::Integer(1),
+            Instant::now() + Duration::from_secs(1),
+            |r| {
+                requests.push(r.method);
+                Ok(())
+            },
+        )
+        .expect("matching response");
+        assert_eq!(requests, ["approval"]);
+        assert_eq!(reply.result, true);
+        assert!(matches!(
+            rx.recv()
+                .expect("reader connected")
+                .expect("valid notification"),
+            JsonRpcMessage::Notification(_)
+        ));
+    }
+
+    #[test]
+    fn expired_budget_wins_even_with_queued_traffic() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(
+            serde_json::from_str(r#"{"method":"busy"}"#).expect("valid unrelated message")
+        ))
+        .expect("queue unrelated message");
+        let err = wait_for_response(&rx, &RequestId::Integer(1), Instant::now(), |_| Ok(()))
+            .expect_err("expired budget must fail");
+        assert!(err.to_string().contains("timeout"));
+        assert!(rx.try_recv().is_ok());
+    }
 }
