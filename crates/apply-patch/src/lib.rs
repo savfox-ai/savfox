@@ -5,9 +5,9 @@
 //! format (a strict subset of unified diff with explicit `*** Add File`,
 //! `*** Update File`, and `*** Delete File` markers). This crate parses
 //! that format ([`parser`]), locates each hunk in the working tree using
-//! a forgiving sequence-search ([`seek_sequence`]), and applies the
-//! resulting edits transactionally — either every hunk lands or none do,
-//! so a partial failure leaves the working tree untouched.
+//! a forgiving sequence-search ([`seek_sequence`]), and validates the
+//! complete sequence in memory before writing. Files are replaced one
+//! at a time. A commit failure can leave a partially applied patch.
 //!
 //! [`standalone_executable`] exposes the same machinery as a small CLI
 //! used by sandboxed agent processes that cannot link against the rest
@@ -19,17 +19,18 @@
 
 mod invocation;
 mod parser;
+mod plan;
 mod seek_sequence;
 mod standalone_executable;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
 pub use invocation::maybe_parse_apply_patch_verified;
 use parser::ParseError::{InvalidHunkError, InvalidPatchError};
 use parser::UpdateFileChunk;
 pub use parser::{Hunk, ParseError, parse_patch};
+use plan::PatchPlan;
 use similar::TextDiff;
 pub use standalone_executable::main;
 use thiserror::Error;
@@ -48,6 +49,17 @@ pub enum ApplyPatchError {
     /// Error that occurs while computing replacements when applying patch chunks
     #[error("{0}")]
     ComputeReplacements(String),
+    /// A failed commit left changes on disk. No automatic rollback is attempted.
+    #[error(
+        "Patch partially applied: {source}. Applied: {applied:?}. Not applied: {pending:?}. New directories: {directories:?}. Inspect these paths before retrying."
+    )]
+    PartialApplication {
+        applied: Vec<PathBuf>,
+        pending: Vec<PathBuf>,
+        directories: Vec<PathBuf>,
+        #[source]
+        source: IoError,
+    },
     /// A raw patch body was provided without an explicit `apply_patch` invocation.
     #[error(
         "patch detected without explicit call to apply_patch. Rerun as [\"apply_patch\", \"<patch>\"]"
@@ -226,147 +238,36 @@ pub fn apply_hunks(
     stdout: &mut impl std::io::Write,
     stderr: &mut impl std::io::Write,
 ) -> Result<(), ApplyPatchError> {
-    let _existing_paths: Vec<&Path> = hunks
-        .iter()
-        .filter_map(|hunk| match hunk {
-            Hunk::AddFile { .. } => {
-                // The file is being added, so it doesn't exist yet.
-                None
-            }
-            Hunk::DeleteFile { path } => Some(path.as_path()),
-            Hunk::UpdateFile {
-                path, move_path, ..
-            } => match move_path {
-                Some(move_path) => {
-                    if std::fs::metadata(move_path)
-                        .map(|m| m.is_file())
-                        .unwrap_or(false)
-                    {
-                        Some(move_path.as_path())
-                    } else {
-                        None
-                    }
-                }
-                None => Some(path.as_path()),
-            },
-        })
-        .collect::<Vec<&Path>>();
-
-    // Delegate to a helper that applies each hunk to the filesystem.
-    match apply_hunks_to_files(hunks) {
-        Ok(affected) => {
-            print_summary(&affected, stdout).map_err(ApplyPatchError::from)?;
-            Ok(())
-        }
-        Err(err) => {
-            let msg = err.to_string();
-            writeln!(stderr, "{msg}").map_err(ApplyPatchError::from)?;
-            if let Some(io) = err.downcast_ref::<std::io::Error>() {
-                Err(ApplyPatchError::from(io))
-            } else {
-                Err(ApplyPatchError::IoError(IoError {
-                    context: msg,
-                    source: std::io::Error::other(err),
-                }))
-            }
-        }
+    let result = PatchPlan::new(hunks, Path::new(""))
+        .and_then(PatchPlan::commit)
+        .and_then(|affected| {
+            print_summary(&affected, stdout).map_err(|source| {
+                ApplyPatchError::IoError(IoError {
+                    context: "Patch applied but failed to print summary".to_owned(),
+                    source,
+                })
+            })
+        });
+    if let Err(err) = &result {
+        // Preserve partial commit details even if the diagnostic stream is closed.
+        let _ = writeln!(stderr, "{err}");
     }
+    result
 }
 
-/// Applies each parsed patch hunk to the filesystem.
-/// Returns an error if any of the changes could not be applied.
 /// Tracks file paths affected by applying a patch.
+#[derive(Default)]
 pub struct AffectedPaths {
     pub added: Vec<PathBuf>,
     pub modified: Vec<PathBuf>,
     pub deleted: Vec<PathBuf>,
 }
 
-/// Apply the hunks to the filesystem, returning which files were added, modified, or deleted.
-/// Returns an error if the patch could not be applied.
-fn apply_hunks_to_files(hunks: &[Hunk]) -> anyhow::Result<AffectedPaths> {
-    if hunks.is_empty() {
-        anyhow::bail!("No files were modified.");
-    }
-
-    let mut added: Vec<PathBuf> = Vec::new();
-    let mut modified: Vec<PathBuf> = Vec::new();
-    let mut deleted: Vec<PathBuf> = Vec::new();
-    for hunk in hunks {
-        match hunk {
-            Hunk::AddFile { path, contents } => {
-                if let Some(parent) = path.parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    std::fs::create_dir_all(parent).with_context(|| {
-                        format!("Failed to create parent directories for {}", path.display())
-                    })?;
-                }
-                std::fs::write(path, contents)
-                    .with_context(|| format!("Failed to write file {}", path.display()))?;
-                added.push(path.clone());
-            }
-            Hunk::DeleteFile { path } => {
-                std::fs::remove_file(path)
-                    .with_context(|| format!("Failed to delete file {}", path.display()))?;
-                deleted.push(path.clone());
-            }
-            Hunk::UpdateFile {
-                path,
-                move_path,
-                chunks,
-            } => {
-                let AppliedPatch { new_contents, .. } =
-                    derive_new_contents_from_chunks(path, chunks)?;
-                if let Some(dest) = move_path {
-                    if let Some(parent) = dest.parent()
-                        && !parent.as_os_str().is_empty()
-                    {
-                        std::fs::create_dir_all(parent).with_context(|| {
-                            format!("Failed to create parent directories for {}", dest.display())
-                        })?;
-                    }
-                    std::fs::write(dest, new_contents)
-                        .with_context(|| format!("Failed to write file {}", dest.display()))?;
-                    std::fs::remove_file(path)
-                        .with_context(|| format!("Failed to remove original {}", path.display()))?;
-                    modified.push(dest.clone());
-                } else {
-                    std::fs::write(path, new_contents)
-                        .with_context(|| format!("Failed to write file {}", path.display()))?;
-                    modified.push(path.clone());
-                }
-            }
-        }
-    }
-    Ok(AffectedPaths {
-        added,
-        modified,
-        deleted,
-    })
-}
-
-struct AppliedPatch {
-    original_contents: String,
-    new_contents: String,
-}
-
-/// Return *only* the new file contents (joined into a single `String`) after
-/// applying the chunks to the file at `path`.
-fn derive_new_contents_from_chunks(
+fn apply_chunks(
     path: &Path,
+    original_contents: &str,
     chunks: &[UpdateFileChunk],
-) -> std::result::Result<AppliedPatch, ApplyPatchError> {
-    let original_contents = match std::fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(err) => {
-            return Err(ApplyPatchError::IoError(IoError {
-                context: format!("Failed to read file to update {}", path.display()),
-                source: err,
-            }));
-        }
-    };
-
+) -> Result<String, ApplyPatchError> {
     let mut original_lines: Vec<String> = original_contents.split('\n').map(String::from).collect();
 
     // Drop the trailing empty element that results from the final newline so
@@ -381,11 +282,7 @@ fn derive_new_contents_from_chunks(
     if !new_lines.last().is_some_and(String::is_empty) {
         new_lines.push(String::new());
     }
-    let new_contents = new_lines.join("\n");
-    Ok(AppliedPatch {
-        original_contents,
-        new_contents,
-    })
+    Ok(new_lines.join("\n"))
 }
 
 /// Compute a list of replacements needed to transform `original_lines` into the
@@ -528,16 +425,22 @@ pub fn unified_diff_from_chunks_with_context(
     chunks: &[UpdateFileChunk],
     context: usize,
 ) -> std::result::Result<ApplyPatchFileUpdate, ApplyPatchError> {
-    let AppliedPatch {
-        original_contents,
-        new_contents,
-    } = derive_new_contents_from_chunks(path, chunks)?;
-    let text_diff = TextDiff::from_lines(&original_contents, &new_contents);
-    let unified_diff = text_diff.unified_diff().context_radius(context).to_string();
+    let original = std::fs::read_to_string(path).map_err(|source| IoError {
+        context: format!("Failed to read file to update {}", path.display()),
+        source,
+    })?;
+    let content = apply_chunks(path, &original, chunks)?;
     Ok(ApplyPatchFileUpdate {
-        unified_diff,
-        content: new_contents,
+        unified_diff: unified_diff(&original, &content, context),
+        content,
     })
+}
+
+fn unified_diff(original: &str, content: &str, context: usize) -> String {
+    TextDiff::from_lines(original, content)
+        .unified_diff()
+        .context_radius(context)
+        .to_string()
 }
 
 /// Print the summary of changes in git-style format.
@@ -1071,13 +974,71 @@ g
         fs::set_permissions(&path, perms).unwrap();
 
         let patch = wrap_patch(&format!(
-            "*** Update File: {}\n@@\n-before\n+after\n*** End Patch",
+            "*** Update File: {}\n@@\n-before\n+after",
             path.display()
         ));
 
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let result = apply_patch(&patch, &mut stdout, &mut stderr);
-        assert!(result.is_err());
+        assert!(matches!(result, Err(ApplyPatchError::IoError(_))));
+        assert_eq!(fs::read_to_string(path).unwrap(), "before\n");
+    }
+
+    #[test]
+    fn rejected_move_does_not_create_parents_or_delete_files() {
+        let dir = tempdir().unwrap();
+        let original = dir.path().join("original");
+        let removed = dir.path().join("removed");
+        let nested = dir.path().join("new/child");
+        fs::write(&original, "old\n").unwrap();
+        fs::write(&removed, "keep\n").unwrap();
+        let patch = wrap_patch(&format!(
+            "*** Add File: {}\n+first\n*** Delete File: {}\n*** Update File: {}\n*** Move to: {}\n@@\n-old\n+new",
+            nested.display(),
+            removed.display(),
+            original.display(),
+            dir.path().display()
+        ));
+        let mut stdout = Vec::new();
+        let error = apply_patch(&patch, &mut stdout, &mut Vec::new()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&dir.path().display().to_string())
+        );
+        assert!(stdout.is_empty());
+        assert_eq!(fs::read_to_string(original).unwrap(), "old\n");
+        assert_eq!(fs::read_to_string(removed).unwrap(), "keep\n");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn preview_and_execution_use_the_same_sequential_edits() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("source");
+        let dest = dir.path().join("target");
+        let patch = wrap_patch(&format!(
+            "*** Add File: {0}\n+first\n*** Update File: {0}\n*** Move to: {1}\n@@\n-first\n+second\n*** Update File: {1}\n*** Move to: {1}\n@@\n-second\n+third\n*** Add File: {0}\n+again",
+            source.display(),
+            dest.display()
+        ));
+        let argv = vec!["apply_patch".to_owned(), patch.clone()];
+        let MaybeApplyPatchVerified::Body(action) =
+            maybe_parse_apply_patch_verified(&argv, dir.path())
+        else {
+            panic!("expected a verified patch");
+        };
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        apply_patch(&patch, &mut Vec::new(), &mut Vec::new()).unwrap();
+        for (path, expected) in [(source, "again\n"), (dest, "third\n")] {
+            assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+            assert_eq!(
+                action.changes()[&path],
+                ApplyPatchFileChange::Add {
+                    content: expected.to_owned()
+                }
+            );
+        }
     }
 }
