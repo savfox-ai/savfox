@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -26,7 +26,7 @@ pub struct MemoryManager {
     qmd_manager: QmdManager,
     search: HybridSearch,
     progress_tx: broadcast::Sender<MemorySyncProgress>,
-    syncing: Arc<Mutex<bool>>,
+    syncing: Mutex<()>,
     embedding_cache: Arc<RwLock<HashMap<String, Vec<f32>>>>,
 }
 
@@ -59,15 +59,20 @@ impl MemoryManager {
         let (progress_tx, _) = broadcast::channel(16);
 
         Ok(Self {
+            file_sync: MemoryFileSync::new(
+                memory_dir.clone(),
+                config.chunk_tokens,
+                config.chunk_overlap,
+            ),
             config,
             storage: Arc::new(RwLock::new(storage)),
             provider,
-            file_sync: MemoryFileSync::new(memory_dir.clone(), 500, 50),
+
             session_sync,
             qmd_manager: QmdManager::new(memory_dir.join("qmd")),
             search: HybridSearch::new(),
             progress_tx,
-            syncing: Arc::new(Mutex::new(false)),
+            syncing: Mutex::new(()),
             embedding_cache: Arc::new(RwLock::new(HashMap::new())),
         })
     }
@@ -78,16 +83,24 @@ impl MemoryManager {
     }
 
     pub async fn sync_all(&self) -> Result<SyncStats, MemoryError> {
-        let mut syncing = self.syncing.lock().await;
-        if *syncing {
-            return Err(MemoryError::AlreadySyncing);
-        }
-        *syncing = true;
-        drop(syncing);
-
-        let _guard = SyncGuard {
-            syncing: Arc::clone(&self.syncing),
+        let _guard = self
+            .syncing
+            .try_lock()
+            .map_err(|_| MemoryError::AlreadySyncing)?;
+        let meta = self.index_meta();
+        let storage = self.storage.read().await;
+        let mut update = storage.stage().await?;
+        let rebuild = !storage
+            .get_index_meta()
+            .await?
+            .is_some_and(|previous| previous.matches(&meta));
+        let mut hashes = if rebuild {
+            self.embedding_cache.write().await.clear();
+            HashMap::new()
+        } else {
+            storage.source_file_hashes(&MemorySource::File).await?
         };
+        drop(storage);
 
         self.emit_progress(MemorySyncProgress {
             total: 0,
@@ -101,13 +114,6 @@ impl MemoryManager {
             .scan_memory_files()
             .map_err(|e| MemoryError::SyncError(e.to_string()))?;
 
-        let storage = self.storage.read().await;
-        let existing_hashes = storage
-            .source_file_hashes(&MemorySource::File)
-            .await
-            .map_err(|e| MemoryError::StorageError(e.to_string()))?;
-        drop(storage);
-
         let mut stats = SyncStats::default();
 
         self.emit_progress(MemorySyncProgress {
@@ -118,12 +124,11 @@ impl MemoryManager {
         });
 
         for (idx, file) in files.iter().enumerate() {
-            let needs_update = existing_hashes
-                .get(file.path.to_string_lossy().as_ref())
-                .map(|h| *h != file.hash)
-                .unwrap_or(true);
-
-            if needs_update {
+            let unchanged = hashes.get(file.path.to_string_lossy().as_ref()) == Some(&file.hash);
+            update
+                .file(&MemorySource::File, &file.path, &file.hash, unchanged)
+                .await?;
+            if !unchanged {
                 let chunks = self.file_sync.chunk_file(file);
 
                 self.emit_progress(MemorySyncProgress {
@@ -133,8 +138,7 @@ impl MemoryManager {
                     status: MemorySyncStatus::Embedding,
                 });
 
-                self.replace_file(&MemorySource::File, &file.path, &file.hash, &chunks)
-                    .await?;
+                update.append(&self.embed_chunks(&chunks).await?).await?;
 
                 stats.files_updated += 1;
                 stats.chunks_added += chunks.len();
@@ -150,14 +154,44 @@ impl MemoryManager {
             });
         }
 
-        self.prune_files(&MemorySource::File, files.iter().map(|file| &file.path))
-            .await?;
-
-        if let Some(ref session_sync) = self.session_sync {
-            self.sync_sessions(session_sync).await?;
+        if let Some(sync) = &self.session_sync {
+            if !rebuild {
+                hashes = self
+                    .storage
+                    .read()
+                    .await
+                    .source_file_hashes(&MemorySource::Session)
+                    .await?;
+            }
+            for file in sync
+                .scan_session_files()
+                .map_err(|e| MemoryError::SyncError(e.to_string()))?
+            {
+                let unchanged =
+                    hashes.get(file.path.to_string_lossy().as_ref()) == Some(&file.hash);
+                update
+                    .file(&MemorySource::Session, &file.path, &file.hash, unchanged)
+                    .await?;
+                if !unchanged {
+                    let chunks = sync.build_session_chunks(
+                        &file,
+                        self.config.chunk_tokens,
+                        self.config.chunk_overlap,
+                    );
+                    update.append(&self.embed_chunks(&chunks).await?).await?;
+                }
+            }
         }
-
-        self.update_index_meta().await?;
+        if rebuild {
+            let originals = update.originals().await?;
+            for batch in originals.chunks(128) {
+                update.append(&self.embed_chunks(batch).await?).await?;
+            }
+        }
+        {
+            let _publish = self.storage.write().await;
+            update.publish(&meta, rebuild).await?;
+        }
 
         self.emit_progress(MemorySyncProgress {
             total: files.len(),
@@ -168,79 +202,6 @@ impl MemoryManager {
 
         info!("Memory sync complete: {:?}", stats);
         Ok(stats)
-    }
-
-    async fn sync_sessions(&self, session_sync: &SessionFileSync) -> Result<(), MemoryError> {
-        let files = session_sync
-            .scan_session_files()
-            .map_err(|e| MemoryError::SyncError(e.to_string()))?;
-
-        let existing_hashes = self
-            .storage
-            .read()
-            .await
-            .source_file_hashes(&MemorySource::Session)
-            .await
-            .map_err(|e| MemoryError::StorageError(e.to_string()))?;
-        for file in &files {
-            if existing_hashes.get(file.path.to_string_lossy().as_ref()) == Some(&file.hash) {
-                continue;
-            }
-            let chunks = session_sync.build_session_chunks(file, self.config.chunk_tokens);
-            self.replace_file(&MemorySource::Session, &file.path, &file.hash, &chunks)
-                .await?;
-        }
-
-        self.prune_files(&MemorySource::Session, files.iter().map(|file| &file.path))
-            .await?;
-
-        Ok(())
-    }
-
-    async fn index_chunks(&self, chunks: &[MemoryChunk]) -> Result<(), MemoryError> {
-        let chunks = self.embed_chunks(chunks).await?;
-        let storage = self.storage.write().await;
-        for chunk in &chunks {
-            storage
-                .insert_chunk(chunk)
-                .await
-                .map_err(|e| MemoryError::StorageError(e.to_string()))?;
-        }
-        Ok(())
-    }
-
-    async fn replace_file(
-        &self,
-        source: &MemorySource,
-        path: &Path,
-        hash: &str,
-        chunks: &[MemoryChunk],
-    ) -> Result<(), MemoryError> {
-        // Finish remote work before starting the transaction. A failed embedding
-        // leaves the previously published revision and its manifest intact.
-        let chunks = self.embed_chunks(chunks).await?;
-        self.storage
-            .write()
-            .await
-            .replace_file_chunks(source, &path.to_string_lossy(), hash, &chunks)
-            .await
-            .map_err(|e| MemoryError::StorageError(e.to_string()))
-    }
-
-    async fn prune_files<'a>(
-        &self,
-        source: &MemorySource,
-        paths: impl Iterator<Item = &'a std::path::PathBuf>,
-    ) -> Result<(), MemoryError> {
-        let live: HashSet<String> = paths
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect();
-        self.storage
-            .write()
-            .await
-            .prune_source_files(source, &live)
-            .await
-            .map_err(|e| MemoryError::StorageError(e.to_string()))
     }
 
     async fn embed_chunks(&self, chunks: &[MemoryChunk]) -> Result<Vec<MemoryChunk>, MemoryError> {
@@ -267,11 +228,11 @@ impl MemoryManager {
 
     pub async fn search(&self, query: &str) -> Result<Vec<MemorySearchResult>, MemoryError> {
         let storage = self.storage.read().await;
-
+        self.check_index(&storage).await?;
         let results = self
             .search
             .search(
-                &storage,
+                &storage.for_index(self.index_meta()),
                 self.provider.as_ref(),
                 query,
                 self.config.max_results,
@@ -291,9 +252,14 @@ impl MemoryManager {
             .ok_or_else(|| MemoryError::EmbeddingError("empty embedding response".to_owned()))?;
 
         let storage = self.storage.read().await;
+        self.check_index(&storage).await?;
         let results = self
             .search
-            .search_vector_only(&storage, &query_embedding, self.config.max_results)
+            .search_vector_only(
+                &storage.for_index(self.index_meta()),
+                &query_embedding,
+                self.config.max_results,
+            )
             .await
             .map_err(|e| MemoryError::SearchError(e.to_string()))?;
 
@@ -335,7 +301,16 @@ impl MemoryManager {
             updated_at: chrono::Utc::now(),
         };
 
-        self.index_chunks(std::slice::from_ref(&chunk)).await?;
+        if self.storage.read().await.get_index_meta().await?.is_none() {
+            self.sync_all().await?;
+        }
+        let chunks = self.embed_chunks(std::slice::from_ref(&chunk)).await?;
+        let storage = self.storage.write().await;
+        self.check_index(&storage).await?;
+        storage
+            .for_index(self.index_meta())
+            .insert_chunk(&chunks[0])
+            .await?;
 
         Ok(chunk)
     }
@@ -362,21 +337,30 @@ impl MemoryManager {
             .map_err(|e| MemoryError::QmdError(e.to_string()))
     }
 
-    pub async fn update_index_meta(&self) -> Result<(), MemoryError> {
-        let meta = MemoryIndexMeta {
+    async fn check_index(&self, storage: &VectorStorage) -> Result<(), MemoryError> {
+        if let Some(meta) = storage.get_index_meta().await? {
+            if meta.matches(&self.index_meta()) {
+                return Ok(());
+            }
+        } else if storage.get_chunk_count().await? == 0 {
+            return Ok(());
+        }
+        Err(MemoryError::SyncError(
+            "index fingerprint changed, run sync before vector operations".into(),
+        ))
+    }
+
+    fn index_meta(&self) -> MemoryIndexMeta {
+        MemoryIndexMeta {
+            algorithm: 1,
+            sessions: self.session_sync.is_some(),
             model: self.provider.model_name().to_owned(),
             provider: self.provider.provider_name().to_owned(),
             chunk_tokens: self.config.chunk_tokens,
             chunk_overlap: self.config.chunk_overlap,
             vector_dims: self.provider.vector_dims(),
             indexed_at: chrono::Utc::now(),
-        };
-
-        let storage = self.storage.write().await;
-        storage
-            .set_index_meta(&meta)
-            .await
-            .map_err(|e| MemoryError::StorageError(e.to_string()))
+        }
     }
 
     fn emit_progress(&self, progress: MemorySyncProgress) {
@@ -422,6 +406,15 @@ impl MemoryManager {
             )));
         }
 
+        if result.embeddings.iter().any(|v| {
+            v.is_empty()
+                || v.len() != self.provider.vector_dims()
+                || !v.iter().all(|n| n.is_finite())
+        }) {
+            return Err(MemoryError::EmbeddingError(
+                "invalid embedding dimensions or values".into(),
+            ));
+        }
         let mut cache = self.embedding_cache.write().await;
         for (miss_pos, text) in missing_texts.into_iter().enumerate() {
             let emb = result.embeddings[miss_pos].clone();
@@ -441,15 +434,9 @@ impl MemoryManager {
     }
 }
 
-struct SyncGuard {
-    syncing: Arc<Mutex<bool>>,
-}
-
-impl Drop for SyncGuard {
-    fn drop(&mut self) {
-        if let Ok(mut syncing) = self.syncing.try_lock() {
-            *syncing = false;
-        }
+impl From<sqlx::Error> for MemoryError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::StorageError(error.to_string())
     }
 }
 
@@ -495,6 +482,9 @@ mod tests {
     use crate::types::EmbeddingProviderConfig;
 
     struct TestProvider {
+        model: &'static str,
+        dims: usize,
+        fail_after: usize,
         fail: Arc<AtomicBool>,
         calls: Arc<AtomicUsize>,
     }
@@ -502,24 +492,26 @@ mod tests {
     #[async_trait]
     impl EmbeddingProvider for TestProvider {
         async fn embed(&self, texts: &[String]) -> Result<EmbeddingResult, EmbeddingError> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.calls.fetch_add(1, Ordering::SeqCst) >= self.fail_after {
+                return Err(EmbeddingError::Config("injected partial rebuild".into()));
+            }
             if self.fail.load(Ordering::SeqCst) {
                 return Err(EmbeddingError::Config("injected failure".to_owned()));
             }
             Ok(EmbeddingResult {
-                embeddings: vec![vec![1.0, 0.0]; texts.len()],
+                embeddings: vec![vec![1.0; self.dims]; texts.len()],
                 model: "test".to_owned(),
                 total_tokens: 0,
             })
         }
         fn model_name(&self) -> &str {
-            "test"
+            self.model
         }
         fn provider_name(&self) -> &str {
             "test"
         }
         fn vector_dims(&self) -> usize {
-            2
+            self.dims
         }
         fn max_input_tokens(&self) -> usize {
             8192
@@ -540,6 +532,9 @@ mod tests {
         let fail = Arc::new(AtomicBool::new(false));
         let calls = Arc::new(AtomicUsize::new(0));
         manager.provider = Box::new(TestProvider {
+            model: "test",
+            dims: 2,
+            fail_after: usize::MAX,
             fail: Arc::clone(&fail),
             calls: Arc::clone(&calls),
         });
@@ -589,6 +584,55 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn fingerprint_change_reembeds_originals_and_publishes_only_after_success() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("memory")).unwrap();
+        std::fs::write(home.path().join("memory/file.md"), "source").unwrap();
+        let (first, _, _) = manager(home.path()).await;
+        first.sync_all().await.unwrap();
+        let manual = first.add_memory("keep me", None).await.unwrap();
+        drop(first);
+
+        for (model, dims, overlap, fail_after) in [
+            ("new", 2, 50, 1),
+            ("new", 2, 50, usize::MAX),
+            ("wide", 3, 50, usize::MAX),
+            ("wide", 3, 25, usize::MAX),
+        ] {
+            let (mut next, fail, calls) = manager(home.path()).await;
+            next.provider = Box::new(TestProvider {
+                model,
+                dims,
+                fail_after,
+                fail,
+                calls: Arc::clone(&calls),
+            });
+            next.config.chunk_overlap = overlap;
+            next.file_sync = MemoryFileSync::new(home.path().join("memory"), 500, overlap);
+            assert!(next.search("source").await.is_err());
+            let result = next.sync_all().await;
+            let db = next.storage.read().await;
+            let meta = db.get_index_meta().await.unwrap().unwrap();
+            if fail_after == 1 {
+                assert!(result.is_err());
+                assert_eq!(meta.model, "test");
+            } else {
+                assert_eq!(result.unwrap().files_updated, 1);
+                assert!(meta.matches(&next.index_meta()));
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                db.get_embedding(&manual.id).await.unwrap().unwrap().len(),
+                dims
+            );
+            assert_eq!(
+                db.get_chunk(&manual.id).await.unwrap().unwrap().content,
+                "keep me"
+            );
+        }
     }
 
     #[tokio::test]
