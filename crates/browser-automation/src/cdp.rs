@@ -12,14 +12,58 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tracing::{debug, warn};
 
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
-type PendingRequests = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
+type Reply = oneshot::Sender<Result<Value>>;
+struct PendingRequests(std::sync::Mutex<Option<HashMap<u64, Reply>>>);
+
+impl PendingRequests {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<HashMap<u64, Reply>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn remove(&self, id: u64) -> Option<Reply> {
+        self.lock().as_mut()?.remove(&id)
+    }
+
+    fn close(&self) {
+        // Dropping all senders wakes callers, including those still waiting on the writer.
+        let pending = self.lock().take();
+        drop(pending);
+    }
+}
+
+struct Registration<'a>(&'a PendingRequests, u64);
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        self.0.remove(self.1);
+    }
+}
+
+struct Reader(Arc<PendingRequests>);
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
 
 pub struct CdpClient {
     ws_tx: Mutex<futures_util::stream::SplitSink<WsStream, WsMessage>>,
     next_id: AtomicU64,
-    pending: PendingRequests,
+    pending: Arc<PendingRequests>,
+    reader: tokio::task::JoinHandle<()>,
     event_handlers: Arc<RwLock<HashMap<String, Vec<Box<dyn Fn(Value) + Send + Sync>>>>>,
+}
+
+impl Drop for CdpClient {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
 }
 
 impl CdpClient {
@@ -27,21 +71,21 @@ impl CdpClient {
         let (ws_stream, _) = connect_async(url).await?;
         let (ws_tx, mut ws_rx) = ws_stream.split();
 
-        let pending: PendingRequests = Arc::new(Mutex::new(HashMap::new()));
+        let pending = Arc::new(PendingRequests(std::sync::Mutex::new(Some(HashMap::new()))));
         let event_handlers: Arc<RwLock<HashMap<String, Vec<Box<dyn Fn(Value) + Send + Sync>>>>> =
             Arc::new(RwLock::new(HashMap::new()));
 
-        let pending_clone = pending.clone();
+        let guard = Reader(pending.clone());
         let handlers_clone = event_handlers.clone();
 
-        tokio::spawn(async move {
+        let reader = tokio::spawn(async move {
+            let guard = guard;
             while let Some(msg) = ws_rx.next().await {
                 match msg {
                     Ok(WsMessage::Text(text)) => {
                         if let Ok(response) = serde_json::from_str::<CdpResponse>(&text) {
                             if let Some(id) = response.id {
-                                let mut pending = pending_clone.lock().await;
-                                if let Some(tx) = pending.remove(&id) {
+                                if let Some(tx) = guard.0.remove(id) {
                                     let result = if let Some(error) = response.error {
                                         Err(anyhow!("CDP error {}: {}", error.code, error.message))
                                     } else {
@@ -75,31 +119,13 @@ impl CdpClient {
             ws_tx: Mutex::new(ws_tx),
             next_id: AtomicU64::new(1),
             pending,
+            reader,
             event_handlers,
         })
     }
 
     pub async fn send_request(&self, method: &str, params: Value) -> Result<Value> {
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-
-        let request = CdpRequest {
-            id: Some(id),
-            method: method.to_owned(),
-            params: Some(params),
-            session_id: None,
-        };
-
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id, tx);
-
-        let message = serde_json::to_string(&request)?;
-        self.ws_tx
-            .lock()
-            .await
-            .send(WsMessage::Text(message.into()))
-            .await?;
-
-        rx.await.map_err(|_| anyhow!("Channel closed"))?
+        self.request(method, params, None, REQUEST_TIMEOUT).await
     }
 
     pub async fn send_request_to_session(
@@ -108,26 +134,53 @@ impl CdpClient {
         params: Value,
         session_id: &str,
     ) -> Result<Value> {
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        self.request(method, params, Some(session_id), REQUEST_TIMEOUT)
+            .await
+    }
 
-        let request = CdpRequest {
+    async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        session_id: Option<&str>,
+        timeout: std::time::Duration,
+    ) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let message = serde_json::to_string(&CdpRequest {
             id: Some(id),
             method: method.to_owned(),
             params: Some(params),
-            session_id: Some(session_id.to_owned()),
-        };
-
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id, tx);
-
-        let message = serde_json::to_string(&request)?;
-        self.ws_tx
+            session_id: session_id.map(str::to_owned),
+        })?;
+        let (tx, mut rx) = oneshot::channel();
+        self.pending
             .lock()
-            .await
-            .send(WsMessage::Text(message.into()))
-            .await?;
-
-        rx.await.map_err(|_| anyhow!("Channel closed"))?
+            .as_mut()
+            .ok_or_else(|| anyhow!("CDP connection closed"))?
+            .insert(id, tx);
+        let _registration = Registration(&self.pending, id);
+        let send = async {
+            self.ws_tx
+                .lock()
+                .await
+                .send(WsMessage::Text(message.into()))
+                .await
+        };
+        tokio::time::timeout(timeout, async {
+            let response = tokio::select! {
+                reply = &mut rx => reply,
+                sent = send => {
+                    if let Err(err) = sent {
+                        self.pending.close();
+                        return Err(err.into());
+                    }
+                    rx.await
+                }
+            };
+            response.map_err(|_| anyhow!("CDP connection closed"))?
+        })
+        .await
+        .map_err(|_| anyhow!("CDP request {method} timed out"))?
     }
 
     pub async fn on_event<F>(&self, event_name: &str, handler: F)
@@ -189,6 +242,86 @@ mod tests {
     use tokio_tungstenite::tungstenite::Message as WsMessage;
 
     use super::CdpClient;
+
+    #[tokio::test]
+    async fn timeout_and_failed_write_release_pending_requests() -> anyhow::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("ws://{}", listener.local_addr()?);
+        let (client, mut peer) = tokio::join!(CdpClient::connect(&url), async {
+            accept_async(listener.accept().await.expect("accept").0)
+                .await
+                .expect("ws")
+        });
+        let client = Arc::new(client?);
+        let error = client
+            .request("timeout", json!({}), None, Duration::from_millis(25))
+            .await
+            .expect_err("timeout");
+        assert!(error.to_string().contains("timed out"));
+        assert!(client.pending.lock().as_ref().expect("open").is_empty());
+        peer.next().await.expect("first")?;
+        let pending = client.clone();
+        let task = tokio::spawn(async move { pending.send_request("pending", json!({})).await });
+        peer.next().await.expect("second")?;
+        client.ws_tx.lock().await.close().await?;
+        assert!(client.send_request("after close", json!({})).await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), task)
+                .await??
+                .is_err()
+        );
+        assert!(client.pending.lock().is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancellation_late_reply_and_disconnect_clean_up() -> anyhow::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("ws://{}", listener.local_addr()?);
+        let (client, mut peer) = tokio::join!(CdpClient::connect(&url), async {
+            accept_async(listener.accept().await.expect("accept").0)
+                .await
+                .expect("ws")
+        });
+        let client = Arc::new(client?);
+        let request = || {
+            let client = client.clone();
+            tokio::spawn(async move {
+                client
+                    .send_request_to_session("test", json!({}), "child")
+                    .await
+            })
+        };
+        let first = request();
+        let frame = peer.next().await.expect("frame")?.into_text()?;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&frame)?["sessionId"],
+            "child"
+        );
+        first.abort();
+        assert!(first.await.expect_err("cancel").is_cancelled());
+        assert!(client.pending.lock().as_ref().expect("open").is_empty());
+        let second = request();
+        let third = request();
+        for _ in 0..2 {
+            peer.next().await.expect("frame")?;
+        }
+        peer.send(WsMessage::Text(
+            json!({"id":1,"result":true}).to_string().into(),
+        ))
+        .await?;
+        peer.close(None).await?;
+        for task in [second, third] {
+            assert!(
+                tokio::time::timeout(Duration::from_secs(2), task)
+                    .await??
+                    .is_err()
+            );
+        }
+        assert!(client.pending.lock().is_none());
+        assert!(client.send_request("closed", json!({})).await.is_err());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn send_request_roundtrip_with_mock_cdp_server() {

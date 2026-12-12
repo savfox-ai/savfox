@@ -29,7 +29,7 @@ use savfox_protocol::protocol::{
     McpStartupUpdateEvent, SandboxPolicy,
 };
 use savfox_rmcp_client::{
-    ElicitationResponse, OAuthCredentialsStoreMode, RmcpClient, SendElicitation,
+    ElicitationResponse, OAuthCredentialsStoreMode, PendingClient, RmcpClient, SendElicitation,
 };
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -261,7 +261,7 @@ impl AsyncManagedClient {
                 success = client.is_ok(),
                 "MCP startup phase finished"
             );
-            let client = Arc::new(client?);
+            let client = client?;
             match start_server_task(
                 server_name,
                 client,
@@ -816,7 +816,7 @@ impl From<anyhow::Error> for StartupOutcomeError {
 
 async fn start_server_task(
     server_name: String,
-    client: Arc<RmcpClient>,
+    client: PendingClient,
     startup_timeout: Duration,
     tool_timeout: Duration,
     tool_filter: ToolFilter,
@@ -835,11 +835,21 @@ async fn start_server_task(
 
     let send_elicitation = elicitation_requests.make_sender(server_name.clone(), tx_event);
 
-    let (initialize_result, tools) = initialize_and_discover(
+    let ((client, initialize_result), tools) = initialize_and_discover(
         &server_name,
         startup_timeout,
-        client.initialize(params, None, send_elicitation),
-        |params, remaining| client.list_tools_with_connector_ids(params, remaining),
+        async move {
+            let (client, info) = client.initialize(params, None, send_elicitation).await?;
+            Ok((Arc::new(client), info))
+        },
+        |(client, _), params, remaining| {
+            let client = Arc::clone(client);
+            async move {
+                client
+                    .list_tools_with_connector_ids(params, remaining)
+                    .await
+            }
+        },
     )
     .await?;
 
@@ -851,7 +861,7 @@ async fn start_server_task(
         .is_some();
 
     let managed = ManagedClient {
-        client: Arc::clone(&client),
+        client,
         tools,
         tool_timeout: Some(tool_timeout),
         tool_filter,
@@ -861,12 +871,12 @@ async fn start_server_task(
     Ok(managed)
 }
 
-async fn initialize_and_discover<F>(
+async fn initialize_and_discover<T, F>(
     server_name: &str,
     timeout: Duration,
-    initialize: impl Future<Output = Result<rmcp::model::InitializeResult>>,
-    list_page: impl FnMut(Option<PaginatedRequestParams>, Option<Duration>) -> F,
-) -> Result<(rmcp::model::InitializeResult, Vec<ToolInfo>)>
+    initialize: impl Future<Output = Result<T>>,
+    mut list_page: impl FnMut(&T, Option<PaginatedRequestParams>, Option<Duration>) -> F,
+) -> Result<(T, Vec<ToolInfo>)>
 where
     F: Future<Output = Result<savfox_rmcp_client::ListToolsWithConnectorIdResult>>,
 {
@@ -881,7 +891,10 @@ where
 
     let remaining = timeout.saturating_sub(started.elapsed());
     let discovery_started = tokio::time::Instant::now();
-    let discovery = list_tools_for_client(server_name, Some(remaining), list_page).await;
+    let discovery = list_tools_for_client(server_name, Some(remaining), |params, timeout| {
+        list_page(&initialized, params, timeout)
+    })
+    .await;
     debug!(server = %server_name, phase = "tools/list", elapsed_ms = discovery_started.elapsed().as_millis(),
         success = discovery.is_ok(), tool_count = discovery.as_ref().ok().map(|tools| tools.len()),
         "MCP startup phase finished");
@@ -892,7 +905,7 @@ async fn make_rmcp_client(
     server_name: &str,
     transport: McpServerTransportConfig,
     store_mode: OAuthCredentialsStoreMode,
-) -> Result<RmcpClient, StartupOutcomeError> {
+) -> Result<PendingClient, StartupOutcomeError> {
     match transport {
         McpServerTransportConfig::Stdio {
             command,
@@ -1097,7 +1110,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_secs(handshake_secs)).await;
                 Ok(rmcp::model::InitializeResult::new(Default::default()))
             },
-            |params, _| async move {
+            |_, params, _| async move {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 let next_cursor = if let Some(params) = params {
                     assert_eq!(params.cursor.as_deref(), Some("last"));
