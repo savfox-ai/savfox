@@ -5,7 +5,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
-use savfox_app_server_protocol::ConfigLayerSource;
+use savfox_config::layers::ConfigLayerSource;
 use savfox_utils::absolute_path::AbsolutePathBufGuard;
 use serde_path_to_error::{Path as SerdePath, Segment as SerdeSegment};
 use toml_edit::{Document, Item, Table, Value};

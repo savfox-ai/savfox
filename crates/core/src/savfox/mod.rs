@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
+use crate::developer_instructions::{DeveloperInstructions, format_allow_prefixes};
 use async_channel::{Receiver, Sender};
 use futures::future::BoxFuture;
 use futures::prelude::*;
@@ -23,10 +24,7 @@ use savfox_protocol::config_types::{
 use savfox_protocol::dynamic_tools::{DynamicToolResponse, DynamicToolSpec};
 use savfox_protocol::items::{PlanItem, TurnItem, UserMessageItem};
 use savfox_protocol::mcp::CallToolResult;
-use savfox_protocol::models::{
-    BaseInstructions, ContentItem, DeveloperInstructions, ResponseInputItem, ResponseItem,
-    format_allow_prefixes,
-};
+use savfox_protocol::models::{BaseInstructions, ContentItem, ResponseInputItem, ResponseItem};
 use savfox_protocol::openai_models::ModelInfo;
 use savfox_protocol::protocol::{
     FileChange, HasLegacyEvent, InitialHistory, ItemCompletedEvent, ItemStartedEvent,
@@ -1002,10 +1000,10 @@ mod tests {
     use std::time::{Duration, Duration as StdDuration};
 
     use pretty_assertions::assert_eq;
-    use savfox_app_server_protocol::{AppInfo, AuthMode};
     use savfox_protocol::SessionId;
     use savfox_protocol::mcp::CallToolResult as McpCallToolResult;
     use savfox_protocol::models::{ContentItem, FunctionCallOutputPayload, ResponseItem};
+    use savfox_protocol::{AppInfo, account::AuthMode};
     use serde::Deserialize;
     use serde_json::json;
     use tokio::time::sleep;

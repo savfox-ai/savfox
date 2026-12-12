@@ -37,3 +37,5 @@ pub mod fuzzy_match;
 pub mod permission_presets;
 // Shared OSS provider utilities used by TUI and exec
 pub mod oss;
+
+pub mod num_format;

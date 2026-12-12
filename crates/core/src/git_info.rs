@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use futures::future::join_all;
-use savfox_app_server_protocol::GitSha;
+use savfox_protocol::GitSha;
 use savfox_protocol::protocol::GitInfo;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;

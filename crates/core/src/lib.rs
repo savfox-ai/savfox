@@ -30,6 +30,7 @@ mod client;
 mod client_common;
 pub mod commands;
 mod compact_remote;
+pub mod developer_instructions;
 pub mod savfox;
 mod savfox_session;
 pub use savfox_session::{SavfoxSession, SessionConfigSnapshot};

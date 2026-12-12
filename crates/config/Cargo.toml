@@ -14,7 +14,6 @@ path = "src/lib.rs"
 workspace = true
 
 [dependencies]
-savfox-app-server-protocol = { workspace = true }
 savfox-protocol = { workspace = true }
 savfox-utils = { workspace = true }
 

@@ -284,29 +284,6 @@ pub enum ConfigLayerSource {
     SessionFlags,
 }
 
-impl ConfigLayerSource {
-    /// A settings from a layer with a higher precedence will override a setting
-    /// from a layer with a lower precedence.
-    #[must_use]
-    pub fn precedence(&self) -> i16 {
-        match self {
-            Self::User { .. } => 0,
-            Self::Project { .. } => 10,
-            Self::SessionFlags => 20,
-            Self::System { .. } => 30,
-            Self::Mdm { .. } => 40,
-        }
-    }
-}
-
-/// Compares [ConfigLayerSource] by precedence, so `A < B` means settings from
-/// layer `A` will be overridden by settings from layer `B`.
-impl PartialOrd for ConfigLayerSource {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.precedence().cmp(&other.precedence()))
-    }
-}
-
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, JsonSchema, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export_to = "v1/")]
@@ -1054,20 +1031,7 @@ pub struct AppsListParams {
     pub limit: Option<u32>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "v1/")]
-pub struct AppInfo {
-    pub id: String,
-    pub name: String,
-    pub description: Option<String>,
-    pub logo_url: Option<String>,
-    pub logo_url_dark: Option<String>,
-    pub distribution_channel: Option<String>,
-    pub install_url: Option<String>,
-    #[serde(default)]
-    pub is_accessible: bool,
-}
+pub use savfox_protocol::AppInfo;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]

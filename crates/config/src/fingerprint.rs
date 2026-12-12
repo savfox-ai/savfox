@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use savfox_app_server_protocol::ConfigLayerMetadata;
+use crate::layers::ConfigLayerMetadata;
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 use toml::Value as TomlValue;

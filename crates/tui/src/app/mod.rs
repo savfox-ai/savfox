@@ -15,17 +15,17 @@ use ratatui::style::Stylize;
 use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 use savfox_ansi_escape::ansi_escape_line;
-use savfox_app_server_protocol::ConfigLayerSource;
 use savfox_core::auth::CLIENT_ID;
 use savfox_core::config::edit::{ConfigEdit, ConfigEditsBuilder};
+use savfox_core::config::layers::ConfigLayerSource;
 use savfox_core::config::provider_store::persist_provider_connection;
 use savfox_core::config::{Config, ConfigBuilder, ConfigOverrides};
 use savfox_core::config_loader::ConfigLayerStackOrdering;
 use savfox_core::features::Feature;
 use savfox_core::models_manager::manager::RefreshStrategy;
 use savfox_core::protocol::{
-    AskForApproval, DeprecationNoticeEvent, Event, EventMsg, FinalOutput, ListSkillsResponseEvent,
-    Op, SandboxPolicy, SessionSource, SkillErrorInfo, TokenUsage,
+    AskForApproval, DeprecationNoticeEvent, Event, EventMsg, ListSkillsResponseEvent, Op,
+    SandboxPolicy, SessionSource, SkillErrorInfo, TokenUsage,
 };
 #[cfg(target_os = "windows")]
 use savfox_core::windows_sandbox::WindowsSandboxLevelExt;
@@ -133,7 +133,7 @@ fn session_summary(
     let usage_line = if token_usage.is_zero() {
         None
     } else {
-        Some(FinalOutput::from(token_usage).to_string())
+        Some(savfox_common::num_format::FinalOutput::from(token_usage).to_string())
     };
     let resume_command = resume_command_for_summary(session_name.as_deref(), session_id);
 

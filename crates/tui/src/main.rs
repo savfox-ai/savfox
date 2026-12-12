@@ -37,7 +37,10 @@ fn main() -> anyhow::Result<()> {
 
         if let Some(id) = session_id {
             if !token_usage.is_zero() {
-                println!("{}", savfox_core::protocol::FinalOutput::from(token_usage),);
+                println!(
+                    "{}",
+                    savfox_common::num_format::FinalOutput::from(token_usage),
+                );
             }
 
             let resume_command = savfox_core::util::resume_command(None, Some(id));

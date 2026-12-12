@@ -425,7 +425,7 @@ fn format_exit_messages(exit_info: AppExitInfo, _color_enabled: bool) -> Vec<Str
     if !token_usage.is_zero() {
         lines.push(format!(
             "{}",
-            savfox_core::protocol::FinalOutput::from(token_usage)
+            savfox_common::num_format::FinalOutput::from(token_usage)
         ));
     }
 

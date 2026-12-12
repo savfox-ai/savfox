@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use pretty_assertions::assert_eq;
-use savfox_app_server_protocol::AuthMode;
 use savfox_otel::OtelManager;
 use savfox_otel::metrics::{MetricsClient, MetricsConfig, Result};
 use savfox_protocol::SessionId;
+use savfox_protocol::account::AuthMode;
 use savfox_protocol::protocol::SessionSource;
 
 use crate::harness::{attributes_to_map, find_metric};

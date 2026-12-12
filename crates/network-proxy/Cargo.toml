@@ -20,7 +20,7 @@ workspace = true
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
-savfox-app-server-protocol = { workspace = true }
+savfox-config = { workspace = true }
 savfox-core = { workspace = true }
 savfox-utils = { workspace = true }
 globset = { workspace = true }

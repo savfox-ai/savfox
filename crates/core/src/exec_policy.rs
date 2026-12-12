@@ -635,7 +635,7 @@ mod tests {
     use std::sync::Arc;
 
     use pretty_assertions::assert_eq;
-    use savfox_app_server_protocol::ConfigLayerSource;
+    use savfox_config::layers::ConfigLayerSource;
     use savfox_protocol::protocol::{AskForApproval, SandboxPolicy};
     use savfox_utils::absolute_path::AbsolutePathBuf;
     use tempfile::tempdir;
