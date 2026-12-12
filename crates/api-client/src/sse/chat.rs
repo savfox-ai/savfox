@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -8,7 +8,6 @@ use savfox_http_client::StreamResponse;
 use savfox_protocol::models::{ContentItem, ReasoningItemContent, ResponseItem};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout};
-use tracing::{debug, trace};
 
 use crate::common::{ResponseEvent, ResponseStream};
 use crate::error::ApiError;
@@ -27,21 +26,7 @@ pub(crate) fn spawn_chat_stream(
     ResponseStream { rx_event }
 }
 
-/// Processes Server-Sent Events from the legacy Chat Completions streaming API.
-///
-/// The upstream protocol terminates a streaming response with a final sentinel event
-/// (`data: [DONE]`). Historically, some of our test stubs have emitted `data: DONE`
-/// (without brackets) instead.
-///
-/// `eventsource_stream` delivers these sentinels as regular events rather than signaling
-/// end-of-stream. If we try to parse them as JSON, we log and skip them, then keep
-/// polling for more events.
-///
-/// On servers that keep the HTTP connection open after emitting the sentinel (notably
-/// wiremock on Windows), skipping the sentinel means we never emit `ResponseEvent::Completed`.
-/// Higher-level workflows/tests that wait for completion before issuing subsequent model
-/// calls will then stall, which shows up as "expected N requests, got 1" verification
-/// failures in the mock server.
+/// Complete only on a protocol terminal. EOF without one is a truncated turn.
 pub async fn process_chat_sse<S>(
     stream: S,
     tx_event: mpsc::Sender<Result<ResponseEvent, ApiError>>,
@@ -61,56 +46,33 @@ pub async fn process_chat_sse<S>(
 
     let mut tool_calls: HashMap<usize, ToolCallState> = HashMap::new();
     let mut tool_call_order: Vec<usize> = Vec::new();
-    let mut tool_call_order_seen: HashSet<usize> = HashSet::new();
+    let mut calls = Vec::new();
     let mut tool_call_index_by_id: HashMap<String, usize> = HashMap::new();
     let mut next_tool_call_index = 0usize;
     let mut last_tool_call_index: Option<usize> = None;
     let mut assistant_item: Option<ResponseItem> = None;
     let mut reasoning_item: Option<ResponseItem> = None;
-    let mut completed_sent = false;
-
-    async fn flush_and_complete(
-        tx_event: &mpsc::Sender<Result<ResponseEvent, ApiError>>,
-        reasoning_item: &mut Option<ResponseItem>,
-        assistant_item: &mut Option<ResponseItem>,
-    ) {
-        if let Some(reasoning) = reasoning_item.take() {
-            let _ = tx_event
-                .send(Ok(ResponseEvent::OutputItemDone(reasoning)))
-                .await;
-        }
-
-        if let Some(assistant) = assistant_item.take() {
-            let _ = tx_event
-                .send(Ok(ResponseEvent::OutputItemDone(assistant)))
-                .await;
-        }
-
-        let _ = tx_event
-            .send(Ok(ResponseEvent::Completed {
-                response_id: String::new(),
-                token_usage: None,
-            }))
-            .await;
-    }
-
     loop {
         let start = Instant::now();
-        let response = timeout(idle_timeout, stream.next()).await;
+        let response = tokio::select! {
+            _ = tx_event.closed() => return,
+            response = timeout(idle_timeout, stream.next()) => response,
+        };
         if let Some(t) = telemetry.as_ref() {
             t.on_sse_poll(&response, start.elapsed());
         }
         let sse = match response {
             Ok(Some(Ok(sse))) => sse,
             Ok(Some(Err(e))) => {
-                eprintln!("[SSE ERROR] {e}");
                 let _ = tx_event.send(Err(ApiError::Stream(e.to_string()))).await;
                 return;
             }
             Ok(None) => {
-                if !completed_sent {
-                    flush_and_complete(&tx_event, &mut reasoning_item, &mut assistant_item).await;
-                }
+                let _ = tx_event
+                    .send(Err(ApiError::Stream(
+                        "chat stream ended before completion".into(),
+                    )))
+                    .await;
                 return;
             }
             Err(_) => {
@@ -121,38 +83,35 @@ pub async fn process_chat_sse<S>(
             }
         };
 
-        trace!("SSE event: {}", sse.data);
-        // eprintln!("[SSE RESPONSE] {}", sse.data);
-
         let data = sse.data.trim();
 
         if data.is_empty() {
             continue;
         }
 
-        if data == "[DONE]" || data == "DONE" {
-            if !completed_sent {
-                flush_and_complete(&tx_event, &mut reasoning_item, &mut assistant_item).await;
+        if matches!(data, "[DONE]" | "DONE") {
+            if !tool_calls.is_empty() {
+                let _ = tx_event
+                    .send(Err(ApiError::Stream("unfinished tool calls".into())))
+                    .await;
+                return;
             }
-            return;
+            break;
         }
 
-        let value: serde_json::Value = match serde_json::from_str(data) {
-            Ok(val) => val,
-            Err(err) => {
-                debug!(
-                    "Failed to parse ChatCompletions SSE event: {err}, data: {}",
-                    data
-                );
-                continue;
-            }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
+            let _ = tx_event
+                .send(Err(ApiError::Stream("invalid chat stream JSON".into())))
+                .await;
+            return;
         };
-
         let Some(choices) = value.get("choices").and_then(|c| c.as_array()) else {
-            continue;
+            let _ = tx_event
+                .send(Err(ApiError::Stream("chat event missing choices".into())))
+                .await;
+            return;
         };
-
-        let mut tool_calls_finished = false;
+        let mut finished = false;
         for choice in choices {
             if let Some(delta) = choice.get("delta") {
                 // Check both "reasoning" (OpenAI) and "reasoning_content" (ZhiPu, DeepSeek)
@@ -218,10 +177,10 @@ pub async fn process_chat_sse<S>(
                             idx
                         });
 
-                        let call_state = tool_calls.entry(index).or_default();
-                        if tool_call_order_seen.insert(index) {
+                        let call_state = tool_calls.entry(index).or_insert_with(|| {
                             tool_call_order.push(index);
-                        }
+                            ToolCallState::default()
+                        });
 
                         if let Some(id) = tool_call.get("id").and_then(|i| i.as_str()) {
                             call_state.id.get_or_insert_with(|| id.to_owned());
@@ -259,93 +218,76 @@ pub async fn process_chat_sse<S>(
                 }
             }
 
-            let finish_reason = choice.get("finish_reason").and_then(|r| r.as_str());
-            if finish_reason == Some("stop") {
-                if let Some(reasoning) = reasoning_item.take() {
-                    let _ = tx_event
-                        .send(Ok(ResponseEvent::OutputItemDone(reasoning)))
-                        .await;
+            match choice.get("finish_reason").and_then(|r| r.as_str()) {
+                None => continue,
+                Some("stop") if tool_calls.is_empty() => finished = true,
+                Some("length") => {
+                    let _ = tx_event.send(Err(ApiError::ContextWindowExceeded)).await;
+                    return;
                 }
-
-                if let Some(assistant) = assistant_item.take() {
-                    let _ = tx_event
-                        .send(Ok(ResponseEvent::OutputItemDone(assistant)))
-                        .await;
+                Some("tool_calls") if !tool_calls.is_empty() => {
+                    finished = true;
+                    for index in tool_call_order.drain(..) {
+                        let Some(ToolCallState {
+                            id,
+                            name: Some(name),
+                            arguments,
+                        }) = tool_calls.remove(&index)
+                        else {
+                            let _ = tx_event
+                                .send(Err(ApiError::Stream("missing tool call name".into())))
+                                .await;
+                            return;
+                        };
+                        if !serde_json::from_str::<serde_json::Value>(&arguments)
+                            .is_ok_and(|value| value.is_object())
+                        {
+                            let _ = tx_event
+                                .send(Err(ApiError::Stream("incomplete tool arguments".into())))
+                                .await;
+                            return;
+                        }
+                        calls.push(ResponseItem::FunctionCall {
+                            id: None,
+                            name,
+                            arguments,
+                            call_id: id.unwrap_or_else(|| format!("tool-call-{index}")),
+                        });
+                    }
                 }
-                if !completed_sent {
+                Some(reason) => {
                     let _ = tx_event
-                        .send(Ok(ResponseEvent::Completed {
-                            response_id: String::new(),
-                            token_usage: None,
-                        }))
+                        .send(Err(ApiError::Stream(format!(
+                            "invalid chat termination: {reason}"
+                        ))))
                         .await;
-                    completed_sent = true;
+                    return;
                 }
-                continue;
             }
-
-            if finish_reason == Some("length") {
-                let _ = tx_event.send(Err(ApiError::ContextWindowExceeded)).await;
+        }
+        if finished {
+            if !tool_calls.is_empty() {
+                let _ = tx_event
+                    .send(Err(ApiError::Stream("unfinished tool calls".into())))
+                    .await;
                 return;
             }
-
-            if finish_reason == Some("tool_calls") {
-                tool_calls_finished = true;
-                if let Some(reasoning) = reasoning_item.take() {
-                    let _ = tx_event
-                        .send(Ok(ResponseEvent::OutputItemDone(reasoning)))
-                        .await;
-                }
-
-                for index in tool_call_order.drain(..) {
-                    let Some(state) = tool_calls.remove(&index) else {
-                        continue;
-                    };
-                    tool_call_order_seen.remove(&index);
-                    let ToolCallState {
-                        id,
-                        name,
-                        arguments,
-                    } = state;
-                    let Some(name) = name else {
-                        debug!("Skipping tool call at index {index} because name is missing");
-                        continue;
-                    };
-                    let item = ResponseItem::FunctionCall {
-                        id: None,
-                        name,
-                        arguments,
-                        call_id: id.unwrap_or_else(|| format!("tool-call-{index}")),
-                    };
-                    let _ = tx_event.send(Ok(ResponseEvent::OutputItemDone(item))).await;
-                }
-
-                // A delta may carry assistant text alongside the tool calls.
-                // Without this the text streamed out as deltas but never
-                // reached a finished item, so it vanished from the turn.
-                if let Some(assistant) = assistant_item.take() {
-                    let _ = tx_event
-                        .send(Ok(ResponseEvent::OutputItemDone(assistant)))
-                        .await;
-                }
-            }
-        }
-
-        // `finish_reason` is the protocol-level terminal signal for this Chat
-        // Completions response. Some compatible providers omit `[DONE]` or keep
-        // the HTTP connection alive after a tool call. Complete immediately so
-        // the orchestrator can execute the emitted tool calls instead of
-        // waiting for the stream idle timeout.
-        if tool_calls_finished {
-            let _ = tx_event
-                .send(Ok(ResponseEvent::Completed {
-                    response_id: String::new(),
-                    token_usage: None,
-                }))
-                .await;
-            return;
+            break;
         }
     }
+    for item in reasoning_item
+        .into_iter()
+        .chain(calls)
+        .chain(assistant_item)
+    {
+        let _ = tx_event.send(Ok(ResponseEvent::OutputItemDone(item))).await;
+    }
+    let _ = tx_event
+        .send(Ok(ResponseEvent::Completed {
+            response_id: String::new(),
+            token_usage: None,
+        }))
+        .await;
 }
 
 async fn append_assistant_text(
@@ -778,34 +720,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn drops_partial_tool_calls_on_stop_finish_reason() {
-        let delta_tool = json!({
-            "choices": [{
-                "delta": {
-                    "tool_calls": [{
-                        "id": "call_a",
-                        "function": { "name": "do_a", "arguments": "{}" }
-                    }]
-                }
-            }]
-        });
-
-        let finish_stop = json!({
-            "choices": [{
-                "finish_reason": "stop"
-            }]
-        });
-
-        let body = build_body(&[delta_tool, finish_stop]);
-        let events = collect_events(&body).await;
-
-        assert!(!events.iter().any(|ev| {
-            matches!(
-                ev,
-                ResponseEvent::OutputItemDone(ResponseItem::FunctionCall { .. })
+    async fn truncation_or_invalid_events_never_publish_a_tool_or_success() {
+        let partial = json!({"choices":[{"delta":{"tool_calls":[
+            {"index":0,"function":{"name":"valid","arguments":"{}"}},
+            {"index":1,"function":{"name":"partial","arguments":"{"}}
+        ]}}]});
+        for body in [
+            String::new(),
+            build_body(&[json!({"choices":[{"delta":{"content":"half"}}]})]),
+            "data: {bad\n\ndata: [DONE]\n\n".into(),
+            build_body(std::slice::from_ref(&partial)),
+            format!(
+                "{}data: [DONE]\n\n",
+                build_body(std::slice::from_ref(&partial))
+            ),
+            build_body(&[
+                partial.clone(),
+                json!({"choices":[{"finish_reason":"stop"}]}),
+            ]),
+            build_body(&[partial, json!({"choices":[{"finish_reason":"tool_calls"}]})]),
+        ] {
+            let (tx, mut rx) = mpsc::channel(16);
+            process_chat_sse(
+                futures::stream::iter([Ok(bytes::Bytes::from(body))]),
+                tx,
+                Duration::from_secs(1),
+                None,
             )
-        }));
-        assert_matches!(events.last(), Some(ResponseEvent::Completed { .. }));
+            .await;
+            let mut errors = 0;
+            while let Some(event) = rx.recv().await {
+                assert!(!matches!(
+                    event,
+                    Ok(ResponseEvent::Completed { .. } | ResponseEvent::OutputItemDone(_))
+                ));
+                errors += usize::from(event.is_err());
+            }
+            assert_eq!(errors, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_completes_once_on_an_open_stream_and_drop_cancels_polling() {
+        for cancel in [false, true] {
+            let (tx, mut rx) = mpsc::channel(16);
+            let body = format!(
+                "{}data: [DONE]\n\n",
+                build_body(&[json!({"choices":[{"finish_reason":"stop"}]})])
+            );
+            let stream = futures::stream::iter((!cancel).then_some(Ok(bytes::Bytes::from(body))))
+                .chain(futures::stream::pending());
+            if cancel {
+                rx.close();
+            }
+            timeout(
+                Duration::from_secs(1),
+                process_chat_sse(stream, tx, Duration::from_secs(60), None),
+            )
+            .await
+            .unwrap();
+            if !cancel {
+                assert_matches!(rx.recv().await, Some(Ok(ResponseEvent::Completed { .. })));
+            }
+            assert!(rx.recv().await.is_none());
+        }
     }
 
     #[tokio::test]
