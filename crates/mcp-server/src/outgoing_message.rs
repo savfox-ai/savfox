@@ -110,6 +110,14 @@ impl OutgoingMessageSender {
         approval
     }
 
+    pub(crate) fn resolve_error(&self, err: JsonRpcError) {
+        if let Some(id) = err.id {
+            self.resolve(id, Err(err.error));
+        } else {
+            warn!("client returned an uncorrelated JSON-RPC error");
+        }
+    }
+
     pub(crate) fn resolve(&self, id: RequestId, result: Reply) {
         let entry = self.callbacks().as_mut().and_then(|map| map.remove(&id));
         if let Some(callback) = entry {
@@ -310,10 +318,13 @@ mod tests {
         let Some(OutgoingMessage::Request(b)) = rx.recv().await else {
             panic!("second request")
         };
-        outgoing.resolve(
-            a.id.clone(),
-            Err(ErrorData::internal_error("client error", None)),
+        outgoing.resolve_error(
+            serde_json::from_value(json!({
+                "jsonrpc": "2.0", "id": a.id, "error": {"code": -32601, "message": "unavailable"}
+            }))
+            .unwrap(),
         );
+        assert_eq!(outgoing.callbacks().as_ref().unwrap().len(), 1);
         outgoing.resolve(a.id, Ok(json!({"decision":"approved"})));
         assert_eq!(
             first.wait(Duration::from_secs(1)).await,
@@ -325,6 +336,22 @@ mod tests {
             second.wait(Duration::from_secs(1)).await,
             ReviewDecision::Approved
         );
+        assert!(outgoing.callbacks().as_ref().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn malformed_approval_is_denied_without_waiting_for_eof() {
+        let (outgoing, mut rx) = approval_fixture();
+        let approval = outgoing.request_approval(RequestId::Number(9), Ok(json!({})));
+        let Some(OutgoingMessage::Request(request)) = rx.recv().await else {
+            panic!("missing elicitation");
+        };
+        outgoing.resolve(request.id, Ok(json!({"decision": "invalid"})));
+        let decision =
+            tokio::time::timeout(Duration::from_secs(2), approval.wait(APPROVAL_TIMEOUT))
+                .await
+                .unwrap();
+        assert_eq!(decision, ReviewDecision::Denied);
         assert!(outgoing.callbacks().as_ref().unwrap().is_empty());
     }
 

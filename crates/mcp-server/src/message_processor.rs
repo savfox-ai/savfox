@@ -180,12 +180,8 @@ impl MessageProcessor {
         }
     }
 
-    pub(crate) fn process_error(&mut self, err: JsonRpcError) {
-        if let Some(id) = err.id {
-            self.outgoing.resolve(id, Err(err.error));
-        } else {
-            tracing::warn!("client returned an uncorrelated JSON-RPC error");
-        }
+    pub(crate) fn process_error(&self, err: JsonRpcError) {
+        self.outgoing.resolve_error(err);
     }
 
     async fn handle_initialize(
@@ -546,41 +542,5 @@ impl MessageProcessor {
 
     fn handle_initialized_notification(&self) {
         tracing::info!("notifications/initialized");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use pretty_assertions::assert_eq;
-    use savfox_core::protocol::ReviewDecision;
-
-    use super::*;
-    use crate::outgoing_message::OutgoingMessage;
-
-    #[tokio::test]
-    async fn rpc_error_denies_approval_while_stdio_stays_open() {
-        let home = tempfile::tempdir().unwrap();
-        let config = core_test_support::load_default_config_for_test(&home).await;
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut processor =
-            MessageProcessor::new(OutgoingMessageSender::new(tx), None, Arc::new(config));
-        let pending = processor
-            .outgoing
-            .request_approval(RequestId::Number(42), Ok(json!({})));
-        let Some(OutgoingMessage::Request(request)) = rx.recv().await else {
-            panic!("missing elicitation");
-        };
-        processor.process_error(serde_json::from_value(json!({
-            "jsonrpc": "2.0", "id": request.id, "error": {"code": -32601, "message": "unavailable"}
-        })).unwrap());
-        let decision = tokio::time::timeout(
-            Duration::from_secs(2),
-            pending.wait(crate::outgoing_message::APPROVAL_TIMEOUT),
-        )
-        .await
-        .unwrap();
-        assert_eq!(decision, ReviewDecision::Denied);
     }
 }

@@ -56,7 +56,7 @@ pub(crate) fn handle_patch_approval_request(
         requested_schema: json!({"type":"object","properties":{}}),
         session_id,
         savfox_elicitation: "patch-approval".to_owned(),
-        savfox_mcp_tool_call_id: tool_call_id.clone(),
+        savfox_mcp_tool_call_id: tool_call_id,
         savfox_event_id: event_id.clone(),
         savfox_call_id: call_id,
         savfox_reason: reason,
