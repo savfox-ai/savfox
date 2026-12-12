@@ -171,12 +171,13 @@ fn toggle_enabled(ctx: &AppContext, state: &Dashboard, entry: SavedChannelSummar
     let ctx = ctx.clone();
     let state = state.clone();
     ctx.clone().spawn(async move {
-        let enabled=!entry.enabled;ui::set(state.busy,true);
-        match ctx.rpc.call::<Value>("channels.config.save",Some(json!({"channel":entry.kind,"id":entry.id,"name":entry.name,"config":{"enabled":enabled}}))).await {
-            Ok(_)=>runtime_action(&ctx,&state,if enabled {"channels.login"} else {"channels.logout"},&entry.kind,&entry.id),
-            Err(message)=>ui::set(state.error,message),
+        ui::set(state.busy, true);
+        let params = json!({"channel":entry.kind,"id":entry.id,"name":entry.name,"config":{"enabled":!entry.enabled}});
+        match ctx.rpc.call::<Value>("channels.config.save",Some(params)).await {
+            Ok(_) => reload(&ctx,&state),
+            Err(message) => ui::set(state.error,message),
         }
-        ui::set(state.busy,false);
+        ui::set(state.busy, false);
     });
 }
 
@@ -242,24 +243,6 @@ fn dashboard(ctx: &AppContext) -> Box<dyn Widget> {
     let cards = ctx.scope.bond(move || {
         let query = search.get().to_ascii_lowercase();
         let mut entries = saved_channel_summaries(Some(&configs.get()));
-        let runtime = status.get();
-        for platform in get_channel_types() {
-            if entries.iter().any(|entry| entry.kind == platform.id) {
-                continue;
-            }
-            if runtime
-                .channels
-                .get(&platform.id)
-                .is_some_and(|item| item.configured || item.running || item.connected)
-            {
-                entries.push(SavedChannelSummary {
-                    kind: platform.id.clone(),
-                    id: platform.id.clone(),
-                    name: platform.name.clone(),
-                    enabled: true,
-                });
-            }
-        }
         entries.sort_by_key(|entry| {
             get_channel_types()
                 .iter()
@@ -483,7 +466,11 @@ fn dashboard(ctx: &AppContext) -> Box<dyn Widget> {
     )
 }
 
-fn channel_status(snapshot: &ChannelsStatusSnapshot, id: &str, kind: &str) -> ChannelStatusSnapshot {
+fn channel_status(
+    snapshot: &ChannelsStatusSnapshot,
+    id: &str,
+    kind: &str,
+) -> ChannelStatusSnapshot {
     if id == kind {
         snapshot.channels.get(kind)
     } else {
@@ -516,6 +503,11 @@ fn channel_card(
     let value = ctx
         .scope
         .bond(move || channel_status(&status.get(), &read_id, &read_kind));
+    let can_control = ctx
+        .scope
+        .bond(move || value.get().runtime_capability.as_deref() == Some("persistent"));
+    let can_probe =
+        savfox_gateway_shared::channel_capabilities(&kind).is_some_and(|spec| spec.probe);
     let connected = ctx.scope.bond(move || value.get().connected);
     let running = ctx.scope.bond(move || value.get().running);
     let attention = ctx.scope.bond(move || value.get().needs_attention());
@@ -679,6 +671,7 @@ fn channel_card(
                                             .navigate(&format!("/channels/health/{health_id}"))
                                     }),
                                 sapid::menu_item("start")
+                                    .visible(can_control)
                                     .unstyled()
                                     .class("channels-card__menu-item")
                                     .label(channel_copy(ctx, "Start", "启动"))
@@ -692,6 +685,7 @@ fn channel_card(
                                         )
                                     }),
                                 sapid::menu_item("stop")
+                                    .visible(can_control)
                                     .unstyled()
                                     .class("channels-card__menu-item")
                                     .label(channel_copy(ctx, "Stop", "停止"))
@@ -746,7 +740,11 @@ fn channel_card(
                     }))
                     .on_press(move || toggle_enabled(&enable_ctx, &enable_state, entry.get())),
                 channel_button(
-                    channel_copy(ctx, "Test", "测试"),
+                    if can_probe {
+                        channel_copy(ctx, "Test", "测试")
+                    } else {
+                        channel_copy(ctx, "Check config", "检查配置")
+                    },
                     "channels-action-btn channels-action-btn--test",
                     move || {
                         runtime_action(
@@ -838,16 +836,35 @@ fn status_page(ctx: &AppContext, selector: &str) -> Box<dyn Widget> {
         Box::new(text().content(summary)),
         ui::json_text(ctx, value),
     ];
+    let spec = savfox_gateway_shared::CHANNEL_CATALOG.iter().find(|spec| {
+        selector == spec.platform || selector.starts_with(&format!("{}-", spec.platform))
+    });
+    let check = if spec.is_some_and(|spec| spec.probe) {
+        "Test connection"
+    } else {
+        "Check configuration"
+    };
     for (label, method) in [
         ("Start", "channels.login"),
         ("Stop", "channels.logout"),
-        ("Test connection", "channels.test"),
+        (check, "channels.test"),
     ] {
+        if method != "channels.test"
+            && !spec.is_some_and(|spec| spec.listener && selector != spec.platform)
+        {
+            continue;
+        }
         let ctx = ctx.clone();
         let selector = selector.clone();
-        children.push(ui::action(label, move || {
-            status_command(&ctx, value, error, &selector, method, Value::Null)
-        }));
+        let action = move || status_command(&ctx, value, error, &selector, method, Value::Null);
+        if method == "channels.test" {
+            children.push(ui::action(label, action));
+        } else {
+            let persistent = value.map(|current| current["runtime_capability"] == "persistent");
+            children.push(Box::new(when(persistent, move || {
+                ui::action(label, action.clone())
+            })));
+        }
     }
     if selector == "whatsapp" || selector.starts_with("whatsapp-") {
         for (label, method, extra) in [

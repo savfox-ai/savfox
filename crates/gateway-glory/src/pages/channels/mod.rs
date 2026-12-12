@@ -144,7 +144,7 @@ fn get_channel_types() -> &'static [ChannelTypeInfo] {
 }
 
 fn build_channel_types() -> Vec<ChannelTypeInfo> {
-    vec![
+    let mut forms = vec![
         ChannelTypeInfo {
             id: "discord".into(),
             name: "Discord".into(),
@@ -1365,7 +1365,11 @@ fn build_channel_types() -> Vec<ChannelTypeInfo> {
                 },
             ],
         },
-    ]
+    ];
+    forms.retain(|form| {
+        savfox_gateway_shared::channel_capabilities(&form.id).is_some_and(|spec| spec.configurable)
+    });
+    forms
 }
 
 fn format_uptime_compact(ms: u64) -> String {
@@ -3138,6 +3142,19 @@ mod tests {
             patch["authorizedEventRef"],
             values[&field_value_key("arkret", "authorizedEventRef")]
         );
+    }
+
+    #[test]
+    fn configurable_channels_have_exactly_one_editor() {
+        let forms = build_channel_types();
+        for spec in savfox_gateway_shared::CHANNEL_CATALOG {
+            assert_eq!(
+                forms.iter().filter(|form| form.id == spec.platform).count(),
+                usize::from(spec.configurable),
+                "{}",
+                spec.platform
+            );
+        }
     }
 
     #[test]

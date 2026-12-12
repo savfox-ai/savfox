@@ -13,25 +13,11 @@ use crate::config::GatewayConfig;
 use crate::cron_service::CronService;
 use crate::session::{GatewaySessionManager, SessionStore};
 
-const PLATFORMS: &[&str] = &[
-    "discord",
-    "dingtalk",
-    "telegram",
-    "slack",
-    "matrix",
-    "msteams",
-    "mattermost",
-    "googlechat",
-    "line",
-    "feishu",
-    "irc",
-    "webhook",
-    "whatsapp",
-    "qq",
-    "wechat",
-    "signal",
-    "zalo",
-];
+fn webhook_platforms() -> impl Iterator<Item = &'static str> {
+    savfox_gateway_shared::CHANNEL_CATALOG
+        .iter()
+        .filter_map(|spec| spec.endpoint?.strip_prefix("/webhooks/"))
+}
 
 async fn service(home: &std::path::Path, gateway: &GatewayConfig) -> Service {
     for root in [home.to_path_buf(), home.join("skills")] {
@@ -89,7 +75,7 @@ fn signature(body: &str) -> String {
 async fn public_webhook_routes_require_enabled_channel_and_verification_material() {
     let home = tempfile::tempdir().unwrap();
     let service = service(home.path(), &GatewayConfig::default()).await;
-    for platform in PLATFORMS {
+    for platform in webhook_platforms() {
         let response = TestClient::post(format!("http://localhost/webhooks/{platform}"))
             .add_header("content-type","application/json",true)
             .body(r#"{"action":"start_thread","channel":"attacker","prompt":"do work","message":"!savfox do work"}"#)
@@ -101,13 +87,13 @@ async fn public_webhook_routes_require_enabled_channel_and_verification_material
         );
         save_channel(home.path(), platform, true, None);
     }
-    for platform in PLATFORMS {
+    for platform in webhook_platforms() {
         let response = TestClient::post(format!("http://localhost/webhooks/{platform}"))
             .add_header("content-type", "application/json", true)
             .body("{}")
             .send(&service)
             .await;
-        if *platform == "feishu" {
+        if platform == "feishu" {
             assert!(
                 !response
                     .status_code

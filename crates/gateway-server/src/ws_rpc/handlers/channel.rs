@@ -4,7 +4,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::super::types::{INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, RpcResult};
-use super::channel_management::{load_nostr_profile, save_nostr_profile};
+use super::channel_management::load_nostr_profile;
 use crate::channel::GatewayChannel;
 use crate::session::{SessionEntry, SessionStore};
 
@@ -87,28 +87,18 @@ pub(crate) async fn handle_wake(parameters: &Value, channel: &Arc<GatewayChannel
     }
 }
 
+fn catalog() -> impl Iterator<Item = savfox_gateway_shared::ChannelCapabilities> {
+    savfox_gateway_shared::CHANNEL_CATALOG
+        .iter()
+        .map(|spec| spec.in_build(cfg!(feature = "arkret")))
+}
+
 pub(crate) async fn handle_channels_list(_channel: &Arc<GatewayChannel>) -> RpcResult {
-    // List all supported platforms with their webhook endpoints.
-    let channels = vec![
-        json!({"platform": "discord", "endpoint": "/webhooks/discord", "type": "channel"}),
-        json!({"platform": "dingtalk", "endpoint": "/webhooks/dingtalk", "type": "webhook"}),
-        json!({"platform": "telegram", "endpoint": "/webhooks/telegram", "type": "channel"}),
-        json!({"platform": "slack", "endpoint": "/webhooks/slack", "type": "channel"}),
-        json!({"platform": "msteams", "endpoint": "/webhooks/msteams", "type": "channel"}),
-        json!({"platform": "webhook", "endpoint": "/webhooks/webhook", "type": "generic"}),
-        json!({"platform": "matrix", "endpoint": "/webhooks/matrix", "type": "channel"}),
-        json!({"platform": "arkret", "endpoint": "/_arkret/edge/applet/transactions", "type": "channel"}),
-        json!({"platform": "mattermost", "endpoint": "/webhooks/mattermost", "type": "webhook"}),
-        json!({"platform": "googlechat", "endpoint": "/webhooks/googlechat", "type": "webhook"}),
-        json!({"platform": "line", "endpoint": "/webhooks/line", "type": "webhook"}),
-        json!({"platform": "qq", "endpoint": "/webhooks/qq", "type": "webhook"}),
-        json!({"platform": "wechat", "endpoint": "/webhooks/wechat", "type": "webhook"}),
-        json!({"platform": "feishu", "endpoint": "/webhooks/feishu", "type": "channel"}),
-        json!({"platform": "irc", "endpoint": "/webhooks/irc", "type": "webhook"}),
-        json!({"platform": "nostr", "endpoint": "/webhooks/nostr", "type": "channel"}),
-        json!({"platform": "zalo", "endpoint": "/webhooks/zalo", "type": "webhook"}),
-    ];
-    Ok(json!({ "channels": channels }))
+    Ok(json!({"channels": catalog().collect::<Vec<_>>()}))
+}
+
+fn platform_status(spec: savfox_gateway_shared::ChannelCapabilities, configured: bool) -> Value {
+    json!({"configured":configured, "running":false,"connected":false,"capabilities":spec})
 }
 
 #[derive(Clone, Debug, Default)]
@@ -140,13 +130,6 @@ fn requested_channel_instance_id(parameters: &Value) -> Option<&str> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-}
-
-fn request_matches_channel_instance(
-    parameters: &Value,
-    config: &savfox_core::config::channel_store::ChannelConfig,
-) -> bool {
-    requested_channel_instance_id(parameters).is_none_or(|requested_id| config.id == requested_id)
 }
 
 fn first_non_empty_channel_config_string(
@@ -477,44 +460,6 @@ pub(crate) fn saved_channel_config_ready(
                 && first_non_empty_channel_config_string(raw, &["ship_name", "shipName"]).is_some()
         }
         _ => !raw.is_empty(),
-    }
-}
-
-fn saved_channel_stream_enabled(
-    config: &savfox_core::config::channel_store::ChannelConfig,
-) -> bool {
-    match canonical_channel_platform(&config.kind).as_str() {
-        "discord" => savfox_channels::discord::DiscordChannelConfig::from_channel_config(config)
-            .is_some_and(|parsed| {
-                parsed.stream_enabled()
-                    && parsed
-                        .bot_token
-                        .as_deref()
-                        .is_some_and(|value| !value.trim().is_empty())
-            }),
-        "telegram" => savfox_channels::telegram::TelegramChannelConfig::from_channel_config(config)
-            .is_some_and(|parsed| {
-                parsed.polling
-                    && parsed
-                        .bot_token
-                        .as_deref()
-                        .is_some_and(|value| !value.trim().is_empty())
-            }),
-        "dingtalk" => savfox_channels::dingtalk::DingtalkChannelConfig::from_channel_config(config)
-            .is_some_and(|parsed| parsed.stream_enabled()),
-        "feishu" => savfox_channels::feishu::FeishuChannelConfig::from_channel_config(config)
-            .is_some_and(|parsed| {
-                parsed.stream_enabled()
-                    && parsed
-                        .app_id
-                        .as_deref()
-                        .is_some_and(|value| !value.trim().is_empty())
-                    && parsed
-                        .app_secret
-                        .as_deref()
-                        .is_some_and(|value| !value.trim().is_empty())
-            }),
-        _ => false,
     }
 }
 
@@ -984,45 +929,12 @@ pub(crate) async fn handle_channels_status(
         .and_then(|v| v.as_array())
         .map(|arr| arr.len() as u32)
         .unwrap_or(0);
-    let discord_configured =
-        channel_is_configured("discord", &runtime, &saved_configs, nostr_configured);
-    let discord_saved = saved_channel_state(&saved_configs, "discord");
     let discord_runtime_states = savfox_channels::discord::discord_stream_state_snapshot();
     let discord_runtime = saved_configs
         .iter()
         .filter(|config| channel_platform_matches_kind(&config.kind, "discord"))
         .find_map(|config| discord_runtime_states.get(&config.id).cloned())
         .or_else(|| discord_runtime_states.values().next().cloned());
-    let discord_running = if let Some(config) = discord_saved.config.as_ref() {
-        if saved_channel_stream_enabled(config) {
-            savfox_channels::discord::is_discord_stream_running(&config.id).await
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-    let discord_connected = discord_runtime
-        .as_ref()
-        .map(|state| state.connected)
-        .unwrap_or(false);
-    let telegram_configured =
-        channel_is_configured("telegram", &runtime, &saved_configs, nostr_configured);
-    let telegram_saved = saved_channel_state(&saved_configs, "telegram");
-    let telegram_running = if let Some(config) = telegram_saved.config.as_ref() {
-        if saved_channel_stream_enabled(config) {
-            savfox_channels::telegram::is_telegram_polling_running(&config.id).await
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-    let slack_configured =
-        channel_is_configured("slack", &runtime, &saved_configs, nostr_configured);
-    let matrix_configured =
-        channel_is_configured("matrix", &runtime, &saved_configs, nostr_configured);
-    let matrix_saved = saved_channel_state(&saved_configs, "matrix");
     let matrix_runtime_states = crate::channels::matrix::matrix_runtime_state_snapshot();
     let matrix_runtime = saved_configs
         .iter()
@@ -1035,182 +947,24 @@ pub(crate) async fn handle_channels_status(
             .await
             .ok()
             .map(|invites| invites.len() as u32);
-    let matrix_registry_running = {
-        let registry = channel.channel_registry();
-        let started_channel_ids = registry
-            .read()
-            .await
-            .keys()
-            .cloned()
-            .collect::<HashSet<_>>();
-        started_saved_channel_count("matrix", &saved_configs, &started_channel_ids) > 0
-            || (!matrix_saved.ready && runtime_channel_configured("matrix", &runtime))
-    };
-    let matrix_running = matrix_runtime.is_some() || matrix_registry_running;
-    let matrix_connected = matrix_runtime
-        .as_ref()
-        .map(|state| state.connected)
-        .unwrap_or(matrix_running);
-    let arkret_configured =
-        channel_is_configured("arkret", &runtime, &saved_configs, nostr_configured);
-    let arkret_running = saved_configs.iter().any(|config| {
-        channel_platform_matches_kind(&config.kind, "arkret") && arkret_saved_config_running(config)
-    });
-    let arkret_connected = saved_configs.iter().any(|config| {
-        channel_platform_matches_kind(&config.kind, "arkret")
-            && arkret_saved_config_connected(config)
-    });
-    let whatsapp_configured =
-        channel_is_configured("whatsapp", &runtime, &saved_configs, nostr_configured);
-    let signal_configured =
-        channel_is_configured("signal", &runtime, &saved_configs, nostr_configured);
-    let mattermost_configured =
-        channel_is_configured("mattermost", &runtime, &saved_configs, nostr_configured);
-    let googlechat_configured =
-        channel_is_configured("googlechat", &runtime, &saved_configs, nostr_configured);
-    let irc_configured = channel_is_configured("irc", &runtime, &saved_configs, nostr_configured);
-    let line_configured = channel_is_configured("line", &runtime, &saved_configs, nostr_configured);
-    let qq_configured = channel_is_configured("qq", &runtime, &saved_configs, nostr_configured);
-    let wechat_configured =
-        channel_is_configured("wechat", &runtime, &saved_configs, nostr_configured);
-    let dingtalk_saved = saved_channel_state(&saved_configs, "dingtalk");
-    let dingtalk_configured =
-        runtime_channel_configured("dingtalk", &runtime) || dingtalk_saved.ready;
-    let dingtalk_running = if let Some(config) = dingtalk_saved.config.as_ref() {
-        saved_channel_stream_enabled(config)
-            && savfox_channels::dingtalk::is_dingtalk_stream_running(&config.id).await
-    } else {
-        false
-    };
-    let feishu_saved = saved_channel_state(&saved_configs, "feishu");
-    let feishu_configured = runtime_channel_configured("feishu", &runtime) || feishu_saved.ready;
-    let feishu_running = if let Some(config) = feishu_saved.config.as_ref() {
-        saved_channel_stream_enabled(config)
-            && savfox_channels::feishu::is_feishu_stream_running(&config.id).await
-    } else {
-        false
-    };
-    let webhook_saved = saved_channel_state(&saved_configs, "webhook");
-    let webhook_configured = runtime_channel_configured("webhook", &runtime) || webhook_saved.ready;
-    let nextcloud_configured =
-        channel_is_configured("nextcloud", &runtime, &saved_configs, nostr_configured);
-    let twitch_configured =
-        channel_is_configured("twitch", &runtime, &saved_configs, nostr_configured);
-    let tlon_configured = channel_is_configured("tlon", &runtime, &saved_configs, nostr_configured);
-    let zalo_configured = channel_is_configured("zalo", &runtime, &saved_configs, nostr_configured);
-
-    let mut channels = json!({
-        "discord": {
-            "configured": discord_configured,
-            "running": discord_running,
-            "connected": discord_connected,
-        },
-        "telegram": {
-            "configured": telegram_configured,
-            "running": telegram_running,
-            "connected": telegram_running,
-        },
-        "slack": {
-            "configured": slack_configured,
-            "running": slack_configured,
-            "connected": false,
-        },
-        "matrix": {
-            "configured": matrix_configured,
-            "running": matrix_running,
-            "connected": matrix_connected,
-            "pending_invites": matrix_pending_invites,
-        },
-        "arkret": {
-            "configured": arkret_configured,
-            "running": arkret_running,
-            "connected": arkret_connected,
-        },
-        "whatsapp": {
-            "configured": whatsapp_configured,
-            "running": whatsapp_configured,
-            "connected": false,
-            "linked": false,
-            "qr_data_url": Value::Null,
-        },
-        "signal": {
-            "configured": signal_configured,
-            "running": false,
-            "connected": false,
-        },
-        "mattermost": {
-            "configured": mattermost_configured,
-            "running": mattermost_configured,
-            "connected": false,
-        },
-        "googlechat": {
-            "configured": googlechat_configured,
-            "running": googlechat_configured,
-            "connected": false,
-        },
-        "webhook": {
-            "configured": webhook_configured,
-            "running": webhook_configured,
-            "connected": false,
-        },
-        "irc": {
-            "configured": irc_configured,
-            "running": false,
-            "connected": false,
-        },
-        "line": {
-            "configured": line_configured,
-            "running": line_configured,
-            "connected": false,
-        },
-        "qq": {
-            "configured": qq_configured,
-            "running": qq_configured,
-            "connected": false,
-        },
-        "wechat": {
-            "configured": wechat_configured,
-            "running": wechat_configured,
-            "connected": false,
-        },
-        "dingtalk": {
-            "configured": dingtalk_configured,
-            "running": dingtalk_running,
-            "connected": false,
-        },
-        "zalo": {
-            "configured": zalo_configured,
-            "running": false,
-            "connected": false,
-        },
-        "nextcloud": {
-            "configured": nextcloud_configured,
-            "running": false,
-            "connected": false,
-        },
-        "twitch": {
-            "configured": twitch_configured,
-            "running": false,
-            "connected": false,
-        },
-        "tlon": {
-            "configured": tlon_configured,
-            "running": false,
-            "connected": false,
-        },
-        "feishu": {
-            "configured": feishu_configured,
-            "running": feishu_running,
-            "connected": feishu_running,
-        },
-        "nostr": {
-            "configured": nostr_configured,
-            "running": nostr_configured,
-            "connected": nostr_configured,
-            "public_key": nostr_public_key,
-            "relay_count": nostr_relay_count,
-        },
-    });
+    let mut channels = Value::Object(
+        catalog()
+            .map(|spec| {
+                let configured = channel_is_configured(
+                    spec.platform,
+                    &runtime,
+                    &saved_configs,
+                    nostr_configured,
+                );
+                (spec.platform.to_owned(), platform_status(spec, configured))
+            })
+            .collect(),
+    );
+    channels["matrix"]["pending_invites"] = json!(matrix_pending_invites);
+    channels["nostr"]["public_key"] = nostr_public_key;
+    channels["nostr"]["relay_count"] = json!(nostr_relay_count);
+    channels["whatsapp"]["linked"] = json!(false);
+    channels["whatsapp"]["qr_data_url"] = Value::Null;
 
     // Overlay persisted channel configs so UI can restore configured channels on page load.
     if let Some(channels_map) = channels.as_object_mut() {
@@ -1245,7 +999,7 @@ pub(crate) async fn handle_channels_status(
                 .get_mut("discord")
                 .and_then(Value::as_object_mut)
         {
-            discord_entry.insert("running".to_owned(), json!(discord_running));
+            discord_entry.insert("running".to_owned(), json!(discord_runtime.connected));
             discord_entry.insert("connected".to_owned(), json!(discord_runtime.connected));
             if let Some(bot_user_id) = discord_runtime.bot_user_id.as_deref() {
                 discord_entry.insert("bot_user_id".to_owned(), json!(bot_user_id));
@@ -1334,7 +1088,11 @@ pub(crate) async fn handle_channels_status(
                 .get("connected")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let probe_status = if probe_requested {
+            let can_probe =
+                info.pointer("/capabilities/probe").and_then(Value::as_bool) == Some(true);
+            let probe_status = if !can_probe {
+                "unsupported".to_owned()
+            } else if probe_requested {
                 if !configured {
                     "not_configured".to_owned()
                 } else if connected {
@@ -1348,7 +1106,7 @@ pub(crate) async fn handle_channels_status(
                     .clone()
                     .unwrap_or_else(|| "unknown".to_owned())
             };
-            if probe_requested {
+            if probe_requested && can_probe {
                 crate::channels::runtime::record_channel_probe(platform, &probe_status).await;
             }
 
@@ -1401,6 +1159,11 @@ pub(crate) async fn handle_channels_status(
             .cloned()
             .collect::<HashSet<_>>()
     };
+    channels["matrix"]["started_count"] = json!(started_saved_channel_count(
+        "matrix",
+        &saved_configs,
+        &registry_started_channel_ids
+    ));
     let recovery_reports = channel.channel_recovery_registry().read().await.clone();
     let dingtalk_runtime_states = savfox_channels::dingtalk::dingtalk_stream_state_snapshot();
     let mut instances = serde_json::Map::new();
@@ -1413,7 +1176,7 @@ pub(crate) async fn handle_channels_status(
                 let connected = discord_runtime_states
                     .get(&saved.id)
                     .map(|state| state.connected)
-                    .unwrap_or(running);
+                    .unwrap_or(false);
                 (running, connected)
             }
             "telegram" => {
@@ -1423,8 +1186,9 @@ pub(crate) async fn handle_channels_status(
             }
             "matrix" => {
                 let runtime = matrix_runtime_states.get(&saved.id);
-                let running = runtime.is_some() || registry_started_channel_ids.contains(&saved.id);
-                let connected = runtime.map(|state| state.connected).unwrap_or(running);
+                let running = runtime.is_some()
+                    || (saved.enabled && ready && registry_started_channel_ids.contains(&saved.id));
+                let connected = runtime.is_some_and(|state| state.connected);
                 (running, connected)
             }
             "arkret" => {
@@ -1439,13 +1203,15 @@ pub(crate) async fn handle_channels_status(
                 savfox_channels::dingtalk::is_dingtalk_stream_running(&saved.id).await,
                 false,
             ),
-            "webhook" | "slack" | "mattermost" | "googlechat" | "line" | "whatsapp" | "qq"
-            | "wechat" => {
-                let active = saved.enabled && ready;
-                (active, false)
-            }
             _ => (false, false),
         };
+        // A platform is active when at least one of its instances is active.
+        if running {
+            channels[&platform]["running"] = json!(true);
+        }
+        if connected {
+            channels[&platform]["connected"] = json!(true);
+        }
         let last_error = match platform.as_str() {
             "discord" => discord_runtime_states
                 .get(&saved.id)
@@ -1470,6 +1236,8 @@ pub(crate) async fn handle_channels_status(
                 info.entry(response_key.to_owned()).or_insert(value);
             }
         }
+        info.entry("runtime_capability")
+            .or_insert_with(|| json!(crate::channels::recovery::runtime_capability(saved)));
         if let Some(state) = dingtalk_runtime_states.get(&saved.id) {
             info.insert("runtime_phase".to_owned(), json!(state.phase));
             info.insert("runtime_attempts".to_owned(), json!(state.attempt_count));
@@ -1703,680 +1471,94 @@ pub(crate) async fn handle_channels_status(
     }))
 }
 
+async fn runtime_target(
+    parameters: &Value,
+    home: &std::path::Path,
+) -> Result<savfox_core::config::channel_store::ChannelConfig, (i64, String)> {
+    use savfox_core::config::channel_store;
+    let id = channel_store::ChannelInstanceId::parse(super::super::utils::require_str(
+        parameters, "id",
+    )?)
+    .map_err(|error| (INVALID_REQUEST, error.to_string()))?;
+    let saved = channel_store::load_instance(home, &id)
+        .await
+        .map_err(|error| (INTERNAL_ERROR, error.to_string()))?
+        .ok_or_else(|| (INVALID_REQUEST, "unknown channel instance".to_owned()))?;
+    if let Some(platform) = parameters
+        .get("platform")
+        .or_else(|| parameters.get("channel"))
+        .and_then(Value::as_str)
+        && !channel_platform_matches_kind(&saved.kind, platform)
+    {
+        return Err((
+            INVALID_REQUEST,
+            "platform does not match channel id".to_owned(),
+        ));
+    }
+    if crate::channels::recovery::runtime_capability(&saved)
+        != crate::channels::recovery::ChannelRuntimeCapability::Persistent
+    {
+        return Err((
+            INVALID_REQUEST,
+            "this channel has no persistent listener".to_owned(),
+        ));
+    }
+    Ok(saved)
+}
+
 pub(crate) async fn handle_channels_login(
     parameters: &Value,
     channel: &Arc<GatewayChannel>,
     session_store: &Arc<SessionStore>,
 ) -> RpcResult {
-    let platform = parameters
-        .get("platform")
-        .or_else(|| parameters.get("channel"))
-        .and_then(|v| v.as_str())
-        .map(canonical_channel_platform)
-        .unwrap_or_default();
-    if platform.is_empty() {
-        return Err((INVALID_REQUEST, "missing 'platform' parameter".to_owned()));
-    }
-
-    let runtime = channel.runtime_channel_secrets().await;
-    let saved_configs = load_saved_channel_configs(channel).await;
-    let nostr_profile = load_nostr_profile(channel).await;
-    let nostr_configured = nostr_profile
-        .get("private_key")
-        .and_then(|v| v.as_str())
-        .is_some_and(|v| !v.trim().is_empty());
-    let is_configured = if requested_channel_instance_id(parameters).is_some() {
-        saved_configs.iter().any(|config| {
-            channel_platform_matches_kind(&config.kind, &platform)
-                && request_matches_channel_instance(parameters, config)
-                && config.enabled
-                && saved_channel_config_ready(config)
-        })
+    let saved = runtime_target(parameters, &channel.config().savfox_home).await?;
+    let status = if !saved.enabled || !saved_channel_config_ready(&saved) {
+        "needs_config"
+    } else if crate::channels::channel_runtime_alive(&saved, channel).await {
+        "already_running"
     } else {
-        channel_is_configured(&platform, &runtime, &saved_configs, nostr_configured)
+        crate::channels::start_saved_channel(
+            &saved,
+            &channel.channel_registry(),
+            channel,
+            session_store,
+        )
+        .await
+        .map_err(|error| {
+            (
+                INTERNAL_ERROR,
+                format!("failed to start '{}': {error}", saved.id),
+            )
+        })?;
+        crate::channels::note_channel_started(&saved, channel, session_store).await;
+        "started"
     };
-
-    if platform == "discord" {
-        if !is_configured {
-            return Ok(json!({
-                "platform": platform,
-                "status": "needs_config",
-                "configured": false,
-                "message": "Please configure discord in the channel settings",
-            }));
-        }
-
-        let mut started = 0_u32;
-        let mut already_running = 0_u32;
-        let mut webhook_mode = 0_u32;
-        let mut ready_configs = 0_u32;
-
-        for saved in &saved_configs {
-            if !channel_platform_matches_kind(&saved.kind, "discord")
-                || !request_matches_channel_instance(parameters, saved)
-                || !saved.enabled
-            {
-                continue;
-            }
-            let Some(parsed) =
-                savfox_channels::discord::DiscordChannelConfig::from_channel_config(saved)
-            else {
-                continue;
-            };
-            if !saved_channel_config_ready(saved) {
-                continue;
-            }
-
-            ready_configs = ready_configs.saturating_add(1);
-            if !parsed.stream_enabled() {
-                webhook_mode = webhook_mode.saturating_add(1);
-                continue;
-            }
-            if savfox_channels::discord::is_discord_stream_running(&saved.id).await {
-                already_running = already_running.saturating_add(1);
-                continue;
-            }
-
-            let sink = crate::channels::discord::discord_sink(
-                Arc::clone(channel),
-                Arc::clone(session_store),
-                saved.id.clone(),
-            );
-            savfox_channels::discord::start_discord_stream(&saved.id, &parsed, sink)
-                .await
-                .map_err(|err| {
-                    (
-                        INTERNAL_ERROR,
-                        format!("failed to start Discord stream '{}': {err}", saved.id),
-                    )
-                })?;
-            crate::channels::note_channel_started(saved, channel, session_store).await;
-            started = started.saturating_add(1);
-        }
-
-        let (status, message) = if started > 0 {
-            (
-                "started",
-                format!("Started {started} Discord stream channel(s)"),
-            )
-        } else if already_running > 0 {
-            (
-                "already_running",
-                format!("{already_running} Discord stream channel(s) already running"),
-            )
-        } else if webhook_mode > 0 {
-            (
-                "webhook_mode",
-                "Discord is configured in webhook mode; no gateway stream was started".to_owned(),
-            )
-        } else if ready_configs > 0 {
-            (
-                "configured",
-                "Discord is configured, but no enabled stream channel was found".to_owned(),
-            )
-        } else {
-            (
-                "already_configured",
-                "Discord credentials are configured via environment/runtime settings".to_owned(),
-            )
-        };
-
-        return Ok(json!({
-            "platform": platform,
-            "status": status,
-            "configured": true,
-            "started": started,
-            "already_running": already_running,
-            "message": message,
-        }));
-    }
-
-    if platform == "matrix" {
-        if !is_configured {
-            return Ok(json!({
-                "platform": platform,
-                "status": "needs_config",
-                "configured": false,
-                "message": "Please configure matrix in the channel settings",
-            }));
-        }
-
-        let registry = channel.channel_registry();
-        let started_channel_ids = registry
-            .read()
-            .await
-            .keys()
-            .cloned()
-            .collect::<HashSet<_>>();
-        let mut started = 0_u32;
-        let mut already_running = 0_u32;
-        let mut ready_configs = 0_u32;
-
-        for saved in &saved_configs {
-            if !channel_platform_matches_kind(&saved.kind, "matrix")
-                || !request_matches_channel_instance(parameters, saved)
-                || !saved.enabled
-                || !saved_channel_config_ready(saved)
-            {
-                continue;
-            }
-
-            ready_configs = ready_configs.saturating_add(1);
-            if started_channel_ids.contains(&saved.id) {
-                already_running = already_running.saturating_add(1);
-                continue;
-            }
-
-            crate::channels::start_matrix_channel(saved, &registry, channel, session_store)
-                .await
-                .map_err(|err| {
-                    (
-                        INTERNAL_ERROR,
-                        format!("failed to start Matrix channel '{}': {err}", saved.id),
-                    )
-                })?;
-            crate::channels::note_channel_started(saved, channel, session_store).await;
-            started = started.saturating_add(1);
-        }
-
-        let (status, message) = if started > 0 {
-            ("started", format!("Started {started} Matrix channel(s)"))
-        } else if already_running > 0 {
-            (
-                "already_running",
-                format!("{already_running} Matrix channel(s) already running"),
-            )
-        } else if ready_configs > 0 {
-            (
-                "configured",
-                "Matrix is configured, but no enabled channel was started".to_owned(),
-            )
-        } else {
-            (
-                "already_configured",
-                "Matrix credentials are configured via environment/runtime settings".to_owned(),
-            )
-        };
-
-        return Ok(json!({
-            "platform": platform,
-            "status": status,
-            "configured": true,
-            "started": started,
-            "already_running": already_running,
-            "message": message,
-        }));
-    }
-
-    if platform == "arkret" {
-        if !is_configured {
-            return Ok(json!({
-                "platform": platform,
-                "status": "needs_config",
-                "configured": false,
-                "message": "Please configure arkret in the channel settings",
-            }));
-        }
-
-        #[cfg(not(feature = "arkret"))]
-        {
-            return Err((
-                INVALID_REQUEST,
-                "Arkret support is not enabled in this build".to_owned(),
-            ));
-        }
-        #[cfg(feature = "arkret")]
-        {
-            let registry = channel.channel_registry();
-            let mut started = 0_u32;
-            let mut already_running = 0_u32;
-            let mut ready_configs = 0_u32;
-            let mut applet_configs = 0_u32;
-            let mut account_configs = 0_u32;
-
-            for saved in &saved_configs {
-                if !channel_platform_matches_kind(&saved.kind, "arkret")
-                    || !request_matches_channel_instance(parameters, saved)
-                    || !saved.enabled
-                    || !saved_channel_config_ready(saved)
-                {
-                    continue;
-                }
-
-                ready_configs = ready_configs.saturating_add(1);
-                let mode = saved
-                    .config
-                    .as_object()
-                    .map(arkret_mode_from_config_obj)
-                    .unwrap_or_else(|| "account".to_owned());
-
-                if mode == "applet" {
-                    applet_configs = applet_configs.saturating_add(1);
-                    if crate::channels::arkret_applet::is_arkret_applet_registered(&saved.id) {
-                        already_running = already_running.saturating_add(1);
-                        continue;
-                    }
-                    crate::channels::arkret_applet::start_arkret_applet_channel(
-                        saved,
-                        channel,
-                        session_store,
-                    )
-                    .await
-                    .map_err(|err| {
-                        (
-                            INTERNAL_ERROR,
-                            format!(
-                                "failed to start Arkret applet channel '{}': {err}",
-                                saved.id
-                            ),
-                        )
-                    })?;
-                } else {
-                    account_configs = account_configs.saturating_add(1);
-                    if crate::channels::arkret::arkret_account_listener_count(&saved.id) > 0 {
-                        already_running = already_running.saturating_add(1);
-                        continue;
-                    }
-                    crate::channels::arkret::start_arkret_channel(
-                        saved,
-                        &registry,
-                        channel,
-                        session_store,
-                    )
-                    .await
-                    .map_err(|err| {
-                        (
-                            INTERNAL_ERROR,
-                            format!(
-                                "failed to start Arkret account channel '{}': {err}",
-                                saved.id
-                            ),
-                        )
-                    })?;
-                }
-
-                crate::channels::note_channel_started(saved, channel, session_store).await;
-                started = started.saturating_add(1);
-            }
-
-            let (status, message) = if started > 0 {
-                ("started", format!("Started {started} Arkret channel(s)"))
-            } else if already_running > 0 {
-                (
-                    "already_running",
-                    format!("{already_running} Arkret channel(s) already running"),
-                )
-            } else if ready_configs > 0 {
-                (
-                    "configured",
-                    format!(
-                        "Arkret is configured (account: {account_configs}, applet: {applet_configs}), but no runtime was started"
-                    ),
-                )
-            } else {
-                (
-                    "needs_config",
-                    "No enabled Arkret channel has a valid account or applet config".to_owned(),
-                )
-            };
-
-            return Ok(json!({
-                "platform": platform,
-                "status": status,
-                "configured": true,
-                "started": started,
-                "already_running": already_running,
-                "account_configs": account_configs,
-                "applet_configs": applet_configs,
-                "message": message,
-            }));
-        }
-    }
-
-    if platform == "feishu" {
-        if !is_configured {
-            return Ok(json!({
-                "platform": platform,
-                "status": "needs_config",
-                "configured": false,
-                "message": "Please configure feishu in the channel settings",
-            }));
-        }
-
-        let mut started = 0_u32;
-        let mut already_running = 0_u32;
-        let mut stream_disabled = 0_u32;
-        for saved in &saved_configs {
-            if !channel_platform_matches_kind(&saved.kind, "feishu")
-                || !request_matches_channel_instance(parameters, saved)
-                || !saved.enabled
-            {
-                continue;
-            }
-            let Some(parsed) =
-                savfox_channels::feishu::FeishuChannelConfig::from_channel_config(saved)
-            else {
-                continue;
-            };
-            if !parsed.stream_enabled() {
-                stream_disabled = stream_disabled.saturating_add(1);
-                continue;
-            }
-            if savfox_channels::feishu::is_feishu_stream_running(&saved.id).await {
-                already_running = already_running.saturating_add(1);
-                continue;
-            }
-
-            let sink = crate::channels::feishu::feishu_sink(
-                Arc::clone(channel),
-                Arc::clone(session_store),
-                Some(saved.id.clone()),
-            );
-            savfox_channels::feishu::start_feishu_stream(&saved.id, &parsed, sink)
-                .await
-                .map_err(|err| {
-                    (
-                        INTERNAL_ERROR,
-                        format!("failed to start Feishu stream '{}': {err}", saved.id),
-                    )
-                })?;
-            crate::channels::note_channel_started(saved, channel, session_store).await;
-            started = started.saturating_add(1);
-        }
-
-        let (status, message) = if started > 0 {
-            (
-                "started",
-                format!("Started {started} Feishu stream channel(s)"),
-            )
-        } else if already_running > 0 {
-            (
-                "already_running",
-                format!("{already_running} Feishu stream channel(s) already running"),
-            )
-        } else if stream_disabled > 0 {
-            (
-                "webhook_mode",
-                "Feishu is configured in webhook mode; no stream channel was started".to_owned(),
-            )
-        } else {
-            (
-                "configured",
-                "Feishu is configured, but no enabled stream channel was found".to_owned(),
-            )
-        };
-
-        return Ok(json!({
-            "platform": platform,
-            "status": status,
-            "configured": true,
-            "started": started,
-            "already_running": already_running,
-            "message": message,
-        }));
-    }
-
-    if platform == "telegram" {
-        if !is_configured {
-            return Ok(json!({
-                "platform": platform,
-                "status": "needs_config",
-                "configured": false,
-                "message": "Please configure telegram in the channel settings",
-            }));
-        }
-
-        let mut started = 0_u32;
-        let mut already_running = 0_u32;
-        let mut polling_disabled = 0_u32;
-        for saved in &saved_configs {
-            if !channel_platform_matches_kind(&saved.kind, "telegram")
-                || !request_matches_channel_instance(parameters, saved)
-                || !saved.enabled
-            {
-                continue;
-            }
-            let Some(parsed) =
-                savfox_channels::telegram::TelegramChannelConfig::from_channel_config(saved)
-            else {
-                continue;
-            };
-            if !parsed.polling {
-                polling_disabled = polling_disabled.saturating_add(1);
-                continue;
-            }
-            if savfox_channels::telegram::is_telegram_polling_running(&saved.id).await {
-                already_running = already_running.saturating_add(1);
-                continue;
-            }
-
-            let sink = crate::channels::telegram::telegram_sink(
-                Arc::clone(channel),
-                Arc::clone(session_store),
-                saved.id.clone(),
-            );
-            savfox_channels::telegram::start_telegram_polling(&saved.id, &parsed, sink)
-                .await
-                .map_err(|err| {
-                    (
-                        INTERNAL_ERROR,
-                        format!("failed to start Telegram polling '{}': {err}", saved.id),
-                    )
-                })?;
-            crate::channels::note_channel_started(saved, channel, session_store).await;
-            started = started.saturating_add(1);
-        }
-
-        let (status, message) = if started > 0 {
-            (
-                "started",
-                format!("Started {started} Telegram polling channel(s)"),
-            )
-        } else if already_running > 0 {
-            (
-                "already_running",
-                format!("{already_running} Telegram polling channel(s) already running"),
-            )
-        } else if polling_disabled > 0 {
-            (
-                "webhook_mode",
-                "Telegram is configured in webhook mode; no polling channel was started".to_owned(),
-            )
-        } else {
-            (
-                "configured",
-                "Telegram is configured, but no enabled polling channel was found".to_owned(),
-            )
-        };
-
-        return Ok(json!({
-            "platform": platform,
-            "status": status,
-            "configured": true,
-            "started": started,
-            "already_running": already_running,
-            "message": message,
-        }));
-    }
-
-    Ok(json!({
-        "platform": platform,
-        "status": if is_configured { "already_configured" } else { "needs_config" },
-        "configured": is_configured,
-        "message": if is_configured {
-            format!("{platform} is already configured")
-        } else {
-            format!("Please configure {platform} in the channel settings")
-        }
-    }))
+    Ok(json!({"platform":saved.kind,"id":saved.id,"status":status}))
 }
 
 pub(crate) async fn handle_channels_logout(
     parameters: &Value,
     channel: &Arc<GatewayChannel>,
 ) -> RpcResult {
-    let platform = parameters
-        .get("platform")
-        .or_else(|| parameters.get("channel"))
-        .and_then(|v| v.as_str())
-        .map(canonical_channel_platform)
-        .unwrap_or_default();
-    if platform.is_empty() {
-        return Err((INVALID_REQUEST, "missing 'platform' parameter".to_owned()));
-    }
-
-    let mut secrets = channel.runtime_channel_secrets().await;
-    let mut stopped = 0_u32;
-    let instance_scoped = requested_channel_instance_id(parameters).is_some();
-    match platform.as_str() {
-        "discord" => {
-            if !instance_scoped {
-                secrets.discord_bot_token = None;
-            }
-            for saved in load_saved_channel_configs(channel).await {
-                if channel_platform_matches_kind(&saved.kind, "discord")
-                    && request_matches_channel_instance(parameters, &saved)
-                    && savfox_channels::discord::stop_discord_stream(&saved.id).await
-                {
-                    stopped = stopped.saturating_add(1);
-                }
-            }
-        }
-        "telegram" => {
-            if !instance_scoped {
-                secrets.telegram_bot_token = None;
-            }
-            for saved in load_saved_channel_configs(channel).await {
-                if channel_platform_matches_kind(&saved.kind, "telegram")
-                    && request_matches_channel_instance(parameters, &saved)
-                    && savfox_channels::telegram::stop_telegram_polling(&saved.id).await
-                {
-                    stopped = stopped.saturating_add(1);
-                }
-            }
-        }
-        "slack" => {
-            if !instance_scoped {
-                secrets.slack_bot_token = None;
-                secrets.slack_signing_secret = None;
-            }
-        }
-        "webhook" => {
-            if !instance_scoped {
-                secrets.webhook_secret = None;
-            }
-        }
-        "nostr" => {
-            let mut profile = load_nostr_profile(channel).await;
-            profile["private_key"] = json!("");
-            profile["public_key"] = json!("");
-            let _ = save_nostr_profile(channel, &profile).await;
-        }
-        "feishu" => {
-            for saved in load_saved_channel_configs(channel).await {
-                if channel_platform_matches_kind(&saved.kind, "feishu")
-                    && request_matches_channel_instance(parameters, &saved)
-                    && savfox_channels::feishu::stop_feishu_stream(&saved.id).await
-                {
-                    stopped = stopped.saturating_add(1);
-                }
-            }
-        }
-        "matrix" => {
-            let registry = channel.channel_registry();
-            let mut registry = registry.write().await;
-            for saved in load_saved_channel_configs(channel).await {
-                if channel_platform_matches_kind(&saved.kind, "matrix")
-                    && request_matches_channel_instance(parameters, &saved)
-                {
-                    let removed_registry = registry.remove(&saved.id).is_some();
-                    let had_appservice =
-                        crate::channels::matrix::matrix_appservice_channel_for(&saved.id).is_some();
-                    crate::channels::matrix::remove_matrix_appservice_channel(&saved.id);
-                    if removed_registry || had_appservice {
-                        stopped = stopped.saturating_add(1);
-                    }
-                }
-            }
-        }
-        "dingtalk" => {
-            for saved in load_saved_channel_configs(channel).await {
-                if channel_platform_matches_kind(&saved.kind, "dingtalk")
-                    && request_matches_channel_instance(parameters, &saved)
-                    && savfox_channels::dingtalk::stop_dingtalk_stream(&saved.id).await
-                {
-                    stopped = stopped.saturating_add(1);
-                }
-            }
-        }
-        "arkret" => {
-            #[cfg(feature = "arkret")]
-            {
-                for saved in load_saved_channel_configs(channel).await {
-                    if !channel_platform_matches_kind(&saved.kind, "arkret")
-                        || !request_matches_channel_instance(parameters, &saved)
-                    {
-                        continue;
-                    }
-                    // Account mode: abort long-poll listener tasks.
-                    let listeners =
-                        crate::channels::arkret::stop_arkret_account_listeners(&saved.id);
-                    // Applet mode: drop the registry entry so a stale bearer/
-                    // namespace can no longer match inbound transactions.
-                    let removed_applet =
-                        crate::channels::arkret_applet::remove_arkret_applet_channel(&saved.id)
-                            .unwrap_or(false);
-                    if listeners > 0 || removed_applet {
-                        stopped = stopped.saturating_add(1);
-                    }
-                }
-            }
-        }
-        "whatsapp" | "signal" | "mattermost" | "googlechat" | "irc" | "line" | "zalo"
-        | "nextcloud" | "twitch" | "tlon" | "qq" | "wechat" => {
-            // These platforms may not have runtime secrets yet
-        }
-        _ => {
-            return Err((INVALID_REQUEST, format!("unknown platform: {platform}")));
-        }
-    }
-    channel.set_runtime_channel_secrets(secrets).await;
-    let reports = channel.channel_recovery_registry();
-    for saved in load_saved_channel_configs(channel).await {
-        if channel_platform_matches_kind(&saved.kind, &platform)
-            && request_matches_channel_instance(parameters, &saved)
-            && crate::channels::recovery::runtime_capability(&saved)
-                == crate::channels::recovery::ChannelRuntimeCapability::Persistent
-        {
-            // Login/logout handlers historically stop the transport directly.
-            // Also use the common instance stop path so an explicit logout
-            // cancels its recovery supervisor instead of being restarted.
-            if crate::channels::stop_channel_instance(&saved, channel)
-                .await
-                .map_err(|error| {
-                    (
-                        INTERNAL_ERROR,
-                        format!("failed to stop channel '{}': {error}", saved.id),
-                    )
-                })?
-            {
-                stopped = stopped.saturating_add(1);
-            }
-            crate::channels::recovery::mark_channel_stopped(&reports, &saved, false).await;
-        }
-    }
-
-    Ok(json!({
-        "platform": platform,
-        "status": if matches!(platform.as_str(), "discord" | "telegram" | "dingtalk" | "feishu" | "matrix" | "arkret") && stopped > 0 {
-            "stopped"
-        } else if matches!(platform.as_str(), "discord" | "telegram" | "dingtalk" | "feishu" | "matrix" | "arkret") {
-            "already_stopped"
-        } else {
-            "logged_out"
-        },
-        "stopped": stopped,
-    }))
+    let saved = runtime_target(parameters, &channel.config().savfox_home).await?;
+    let stopped = crate::channels::stop_channel_instance(&saved, channel)
+        .await
+        .map_err(|error| {
+            (
+                INTERNAL_ERROR,
+                format!("failed to stop '{}': {error}", saved.id),
+            )
+        })?;
+    crate::channels::recovery::mark_channel_stopped(
+        &channel.channel_recovery_registry(),
+        &saved,
+        false,
+    )
+    .await;
+    Ok(
+        json!({"platform":saved.kind,"id":saved.id,"stopped":u32::from(stopped),
+        "status":if stopped {"stopped"} else {"already_stopped"}}),
+    )
 }
 
 pub(crate) async fn handle_channels_test(
@@ -2427,7 +1609,7 @@ pub(crate) async fn handle_channels_test(
         "platform": platform,
         "ok": configured,
         "message": if configured {
-            format!("{platform} test passed")
+            format!("{platform} configuration is present. No connection probe is available.")
         } else {
             format!("{platform} is not configured. Please add configuration in the channel settings.")
         }
@@ -3957,7 +3139,7 @@ mod tests {
 
     use super::{
         SavedChannelState, arkret_test_channel_config, insert_saved_channel_metadata,
-        matrix_test_channel_config, request_matches_channel_instance, saved_channel_config_ready,
+        matrix_test_channel_config, saved_channel_config_ready,
     };
     #[cfg(feature = "arkret")]
     use super::{insert_arkret_listener_summary, sanitize_arkret_runtime_key_label};
@@ -4030,14 +3212,51 @@ mod tests {
             Some("matrix-one".to_owned())
         );
         assert!(arkret_test_channel_config(&json!({"id": "arkret-missing"}), &saved).is_none());
-        assert!(request_matches_channel_instance(
-            &json!({"id": "arkret-two"}),
-            &saved[1]
-        ));
-        assert!(!request_matches_channel_instance(
-            &json!({"id": "arkret-two"}),
-            &saved[0]
-        ));
+    }
+
+    #[tokio::test]
+    async fn runtime_actions_require_an_exact_persistent_instance() {
+        use savfox_core::config::channel_store::merge_channel_config;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        for (kind, id) in [
+            ("matrix", "matrix-a"),
+            ("matrix", "matrix-b"),
+            ("whatsapp", "whatsapp-a"),
+        ] {
+            merge_channel_config(&home, kind, "same", &json!({"id":id}))
+                .await
+                .unwrap();
+        }
+        for invalid in [
+            json!({"platform":"matrix"}),
+            json!({"id":"matrix"}),
+            json!({"id":"matrix-a","platform":"discord"}),
+            json!({"id":"matrix-missing"}),
+            json!({"id":"whatsapp-a"}),
+        ] {
+            assert!(super::runtime_target(&invalid, &home).await.is_err());
+        }
+        let selected = super::runtime_target(&json!({"id":"matrix-b","platform":"matrix"}), &home)
+            .await
+            .unwrap();
+        assert_eq!(selected.id, "matrix-b");
+    }
+
+    #[test]
+    fn send_only_channel_needs_no_listener_or_form() {
+        let spec = savfox_gateway_shared::ChannelCapabilities {
+            send: true,
+            ..savfox_gateway_shared::ChannelCapabilities::new("mock")
+        };
+        let listed = json!(spec);
+        let status = super::platform_status(spec, true);
+        assert_eq!(status["capabilities"], listed);
+        assert_eq!(listed["send"], true);
+        assert_eq!(listed["configurable"], false);
+        assert_eq!(listed["receive"], false);
+        assert_eq!(status["running"], false);
+        assert_eq!(status["connected"], false);
     }
 
     #[test]

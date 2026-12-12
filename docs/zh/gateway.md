@@ -197,6 +197,8 @@ savfox gateway channels
 
 `channels.status` 的 `channels` 返回平台概览，`instances` 按实例 ID 返回健康状态。面板只统计已保存实例。错误字段统一为 `last_error`，缺失、空值或仅含空白的内容均不计错。指标使用下划线命名，`last_message_time` 和 `last_event_time` 是毫秒级 Unix 时间戳，`connection_uptime_ms` 是毫秒时长。
 
+`channels.list` 列出全部平台，分别用 `configurable`、`receive`、`send`、`probe`、`listener` 表示可配置、接收、发送、探测和常驻监听能力。`endpoint` 非空时提供 HTTP 入站地址。配置 Webhook 不代表监听器已运行。没有探测能力时，`channels.test` 只检查配置。调用 `channels.login` 和 `channels.logout` 必须传已保存的 `id`，且该实例的 `runtime_capability` 必须为 `persistent`。保存配置后服务端会自动更新该实例的运行状态。停止监听不再清除平台凭据。
+
 ### 节点
 
 管理多节点配置中的已连接节点：
