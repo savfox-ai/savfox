@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rmcp::model::{ErrorData, RequestId};
+use rmcp::model::RequestId;
 use savfox_core::SavfoxSession;
 use savfox_core::protocol::{Op, ReviewDecision};
 use savfox_protocol::SessionId;
@@ -9,6 +9,8 @@ use savfox_protocol::parse_command::ParsedCommand;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::error;
+
+use crate::outgoing_message::APPROVAL_TIMEOUT;
 
 /// Conforms to the MCP elicitation request params shape, so it can be used as
 /// the `params` field of an `elicitation/create` request.
@@ -44,7 +46,7 @@ pub struct ExecApprovalResponse {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn handle_exec_approval_request(
+pub(crate) fn handle_exec_approval_request(
     command: Vec<String>,
     cwd: PathBuf,
     outgoing: Arc<crate::outgoing_message::OutgoingMessageSender>,
@@ -75,64 +77,17 @@ pub(crate) async fn handle_exec_approval_request(
         savfox_cwd: cwd,
         savfox_parsed_cmd,
     };
-    let params_json = match serde_json::to_value(&params) {
-        Ok(value) => value,
-        Err(err) => {
-            let message = format!("Failed to serialize ExecApprovalElicitRequestParams: {err}");
-            error!("{message}");
-
-            outgoing
-                .send_error(request_id.clone(), ErrorData::invalid_params(message, None))
-                .await;
-
-            return;
+    let approval = outgoing.request_approval(request_id, serde_json::to_value(&params));
+    tokio::spawn(async move {
+        let decision = approval.wait(APPROVAL_TIMEOUT).await;
+        if let Err(err) = savfox
+            .submit(Op::ExecApproval {
+                id: event_id,
+                decision,
+            })
+            .await
+        {
+            error!("failed to submit ExecApproval: {err}");
         }
-    };
-
-    let on_response = outgoing
-        .send_request("elicitation/create", Some(params_json))
-        .await;
-
-    // Listen for the response on a separate task so we don't block the main agent loop.
-    {
-        let savfox = savfox.clone();
-        let event_id = event_id.clone();
-        tokio::spawn(async move {
-            on_exec_approval_response(event_id, on_response, savfox).await;
-        });
-    }
-}
-
-async fn on_exec_approval_response(
-    event_id: String,
-    receiver: tokio::sync::oneshot::Receiver<serde_json::Value>,
-    savfox: Arc<SavfoxSession>,
-) {
-    // Resolve the decision, failing closed (Denied) on any error. If the
-    // elicitation channel drops we must still submit a decision, otherwise the
-    // exec call hangs forever waiting on approval (matches patch_approval.rs).
-    let response = match receiver.await {
-        Ok(value) => serde_json::from_value::<ExecApprovalResponse>(value).unwrap_or_else(|err| {
-            error!("failed to deserialize ExecApprovalResponse: {err}");
-            ExecApprovalResponse {
-                decision: ReviewDecision::Denied,
-            }
-        }),
-        Err(err) => {
-            error!("exec approval request channel closed without a response: {err:?}");
-            ExecApprovalResponse {
-                decision: ReviewDecision::Denied,
-            }
-        }
-    };
-
-    if let Err(err) = savfox
-        .submit(Op::ExecApproval {
-            id: event_id,
-            decision: response.decision,
-        })
-        .await
-    {
-        error!("failed to submit ExecApproval: {err}");
-    }
+    });
 }

@@ -34,6 +34,13 @@ pub(crate) struct MessageProcessor {
     running_requests_id_to_savfox_uuid: Arc<Mutex<HashMap<RequestId, SessionId>>>,
 }
 
+impl Drop for MessageProcessor {
+    fn drop(&mut self) {
+        // Session tasks can outlive stdin and still own the outgoing sender.
+        self.outgoing.close_approvals();
+    }
+}
+
 impl MessageProcessor {
     /// Create a new `MessageProcessor`, retaining a handle to the outgoing
     /// `Sender` so handlers can enqueue messages to be written to stdout.
@@ -143,10 +150,10 @@ impl MessageProcessor {
         }
     }
 
-    pub(crate) async fn process_response(&mut self, response: JsonRpcResponse<serde_json::Value>) {
+    pub(crate) fn process_response(&mut self, response: JsonRpcResponse<serde_json::Value>) {
         tracing::info!("<- response: {:?}", response);
         let JsonRpcResponse { id, result, .. } = response;
-        self.outgoing.notify_client_response(id, result).await
+        self.outgoing.resolve(id, Ok(result));
     }
 
     pub(crate) async fn process_notification(
@@ -174,7 +181,11 @@ impl MessageProcessor {
     }
 
     pub(crate) fn process_error(&mut self, err: JsonRpcError) {
-        tracing::error!("<- error: {:?}", err);
+        if let Some(id) = err.id {
+            self.outgoing.resolve(id, Err(err.error));
+        } else {
+            tracing::warn!("client returned an uncorrelated JSON-RPC error");
+        }
     }
 
     async fn handle_initialize(
@@ -483,6 +494,7 @@ impl MessageProcessor {
             tracing::debug!("Ignoring MCP cancellation without a request id");
             return;
         };
+        self.outgoing.cancel_approvals(&request_id);
         // Create a stable string form early for logging and submission id.
         let request_id_string = request_id.to_string();
 
@@ -534,5 +546,41 @@ impl MessageProcessor {
 
     fn handle_initialized_notification(&self) {
         tracing::info!("notifications/initialized");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use pretty_assertions::assert_eq;
+    use savfox_core::protocol::ReviewDecision;
+
+    use super::*;
+    use crate::outgoing_message::OutgoingMessage;
+
+    #[tokio::test]
+    async fn rpc_error_denies_approval_while_stdio_stays_open() {
+        let home = tempfile::tempdir().unwrap();
+        let config = core_test_support::load_default_config_for_test(&home).await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut processor =
+            MessageProcessor::new(OutgoingMessageSender::new(tx), None, Arc::new(config));
+        let pending = processor
+            .outgoing
+            .request_approval(RequestId::Number(42), Ok(json!({})));
+        let Some(OutgoingMessage::Request(request)) = rx.recv().await else {
+            panic!("missing elicitation");
+        };
+        processor.process_error(serde_json::from_value(json!({
+            "jsonrpc": "2.0", "id": request.id, "error": {"code": -32601, "message": "unavailable"}
+        })).unwrap());
+        let decision = tokio::time::timeout(
+            Duration::from_secs(2),
+            pending.wait(crate::outgoing_message::APPROVAL_TIMEOUT),
+        )
+        .await
+        .unwrap();
+        assert_eq!(decision, ReviewDecision::Denied);
     }
 }

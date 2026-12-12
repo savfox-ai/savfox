@@ -66,7 +66,7 @@ pub async fn run_main(savfox_linux_sandbox_exe: Option<PathBuf>) -> IoResult<()>
             while let Some(msg) = incoming_rx.recv().await {
                 match msg {
                     JsonRpcMessage::Request(r) => processor.process_request(r).await,
-                    JsonRpcMessage::Response(r) => processor.process_response(r).await,
+                    JsonRpcMessage::Response(r) => processor.process_response(r),
                     JsonRpcMessage::Notification(n) => processor.process_notification(n).await,
                     JsonRpcMessage::Error(e) => processor.process_error(e),
                 }

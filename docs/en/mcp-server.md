@@ -91,3 +91,5 @@ When invoked as a tool by an external agent, Savfox can:
 ## Approval Handling
 
 When the MCP server needs to execute potentially dangerous operations, it follows the configured approval policy. The calling MCP client receives approval requests and can respond programmatically or prompt the user.
+
+Command and patch approvals wait up to five minutes. A client error, malformed decision, cancellation, disconnect or timeout results in denial. Late responses cannot change the decision.

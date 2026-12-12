@@ -1,24 +1,68 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use rmcp::model::{
     CustomNotification, CustomRequest, ErrorData, JsonRpcError, JsonRpcMessage,
     JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, JsonRpcVersion2_0, RequestId,
 };
-use savfox_core::protocol::Event;
+use savfox_core::protocol::{Event, ReviewDecision};
 use savfox_protocol::SessionId;
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 use tracing::warn;
 
 pub(crate) type OutgoingJsonRpcMessage = JsonRpcMessage<CustomRequest, Value, CustomNotification>;
+
+pub(crate) const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+
+type Reply = Result<Value, ErrorData>;
+struct Callback {
+    parent: RequestId,
+    sender: oneshot::Sender<Reply>,
+}
+type Callbacks = HashMap<RequestId, Callback>;
+
+/// The registration lives exactly as long as its waiter, including task aborts.
+pub(crate) struct Approval {
+    outgoing: Arc<OutgoingMessageSender>,
+    id: RequestId,
+    receiver: oneshot::Receiver<Reply>,
+}
+
+impl Drop for Approval {
+    fn drop(&mut self) {
+        if let Some(callbacks) = self.outgoing.callbacks().as_mut() {
+            callbacks.remove(&self.id);
+        }
+    }
+}
+
+impl Approval {
+    pub(crate) async fn wait(mut self, timeout: Duration) -> ReviewDecision {
+        tokio::select! {
+            reply = &mut self.receiver => {
+                if let Ok(Ok(value)) = reply
+                    && let Ok(response) = serde_json::from_value::<crate::ExecApprovalResponse>(value) {
+                    return response.decision;
+                }
+            }
+            _ = self.outgoing.sender.closed() => {}
+            _ = tokio::time::sleep(timeout) => {}
+        }
+        warn!(id = ?self.id, "approval failed, cancelled or expired; denying");
+        ReviewDecision::Denied
+    }
+}
 
 /// Sends messages to the client and manages request callbacks.
 pub(crate) struct OutgoingMessageSender {
     next_request_id: AtomicI64,
     sender: mpsc::UnboundedSender<OutgoingMessage>,
-    request_id_to_callback: Mutex<HashMap<RequestId, oneshot::Sender<Value>>>,
+    // None permanently closes registration when the input stream ends.
+    callbacks: Mutex<Option<Callbacks>>,
 }
 
 impl OutgoingMessageSender {
@@ -26,48 +70,61 @@ impl OutgoingMessageSender {
         Self {
             next_request_id: AtomicI64::new(0),
             sender,
-            request_id_to_callback: Mutex::new(HashMap::new()),
+            callbacks: Mutex::new(Some(HashMap::new())),
         }
     }
 
-    pub(crate) async fn send_request(
-        &self,
-        method: &str,
-        params: Option<serde_json::Value>,
-    ) -> oneshot::Receiver<Value> {
+    fn callbacks(&self) -> MutexGuard<'_, Option<Callbacks>> {
+        self.callbacks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn request_approval(
+        self: &Arc<Self>,
+        parent: RequestId,
+        params: serde_json::Result<Value>,
+    ) -> Approval {
         let id = RequestId::Number(self.next_request_id.fetch_add(1, Ordering::Relaxed));
-        let outgoing_message_id = id.clone();
-        let (tx_approve, rx_approve) = oneshot::channel();
-        {
-            let mut request_id_to_callback = self.request_id_to_callback.lock().await;
-            request_id_to_callback.insert(id, tx_approve);
+        let (sender, receiver) = oneshot::channel();
+        let approval = Approval {
+            outgoing: self.clone(),
+            id: id.clone(),
+            receiver,
+        };
+        // Every early return drops the sender, so even serialization or queue
+        // failure completes the same fail-closed decision path.
+        let Ok(params) = params else { return approval };
+        let mut guard = self.callbacks();
+        let Some(callbacks) = guard.as_mut() else {
+            return approval;
+        };
+        let request = OutgoingRequest {
+            id: id.clone(),
+            method: "elicitation/create".to_owned(),
+            params: Some(params),
+        };
+        if self.sender.send(OutgoingMessage::Request(request)).is_ok() {
+            callbacks.insert(id, Callback { parent, sender });
         }
-
-        let outgoing_message = OutgoingMessage::Request(OutgoingRequest {
-            id: outgoing_message_id,
-            method: method.to_owned(),
-            params,
-        });
-        let _ = self.sender.send(outgoing_message);
-        rx_approve
+        approval
     }
 
-    pub(crate) async fn notify_client_response(&self, id: RequestId, result: Value) {
-        let entry = {
-            let mut request_id_to_callback = self.request_id_to_callback.lock().await;
-            request_id_to_callback.remove_entry(&id)
-        };
-
-        match entry {
-            Some((id, sender)) => {
-                if let Err(err) = sender.send(result) {
-                    warn!("could not notify callback for {id:?} due to: {err:?}");
-                }
-            }
-            None => {
-                warn!("could not find callback for {id:?}");
-            }
+    pub(crate) fn resolve(&self, id: RequestId, result: Reply) {
+        let entry = self.callbacks().as_mut().and_then(|map| map.remove(&id));
+        if let Some(callback) = entry {
+            let _ = callback.sender.send(result);
         }
+    }
+
+    pub(crate) fn cancel_approvals(&self, parent: &RequestId) {
+        if let Some(callbacks) = self.callbacks().as_mut() {
+            callbacks.retain(|_, callback| &callback.parent != parent);
+        }
+    }
+
+    pub(crate) fn close_approvals(&self) {
+        *self.callbacks() = None;
     }
 
     pub(crate) async fn send_response<T: Serialize>(&self, id: RequestId, response: T) {
@@ -233,6 +290,84 @@ mod tests {
     use tempfile::NamedTempFile;
 
     use super::*;
+
+    fn approval_fixture() -> (
+        Arc<OutgoingMessageSender>,
+        mpsc::UnboundedReceiver<OutgoingMessage>,
+    ) {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        (Arc::new(OutgoingMessageSender::new(sender)), receiver)
+    }
+
+    #[tokio::test]
+    async fn client_error_completes_only_its_approval_once() {
+        let (outgoing, mut rx) = approval_fixture();
+        let first = outgoing.request_approval(RequestId::Number(4), Ok(json!({})));
+        let second = outgoing.request_approval(RequestId::Number(5), Ok(json!({})));
+        let Some(OutgoingMessage::Request(a)) = rx.recv().await else {
+            panic!("first request")
+        };
+        let Some(OutgoingMessage::Request(b)) = rx.recv().await else {
+            panic!("second request")
+        };
+        outgoing.resolve(
+            a.id.clone(),
+            Err(ErrorData::internal_error("client error", None)),
+        );
+        outgoing.resolve(a.id, Ok(json!({"decision":"approved"})));
+        assert_eq!(
+            first.wait(Duration::from_secs(1)).await,
+            ReviewDecision::Denied
+        );
+        assert_eq!(outgoing.callbacks().as_ref().unwrap().len(), 1);
+        outgoing.resolve(b.id, Ok(json!({"decision": ReviewDecision::Approved})));
+        assert_eq!(
+            second.wait(Duration::from_secs(1)).await,
+            ReviewDecision::Approved
+        );
+        assert!(outgoing.callbacks().as_ref().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn approval_waiters_are_reclaimed_on_timeout_drop_and_cancellation() {
+        let (outgoing, _rx) = approval_fixture();
+        let request = || outgoing.request_approval(RequestId::Number(7), Ok(json!({})));
+        assert_eq!(request().wait(Duration::ZERO).await, ReviewDecision::Denied);
+        drop(request());
+        assert!(outgoing.callbacks().as_ref().unwrap().is_empty());
+        let pending = request();
+        outgoing.cancel_approvals(&RequestId::Number(7));
+        assert!(outgoing.callbacks().as_ref().unwrap().is_empty());
+        assert_eq!(
+            pending.wait(Duration::from_secs(1)).await,
+            ReviewDecision::Denied
+        );
+    }
+
+    #[tokio::test]
+    async fn approval_fails_closed_on_input_eof_or_output_failure() {
+        let (outgoing, _rx) = approval_fixture();
+        let pending = outgoing.request_approval(RequestId::Number(1), Ok(json!({})));
+        outgoing.close_approvals();
+        assert_eq!(
+            pending.wait(Duration::from_secs(1)).await,
+            ReviewDecision::Denied
+        );
+        assert!(outgoing.callbacks().is_none());
+        let (outgoing, rx) = approval_fixture();
+        let request = || outgoing.request_approval(RequestId::Number(2), Ok(json!({})));
+        let pending = request();
+        drop(rx);
+        assert_eq!(
+            pending.wait(Duration::from_secs(1)).await,
+            ReviewDecision::Denied
+        );
+        assert_eq!(
+            request().wait(Duration::from_secs(1)).await,
+            ReviewDecision::Denied
+        );
+        assert!(outgoing.callbacks().as_ref().unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn legacy_response_omits_new_sdk_result_discriminator() {
