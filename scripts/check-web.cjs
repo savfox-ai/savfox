@@ -86,7 +86,7 @@ function fixture(method, params) {
       return { written: true, metadata: terminalMetadata() };
     case 'agent.terminal.pty.close': terminalRunning = false; return { closed: true, metadata: terminalMetadata() };
     case 'channels.config.list': return [channel];
-    case 'channels.config.get': return { config: params.channel === channel.id || params.channel === channel.kind ? channel : null };
+    case 'channels.config.get': return { config: params.channel === channel.id ? channel : null };
     case 'channels.status': {
       const discord = { platform: 'discord', configured: true, connected: channelRunning, running: channelRunning };
       if (params.channel) {
@@ -97,7 +97,8 @@ function fixture(method, params) {
       return { channels: { discord }, instances: { [channel.id]: { ...discord, id: channel.id } } };
     }
     case 'channels.config.save': {
-      if (params.id) channel.id = params.id;
+      assert(params.id, 'Channel save requires an instance id');
+      channel.id = params.id;
       if (params.name) channel.name = params.name;
       if (typeof params.config?.enabled === 'boolean') channel.enabled = params.config.enabled;
       channel.config = { ...channel.config, ...params.config };

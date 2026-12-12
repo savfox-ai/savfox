@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Wire value used in place of a configured channel credential.
 ///
@@ -56,271 +56,76 @@ pub struct ChannelsResponse {
     pub channels: Vec<ChannelEntry>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// The unfiltered status response. The two maps have different keys and denominators.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct ChannelsStatusSnapshot {
-    pub ts: Option<i64>,
-    pub channels: Option<HashMap<String, ChannelStatusSnapshot>>,
-    pub instances: Option<HashMap<String, ChannelInstanceStatusSnapshot>>,
+    #[serde(default)]
+    pub channels: HashMap<String, ChannelStatusSnapshot>,
+    #[serde(default)]
+    pub instances: HashMap<String, ChannelStatusSnapshot>,
 }
 
-/// Common status fields returned for each platform by `channels.status`.
-///
-/// Platform-specific fields are intentionally ignored during deserialization;
-/// consumers of the aggregate status response only need this common subset.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+/// Common projection of a platform or instance. Platform-specific details remain
+/// available in the single-channel response.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
 pub struct ChannelStatusSnapshot {
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub saved: Option<bool>,
-    pub enabled: Option<bool>,
-    pub id: Option<String>,
-    pub channel_name: Option<String>,
-    pub slug: Option<String>,
-    pub bot_username: Option<String>,
-    pub user_id: Option<String>,
-    #[serde(alias = "lastError")]
+    pub configured: bool,
+    pub running: bool,
+    pub connected: bool,
     pub last_error: Option<String>,
-    pub accounts: Option<Vec<ChannelAccountSnapshot>>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct ChannelInstanceStatusSnapshot {
-    pub platform: String,
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub enabled: Option<bool>,
-    pub id: Option<String>,
-    pub channel_name: Option<String>,
-    pub slug: Option<String>,
-    pub runtime_capability: Option<String>,
     pub recovery_phase: Option<String>,
     pub health_state: Option<String>,
-    pub startup_attempts: Option<u32>,
-    pub startup_updated_at: Option<String>,
-    pub runtime_phase: Option<String>,
-    pub runtime_attempts: Option<u32>,
-    pub runtime_ready: Option<bool>,
-    pub last_reason_code: Option<String>,
-    pub authority_status: Option<String>,
-    pub local_requested_scope: Option<Vec<String>>,
-    pub verified_authorization_scope: Option<Vec<String>>,
-    pub missing_required_actions: Option<Vec<String>>,
-    #[serde(alias = "lastError")]
-    pub last_error: Option<String>,
+    pub last_message_time: Option<u64>,
+    pub last_event_time: Option<u64>,
+    pub connection_uptime_ms: Option<u64>,
+    pub error_rate: Option<f64>,
+    pub messages_total: Option<u64>,
+    pub messages_failed: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct ChannelAccountSnapshot {
-    #[serde(default, alias = "accountId")]
-    pub account_id: String,
-    pub name: Option<String>,
-    pub enabled: Option<bool>,
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub last_inbound_at: Option<i64>,
-    pub last_outbound_at: Option<i64>,
-    pub last_error: Option<String>,
+impl ChannelStatusSnapshot {
+    pub fn error(&self) -> Option<&str> {
+        self.last_error
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    }
+
+    pub fn needs_attention(&self) -> bool {
+        self.error().is_some()
+            || matches!(
+                self.recovery_phase.as_deref(),
+                Some("failed" | "retrying" | "migration_required" | "unsupported_runtime")
+            )
+            || self.health_state.as_deref() == Some("degraded")
+    }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct DiscordStatus {
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub guild_count: Option<u32>,
-    pub last_activity: Option<i64>,
-    pub last_error: Option<String>,
-    pub bot_username: Option<String>,
-    pub bot_avatar_url: Option<String>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChannelHealthCounts {
+    pub connected: usize,
+    pub running: usize,
+    pub disconnected: usize,
+    pub errors: usize,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct TelegramStatus {
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub mode: Option<String>,
-    pub bot_username: Option<String>,
-    pub last_probe_at: Option<i64>,
-    pub last_error: Option<String>,
-    pub probe: Option<TelegramProbeResult>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct TelegramProbeResult {
-    pub ok: Option<bool>,
-    pub status: Option<String>,
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct WhatsAppStatus {
-    pub configured: Option<bool>,
-    pub linked: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub auth_age_ms: Option<i64>,
-    pub last_connected_at: Option<i64>,
-    pub last_message_at: Option<i64>,
-    pub last_error: Option<String>,
-    pub qr_data_url: Option<String>,
-    pub self_user: Option<WhatsAppSelfUser>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct WhatsAppSelfUser {
-    pub push_name: Option<String>,
-    pub id: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct SlackStatus {
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub workspace_name: Option<String>,
-    pub last_activity: Option<i64>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct SignalStatus {
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub phone_number: Option<String>,
-    pub last_activity: Option<i64>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct IMessageStatus {
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub last_activity: Option<i64>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct NostrStatus {
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub public_key: Option<String>,
-    pub relay_count: Option<u32>,
-    pub last_activity: Option<i64>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct GoogleChatStatus {
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub last_activity: Option<i64>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct MatrixStatus {
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub mode: Option<String>,
-    pub homeserver: Option<String>,
-    pub user_id: Option<String>,
-    pub room_count: Option<u32>,
-    pub pending_invites: Option<u32>,
-    pub auto_join: Option<String>,
-    pub appservice_url: Option<String>,
-    pub sender_localpart: Option<String>,
-    pub user_prefix: Option<String>,
-    pub server_name: Option<String>,
-    pub config_id: Option<String>,
-    pub registration: Option<serde_json::Value>,
-    pub last_activity: Option<i64>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct ArkretStatus {
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub mode: Option<String>,
-    pub base_url: Option<String>,
-    pub service_id: Option<String>,
-    pub account_id: Option<String>,
-    pub principal_id: Option<String>,
-    pub applet_id: Option<String>,
-    pub protocol_count: Option<u32>,
-    pub namespace_count: Option<u32>,
-    pub instance_count: Option<u32>,
-    pub ready_count: Option<u32>,
-    pub retrying_count: Option<u32>,
-    pub migration_required_count: Option<u32>,
-    pub failed_count: Option<u32>,
-    pub health_state: Option<String>,
-    pub last_activity: Option<i64>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct MattermostStatus {
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub server_url: Option<String>,
-    pub team_name: Option<String>,
-    pub bot_username: Option<String>,
-    pub last_activity: Option<i64>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct LineStatus {
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub bot_name: Option<String>,
-    pub last_activity: Option<i64>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct FeishuStatus {
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub app_id: Option<String>,
-    pub bot_name: Option<String>,
-    pub last_activity: Option<i64>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct IrcStatus {
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub server: Option<String>,
-    pub nickname: Option<String>,
-    pub channel_count: Option<u32>,
-    pub last_activity: Option<i64>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct MsTeamsStatus {
-    pub configured: Option<bool>,
-    pub running: Option<bool>,
-    pub connected: Option<bool>,
-    pub tenant_id: Option<String>,
-    pub bot_name: Option<String>,
-    pub last_activity: Option<i64>,
-    pub last_error: Option<String>,
+impl ChannelsStatusSnapshot {
+    /// Count saved instances only. An empty map means zero saved instances.
+    pub fn instance_health(&self) -> ChannelHealthCounts {
+        let mut counts = ChannelHealthCounts::default();
+        for status in self.instances.values() {
+            if status.running && status.connected {
+                counts.connected += 1;
+            } else if status.running {
+                counts.running += 1;
+            } else if status.configured {
+                counts.disconnected += 1;
+            }
+            counts.errors += usize::from(status.error().is_some());
+        }
+        counts
+    }
 }
 
 #[cfg(test)]
@@ -352,58 +157,37 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_channel_status_deserializes_common_fields() {
-        let snapshot: ChannelsStatusSnapshot = serde_json::from_value(json!({
-            "channels": {
-                "discord": {
-                    "configured": true,
-                    "running": true,
-                    "connected": false,
-                    "id": "discord-main",
-                    "channel_name": "Main Discord",
-                    "last_error": "connection lost",
-                    "guild_count": 3
-                },
-                "legacy": {
-                    "configured": true,
-                    "lastError": "legacy error"
-                }
-            },
-            "instances": {
-                "discord-main": {
-                    "platform": "discord",
-                    "configured": true,
-                    "running": true,
-                    "connected": false,
-                    "runtime_capability": "persistent",
-                    "recovery_phase": "ready",
-                    "health_state": "listening",
-                    "startup_attempts": 1
-                }
-            }
+    fn instance_counts_never_include_platforms_or_blank_errors() {
+        let mut snapshot: ChannelsStatusSnapshot = serde_json::from_value(json!({
+            "channels":{"discord":{"running":true,"last_error":"platform only"}}
         }))
-        .expect("channel status should deserialize");
-
-        let channels = snapshot
-            .channels
-            .as_ref()
-            .expect("channels should be present");
-        let discord = channels.get("discord").expect("discord should be present");
-        assert_eq!(discord.connected, Some(false));
-        assert_eq!(discord.id.as_deref(), Some("discord-main"));
-        assert_eq!(discord.last_error.as_deref(), Some("connection lost"));
+        .unwrap();
         assert_eq!(
-            channels
-                .get("legacy")
-                .and_then(|status| status.last_error.as_deref()),
-            Some("legacy error")
+            snapshot.instance_health(),
+            super::ChannelHealthCounts::default()
         );
-        let instance = snapshot
-            .instances
-            .as_ref()
-            .and_then(|instances| instances.get("discord-main"))
-            .expect("instance status should be present");
-        assert_eq!(instance.recovery_phase.as_deref(), Some("ready"));
-        assert_eq!(instance.health_state.as_deref(), Some("listening"));
+        snapshot.instances = serde_json::from_value(json!({
+            "discord-a":{"running":true,"connected":true,"last_error":"   "},
+            "matrix-b":{"configured":true,"last_error":"lost connection"},
+            "arkret-c":{"running":true,"last_error":null,"recovery_phase":"retrying"}
+        }))
+        .unwrap();
+        assert_eq!(
+            snapshot.instance_health(),
+            super::ChannelHealthCounts {
+                connected: 1,
+                running: 1,
+                disconnected: 1,
+                errors: 1
+            }
+        );
+        assert!(snapshot.instances["arkret-c"].needs_attention());
+        assert!(!snapshot.instances["discord-a"].needs_attention());
+        let wire = serde_json::to_value(&snapshot).unwrap();
+        assert!(wire["instances"]["matrix-b"].get("lastError").is_none());
+        assert_eq!(
+            serde_json::from_value::<ChannelsStatusSnapshot>(wire).unwrap(),
+            snapshot
+        );
     }
 }

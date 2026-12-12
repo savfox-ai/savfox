@@ -67,10 +67,11 @@ async fn service(home: &std::path::Path, gateway: &GatewayConfig) -> Service {
 
 fn save_channel(home: &std::path::Path, platform: &str, enabled: bool, secret: Option<&str>) {
     std::fs::create_dir_all(home.join("channels")).unwrap();
+    let id = format!("{platform}-test");
     std::fs::write(
-        home.join("channels").join(format!("{platform}.json")),
+        home.join("channels").join(format!("{id}.json")),
         json!({
-            "id":platform,"kind":platform,"name":platform,"enabled":enabled,
+            "id":id,"kind":platform,"name":platform,"enabled":enabled,
             "config":{"webhook_secret":secret,"secret":secret,"app_secret":secret,"app_password":secret,"app_id":"app","access_token":"token"}
         })
         .to_string(),

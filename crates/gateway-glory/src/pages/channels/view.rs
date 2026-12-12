@@ -1,12 +1,13 @@
 //! Channel configuration and runtime views built with semantic widgets.
 use super::*;
+use savfox_gateway_shared::{ChannelStatusSnapshot, ChannelsStatusSnapshot};
 
 type FormValues = Cage<HashMap<String, String>>;
 
 #[derive(Clone)]
 struct Dashboard {
     configs: Cage<Value>,
-    status: Cage<Value>,
+    status: Cage<ChannelsStatusSnapshot>,
     error: Cage<String>,
     busy: Cage<bool>,
 }
@@ -121,7 +122,7 @@ fn reload(ctx: &AppContext, state: &Dashboard) {
         let (configs, status) = futures::future::join(
             ctx.rpc.call::<Value>("channels.config.list", None),
             ctx.rpc
-                .call::<Value>("channels.status", Some(json!({"probe":false}))),
+                .call::<ChannelsStatusSnapshot>("channels.status", Some(json!({"probe":false}))),
         )
         .await;
         match configs {
@@ -179,15 +180,6 @@ fn toggle_enabled(ctx: &AppContext, state: &Dashboard, entry: SavedChannelSummar
     });
 }
 
-fn channel_status(status: &Value, id: &str, kind: &str) -> Value {
-    status
-        .get("instances")
-        .and_then(|values| values.get(id))
-        .or_else(|| status.get("channels").and_then(|values| values.get(kind)))
-        .cloned()
-        .unwrap_or(Value::Null)
-}
-
 pub(crate) fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
     let path = path.split('?').next().unwrap_or(path).trim_end_matches('/');
     if path == "/channels/add" {
@@ -233,7 +225,7 @@ fn channel_button(
 fn dashboard(ctx: &AppContext) -> Box<dyn Widget> {
     let state = Dashboard {
         configs: ctx.scope.cage(json!([])),
-        status: ctx.scope.cage(Value::Null),
+        status: ctx.scope.cage(ChannelsStatusSnapshot::default()),
         error: ctx.scope.cage(String::new()),
         busy: ctx.scope.cage(false),
     };
@@ -255,10 +247,10 @@ fn dashboard(ctx: &AppContext) -> Box<dyn Widget> {
             if entries.iter().any(|entry| entry.kind == platform.id) {
                 continue;
             }
-            let item = channel_status(&runtime, &platform.id, &platform.id);
-            if ["configured", "running", "connected"]
-                .into_iter()
-                .any(|key| item[key].as_bool() == Some(true))
+            if runtime
+                .channels
+                .get(&platform.id)
+                .is_some_and(|item| item.configured || item.running || item.connected)
             {
                 entries.push(SavedChannelSummary {
                     kind: platform.id.clone(),
@@ -284,6 +276,7 @@ fn dashboard(ctx: &AppContext) -> Box<dyn Widget> {
             })
             .collect::<Vec<_>>()
     });
+    let counts = ctx.scope.bond(move || status.get().instance_health());
     let mut health = Vec::<Box<dyn Widget>>::new();
     for (index, variant, en, zh) in [
         (0, "connected", "Connected", "已连接"),
@@ -292,8 +285,14 @@ fn dashboard(ctx: &AppContext) -> Box<dyn Widget> {
         (3, "errors", "Errors", "错误"),
     ] {
         let count = ctx.scope.bond(move || {
-            let (a, b, c, d) = compute_health_counts(Some(&status.get()));
-            [a, b, c, d][index].to_string()
+            let current = counts.get();
+            [
+                current.connected,
+                current.running,
+                current.disconnected,
+                current.errors,
+            ][index]
+                .to_string()
         });
         let mut content: Vec<Box<dyn Widget>> = vec![
             Box::new(text().class("channels-health__value").content(count)),
@@ -336,10 +335,10 @@ fn dashboard(ctx: &AppContext) -> Box<dyn Widget> {
     });
     let locale = ctx.locale;
     let active = ctx.scope.bond(move || {
-        let (a, b, ..) = compute_health_counts(Some(&status.get()));
+        let current = counts.get();
         format!(
             "{} {}",
-            a + b,
+            current.connected + current.running,
             if locale.get() == crate::i18n::Locale::ZhCn {
                 "活跃"
             } else {
@@ -350,11 +349,11 @@ fn dashboard(ctx: &AppContext) -> Box<dyn Widget> {
     let configured = ctx.scope.bond(move || {
         format!(
             "{} {}",
-            saved_channel_summaries(Some(&configs.get())).len(),
+            status.get().instances.len(),
             if locale.get() == crate::i18n::Locale::ZhCn {
-                "已配置"
+                "个已保存实例"
             } else {
-                "configured"
+                "saved instances"
             }
         )
     });
@@ -484,6 +483,16 @@ fn dashboard(ctx: &AppContext) -> Box<dyn Widget> {
     )
 }
 
+fn channel_status(snapshot: &ChannelsStatusSnapshot, id: &str, kind: &str) -> ChannelStatusSnapshot {
+    if id == kind {
+        snapshot.channels.get(kind)
+    } else {
+        snapshot.instances.get(id)
+    }
+    .cloned()
+    .unwrap_or_default()
+}
+
 fn channel_card(
     ctx: &AppContext,
     state: &Dashboard,
@@ -507,25 +516,9 @@ fn channel_card(
     let value = ctx
         .scope
         .bond(move || channel_status(&status.get(), &read_id, &read_kind));
-    let connected = ctx
-        .scope
-        .bond(move || value.get()["connected"].as_bool().unwrap_or(false));
-    let running = ctx
-        .scope
-        .bond(move || value.get()["running"].as_bool().unwrap_or(false));
-    let attention = ctx.scope.bond(move || {
-        let snapshot = value.get();
-        snapshot
-            .get("lastError")
-            .or_else(|| snapshot.get("last_error"))
-            .and_then(Value::as_str)
-            .is_some_and(|error| !error.is_empty())
-            || matches!(
-                snapshot.get("recovery_phase").and_then(Value::as_str),
-                Some("failed" | "retrying" | "migration_required" | "unsupported_runtime")
-            )
-            || snapshot.get("health_state").and_then(Value::as_str) == Some("degraded")
-    });
+    let connected = ctx.scope.bond(move || value.get().connected);
+    let running = ctx.scope.bond(move || value.get().running);
+    let attention = ctx.scope.bond(move || value.get().needs_attention());
     let locale = ctx.locale;
     let status_label = ctx.scope.bond(move || {
         let zh = locale.get() == crate::i18n::Locale::ZhCn;
@@ -576,47 +569,22 @@ fn channel_card(
         let metric = ctx.scope.bond(move || {
             let status = value.get();
             match index {
-                0 => status
-                    .get("lastMessageTime")
-                    .or_else(|| status.get("lastMessageAt"))
-                    .or_else(|| status.get("last_message_at"))
-                    .and_then(value_to_field_text)
-                    .unwrap_or_else(|| "-".into()),
-                1 => status
-                    .get("lastEventTime")
-                    .or_else(|| status.get("lastEventAt"))
-                    .or_else(|| status.get("last_event_at"))
-                    .and_then(value_to_field_text)
-                    .unwrap_or_else(|| "-".into()),
+                0 | 1 => (if index == 0 {
+                    status.last_message_time
+                } else {
+                    status.last_event_time
+                })
+                .and_then(|ms| i64::try_from(ms).ok())
+                .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+                .map(|dt| dt.to_rfc3339())
+                .unwrap_or_else(|| "-".into()),
                 2 => status
-                    .get("uptimeMs")
-                    .or_else(|| status.get("uptime_ms"))
-                    .and_then(Value::as_u64)
+                    .connection_uptime_ms
                     .map(format_uptime_compact)
                     .unwrap_or_else(|| "-".into()),
-                3 => format!(
-                    "{:.1}%",
-                    status
-                        .get("errorRate")
-                        .or_else(|| status.get("error_rate"))
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0)
-                        * 100.0
-                ),
-                4 => status
-                    .get("messages_total")
-                    .or_else(|| status.get("sent"))
-                    .or_else(|| status.get("sent_count"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-                    .to_string(),
-                _ => status
-                    .get("messages_failed")
-                    .or_else(|| status.get("failed"))
-                    .or_else(|| status.get("failed_count"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-                    .to_string(),
+                3 => format!("{:.1}%", status.error_rate.unwrap_or_default() * 100.0),
+                4 => status.messages_total.unwrap_or_default().to_string(),
+                _ => status.messages_failed.unwrap_or_default().to_string(),
             }
         });
         metrics.push(Box::new(
@@ -628,15 +596,9 @@ fn channel_card(
             )),
         ));
     }
-    let error = ctx.scope.bond(move || {
-        let status = value.get();
-        status
-            .get("lastError")
-            .or_else(|| status.get("last_error"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    });
+    let error = ctx
+        .scope
+        .bond(move || value.get().error().unwrap_or_default().to_owned());
     let has_error = ctx.scope.bond(move || !error.get().is_empty());
     let badge_class = ctx.scope.bond(move || {
         format!(
@@ -842,7 +804,7 @@ fn status_page(ctx: &AppContext, selector: &str) -> Box<dyn Widget> {
         if let Some(fields) = object.as_object() {
             for (label, content) in fields {
                 if !content.is_object() && !content.is_array() && !content.is_null() {
-                    let display = if matches!(label.as_str(), "uptime_ms" | "uptimeMs") {
+                    let display = if label == "connection_uptime_ms" {
                         content
                             .as_u64()
                             .map(format_uptime_compact)
@@ -2194,16 +2156,15 @@ mod tests {
     }
 
     #[test]
-    fn instance_status_has_priority_over_platform_summary() {
-        let status = json!({"channels":{"arkret":{"connected":true}},"instances":{"arkret-second":{"connected":false}}});
-        assert_eq!(
-            channel_status(&status, "arkret-second", "arkret")["connected"],
-            json!(false)
-        );
-        assert_eq!(
-            channel_status(&status, "arkret-other", "arkret")["connected"],
-            json!(true)
-        );
+    fn instance_status_never_inherits_a_different_instances_connection() {
+        let status = serde_json::from_value(json!({
+            "channels":{"arkret":{"connected":true}},
+            "instances":{"arkret-second":{"connected":false}}
+        }))
+        .unwrap();
+        assert!(channel_status(&status, "arkret", "arkret").connected);
+        assert!(!channel_status(&status, "arkret-second", "arkret").connected);
+        assert!(!channel_status(&status, "arkret-other", "arkret").connected);
     }
 
     #[test]

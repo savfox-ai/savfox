@@ -207,6 +207,10 @@ Manage chat channel channel integrations:
 savfox gateway channels
 ```
 
+Channel configuration RPCs use immutable instance IDs such as `matrix-support`. Send the platform in `channel` and the full instance ID in `id` on `channels.config.save`, including creation. For `channels.config.get`, `channels.config.delete` and `channels.arkret.unbind`, send that full ID in `channel`. Use `channels.config.list` to discover instances. A platform name alone cannot select a saved instance. Files in `channels/` must be named `<id>.json` and contain the same lowercase ID. Rename mismatched files before upgrading.
+
+`channels.status` returns platform summaries in `channels` and per-ID health in `instances`. Dashboard totals count only saved instances. The error field is `last_error`. Missing, null and blank errors do not count. Metric keys use snake case. `last_message_time` and `last_event_time` are Unix milliseconds and `connection_uptime_ms` is a duration in milliseconds.
+
 ### Nodes
 
 Manage connected nodes in a multi-node setup:

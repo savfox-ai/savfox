@@ -193,6 +193,10 @@ savfox gateway devices revoke <ID>
 savfox gateway channels
 ```
 
+渠道配置 RPC 使用不可变的实例 ID，例如 `matrix-support`。调用 `channels.config.save` 时，`channel` 传平台，`id` 传完整实例 ID，新建也一样。调用 `channels.config.get`、`channels.config.delete` 和 `channels.arkret.unbind` 时，`channel` 传完整实例 ID。用 `channels.config.list` 查看实例，不能仅凭平台名选中配置。`channels/` 目录的文件必须命名为 `<id>.json`，且与文件内的小写 ID 一致。升级前请先核对并更正不匹配的文件名。
+
+`channels.status` 的 `channels` 返回平台概览，`instances` 按实例 ID 返回健康状态。面板只统计已保存实例。错误字段统一为 `last_error`，缺失、空值或仅含空白的内容均不计错。指标使用下划线命名，`last_message_time` 和 `last_event_time` 是毫秒级 Unix 时间戳，`connection_uptime_ms` 是毫秒时长。
+
 ### 节点
 
 管理多节点配置中的已连接节点：
