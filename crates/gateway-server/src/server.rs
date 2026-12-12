@@ -25,8 +25,7 @@ use crate::session::{GatewaySessionManager, SessionStore, build_history_payload}
 use crate::skills_api::{self, SkillsApiState};
 use crate::ws::ws_handler;
 use crate::{
-    channels, exec_approval, hooks, log_store, pairing_store, routing, static_assets, tools_invoke,
-    webchat,
+    channels, exec_approval, hooks, log_store, pairing_store, routing, static_assets, webchat,
 };
 
 #[derive(Debug, Clone)]
@@ -178,7 +177,6 @@ fn is_public_anonymous_path(path: &str) -> bool {
 fn is_protected_api_path(path: &str) -> bool {
     path.starts_with("/api/")
         || path.starts_with("/v1/")
-        || path.starts_with("/tools/")
         || path.starts_with("/hooks/")
         || path.starts_with("/plugins/")
 }
@@ -222,7 +220,6 @@ macro_rules! protected_http_routes {
             (post, "api/chat/completions", HttpAuthorization::Scope(TokenScope::Chat), openai::chat_completions_handler),
             (get, "api/models/openai", HttpAuthorization::Scope(TokenScope::OperatorRead), openai::models_list_handler),
             (post, "api/responses", HttpAuthorization::Scope(TokenScope::Chat), openresponses::responses_handler),
-            (post, "tools/invoke", HttpAuthorization::Scope(TokenScope::OperatorAdmin), tools_invoke::tools_invoke_handler),
             (post, "api/exec/approval/request", HttpAuthorization::Scope(TokenScope::OperatorApprovalsRequest), exec_approval::approval_request_handler),
             (post, "api/exec/approval/resolve", HttpAuthorization::Scope(TokenScope::OperatorApprovalsResolve), exec_approval::approval_resolve_handler),
             (get, "api/exec/approvals", HttpAuthorization::Scope(TokenScope::OperatorApprovalsRead), exec_approval::approvals_list_handler),
@@ -535,7 +532,7 @@ pub(crate) fn build_router(
         // Global Bearer-auth hoop. The hoop itself decides per-path whether
         // to require the Authorization header (see `is_protected_api_path`)
         // or pass through (see `is_public_anonymous_path`). This protects
-        // every /api/*, /tools/*, /hooks/*, /plugins/* endpoint without
+        // every /api/*, /hooks/*, /plugins/* endpoint without
         // requiring each handler to repeat the boilerplate.
         .hoop(bearer_auth_hoop);
 
@@ -1055,6 +1052,15 @@ mod tests {
     }
 
     #[test]
+    fn direct_tool_invocation_is_not_a_registered_http_route() {
+        assert!(
+            !super::PROTECTED_HTTP_AUTHORIZATIONS
+                .iter()
+                .any(|(_, path, _)| *path == "/tools/invoke")
+        );
+    }
+
+    #[test]
     fn protected_paths_require_auth() {
         for path in [
             "/api/agent",
@@ -1065,7 +1071,6 @@ mod tests {
             "/v1/chat/completions",
             "/v1/models",
             "/v1/responses",
-            "/tools/invoke",
             "/hooks/wake",
             "/plugins/some-id",
         ] {
@@ -1122,7 +1127,6 @@ mod tests {
             ),
             ("GET", "/v1/models", Scope(TokenScope::OperatorRead)),
             ("POST", "/v1/responses", Scope(TokenScope::Chat)),
-            ("POST", "/tools/invoke", Scope(TokenScope::OperatorAdmin)),
             (
                 "POST",
                 "/api/exec/approval/request",

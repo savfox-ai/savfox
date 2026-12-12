@@ -1309,53 +1309,6 @@ pub(crate) async fn handle_models_import(
     Ok(result)
 }
 
-// ── Tools ───────────────────────────────────────────────────────────────────
-
-pub(crate) async fn handle_tools_invoke(
-    params: &Value,
-    channel: &Arc<GatewayChannel>,
-) -> RpcResult {
-    let tool = require_str(params, "tool")?;
-    let action = params.get("action").and_then(|v| v.as_str());
-    let arguments = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or(Value::Object(serde_json::Map::new()));
-
-    // Build a prompt that forces the agent to invoke the requested tool.
-    let mut args = arguments.clone();
-    if let Some(act) = action
-        && let Value::Object(ref mut map) = args
-    {
-        map.entry("action")
-            .or_insert_with(|| Value::String(act.to_owned()));
-    }
-    let args_str = serde_json::to_string_pretty(&args).unwrap_or_else(|_| "{}".to_owned());
-    let prompt = format!(
-        "Use the `{tool}` tool with exactly these arguments:\n\
-         ```json\n{args_str}\n```\n\
-         Return only the raw tool output. Do not add commentary."
-    );
-
-    match channel.invoke_agent_text(&prompt, "default").await {
-        Ok(output) => {
-            // Try to parse the output as JSON for a cleaner response.
-            let result = serde_json::from_str::<Value>(&output).unwrap_or_else(|_| {
-                Value::String(savfox_core::external_content::wrap_external_content(
-                    &format!("tool:{tool}"),
-                    &output,
-                ))
-            });
-            Ok(json!({
-                "ok": true,
-                "tool": tool,
-                "result": result,
-            }))
-        }
-        Err(err) => Err((INTERNAL_ERROR, format!("tool invocation failed: {err}"))),
-    }
-}
-
 #[cfg(test)]
 mod security_tests {
     use pretty_assertions::assert_eq;
@@ -1380,6 +1333,34 @@ mod security_tests {
             model_test_http_failure_message(prefix, &response),
             format!("{expected}, request id: provider-id")
         );
+    }
+
+    #[tokio::test]
+    async fn direct_tool_invocation_is_not_an_agent_text_request() {
+        use crate::auth::{GatewayAuth, TokenInfo, TokenScope};
+        use crate::cron_service::CronService;
+
+        let home = tempfile::tempdir().unwrap();
+        let channel = test_channel(home.path()).await;
+        let request =
+            json!({"jsonrpc":"2.0", "id":42, "method":"tools.invoke", "params":{"tool":"counter"}});
+        let reply = crate::ws_rpc::dispatch_rpc(
+            &request.to_string(),
+            "tool-test",
+            &Arc::new(GatewayAuth::new(Default::default())),
+            &Arc::new(channel.websocket_manager().clone()),
+            &channel,
+            channel.session_store(),
+            &Arc::new(CronService::from_home(home.path())),
+            &TokenInfo {
+                label: "tool-test".to_owned(),
+                scopes: vec![TokenScope::Operator],
+            },
+        )
+        .await;
+        let response: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(response["error"]["code"], json!(-32601));
+        assert!(response.get("result").is_none());
     }
 
     async fn test_channel(home: &std::path::Path) -> Arc<GatewayChannel> {

@@ -242,14 +242,6 @@ POST /v1/responses
 
 OpenResponses API endpoint for streaming responses.
 
-### Tools
-
-```
-POST /tools/invoke
-```
-
-Invoke a tool directly (shell, file search, etc.).
-
 ### Logs
 
 ```

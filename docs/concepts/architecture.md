@@ -181,7 +181,6 @@ persistent store.
 | `/v1/models`                | GET    | OpenAI-compatible models list      |
 | `/v1/chat/completions`      | POST   | OpenAI-compatible chat completions |
 | `/v1/responses`             | POST   | OpenResponses API                  |
-| `/tools/invoke`             | POST   | Invoke a tool directly             |
 | `/ws`                       | GET    | WebSocket upgrade                  |
 
 ## Web UI
