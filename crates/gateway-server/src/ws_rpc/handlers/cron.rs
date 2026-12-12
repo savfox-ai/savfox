@@ -10,7 +10,15 @@ use serde_json::{Value, json};
 use super::super::types::{INTERNAL_ERROR, INVALID_REQUEST, RpcResult};
 use super::super::utils::{opt_u64, require_str};
 use crate::channel::GatewayChannel;
-use crate::cron_service::CronService;
+use crate::cron_service::{CronError, CronService};
+
+fn cron_rpc_error(error: CronError) -> (i64, String) {
+    let code = match error {
+        CronError::NotFound(_) | CronError::AlreadyRunning(_) => INVALID_REQUEST,
+        CronError::Storage(_) => INTERNAL_ERROR,
+    };
+    (code, error.to_string())
+}
 
 pub(crate) fn cron_param_job_id(params: &Value) -> Option<&str> {
     params
@@ -163,13 +171,13 @@ fn parse_optional_trimmed_string_field(
 }
 
 pub(crate) async fn handle_cron_list(cron_service: &Arc<CronService>) -> RpcResult {
-    let jobs = cron_service.list_jobs().await;
+    let jobs = cron_service.list_jobs().await.map_err(cron_rpc_error)?;
     let jobs = jobs.iter().map(cron_job_summary_value).collect::<Vec<_>>();
     Ok(json!({ "jobs": jobs }))
 }
 
 pub(crate) async fn handle_cron_status(cron_service: &Arc<CronService>) -> RpcResult {
-    let status = cron_service.status().await;
+    let status = cron_service.status().await.map_err(cron_rpc_error)?;
     Ok(cron_status_summary_value(&status))
 }
 
@@ -222,7 +230,8 @@ pub(crate) async fn handle_cron_add(params: &Value, cron_service: &Arc<CronServi
             session_target,
             agent_id,
         )
-        .await;
+        .await
+        .map_err(cron_rpc_error)?;
     Ok(json!({ "id": id, "name": name, "status": "added" }))
 }
 
@@ -264,7 +273,7 @@ pub(crate) async fn handle_cron_update(
             "status": "updated",
             "job": cron_job_summary_value(&job),
         })),
-        Err(err) => Err((INVALID_REQUEST, err)),
+        Err(err) => Err(cron_rpc_error(err)),
     }
 }
 
@@ -276,12 +285,8 @@ pub(crate) async fn handle_cron_remove(
     if id.is_empty() {
         return Err((INVALID_REQUEST, "missing 'id' parameter".to_owned()));
     }
-    let removed = cron_service.remove_job(id).await;
-    if removed {
-        Ok(json!({ "id": id, "status": "removed" }))
-    } else {
-        Err((INVALID_REQUEST, format!("job '{id}' not found")))
-    }
+    cron_service.remove_job(id).await.map_err(cron_rpc_error)?;
+    Ok(json!({ "id": id, "status": "removed" }))
 }
 
 pub(crate) async fn handle_cron_run(
@@ -295,7 +300,7 @@ pub(crate) async fn handle_cron_run(
     }
     match cron_service.run_job(id, channel).await {
         Ok(()) => Ok(json!({ "id": id, "status": "triggered" })),
-        Err(err) => Err((INTERNAL_ERROR, err)),
+        Err(err) => Err(cron_rpc_error(err)),
     }
 }
 
@@ -309,4 +314,159 @@ pub(crate) async fn handle_cron_runs(params: &Value, cron_service: &Arc<CronServ
     let runs = cron_service.get_runs(id, limit).await;
     let runs = runs.iter().map(cron_run_summary_value).collect::<Vec<_>>();
     Ok(json!({ "id": id, "runs": runs }))
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn add_params(name: &str) -> Value {
+        json!({
+            "name": name,
+            "schedule": {"kind": "every", "interval_secs": 3600},
+            "command": "test"
+        })
+    }
+
+    #[tokio::test]
+    async fn cron_rejects_corrupt_storage_without_replacing_it() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("jobs.json");
+        let service = Arc::new(CronService::new(home.path().to_owned()));
+        std::fs::write(&path, "{broken").unwrap();
+        service.init().await;
+        let params = json!({"id":"unknown"});
+        for result in [
+            handle_cron_status(&service).await,
+            handle_cron_list(&service).await,
+            handle_cron_add(&add_params("new"), &service).await,
+            handle_cron_update(&params, &service).await,
+            handle_cron_remove(&params, &service).await,
+        ] {
+            let (code, message) = result.unwrap_err();
+            assert_eq!(code, INTERNAL_ERROR);
+            assert!(message.contains("invalid jobs.json"));
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{broken");
+        std::fs::write(&path, "{}").unwrap();
+        assert_eq!(
+            handle_cron_remove(&params, &service).await.unwrap_err().0,
+            INVALID_REQUEST
+        );
+        assert_eq!(
+            handle_cron_add(&add_params("recovered"), &service)
+                .await
+                .unwrap()["status"],
+            "added"
+        );
+    }
+
+    #[tokio::test]
+    async fn cron_failed_commits_keep_the_last_good_snapshot() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("jobs.json");
+        let service = Arc::new(CronService::new(home.path().to_owned()));
+        let added = handle_cron_add(&add_params("original"), &service)
+            .await
+            .unwrap();
+        let id = added["id"].as_str().unwrap();
+        let original = service.get_job(id).await.unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let params = json!({"id":id,"name":"changed","enabled":false});
+        std::fs::write(&path, "external change").unwrap();
+        for result in [
+            handle_cron_add(&add_params("new"), &service).await,
+            handle_cron_update(&params, &service).await,
+            handle_cron_remove(&params, &service).await,
+        ] {
+            assert_eq!(result.unwrap_err().0, INTERNAL_ERROR);
+        }
+        assert_eq!(service.list_jobs().await.unwrap(), vec![original]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "external change");
+
+        std::fs::write(&path, bytes).unwrap();
+        let updated = handle_cron_update(&params, &service).await.unwrap();
+        assert_eq!(updated["status"], "updated");
+        let reopened = Arc::new(CronService::new(home.path().to_owned()));
+        let job = reopened.get_job(id).await.unwrap();
+        assert_eq!(job.name, "changed");
+        assert!(!job.state.enabled);
+        assert_eq!(
+            handle_cron_remove(&params, &reopened).await.unwrap()["status"],
+            "removed"
+        );
+        assert!(
+            CronService::new(home.path().to_owned())
+                .list_jobs()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cron_atomic_replace_failure_is_an_rpc_error() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("jobs.json");
+        let service = Arc::new(CronService::new(home.path().to_owned()));
+        let added = handle_cron_add(&add_params("original"), &service)
+            .await
+            .unwrap();
+        let params = json!({"id":added["id"], "name":"new"});
+        let bytes = std::fs::read(&path).unwrap();
+        // Share reads and writes but deny deletion, preventing rename-over.
+        let _guard = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&path)
+            .unwrap();
+        for result in [
+            handle_cron_add(&add_params("new"), &service).await,
+            handle_cron_update(&params, &service).await,
+            handle_cron_remove(&params, &service).await,
+        ] {
+            let (code, message) = result.unwrap_err();
+            assert_eq!(code, INTERNAL_ERROR);
+            assert!(message.contains("cannot save jobs.json"));
+        }
+        let jobs = service.list_jobs().await.unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].name, "original");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[tokio::test]
+    async fn cron_concurrent_edits_survive_reopen() {
+        let home = tempfile::tempdir().unwrap();
+        let service = Arc::new(CronService::new(home.path().to_owned()));
+        let first = add_params("first");
+        let second = add_params("second");
+        let (a, b) = tokio::join!(
+            handle_cron_add(&first, &service),
+            handle_cron_add(&second, &service)
+        );
+        let (a, b) = (a.unwrap(), b.unwrap());
+        let reopened = CronService::new(home.path().to_owned());
+        assert_eq!(
+            reopened
+                .get_job(a["id"].as_str().unwrap())
+                .await
+                .unwrap()
+                .name,
+            "first"
+        );
+        assert_eq!(
+            reopened
+                .get_job(b["id"].as_str().unwrap())
+                .await
+                .unwrap()
+                .name,
+            "second"
+        );
+    }
 }

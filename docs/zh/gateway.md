@@ -275,8 +275,8 @@ secret = "通用 webhook 的 HMAC 共享密钥"
   "method": "cron.add",
   "params": {
     "name": "daily-report",
-    "schedule": { "type": "cron", "expr": "0 9 * * *" },
-    "payload": { "type": "agentTurn", "prompt": "生成每日状态报告" }
+    "schedule": { "kind": "cron", "expression": "0 0 9 * * *" },
+    "payload": { "type": "agent_turn", "message": "生成每日状态报告" }
   }
 }
 ```
@@ -285,6 +285,11 @@ secret = "通用 webhook 的 HMAC 共享密钥"
 - `at` — 一次性执行，在指定时间触发
 - `every` — 按固定间隔重复
 - `cron` — 标准 cron 表达式
+
+网关原子替换 `$SAVFOX_HOME/cron/jobs.json` 后，才会报告任务新增、更新或删除成功。
+存储失败时，网关返回 JSON-RPC 错误 `-32603` 或 HTTP `500`，内存保留上次成功提交的任务。
+文件加载失败时，请修复后重试。如果其他进程修改了正在使用的任务文件，请核对内容并重启网关。
+重复触发正在执行的任务会返回错误（HTTP `409`）。
 
 ## 速率限制
 

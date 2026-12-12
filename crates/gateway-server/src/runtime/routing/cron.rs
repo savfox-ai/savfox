@@ -5,7 +5,18 @@ use savfox_core::cron::{CronDelivery, CronPayload, CronSchedule, CronSessionTarg
 use serde_json::json;
 
 use crate::channel::GatewayChannel;
-use crate::cron_service::CronService;
+use crate::cron_service::{CronError, CronService};
+
+fn render_cron_error(res: &mut Response, error: CronError) {
+    res.status_code(match error {
+        CronError::NotFound(_) => StatusCode::NOT_FOUND,
+        CronError::AlreadyRunning(_) => StatusCode::CONFLICT,
+        CronError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    });
+    res.render(Text::Json(
+        json!({ "error": error.to_string() }).to_string(),
+    ));
+}
 
 fn parse_cron_field<T>(body: &serde_json::Value, field: &str) -> Result<Option<T>, String>
 where
@@ -47,7 +58,10 @@ pub async fn cron_list_handler(depot: &mut Depot, res: &mut Response) {
         return;
     };
 
-    let jobs = cron_service.list_jobs().await;
+    let jobs = match cron_service.list_jobs().await {
+        Ok(value) => value,
+        Err(err) => return render_cron_error(res, err),
+    };
 
     res.render(Text::Json(
         json!({
@@ -74,11 +88,9 @@ pub async fn cron_get_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
         return;
     };
 
-    if let Some(job) = cron_service.get_job(&job_id).await {
-        res.render(Text::Json(json!({ "job": job }).to_string()))
-    } else {
-        res.status_code(StatusCode::NOT_FOUND);
-        res.render(Text::Json(json!({ "error": "job not found" }).to_string()));
+    match cron_service.get_job(&job_id).await {
+        Ok(job) => res.render(Text::Json(json!({ "job": job }).to_string())),
+        Err(err) => render_cron_error(res, err),
     }
 }
 
@@ -91,7 +103,10 @@ pub async fn cron_status_handler(depot: &mut Depot, res: &mut Response) {
         return;
     };
 
-    let status = cron_service.status().await;
+    let status = match cron_service.status().await {
+        Ok(value) => value,
+        Err(err) => return render_cron_error(res, err),
+    };
 
     res.render(Text::Json(json!(status).to_string()));
 }
@@ -210,7 +225,7 @@ pub async fn cron_add_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
         return;
     };
 
-    let job_id = cron_service
+    let job_id = match cron_service
         .add_job(
             name.to_owned(),
             schedule,
@@ -219,7 +234,11 @@ pub async fn cron_add_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
             session_target,
             agent_id,
         )
-        .await;
+        .await
+    {
+        Ok(id) => id,
+        Err(err) => return render_cron_error(res, err),
+    };
 
     res.render(Text::Json(
         json!({
@@ -335,10 +354,7 @@ pub async fn cron_update_handler(req: &mut Request, depot: &mut Depot, res: &mut
         Ok(job) => res.render(Text::Json(
             json!({ "status": "ok", "job": job }).to_string(),
         )),
-        Err(e) => {
-            res.status_code(StatusCode::NOT_FOUND);
-            res.render(Text::Json(json!({ "error": e }).to_string()));
-        }
+        Err(err) => render_cron_error(res, err),
     }
 }
 
@@ -358,13 +374,15 @@ pub async fn cron_delete_handler(req: &mut Request, depot: &mut Depot, res: &mut
         return;
     };
 
-    let removed = cron_service.remove_job(&job_id).await;
+    if let Err(err) = cron_service.remove_job(&job_id).await {
+        return render_cron_error(res, err);
+    }
 
     res.render(Text::Json(
         json!({
-            "status": if removed { "ok" } else { "not_found" },
+            "status": "ok",
             "job_id": job_id,
-            "removed": removed,
+            "removed": true,
         })
         .to_string(),
     ));
@@ -402,14 +420,7 @@ pub async fn cron_run_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
             })
             .to_string(),
         )),
-        Err(err) => {
-            res.status_code(if err.contains("not found") {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            });
-            res.render(Text::Json(json!({ "error": err }).to_string()));
-        }
+        Err(err) => render_cron_error(res, err),
     }
 }
 
@@ -435,4 +446,30 @@ pub async fn cron_runs_handler(req: &mut Request, depot: &mut Depot, res: &mut R
         })
         .to_string(),
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn cron_http_distinguishes_storage_failures_from_missing_or_running_jobs() {
+        for (error, status) in [
+            (
+                CronError::Storage("cannot save".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (CronError::NotFound("missing".into()), StatusCode::NOT_FOUND),
+            (
+                CronError::AlreadyRunning("busy".into()),
+                StatusCode::CONFLICT,
+            ),
+        ] {
+            let mut res = Response::new();
+            render_cron_error(&mut res, error);
+            assert_eq!(res.status_code, Some(status));
+        }
+    }
 }
