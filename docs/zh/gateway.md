@@ -144,6 +144,10 @@ ws://localhost:18881/ws
 - **Sessions** — `sessions.list`、`sessions.preview`、`sessions.patch`、`sessions.reset`、`sessions.delete`
 - **Config** — `config.get`、`config.set`、`config.apply`、`config.patch`
 - **Cron** — `cron.list`、`cron.add`、`cron.update`、`cron.remove`、`cron.run`、`cron.runs`
+
+  变更落盘后立即唤醒调度器，最多并发运行 4 个定时任务。启动前复查任务是否仍存在、启用、到期且定义未变。手动触发与定时触发共用同一任务的互斥保护。关停会取消尚未完成的调度工作，已经产生的外部效果无法撤回。
+
+  Core 的实验性 `cron` 工具只做时间预览。传入 `{"schedule":"0 0 9 * * *"}` 最多返回 5 个 UTC 时间。工具拒绝增删字段和命令字符串。管理任务请使用网关 RPC 或 `savfox cron`。
 - **Models** — `models.list`
 - **System** — `connect`、`health`、`status`、`wake`、`send`
 
