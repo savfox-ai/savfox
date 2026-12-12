@@ -23,7 +23,7 @@ pub(super) async fn seed_welcome_checkpoint(
     welcome: &arkret::MlsWelcomeDelivery,
     accepted: &arkret::CommittedEventFullView,
 ) -> anyhow::Result<()> {
-    let stream_ref = arkret::CommitStreamRef::from_scope(&welcome.effective_scope, None)?;
+    let stream_ref = arkret::StreamRef::from_scope(&welcome.effective_scope, None)?;
     let scope = garth::CursorScope::CommitStream {
         service_id: account_subscription_service_id(channel, account)?,
         stream_ref: stream_ref.clone(),
@@ -32,7 +32,6 @@ pub(super) async fn seed_welcome_checkpoint(
         return Ok(());
     }
     let request = arkret::StreamScanRequestBody {
-        realm_id: welcome.realm_id.clone(),
         stream_ref: stream_ref.clone(),
         direction: arkret::StreamScanDirection::After(
             accepted.commit.stream_position.checked_sub(1),
@@ -78,7 +77,7 @@ pub(super) async fn seed_welcome_checkpoint(
         "Welcome checkpoint verified row changed its exact original"
     );
     exact.event.verify_producer_proof_self_consistency(
-        exact.event.realm_id.digest_suite_code().digest_suite(),
+        exact.event.event_id.digest_suite_code().digest_suite(),
     )?;
     let checkpoint = StreamCheckpoint {
         head: arkret::CommitStreamHead {
@@ -361,11 +360,11 @@ fn scope_service(scope: &garth::CursorScope) -> Option<arkret::DidCoreId> {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ScopeReadOperation {
     SnapshotHead(arkret::RealmId),
-    SidecarHead(arkret::CommitStreamRef),
-    Checkpoint(arkret::CommitStreamRef),
-    ForwardScan(arkret::CommitStreamRef),
-    RecoveryAnchor(arkret::CommitStreamRef),
-    RecoveryScan(arkret::CommitStreamRef),
+    SidecarHead(arkret::StreamRef),
+    Checkpoint(arkret::StreamRef),
+    ForwardScan(arkret::StreamRef),
+    RecoveryAnchor(arkret::StreamRef),
+    RecoveryScan(arkret::StreamRef),
 }
 
 impl ScopeReadOperation {
@@ -486,7 +485,7 @@ impl RecoveryProgress {
             {
                 self.events.push(ClientEvent::Committed(
                     garth::CommittedDelta::from_committed_event_view(
-                        self.expected_head.stream_ref.realm_id().clone(),
+                        &self.expected_head.stream_ref,
                         item.clone(),
                     )?,
                 ));
@@ -603,7 +602,7 @@ async fn recover_pending_content(
         if targets.is_empty() {
             continue;
         }
-        let stream_ref = arkret::CommitStreamRef::from_scope(&current.effective_scope, None)?;
+        let stream_ref = arkret::StreamRef::from_scope(&current.effective_scope, None)?;
         if !installed.contains(&stream_ref) {
             continue;
         }
@@ -629,7 +628,7 @@ async fn recover_pending_content(
                     checkpoint.head.stream_ref == stream_ref,
                     "recovery checkpoint belongs to another stream"
                 );
-                let content = client.for_realm(stream_ref.realm_id()).await?;
+                let content = client.for_stream(&stream_ref).await?;
                 let client = &content;
                 let own = client.own_station()?;
                 let session = own.session()?.clone();
@@ -640,8 +639,8 @@ async fn recover_pending_content(
                 }) {
                     retained
                 } else {
-                    let mut replica = garth::own_station_results::OwnStationReplica::new(
-                        stream_ref.realm_id().clone(),
+                    let mut replica = garth::own_station_results::OwnStationReplica::for_stream(
+                        stream_ref.clone(),
                     );
                     let position = checkpoint.baseline_through;
                     anyhow::ensure!(
@@ -649,7 +648,6 @@ async fn recover_pending_content(
                         "recovery baseline exceeds its retained head"
                     );
                     let request = arkret::StreamScanRequestBody {
-                        realm_id: stream_ref.realm_id().clone(),
                         stream_ref: stream_ref.clone(),
                         direction: arkret::StreamScanDirection::Before(Some(
                             position
@@ -705,7 +703,6 @@ async fn recover_pending_content(
                         break;
                     }
                     let mut request = arkret::StreamScanRequestBody {
-                        realm_id: stream_ref.realm_id().clone(),
                         stream_ref: stream_ref.clone(),
                         direction: arkret::StreamScanDirection::After(Some(recovery.after)),
                         limit: 200,
@@ -845,7 +842,7 @@ fn account_mls_endpoint(
 
 /// Cap a forward scan at its installed current cut despite concurrent appends.
 fn own_station_scan_limit(
-    stream: &arkret::CommitStreamRef,
+    stream: &arkret::StreamRef,
     heads: &[arkret::CommitStreamHead],
     after: u64,
 ) -> anyhow::Result<u16> {
@@ -895,7 +892,7 @@ fn require_own_station_scan_cut(
     }
     if let arkret::CommittedEventView::Full(full) = item {
         full.event.verify_producer_proof_self_consistency(
-            full.event.realm_id.digest_suite_code().digest_suite(),
+            full.event.event_id.digest_suite_code().digest_suite(),
         )?;
     }
     Ok(())
@@ -907,7 +904,7 @@ fn installed_scan_scopes(
     actor: &arkret::ActorId,
     service: Option<&arkret::DidCoreId>,
     endpoint: &arkret::MlsEndpointIdentity,
-) -> anyhow::Result<std::collections::BTreeSet<arkret::CommitStreamRef>> {
+) -> anyhow::Result<std::collections::BTreeSet<arkret::StreamRef>> {
     let mut scopes = std::collections::BTreeSet::new();
     for cursor in cursors {
         let garth::CursorScope::CommitStream {
@@ -921,14 +918,10 @@ fn installed_scan_scopes(
             continue;
         }
         let scope = match &stream_ref {
-            arkret::CommitStreamRef::Realm { realm_id } => arkret::ScopeRef::Realm {
+            arkret::StreamRef::Realm { realm_id } => arkret::ScopeRef::Realm {
                 realm_id: realm_id.clone(),
             },
-            arkret::CommitStreamRef::Sidecar {
-                realm_id,
-                sidecar_id,
-            } => arkret::ScopeRef::Sidecar {
-                realm_id: realm_id.clone(),
+            arkret::StreamRef::Sidecar { sidecar_id } => arkret::ScopeRef::Sidecar {
                 sidecar_id: sidecar_id.clone(),
             },
             _ => anyhow::bail!("unsupported installed Agent stream scope"),
@@ -1014,7 +1007,7 @@ mod installed_scope_tests {
             let current = budget
                 .run(
                     service.as_ref(),
-                    ScopeReadOperation::SnapshotHead(stream_ref.realm_id().clone()),
+                    ScopeReadOperation::SidecarHead(stream_ref.clone()),
                     now,
                     async { Ok(()) },
                 )
@@ -1254,14 +1247,13 @@ mod installed_scope_tests {
         (
             garth::CursorScope::CommitStream {
                 service_id: None,
-                stream_ref: arkret::CommitStreamRef::Realm {
+                stream_ref: arkret::StreamRef::Realm {
                     realm_id: realm.clone(),
                 },
             },
             garth::CursorScope::CommitStream {
                 service_id: None,
-                stream_ref: arkret::CommitStreamRef::Sidecar {
-                    realm_id: realm,
+                stream_ref: arkret::StreamRef::Sidecar {
                     sidecar_id: arkret::SidecarId::from_event_id(&id(31)),
                 },
             },
@@ -1396,14 +1388,13 @@ mod installed_scope_tests {
         let realm = arkret::RealmId::from_event_id(&id(20));
         let shared = garth::CursorScope::CommitStream {
             service_id: None,
-            stream_ref: arkret::CommitStreamRef::Realm {
+            stream_ref: arkret::StreamRef::Realm {
                 realm_id: realm.clone(),
             },
         };
         let private = garth::CursorScope::CommitStream {
             service_id: None,
-            stream_ref: arkret::CommitStreamRef::Sidecar {
-                realm_id: realm,
+            stream_ref: arkret::StreamRef::Sidecar {
                 sidecar_id: arkret::SidecarId::from_event_id(&id(21)),
             },
         };
@@ -1435,11 +1426,11 @@ mod installed_scope_tests {
             arkret::DigestSuite::Sha256,
             [1; 32],
         ));
-        let stream = arkret::CommitStreamRef::Realm { realm_id: realm };
+        let stream = arkret::StreamRef::Realm { realm_id: realm };
         let head = arkret::CommitStreamHead {
             stream_ref: stream.clone(),
             stream_position: 28,
-            commit_id: arkret::RealmCommitId::from_digest([2; 32]),
+            commit_id: arkret::StreamCommitId::from_digest([2; 32]),
         };
         // Later appends cannot enter a request ending at the captured cap.
         assert_eq!(
@@ -1465,26 +1456,26 @@ mod installed_scope_tests {
     fn recovery_and_live_scans_reject_wrong_stream_generation_and_forked_cuts() {
         let event = arkret::EventId::from_digest(arkret::DigestSuite::Sha256, [1; 32]);
         let realm = arkret::RealmId::from_event_id(&event);
-        let stream = arkret::CommitStreamRef::Realm {
+        let stream = arkret::StreamRef::Realm {
             realm_id: realm.clone(),
         };
-        let commit_id = arkret::RealmCommitId::from_digest([2; 32]);
+        let commit_id = arkret::StreamCommitId::from_digest([2; 32]);
         // This fixture tests cut binding of an already authenticated result,
         // not governance signature verification or producer-proof validity.
         let item = arkret::CommittedEventView::Withheld(arkret::CommittedEventWithheldView {
-            commit: arkret::RealmCommit {
+            commit: arkret::StreamCommit {
                 commit_id: commit_id.clone(),
-                realm_id: realm.clone(),
+
                 stream_ref: stream.clone(),
                 stream_position: 2,
-                previous_commit_ref: Some(arkret::RealmCommitId::from_digest([1; 32])),
+                previous_commit_ref: Some(arkret::StreamCommitId::from_digest([1; 32])),
                 event_ref: event.clone(),
                 governance_generation: 1,
-                authority_ref: arkret::RealmCommitAuthorityRef::GenesisOrChangeEvent(event),
+                authority_ref: arkret::StreamCommitAuthorityRef::GenesisOrChangeEvent(event),
                 committed_at: Utc::now(),
                 producer_signer_fact_digest: None,
                 signature: arkret::DetachedObjectSignature {
-                    context: arkret::DetachedSignatureContext::RealmCommit,
+                    context: arkret::DetachedSignatureContext::StreamCommit,
                     signature_algorithm: arkret::DetachedSignatureAlgorithm::Ed25519,
                     verification_method: arkret::DidUrl::new("did:web:station.example#notary")
                         .unwrap(),
@@ -1508,14 +1499,13 @@ mod installed_scope_tests {
         assert!(require_own_station_scan_cut(&item, &[], 1).is_err());
         assert!(require_own_station_scan_cut(&item, &[head.clone(), head.clone()], 1).is_err());
         let mut forked = head.clone();
-        forked.commit_id = arkret::RealmCommitId::from_digest([3; 32]);
+        forked.commit_id = arkret::StreamCommitId::from_digest([3; 32]);
         assert!(require_own_station_scan_cut(&item, &[forked], 1).is_err());
         let mut stale = head.clone();
         stale.stream_position = 1;
         assert!(require_own_station_scan_cut(&item, &[stale], 1).is_err());
         let mut foreign = head;
-        foreign.stream_ref = arkret::CommitStreamRef::Sidecar {
-            realm_id: realm,
+        foreign.stream_ref = arkret::StreamRef::Sidecar {
             sidecar_id: arkret::SidecarId::from_event_id(&arkret::EventId::from_digest(
                 arkret::DigestSuite::Sha256,
                 [4; 32],
@@ -1546,13 +1536,12 @@ mod installed_scope_tests {
                 realm_id: realm.clone(),
             },
             arkret::ScopeRef::Sidecar {
-                realm_id: realm,
                 sidecar_id: arkret::SidecarId::from_event_id(&id(2)),
             },
         ];
         let streams = scopes
             .iter()
-            .map(|scope| arkret::CommitStreamRef::from_scope(scope, None).unwrap())
+            .map(|scope| arkret::StreamRef::from_scope(scope, None).unwrap())
             .collect::<std::collections::BTreeSet<_>>();
         let cursors = streams
             .iter()
@@ -1624,7 +1613,7 @@ mod installed_scope_tests {
 }
 
 type BoundCurrent = arkret::http_client::own_station_results::BoundOwnStationResponse<
-    arkret::RealmId,
+    arkret::StreamRef,
     arkret::RealmStateSnapshot,
 >;
 
@@ -1697,24 +1686,22 @@ impl ReceiveCut {
 // readable last row bounds the scan without disclosing other streams or state.
 async fn receive_cut(
     own: &arkret::http_client::own_station_results::OwnStationStateClient,
-    stream: &arkret::CommitStreamRef,
+    stream: &arkret::StreamRef,
     service: Option<&arkret::DidCoreId>,
     budget: &mut ScopeReadBudget,
 ) -> anyhow::Result<ReceiveCut> {
-    let realm = stream.realm_id();
-    if !matches!(stream, arkret::CommitStreamRef::Sidecar { .. }) {
+    if let Some(realm) = stream.realm_id() {
         let snapshot = budget
             .run(
                 service,
                 ScopeReadOperation::SnapshotHead(realm.clone()),
                 tokio::time::Instant::now(),
-                async { Ok(own.snapshot_head(realm).await?) },
+                async { Ok(own.snapshot_head(stream).await?) },
             )
             .await?;
         return Ok(ReceiveCut::Realm(snapshot));
     }
     let request = arkret::StreamScanRequestBody {
-        realm_id: realm.clone(),
         stream_ref: stream.clone(),
         direction: arkret::StreamScanDirection::Before(None),
         limit: 1,
@@ -1822,7 +1809,6 @@ async fn scan_installed_scopes(
         };
         let error = retries
             .run(scope.clone(), tokio::time::Instant::now(), async {
-                let realm_id = stream_ref.realm_id().clone();
                 let checkpoint: Option<StreamCheckpoint> = account_store
                     .load(scope.clone())
                     .await
@@ -1830,11 +1816,11 @@ async fn scan_installed_scopes(
                     .map(|bytes| serde_json::from_str(&bytes))
                     .transpose()
                     .map_err(receive_storage_error)?;
-                let content = client.for_realm(&realm_id).await?;
+                let content = client.for_stream(&stream_ref).await?;
                 let client = &content;
                 let own = client.own_station()?;
                 let mut replica =
-                    garth::own_station_results::OwnStationReplica::new(realm_id.clone());
+                    garth::own_station_results::OwnStationReplica::for_stream(stream_ref.clone());
                 let previous = checkpoint
                     .as_ref()
                     .context("installed Agent scope has no durable checkpoint")?;
@@ -1856,6 +1842,7 @@ async fn scan_installed_scopes(
                 .await?;
                 own.check_session()?;
                 if let ReceiveCut::Realm(snapshot) = &cut {
+                    let realm_id = stream_ref.require_realm_id()?.clone();
                     let entries = &snapshot.value()?.current_state_entries;
                     crypto_store
                         .record_verified_mls_current_entries(&realm_id, entries)
@@ -1874,7 +1861,6 @@ async fn scan_installed_scopes(
                     return Ok(());
                 }
                 let request = arkret::StreamScanRequestBody {
-                    realm_id: realm_id.clone(),
                     stream_ref: stream_ref.clone(),
                     direction: arkret::StreamScanDirection::After(
                         checkpoint.as_ref().map(|c| c.head.stream_position),
@@ -1942,7 +1928,7 @@ async fn scan_installed_scopes(
                         .iter()
                         .map(|item| {
                             garth::CommittedDelta::from_committed_event_view(
-                                realm_id.clone(),
+                                &stream_ref,
                                 item.clone(),
                             )
                             .map(ClientEvent::Committed)
@@ -2009,13 +1995,13 @@ mod recovery_tests {
     fn fixture_commit(
         event: &arkret::Event,
         position: u64,
-        previous: Option<arkret::RealmCommitId>,
-    ) -> arkret::RealmCommit {
-        let mut commit = arkret::RealmCommit {
-            commit_id: arkret::RealmCommitId::from_digest([0; 32]),
-            realm_id: event.realm_id.clone(),
-            stream_ref: arkret::CommitStreamRef::Realm {
-                realm_id: event.realm_id.clone(),
+        previous: Option<arkret::StreamCommitId>,
+    ) -> arkret::StreamCommit {
+        let mut commit = arkret::StreamCommit {
+            commit_id: arkret::StreamCommitId::from_digest([0; 32]),
+
+            stream_ref: arkret::StreamRef::Realm {
+                realm_id: event.require_realm_id().unwrap().clone(),
             },
             stream_position: position,
             previous_commit_ref: previous,
@@ -2028,13 +2014,13 @@ mod recovery_tests {
                 )
             },
             governance_generation: 0,
-            authority_ref: arkret::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 event.event_id.clone(),
             ),
             committed_at: "2026-10-05T00:00:01.000Z".parse().unwrap(),
             producer_signer_fact_digest: None,
             signature: arkret::DetachedObjectSignature {
-                context: arkret::DetachedSignatureContext::RealmCommit,
+                context: arkret::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: arkret::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret::DidUrl::new("did:web:station.example#key-1").unwrap(),
                 signed_digest: arkret::Hash::new(format!("sha256:{}", "a".repeat(64))).unwrap(),
@@ -2046,16 +2032,16 @@ mod recovery_tests {
         commit
     }
 
-    fn seal_fixture_commit(commit: &mut arkret::RealmCommit) {
+    fn seal_fixture_commit(commit: &mut arkret::StreamCommit) {
         let body =
             arkret::canonical::canonical::unsigned_value(commit, &["commit_id", "signature"])
                 .unwrap();
-        commit.commit_id = arkret::RealmCommitId::from_digest(arkret::canonical::sha256_bytes(
+        commit.commit_id = arkret::StreamCommitId::from_digest(arkret::canonical::sha256_bytes(
             arkret::canonical::canonical_json_bytes(&body).unwrap(),
         ));
         commit.signature = arkret::signatures::detached_object::sign_detached_object(
             &arkret::canonical::canonical::unsigned_value(commit, &["signature"]).unwrap(),
-            arkret::DetachedSignatureContext::RealmCommit,
+            arkret::DetachedSignatureContext::StreamCommit,
             arkret::DidUrl::new("did:web:station.example#key-1").unwrap(),
             commit.committed_at,
             &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
@@ -2074,7 +2060,7 @@ mod recovery_tests {
             scope_ref: arkret::ScopeRef::Realm {
                 realm_id: realm_id.clone(),
             },
-            realm_id,
+
             actor_id: arkret::ActorId::account(arkret::AccountId::new(
                 DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
                 DidCoreId::new("ak:did_core:web:station.example").unwrap(),
@@ -2194,7 +2180,7 @@ mod recovery_tests {
                         serde_json::from_slice(&request[header_end..header_end + len]).unwrap();
                     serde_json::to_value(arkret::SignerKeyQueryResponseBody {
                         request_id: request.request_id,
-                        realm_id: request.realm_id,
+                        stream_ref: request.stream_ref,
                         recipient_account_id: request.recipient_account_id,
                         recipient_actor_id: request.recipient_actor_id,
                         resolutions: vec![arkret::SignerKeyResolution::HistoricalResolved {
@@ -2243,7 +2229,7 @@ mod recovery_tests {
             purpose: arkret::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
             snapshot_id: arkret::RealmSnapshotId::from_digest([1; 32]),
-            realm_id: realm.clone(),
+            realm_id: Some(realm.clone()),
             governance_generation: 0,
             retention_and_history_floor: arkret::RetentionAndHistoryFloor {
                 history_access: arkret::HistoryAccess::SinceJoin,
@@ -2281,11 +2267,14 @@ mod recovery_tests {
     #[tokio::test]
     async fn installed_personal_sidecar_resumes_above_floor_with_target_scans_only() {
         let (event, _) = target();
-        let stream = arkret::CommitStreamRef::Sidecar {
-            realm_id: event.realm_id.clone(),
+        let stream = arkret::StreamRef::Sidecar {
             sidecar_id: arkret::SidecarId::from_event_id(&event.event_id),
         };
-        let mut base = fixture_commit(&event, 7, Some(arkret::RealmCommitId::from_digest([6; 32])));
+        let mut base = fixture_commit(
+            &event,
+            7,
+            Some(arkret::StreamCommitId::from_digest([6; 32])),
+        );
         base.stream_ref = stream.clone();
         seal_fixture_commit(&mut base);
         let mut tail = fixture_commit(&event, 8, Some(base.commit_id.clone()));
@@ -2296,7 +2285,7 @@ mod recovery_tests {
             stream_position: 7,
             commit_id: base.commit_id.clone(),
         };
-        let page = |row: &arkret::RealmCommit, truncated| {
+        let page = |row: &arkret::StreamCommit, truncated| {
             json!({
                 "committed_events":[{"commit": row, "event_disclosure": {"status":"withheld"}}],
                 "readable_floor": {"oldest_position":7, "floor_commit_id":base.commit_id, "floor_reason":"membership_join"},
@@ -2305,7 +2294,7 @@ mod recovery_tests {
         };
         let expected = |direction, response| {
             json!({"__expected_scan": arkret::StreamScanRequestBody {
-            realm_id: event.realm_id.clone(), stream_ref: stream.clone(), direction, limit: 1 }, "response":response})
+            stream_ref: stream.clone(), direction, limit: 1 }, "response":response})
         };
         let (own, _, server) = http(vec![
             expected(arkret::StreamScanDirection::Before(None), page(&tail, true)),
@@ -2320,8 +2309,7 @@ mod recovery_tests {
             expected(arkret::StreamScanDirection::Before(None), page(&tail, true)),
         ]);
         let mut budget = ScopeReadBudget::default();
-        let mut replica =
-            garth::own_station_results::OwnStationReplica::new(event.realm_id.clone());
+        let mut replica = garth::own_station_results::OwnStationReplica::for_stream(stream.clone());
         let cut = receive_cut(&own, &stream, None, &mut budget).await.unwrap();
         let limit =
             restore_visible_checkpoint(&own, &mut replica, &previous, &cut, None, &mut budget)
@@ -2329,7 +2317,6 @@ mod recovery_tests {
                 .unwrap();
         assert_eq!(limit, 1);
         let request = arkret::StreamScanRequestBody {
-            realm_id: event.realm_id.clone(),
             stream_ref: stream.clone(),
             direction: arkret::StreamScanDirection::After(Some(7)),
             limit,
@@ -2345,8 +2332,8 @@ mod recovery_tests {
         assert!(replica.snapshot().is_none());
         assert!(
             replica
-                .head(&arkret::CommitStreamRef::Realm {
-                    realm_id: event.realm_id
+                .head(&arkret::StreamRef::Realm {
+                    realm_id: event.require_realm_id().unwrap()
                 })
                 .is_none()
         );
@@ -2356,15 +2343,9 @@ mod recovery_tests {
     #[tokio::test]
     async fn hidden_installed_stream_waits_for_current_before_exact_checkpoint_read() {
         let (event, _) = target();
-        let realm_commit = fixture_commit(&event, 0, None);
-        let realm_head = arkret::CommitStreamHead {
-            stream_ref: realm_commit.stream_ref.clone(),
-            stream_position: 0,
-            commit_id: realm_commit.commit_id.clone(),
-        };
-        let mut private = realm_commit.clone();
-        private.stream_ref = arkret::CommitStreamRef::Sidecar {
-            realm_id: event.realm_id.clone(),
+        let stream_commit = fixture_commit(&event, 0, None);
+        let mut private = stream_commit.clone();
+        private.stream_ref = arkret::StreamRef::Sidecar {
             sidecar_id: arkret::SidecarId::from_event_id(&event.event_id),
         };
         seal_fixture_commit(&mut private);
@@ -2373,25 +2354,33 @@ mod recovery_tests {
             stream_position: 0,
             commit_id: private.commit_id.clone(),
         };
-        // The second response is a snapshot, not a scan: any premature
-        // checkpoint request consumes the wrong typed response and fails.
+        let page = json!({"committed_events":[{"commit":private,"event_disclosure":{"status":"withheld"}}],"readable_floor":{"oldest_position":0,"floor_commit_id":private.commit_id,"floor_reason":"stream_start"},"truncated":false});
+        let expected = |direction, response| {
+            json!({"__expected_scan":arkret::StreamScanRequestBody{
+            stream_ref:previous.stream_ref.clone(),direction,limit:1
+        },"response":response})
+        };
         let (own, _, server) = http(vec![
-            scan_snapshot(&event.realm_id, vec![realm_head.clone()]),
-            scan_snapshot(&event.realm_id, vec![realm_head, previous.clone()]),
-            json!({"committed_events":[{"commit":private,"event_disclosure":{"status":"withheld"}}],"readable_floor":{"oldest_position":0,"floor_commit_id":private.commit_id,"floor_reason":"stream_start"},"truncated":false}),
+            expected(
+                arkret::StreamScanDirection::Before(None),
+                json!({"committed_events":[],"readable_floor":null,"truncated":false}),
+            ),
+            expected(arkret::StreamScanDirection::Before(None), page.clone()),
+            expected(arkret::StreamScanDirection::Before(Some(1)), page),
         ]);
         let mut budget = ScopeReadBudget::default();
         let mut replica =
-            garth::own_station_results::OwnStationReplica::new(event.realm_id.clone());
-        let hidden = ReceiveCut::Realm(own.snapshot_head(&event.realm_id).await.unwrap());
-        let error =
-            restore_visible_checkpoint(&own, &mut replica, &previous, &hidden, None, &mut budget)
-                .await
-                .unwrap_err();
+            garth::own_station_results::OwnStationReplica::for_stream(previous.stream_ref.clone());
+        let error = receive_cut(&own, &previous.stream_ref, None, &mut budget)
+            .await
+            .err()
+            .unwrap();
         assert!(error.is::<ScopeVisibilityPending>());
         assert!(replica.head(&previous.stream_ref).is_none());
         assert!(budget.attempts.is_empty());
-        let visible = ReceiveCut::Realm(own.snapshot_head(&event.realm_id).await.unwrap());
+        let visible = receive_cut(&own, &previous.stream_ref, None, &mut budget)
+            .await
+            .unwrap();
         assert_eq!(
             restore_visible_checkpoint(&own, &mut replica, &previous, &visible, None, &mut budget,)
                 .await
@@ -2412,13 +2401,18 @@ mod recovery_tests {
             commit_id: commit.commit_id.clone(),
         };
         let mut fork = previous.clone();
-        fork.commit_id = arkret::RealmCommitId::from_digest([17; 32]);
+        fork.commit_id = arkret::StreamCommitId::from_digest([17; 32]);
         let (own, _, server) = http(vec![
-            scan_snapshot(&event.realm_id, vec![fork]),
+            scan_snapshot(&event.require_realm_id().unwrap(), vec![fork]),
             json!({"committed_events":[{"commit":commit,"event_disclosure":{"status":"withheld"}}],"readable_floor":{"oldest_position":0,"floor_commit_id":commit.commit_id,"floor_reason":"stream_start"},"truncated":false}),
         ]);
-        let snapshot = ReceiveCut::Realm(own.snapshot_head(&event.realm_id).await.unwrap());
-        let mut replica = garth::own_station_results::OwnStationReplica::new(event.realm_id);
+        let snapshot = ReceiveCut::Realm(
+            own.snapshot_head(&event.stream_ref().unwrap())
+                .await
+                .unwrap(),
+        );
+        let mut replica =
+            garth::own_station_results::OwnStationReplica::new(event.require_realm_id().unwrap());
         let error = restore_visible_checkpoint(
             &own,
             &mut replica,
@@ -2442,9 +2436,15 @@ mod recovery_tests {
             stream_position: 0,
             commit_id: commit.commit_id,
         };
-        let (own, source, server) =
-            http(vec![scan_snapshot(&event.realm_id, vec![previous.clone()])]);
-        let snapshot = ReceiveCut::Realm(own.snapshot_head(&event.realm_id).await.unwrap());
+        let (own, source, server) = http(vec![scan_snapshot(
+            &event.require_realm_id().unwrap(),
+            vec![previous.clone()],
+        )]);
+        let snapshot = ReceiveCut::Realm(
+            own.snapshot_head(&event.stream_ref().unwrap())
+                .await
+                .unwrap(),
+        );
         let old = source.snapshot().unwrap();
         *source.0.lock().unwrap() = OwnStationSessionSnapshot::new(
             old.binding().clone(),
@@ -2456,7 +2456,8 @@ mod recovery_tests {
         )
         .unwrap()
         .with_provider_identity(Default::default());
-        let mut replica = garth::own_station_results::OwnStationReplica::new(event.realm_id);
+        let mut replica =
+            garth::own_station_results::OwnStationReplica::new(event.require_realm_id().unwrap());
         let error = restore_visible_checkpoint(
             &own,
             &mut replica,
@@ -2479,7 +2480,7 @@ mod recovery_tests {
             let base = fixture_commit(
                 &event,
                 1,
-                Some(arkret::RealmCommitId::from_digest([19; 32])),
+                Some(arkret::StreamCommitId::from_digest([19; 32])),
             );
             let next = fixture_commit(&event, 2, Some(base.commit_id.clone()));
             let base_head = arkret::CommitStreamHead {
@@ -2496,17 +2497,21 @@ mod recovery_tests {
             let (own, _, server) = http(vec![
                 json!({"committed_events":[{"commit":base,"event_disclosure":{"status":"withheld"}}],"readable_floor":floor,"truncated":false}),
                 json!({"committed_events":[{"commit":next,"event_disclosure":{"status":"withheld"}}],"readable_floor":floor,"truncated":false}),
-                scan_snapshot_at_floor(&event.realm_id, vec![next_head], snapshot_floor),
+                scan_snapshot_at_floor(
+                    &event.require_realm_id().unwrap(),
+                    vec![next_head],
+                    snapshot_floor,
+                ),
             ]);
-            let mut replica =
-                garth::own_station_results::OwnStationReplica::new(event.realm_id.clone());
+            let mut replica = garth::own_station_results::OwnStationReplica::new(
+                event.require_realm_id().unwrap().clone(),
+            );
             replica
                 .restore_checkpoint_head(&own, &base_head)
                 .await
                 .unwrap();
             let response = own
                 .scan_commit_stream(&arkret::StreamScanRequestBody {
-                    realm_id: event.realm_id,
                     stream_ref: base_head.stream_ref.clone(),
                     direction: arkret::StreamScanDirection::After(Some(1)),
                     limit: 1,
@@ -2548,7 +2553,7 @@ mod recovery_tests {
         std::thread::JoinHandle<()>,
         RecoveryProgress,
         arkret::EventId,
-        Vec<arkret::RealmCommit>,
+        Vec<arkret::StreamCommit>,
     ) {
         let (event, key) = target();
         // Transport fixture inputs describe an independently located original
@@ -2564,23 +2569,23 @@ mod recovery_tests {
             arkret::canonical::sha256_bytes(b"recovery original PCR genesis"),
         );
         let mut pcr_genesis = fixture_commit(&event, 0, None);
-        pcr_genesis.realm_id = arkret::RealmId::from_event_id(&pcr_create);
-        pcr_genesis.stream_ref = arkret::CommitStreamRef::Realm {
-            realm_id: pcr_genesis.realm_id.clone(),
+
+        pcr_genesis.stream_ref = arkret::StreamRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&pcr_create),
         };
         pcr_genesis.event_ref = pcr_create.clone();
         pcr_genesis.authority_ref =
-            arkret::RealmCommitAuthorityRef::GenesisOrChangeEvent(pcr_create.clone());
+            arkret::StreamCommitAuthorityRef::GenesisOrChangeEvent(pcr_create.clone());
         pcr_genesis.committed_at = "2026-10-05T00:00:00.000Z".parse().unwrap();
         seal_fixture_commit(&mut pcr_genesis);
         let mut authorization = fixture_commit(&event, 1, Some(pcr_genesis.commit_id.clone()));
         authorization.event_ref = authorization_event;
-        authorization.realm_id = arkret::RealmId::from_event_id(&pcr_create);
-        authorization.stream_ref = arkret::CommitStreamRef::Realm {
-            realm_id: authorization.realm_id.clone(),
+
+        authorization.stream_ref = arkret::StreamRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&pcr_create),
         };
         authorization.authority_ref =
-            arkret::RealmCommitAuthorityRef::GenesisOrChangeEvent(pcr_create);
+            arkret::StreamCommitAuthorityRef::GenesisOrChangeEvent(pcr_create);
         authorization.committed_at = "2026-10-05T00:00:00.000Z".parse().unwrap();
         seal_fixture_commit(&mut authorization);
         let resolved = arkret::ResolvedSignerKey {
@@ -2661,7 +2666,9 @@ mod recovery_tests {
             },
             baseline_through: 0,
             after: 0,
-            replica: garth::own_station_results::OwnStationReplica::new(event.realm_id.clone()),
+            replica: garth::own_station_results::OwnStationReplica::new(
+                event.require_realm_id().unwrap().clone(),
+            ),
             pages: Vec::new(),
             events: Vec::new(),
             retained_bytes: 0,
@@ -2683,7 +2690,6 @@ mod recovery_tests {
         targets: &mut std::collections::BTreeSet<arkret::EventId>,
     ) -> anyhow::Result<()> {
         let request = arkret::StreamScanRequestBody {
-            realm_id: recovery.expected_head.stream_ref.realm_id().clone(),
             stream_ref: recovery.expected_head.stream_ref.clone(),
             direction: arkret::StreamScanDirection::After(after),
             limit: 200,
@@ -2903,27 +2909,26 @@ pub(super) fn native_installed_shared_scopes(
     cursors: Vec<garth::CursorScope>,
     account: &ArkretAccountConfig,
     service: Option<&arkret::DidCoreId>,
-) -> anyhow::Result<std::collections::BTreeSet<arkret::CommitStreamRef>> {
+) -> anyhow::Result<std::collections::BTreeSet<arkret::StreamRef>> {
     let actor = arkret::ActorId::account(account.actor_account_id.clone());
     let endpoint = account_mls_endpoint(account)?;
     Ok(
         installed_scan_scopes(state, cursors, &actor, service, &endpoint)?
             .into_iter()
-            .filter(|stream| matches!(stream, arkret::CommitStreamRef::Realm { .. }))
+            .filter(|stream| matches!(stream, arkret::StreamRef::Realm { .. }))
             .collect(),
     )
 }
 
 pub(super) async fn native_actual_onboarding_heads(
     client: &ArkretHttpClient,
-    scopes: &std::collections::BTreeSet<arkret::CommitStreamRef>,
+    scopes: &std::collections::BTreeSet<arkret::StreamRef>,
 ) -> anyhow::Result<Vec<arkret::CommittedEventRef>> {
     let own = client.own_station()?;
     let mut result = Vec::new();
     for stream in scopes {
-        let realm = stream.realm_id().clone();
-        let snapshot = own.snapshot_head(&realm).await?;
-        let mut replica = garth::own_station_results::OwnStationReplica::new(realm.clone());
+        let snapshot = own.snapshot_head(stream).await?;
+        let mut replica = garth::own_station_results::OwnStationReplica::for_stream(stream.clone());
         replica.install_bound_snapshot(&snapshot)?;
         let head = snapshot
             .value()?
@@ -2933,7 +2938,6 @@ pub(super) async fn native_actual_onboarding_heads(
             .context("native onboarding installed stream lacks current accepted head")?
             .clone();
         let request = arkret::StreamScanRequestBody {
-            realm_id: realm,
             stream_ref: stream.clone(),
             direction: arkret::StreamScanDirection::Before(Some(
                 head.stream_position
@@ -2969,7 +2973,7 @@ pub(super) async fn native_actual_onboarding_heads(
             "native onboarding verified head changed"
         );
         exact.event.verify_producer_proof_self_consistency(
-            exact.event.realm_id.digest_suite_code().digest_suite(),
+            exact.event.event_id.digest_suite_code().digest_suite(),
         )?;
         own.check_session()?;
         result.push(reference);

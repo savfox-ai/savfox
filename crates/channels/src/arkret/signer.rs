@@ -416,8 +416,12 @@ mod tests {
                 device_verification_method: arkret::DidUrl::new(TEST_VM).unwrap(),
             },
             recipient_id: arkret::DidCoreId::new("ak:did_core:web:service.example").unwrap(),
-            realm_id: arkret::RealmId::new("ak:realm:AY789mrKRCQEVlbVgiTgLdjVO5oCMJiUCrF-D-JlRNxI")
+            effective_scope: arkret::ScopeRef::Realm {
+                realm_id: arkret::RealmId::new(
+                    "ak:realm:AY789mrKRCQEVlbVgiTgLdjVO5oCMJiUCrF-D-JlRNxI",
+                )
                 .unwrap(),
+            },
             mls_group_id: arkret::ScopeRef::Realm {
                 realm_id: arkret::RealmId::new(
                     "ak:realm:AY789mrKRCQEVlbVgiTgLdjVO5oCMJiUCrF-D-JlRNxI",

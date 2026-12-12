@@ -928,7 +928,7 @@ async fn refresh_account_presence(
             }
         };
         match client.inner().signal_send(&envelope).await {
-            Ok(outcome) if outcome.accepted && outcome.realm_id == realm_id => {
+            Ok(outcome) if outcome.accepted && outcome.scope_ref == envelope.scope_ref => {
                 update_listener_diagnostic(&channel.id, &account.id, |diagnostic| {
                     diagnostic.last_presence_at = Some(Utc::now());
                     diagnostic.last_presence_error = None;
@@ -946,8 +946,8 @@ async fn refresh_account_presence(
                 channel,
                 account,
                 format!(
-                    "presence submit for Realm '{realm}' returned accepted={} realm_id={}",
-                    outcome.accepted, outcome.realm_id
+                    "presence submit for Realm '{realm}' returned accepted={} scope={:?}",
+                    outcome.accepted, outcome.scope_ref
                 ),
             ),
             Err(error) => record_presence_failure(
@@ -1005,7 +1005,7 @@ fn owner_direct_main_strand(
     realm_id: &RealmId,
     account: &ArkretAccountConfig,
 ) -> anyhow::Result<Option<arkret::StrandId>> {
-    let expected_stream = arkret::CommitStreamRef::Realm {
+    let expected_stream = arkret::StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
     let agent = arkret::ActorId::account(account.actor_account_id.clone());
@@ -1059,7 +1059,7 @@ fn direct_presence_head_from_verified_cut(
     if owner_direct_main_strand(entries, realm_id, account)?.is_none() {
         return Ok(None);
     }
-    let stream = arkret::CommitStreamRef::Realm {
+    let stream = arkret::StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
     let mut heads = visible_heads
@@ -1120,10 +1120,15 @@ async fn verified_presence_authority_head(
     http: &ArkretHttpClient,
     realm_id: &RealmId,
 ) -> anyhow::Result<arkret::CommitStreamHead> {
-    let response = http.own_station()?.snapshot_head(realm_id).await?;
+    let response = http
+        .own_station()?
+        .snapshot_head(&arkret::StreamRef::Realm {
+            realm_id: realm_id.clone(),
+        })
+        .await?;
     let mut replica = garth::own_station_results::OwnStationReplica::new(realm_id.clone());
     replica.install_bound_snapshot(&response)?;
-    let stream = arkret::CommitStreamRef::Realm {
+    let stream = arkret::StreamRef::Realm {
         realm_id: realm_id.clone(),
     };
     let mut heads = response
@@ -1287,7 +1292,7 @@ fn queued_message_matches_runtime(
         &bytes,
         event.actual_signer(),
         &public_key,
-        event.realm_id.digest_suite_code().digest_suite(),
+        event.event_id.digest_suite_code().digest_suite(),
     )
     .is_err()
     {
@@ -1295,7 +1300,7 @@ fn queued_message_matches_runtime(
     }
     if event.kind == "ak.message.create"
         && (matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
-            || crypto_store.realm_requires_e2ee(event.realm_id.as_str())?)
+            || crypto_store.realm_requires_e2ee(event.scope_ref.effective_scope_key()?)?)
         && !event.payload.contains_key("encrypted_content")
     {
         return Ok(false);
@@ -1353,7 +1358,7 @@ fn observed_message_selection(
     strand: &arkret::StrandId,
 ) -> Option<bool> {
     let now = Utc::now();
-    if scope.realm_id_opt() != Some(realm)
+    if scope.realm_id().is_some_and(|id| id != realm)
         || observation.agent_account != account.actor_account_id
         || observation.controller_account != account.controller_account_id
         || observation.expires_at <= now
@@ -1403,7 +1408,7 @@ async fn check_message_route(
         );
         return Ok(());
     }
-    if matches!(scope, arkret::ScopeRef::Sidecar { realm_id, .. } if realm_id == realm) {
+    if matches!(scope, arkret::ScopeRef::Sidecar { .. }) {
         // Fresh replies come from a verified, addressed exchange. Queued originals
         // were signed by this runtime and retain both native encrypted carriers.
         // Coland checks current participation and effective membership on submit.
@@ -1421,7 +1426,7 @@ async fn check_message_route(
     let entries = &snapshot.current_state_entries;
     let main = owner_direct_main_strand(entries, realm, account)?
         .context("Direct reply has no accepted owner pair")?;
-    let stream = arkret::CommitStreamRef::Realm {
+    let stream = arkret::StreamRef::Realm {
         realm_id: realm.clone(),
     };
     anyhow::ensure!(&main == strand || entries.iter().any(|entry| matches!(entry,
@@ -1458,7 +1463,12 @@ async fn check_queued_publication(
                 && queued_message_matches_runtime(event, account, store)?,
             "queued message differs from current runtime or encryption policy"
         );
-        let strand = message_strand(event)?;
+        let (realm, strand) = if matches!(&event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
+            let route = service.private_response_route(event)?;
+            (route.realm_id, route.strand_id)
+        } else {
+            (event.require_realm_id()?, message_strand(event)?)
+        };
         if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
             anyhow::ensure!(
                 event.payload.contains_key("encrypted_metadata"),
@@ -1467,18 +1477,10 @@ async fn check_queued_publication(
         }
         stage = "route_session";
         let client = service
-            .for_message_route(&event.scope_ref, &event.realm_id, &strand)
+            .for_message_route(&event.scope_ref, &realm, &strand)
             .await?;
         stage = "route_authority";
-        check_message_route(
-            &client,
-            store,
-            account,
-            &event.scope_ref,
-            &event.realm_id,
-            &strand,
-        )
-        .await?;
+        check_message_route(&client, store, account, &event.scope_ref, &realm, &strand).await?;
         anyhow::Ok(verified)
     }
     .await;
@@ -1525,7 +1527,7 @@ async fn refresh_queued_replies(
                 // A withheld or unavailable read leaves the original unknown.
                 // Each other Chat can still advance independently.
                 let result = async {
-                    let client = service.for_realm(&event.realm_id).await?;
+                    let client = service.for_stream(&event.stream_ref()?).await?;
                     let proof = garth::own_station_results::read_window_dependency_by_event_id(
                         client.own_station()?,
                         &event.event_id,
@@ -1549,7 +1551,7 @@ async fn refresh_queued_replies(
                     observed_message_selection(
                         account,
                         obs,
-                        &event.realm_id,
+                        &event.realm_id()?,
                         &event.scope_ref,
                         &message_strand(event).ok()?,
                     )
@@ -1775,11 +1777,11 @@ async fn handle_account_client_event(
             let Some(event) = delta.event().cloned() else {
                 return Ok(());
             };
-            let content = client.for_realm(&delta.realm_id).await?;
+            let content = client.for_stream(delta.stream_ref()).await?;
             let client = &content;
             if event_declares_direct_conversation_realm(&event) {
                 crypto_store.upsert_realm_policy(ArkretRealmCryptoPolicy {
-                    realm_id: delta.realm_id.to_string(),
+                    realm_id: delta.stream_ref().require_realm_id()?.to_string(),
                     content_encryption_floor: ArkretContentEncryptionFloor::E2eeRequired,
                     encryption_profile: Some("mls_rfc9420".to_owned()),
                     mls_group_id: None,
@@ -1793,7 +1795,7 @@ async fn handle_account_client_event(
                 event: event.clone(),
                 commit: delta.commit().clone(),
             };
-            // Keep the Garth-verified Event and signed RealmCommit together.
+            // Keep the Garth-verified Event and signed StreamCommit together.
             // A missing historical dependency must retry this durable delivery.
             apply_account_accepted_mls_commit(client, crypto_store, &accepted_view, account)
                 .await?;
@@ -1803,8 +1805,7 @@ async fn handle_account_client_event(
                 .filter(|reference| reference.role == "after" && reference.critical)
                 .filter_map(|reference| arkret::EventId::new(reference.id.clone()).ok())
                 .collect::<Vec<_>>();
-            let mut parsed =
-                parse_backfill_events_for_account(&delta.realm_id, vec![event], account);
+            let mut parsed = parse_committed_event_for_account(&delta, account);
             // This port receives Garth's verified continuous Commit delivery.
             // Retain its exact coordinates for both shared and private AEAD;
             // raw Event backfill never reaches this assignment.
@@ -1822,16 +1823,17 @@ async fn handle_account_client_event(
                 skipped.accepted_view = Some(accepted_view.clone());
                 skipped.causal_after_event_ids = causal_after_event_ids.clone();
             }
-            if crypto_store
-                .direct_conversation_binding_event_ref(delta.realm_id.as_str())?
-                .is_some()
-                || crypto_store
-                    .load()?
-                    .realm_policies
-                    .get(delta.realm_id.as_str())
-                    .is_some_and(|policy| {
-                        policy.source == "accepted_realm_create_direct_conversation"
-                    })
+            if let Some(realm) = delta.stream_ref().realm_id()
+                && (crypto_store
+                    .direct_conversation_binding_event_ref(realm.as_str())?
+                    .is_some()
+                    || crypto_store
+                        .load()?
+                        .realm_policies
+                        .get(realm.as_str())
+                        .is_some_and(|policy| {
+                            policy.source == "accepted_realm_create_direct_conversation"
+                        }))
             {
                 for event in &mut parsed.events {
                     event.chat_type = Some("dm".to_owned());
@@ -2906,7 +2908,7 @@ async fn drain_account_device_messages(
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AccountScanCatchupRequest {
     realm_id: arkret::RealmId,
-    streams: Vec<arkret::CommitStreamRef>,
+    streams: Vec<arkret::StreamRef>,
 }
 
 #[derive(Debug)]
@@ -2921,7 +2923,7 @@ async fn collect_account_scan_catchup<F, Fut>(
     mut fetch: F,
 ) -> anyhow::Result<AccountScanCatchupOutcome>
 where
-    F: FnMut(arkret::RealmId, arkret::CommitStreamRef, Option<u64>, u16) -> Fut,
+    F: FnMut(arkret::RealmId, arkret::StreamRef, Option<u64>, u16) -> Fut,
     Fut: Future<Output = anyhow::Result<arkret::StreamScanResponseBody>>,
 {
     let mut events = Vec::new();
@@ -2933,7 +2935,7 @@ where
     }
 
     for stream_ref in request.streams {
-        if stream_ref.realm_id() != &request.realm_id {
+        if stream_ref.realm_id() != Some(&request.realm_id) {
             anyhow::bail!("account scan stream belongs to another Realm");
         }
         let mut after_position = None;
@@ -2977,6 +2979,19 @@ where
     })
 }
 
+fn parse_committed_event_for_account(
+    delta: &garth::CommittedDelta,
+    account: &ArkretAccountConfig,
+) -> ArkretInboundParseResult {
+    let values = delta
+        .event()
+        .filter(|event| event.stream_ref().as_ref().ok() == Some(delta.stream_ref()))
+        .and_then(|event| serde_json::to_value(event).ok())
+        .into_iter()
+        .collect::<Vec<_>>();
+    parse_event_values_for_account(&values, account)
+}
+
 fn parse_backfill_events_for_account(
     realm_id: &arkret::RealmId,
     events: Vec<arkret::Event>,
@@ -2984,7 +2999,7 @@ fn parse_backfill_events_for_account(
 ) -> ArkretInboundParseResult {
     let event_values = events
         .into_iter()
-        .filter(|event| &event.realm_id == realm_id)
+        .filter(|event| event.realm_id().as_ref() == Some(realm_id))
         .filter_map(|event| serde_json::to_value(event).ok())
         .collect::<Vec<_>>();
     parse_event_values_for_account(&event_values, account)
@@ -3278,7 +3293,7 @@ async fn handle_parsed_account_events(
                 account_id: account.id.clone(),
                 realm_id: event.realm_id.clone(),
                 strand_id: strand_id.clone(),
-                stream_ref: arkret::CommitStreamRef::from_scope(&event.scope_ref, None)
+                stream_ref: arkret::StreamRef::from_scope(&event.scope_ref, None)
                     .expect("inbound message has an existing scope"),
             }
         });
@@ -3366,7 +3381,7 @@ async fn hydrate_conversation_before_trigger(
         account_id: account.id.clone(),
         realm_id: trigger.realm_id.clone(),
         strand_id: strand_id.clone(),
-        stream_ref: arkret::CommitStreamRef::from_scope(&trigger.scope_ref, None)?,
+        stream_ref: arkret::StreamRef::from_scope(&trigger.scope_ref, None)?,
     };
     let delivery_store = crate::arkret_delivery::ArkretExecutionBindingStore::new(
         &gateway_channel.config().savfox_home,
@@ -3388,7 +3403,12 @@ async fn hydrate_conversation_before_trigger(
     let outcome = async {
         let content = client.for_realm(&realm_id).await?;
         let client = &content;
-        let snapshot = client.inner().realm_state_snapshot_head(&realm_id).await?;
+        let snapshot = client
+            .inner()
+            .realm_state_snapshot_head(&arkret::StreamRef::Realm {
+                realm_id: realm_id.clone(),
+            })
+            .await?;
         let request = AccountScanCatchupRequest {
             realm_id: realm_id.clone(),
             streams: snapshot
@@ -3398,10 +3418,10 @@ async fn hydrate_conversation_before_trigger(
                 .filter(|stream| stream == &conversation.stream_ref)
                 .collect(),
         };
-        collect_account_scan_catchup(request, |realm_id, stream_ref, after, limit| async move {
+        collect_account_scan_catchup(request, |_realm_id, stream_ref, after, limit| async move {
             client
                 .inner()
-                .scan_commit_stream_tail(realm_id, stream_ref, after, limit)
+                .scan_commit_stream_tail(stream_ref, after, limit)
                 .await
                 .map_err(anyhow::Error::from)
         })
@@ -3608,7 +3628,7 @@ async fn dispatch_authorized_agent_event(
         saved_channel_config_id: Some(config_id.clone()),
         remote_realm_id: Some(realm_id.clone()),
         remote_strand_id: strand_id.clone(),
-        remote_stream_ref: Some(arkret::CommitStreamRef::from_scope(&event.scope_ref, None)?),
+        remote_stream_ref: Some(arkret::StreamRef::from_scope(&event.scope_ref, None)?),
         remote_event_id: Some(event_id.clone()),
         remote_agent_did: Some(account.principal_id.clone()),
         // Native exchanges deliver their authenticated request/response pair;
@@ -3718,7 +3738,7 @@ async fn try_handle_encrypted_account_skip(
         anyhow::ensure!(
             skipped.event_id.as_deref() == Some(reference.event_id.as_str())
                 && reference.stream_ref
-                    == arkret::CommitStreamRef::from_scope(&payload.original.scope_ref, None)?,
+                    == arkret::StreamRef::from_scope(&payload.original.scope_ref, None)?,
             "Sidecar content differs from its verified accepted stream identity"
         );
     }
@@ -3821,7 +3841,8 @@ async fn try_handle_encrypted_account_skip(
     }
 
     if !matches!(payload.original.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
-        ensure_realm_content_strategy(client, crypto_store, &payload.original.realm_id).await?;
+        ensure_realm_content_strategy(client, crypto_store, &payload.original.require_realm_id()?)
+            .await?;
     }
     let direct_source = if !native_sidecar {
         let source = garth::own_station_results::read_window_dependency_by_event_id(
@@ -3910,7 +3931,7 @@ async fn try_handle_encrypted_account_skip(
                             account_id: account.id.clone(),
                             realm_id: realm_id.clone(),
                             strand_id: strand_id.clone(),
-                            stream_ref: arkret::CommitStreamRef::from_scope(
+                            stream_ref: arkret::StreamRef::from_scope(
                                 &payload.original.scope_ref,
                                 None,
                             )?,
@@ -3931,7 +3952,7 @@ async fn try_handle_encrypted_account_skip(
                 }
                 return Ok(true);
             }
-            let sidecar_exchange = match consume_sidecar_exchange_binding(
+            let (sidecar_exchange, realm_id, strand_id) = match consume_sidecar_exchange_binding(
                 provider,
                 skipped,
                 crypto_store,
@@ -3942,9 +3963,13 @@ async fn try_handle_encrypted_account_skip(
             )
             .await?
             {
-                SidecarConsumeOutcome::NoBinding => None,
+                SidecarConsumeOutcome::NoBinding => (None, realm_id, skipped.strand_id.clone()),
                 SidecarConsumeOutcome::DropSilently => return Ok(true),
-                SidecarConsumeOutcome::Execute(context) => Some(context),
+                SidecarConsumeOutcome::Execute(context, route) => (
+                    Some(context),
+                    route.realm_id.to_string(),
+                    Some(route.strand_id.to_string()),
+                ),
             };
             let event = ArkretInboundEvent {
                 account_id: skipped.account_id.clone(),
@@ -3961,7 +3986,7 @@ async fn try_handle_encrypted_account_skip(
                     skipped.chat_type.clone()
                 },
                 participant_count: skipped.participant_count,
-                strand_id: skipped.strand_id.clone(),
+                strand_id,
                 sender_did,
                 sender_actor_id: skipped.sender_actor_id.clone(),
                 body,
@@ -4058,7 +4083,10 @@ enum SidecarConsumeOutcome {
     /// Every §5/§8 gate passed: dispatch the request with this verified
     /// exchange identity so the reply can carry the `user_facing_response`
     /// binding.
-    Execute(SidecarExchangeContext),
+    Execute(
+        SidecarExchangeContext,
+        arkret_models_collaboration::sidecar::SidecarSourceTrackRef,
+    ),
 }
 
 fn refreshed_grant_matches_account(
@@ -4125,7 +4153,7 @@ async fn ensure_fresh_runtime_authorization(
     Ok(())
 }
 
-/// Decrypt and fold one `ak.agent.sidecar.exchange.control` Event.
+/// Decrypt and fold one `ak.sidecar.exchange.control` Event.
 ///
 /// The plaintext is readable here because this runtime is an MLS member of the
 /// native Sidecar, which is exactly the population §8 addresses.
@@ -4307,7 +4335,7 @@ async fn consume_sidecar_exchange_binding(
     let Some(actor_id) = skipped.sender_actor_id.as_ref() else {
         return Ok(SidecarConsumeOutcome::DropSilently);
     };
-    if native_sidecar && binding.role == arkret::AgentSidecarExchangeRole::UserFacingResponse {
+    if native_sidecar && binding.role == arkret::SidecarExchangeRole::UserFacingResponse {
         let Some(accepted) = skipped.accepted_view.as_ref() else {
             return Ok(SidecarConsumeOutcome::DropSilently);
         };
@@ -4334,10 +4362,11 @@ async fn consume_sidecar_exchange_binding(
             &channel.id,
             &account.id,
         );
+        let route = store.accepted_response_route(&accepted.event)?;
         if store
             .response_context(
                 &account.controller_account_id,
-                skipped.strand_id.as_deref().unwrap_or_default(),
+                route.strand_id.as_str(),
                 &context.exchange_id,
                 &context.request_event_id,
                 &account.principal_id,
@@ -4385,9 +4414,6 @@ async fn consume_sidecar_exchange_binding(
             Ok(SidecarConsumeOutcome::DropSilently)
         }
         SidecarRequestGate::Addressed(context) => {
-            let Some(private_strand_id) = skipped.strand_id.as_deref() else {
-                return Ok(SidecarConsumeOutcome::DropSilently);
-            };
             let Some(accepted_ref) = skipped.accepted_ref.as_ref() else {
                 warn!(
                     account_id = %account.id,
@@ -4400,10 +4426,9 @@ async fn consume_sidecar_exchange_binding(
                 .request_context
                 .as_ref()
                 .expect("shape-checked request");
+            let private_strand_id = request_context.source_track_ref.strand_id.as_str();
             anyhow::ensure!(
                 native_sidecar
-                    && skipped.source_track_name.as_deref()
-                        == Some(request_context.source_track_ref.track_name.as_str())
                     && metadata_payload.original.scope_ref
                         == skipped
                             .encrypted_payload
@@ -4466,7 +4491,10 @@ async fn consume_sidecar_exchange_binding(
                 }
             }
 
-            Ok(SidecarConsumeOutcome::Execute(context))
+            Ok(SidecarConsumeOutcome::Execute(
+                context,
+                request_context.source_track_ref.clone(),
+            ))
         }
     }
 }
@@ -4738,7 +4766,11 @@ pub(crate) async fn send_to_arkret_account(
             realm_id: realm_id_typed.clone(),
         });
     anyhow::ensure!(
-        scope_ref.realm_id_opt() == Some(&realm_id_typed),
+        private_route.as_ref().map_or_else(
+            || scope_ref.realm_id() == Some(&realm_id_typed),
+            |(_, track, _)| track.realm_id == realm_id_typed
+                && track.strand_id.as_str() == strand_id
+        ),
         "Sidecar reply was routed to another Realm"
     );
     let mut reply_exchange = sidecar_exchange.cloned();
@@ -4792,7 +4824,7 @@ pub(crate) async fn send_to_arkret_account(
         account_id: account.id.clone(),
         realm_id: realm_id.to_owned(),
         strand_id: strand_id.clone(),
-        stream_ref: arkret::CommitStreamRef::from_scope(&scope_ref, None)?,
+        stream_ref: arkret::StreamRef::from_scope(&scope_ref, None)?,
     };
     let delivery_store = crate::arkret_delivery::ArkretExecutionBindingStore::new(savfox_home);
     let retained = match delivery {
@@ -4980,7 +5012,7 @@ fn apply_direct_reply_authority(
     }
     anyhow::ensure!(
         event.kind == arkret::EventKind::MessageCreate
-            && event.realm_id.as_str() == realm_id
+            && event.scope_ref.effective_scope_key()? == realm_id
             && matches!(&event.scope_ref, arkret::ScopeRef::Realm { realm_id: scope } if scope.as_str() == realm_id),
         "Arkret direct reply must target its exact Realm message scope"
     );
@@ -5050,10 +5082,14 @@ fn apply_account_outbound_encryption(
     }
     if let Some(context) = sidecar_exchange {
         let sidecar = build_user_facing_response_metadata(context)?;
+        metadata_plaintext.sidecar_exchange_binding = sidecar.sidecar_exchange_binding;
         metadata_plaintext.fields.extend(sidecar.fields);
         metadata_plaintext.extra.extend(sidecar.extra);
     }
-    if metadata_plaintext.fields.is_empty() && metadata_plaintext.extra.is_empty() {
+    if metadata_plaintext.sidecar_exchange_binding.is_none()
+        && metadata_plaintext.fields.is_empty()
+        && metadata_plaintext.extra.is_empty()
+    {
         return Ok(());
     }
     // The `role=user_facing_response` exchange binding lives only in
@@ -5124,7 +5160,7 @@ mod tests {
             let event = ArkretInboundEvent {
                 account_id: account.id.clone(),
                 event_id: "mention-test".into(),
-                realm_id: source.realm_id.to_string(),
+                realm_id: source.require_realm_id().unwrap().to_string(),
                 scope_ref: source.scope_ref.clone(),
                 chat_type: Some("group".into()),
                 participant_count: Some(3),
@@ -5214,7 +5250,7 @@ mod tests {
             DidCoreId::new(account.principal_id.clone()).unwrap(),
             arkret::DidUrl::new(method).unwrap(),
             serde_json::from_value(serde_json::to_value(jwk).unwrap()).unwrap(),
-            arkret::RealmCommitId::from_digest([74; 32]),
+            arkret::StreamCommitId::from_digest([74; 32]),
             "2026-09-16T00:00:00.000Z".parse().unwrap(),
         )
         .unwrap();
@@ -5248,10 +5284,10 @@ mod tests {
 
     fn presence_head_fixture() -> arkret::CommitStreamHead {
         arkret::CommitStreamHead {
-            stream_ref: arkret::CommitStreamRef::Realm {
+            stream_ref: arkret::StreamRef::Realm {
                 realm_id: realm_id(),
             },
-            commit_id: arkret::RealmCommitId::from_digest([92; 32]),
+            commit_id: arkret::StreamCommitId::from_digest([92; 32]),
             stream_position: 1,
         }
     }
@@ -5278,7 +5314,8 @@ mod tests {
             },
         };
         let outcome = |entry| ExactCurrentStateReadResponseBody::Present {
-            realm_id: realm_id(),
+            attribution: None,
+
             governance_generation: 1,
             effective_stream_head: head.clone(),
             current_state: ExactCurrentState::AgentInteraction(entry),
@@ -5310,7 +5347,6 @@ mod tests {
                 .is_none()
         );
         let absent = ExactCurrentStateReadResponseBody::NeverWritten {
-            realm_id: realm_id(),
             governance_generation: 1,
             effective_stream_head: head,
             selector: NeverWrittenExactCurrentSelector::AgentInteraction(selector),
@@ -5489,7 +5525,7 @@ mod tests {
             expires_at: Utc::now() + chrono::Duration::minutes(5),
             entries: vec![arkret::AgentParticipationView {
                 target_scope: arkret::ParticipationScope::Realm {
-                    realm_id: event.realm_id.clone(),
+                    realm_id: event.require_realm_id().unwrap().clone(),
                 },
                 selection: arkret::ParticipationBits::ALL,
                 version: 1,
@@ -5506,7 +5542,7 @@ mod tests {
                     observed_message_selection(
                         account,
                         obs,
-                        &event.realm_id,
+                        &event.require_realm_id().unwrap(),
                         &event.scope_ref,
                         &strand,
                     )
@@ -5687,7 +5723,9 @@ mod tests {
                     "ak:did_core:webvh:example.org:service".to_owned(),
                 )
                 .unwrap(),
-                realm_id: realm_id(),
+                effective_scope: arkret::ScopeRef::Realm {
+                    realm_id: realm_id(),
+                },
                 mls_group_id: arkret::ScopeRef::Realm {
                     realm_id: realm_id(),
                 }
@@ -6265,7 +6303,6 @@ mod tests {
         let before = event.clone();
         let mut private = event.clone();
         private.scope_ref = arkret::ScopeRef::Sidecar {
-            realm_id: realm.clone(),
             sidecar_id: arkret::SidecarId::from_event_id(&EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,
                 [55; 32],
@@ -6336,7 +6373,6 @@ mod tests {
         };
         let request = MessageCreateRequest {
             scope_ref: arkret::ScopeRef::Sidecar {
-                realm_id: realm_id(),
                 sidecar_id: arkret::SidecarId::from_event_id(&arkret::EventId::from_digest(
                     arkret::canonical::DigestSuite::Sha256,
                     [0x51; 32],

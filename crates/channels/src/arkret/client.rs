@@ -47,6 +47,7 @@ const SESSION_GRANT_PATH: &str = "/_arkret/gate/account/session-grants";
 #[derive(Clone)]
 #[allow(missing_debug_implementations)]
 pub struct ArkretHttpClient {
+    private_exchanges: Option<super::sidecar::SidecarExchangeStore>,
     pub(super) inner: Client,
     own_station: Option<arkret::http_client::own_station_results::OwnStationStateClient>,
     session_provider: Option<ArkretAgentSessionProvider>,
@@ -683,7 +684,7 @@ fn validate_mls_claim_request(request: &KeyPackagesClaimRequestBody) -> anyhow::
         );
     }
     if request.claim_purpose == PeerKeyPackageClaimPurpose::RealmMembership
-        && matches!(request.effective_scope, arkret::ScopeRef::Realm { .. })
+        && matches!(request.intended_scope, arkret::ScopeRef::Realm { .. })
         && request.target_account_id.is_some()
         && matches!(
             request.requester_authorization,
@@ -734,8 +735,8 @@ pub fn build_mls_key_packages_claim_request(
         target_actor_id: fields.target_actor_id,
         requester_account_id: fields.requester_account_id,
         requester_actor_id: fields.requester_actor_id,
-        intended_realm_id: fields.intended_realm_id,
-        effective_scope: fields.effective_scope,
+
+        intended_scope: fields.intended_scope,
         mls_group_id: fields.mls_group_id,
         target_membership_commit_id: fields.target_membership_commit_id,
         claim_purpose: fields.claim_purpose,
@@ -912,6 +913,7 @@ impl ArkretHttpClient {
     pub fn from_inner(inner: Client) -> Self {
         Self {
             inner,
+            private_exchanges: None,
             own_station: None,
             session_provider: None,
             station_binding: None,
@@ -960,7 +962,7 @@ impl ArkretHttpClient {
         let key = load_ed25519_signing_key(account.key_ref.as_ref().context("missing Agent key")?)?;
         anyhow::ensure!(
             prep.replacement.actor_id.as_account_id() == Some(&account.actor_account_id)
-                && matches!(&prep.replacement.endpoint, arkret::MlsWelcomeRecipientEndpoint::AgentRuntime { verification_method } if verification_method.as_str() == expected_method)
+                && matches!(&prep.replacement.endpoint, arkret::EndpointId::AgentRuntime { verification_method } if verification_method.as_str() == expected_method)
                 && prep.replacement.signature_key_base64url
                     == arkret::canonical::base64url_encode(key.verifying_key().as_bytes())
                 && prep.pcr_cut.event_id == authorization,
@@ -1077,6 +1079,7 @@ impl ArkretHttpClient {
         let own_station = provider.own_station_result_client(inner.clone(), binding.clone())?;
         Ok(Self {
             inner,
+            private_exchanges: store.private_exchange_store(),
             own_station: Some(own_station),
             session_provider: Some(provider.clone()),
             station_binding: Some(binding),
@@ -1088,6 +1091,39 @@ impl ArkretHttpClient {
         self.for_content(realm, None).await
     }
 
+    /// Content grants retain their exact project selector. A private stream
+    /// derives it from the admitted creation, never from caller routing hints.
+    pub async fn project_for_stream(&self, stream: &arkret::StreamRef) -> anyhow::Result<RealmId> {
+        if let Some(realm) = stream.realm_id() {
+            return Ok(realm.clone());
+        }
+        Ok(self.sidecar_creation(stream).await?.source_realm_id)
+    }
+
+    pub async fn sidecar_creation(
+        &self,
+        stream: &arkret::StreamRef,
+    ) -> anyhow::Result<arkret_models_collaboration::events_payloads::SidecarCreatePayload> {
+        let own = self.own_station()?;
+        let snapshot = own.snapshot_head(stream).await?;
+        garth::own_station_results::consume_bound_snapshot(&snapshot, stream)?;
+        let (reference, _) = snapshot.value()?.sidecar_history_definition()?;
+        let create =
+            garth::own_station_results::read_sidecar_history_create(own, &snapshot, &reference)
+                .await?;
+        let full = create.full()?;
+        let payload: arkret_models_collaboration::events_payloads::SidecarCreatePayload =
+            serde_json::from_value(serde_json::to_value(&full.event.payload)?)?;
+        payload.validate()?;
+        create.session()?;
+        Ok(payload)
+    }
+
+    pub async fn for_stream(&self, stream: &arkret::StreamRef) -> anyhow::Result<Self> {
+        let project = self.project_for_stream(stream).await?;
+        self.for_realm(&project).await
+    }
+
     /// Use a separate signed Strand intent for private replies. A cached Realm
     /// read credential cannot be refreshed into a Strand write credential.
     pub async fn for_message_route(
@@ -1097,8 +1133,11 @@ impl ArkretHttpClient {
         strand: &StrandId,
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(
-            scope.realm_id_opt() == Some(realm),
-            "message scope has a different Realm"
+            &self
+                .project_for_stream(&arkret::StreamRef::from_scope(scope, None)?)
+                .await?
+                == realm,
+            "message scope has a different project"
         );
         let reply_strand = matches!(scope, arkret::ScopeRef::Sidecar { .. }).then_some(strand);
         self.for_content(realm, reply_strand).await
@@ -1129,6 +1168,7 @@ impl ArkretHttpClient {
         let own_station = provider.own_station_result_client(inner.clone(), binding.clone())?;
         Ok(Self {
             inner,
+            private_exchanges: self.private_exchanges.clone(),
             own_station: Some(own_station),
             session_provider: Some(provider),
             station_binding: Some(binding),
@@ -1147,6 +1187,7 @@ impl ArkretHttpClient {
         let own_station = provider.own_station_result_client(inner.clone(), binding.clone())?;
         Ok(Self {
             inner,
+            private_exchanges: self.private_exchanges.clone(),
             own_station: Some(own_station),
             session_provider: Some(provider.clone()),
             station_binding: Some(binding),
@@ -1169,20 +1210,26 @@ impl ArkretHttpClient {
         Ok(realms.keys().cloned().collect())
     }
 
+    pub fn private_response_route(
+        &self,
+        event: &arkret::Event,
+    ) -> anyhow::Result<arkret_models_collaboration::sidecar::SidecarSourceTrackRef> {
+        self.private_exchanges
+            .as_ref()
+            .context("private exchange evidence unavailable")?
+            .accepted_response_route(event)
+    }
+
     async fn for_event_submission(&self, event: &arkret::Event) -> anyhow::Result<Self> {
         if event.kind == "ak.message.create"
             && matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
         {
-            let strand = event
-                .payload
-                .get("strand_id")
-                .and_then(serde_json::Value::as_str)
-                .context("Sidecar message lacks a Strand")?;
+            let route = self.private_response_route(event)?;
             return self
-                .for_message_route(&event.scope_ref, &event.realm_id, &StrandId::new(strand)?)
+                .for_message_route(&event.scope_ref, &route.realm_id, &route.strand_id)
                 .await;
         }
-        self.for_realm(&event.realm_id).await
+        self.for_stream(&event.stream_ref()?).await
     }
 
     /// Read only already-disclosed membership coordinates. Every candidate
@@ -1561,7 +1608,7 @@ impl ArkretHttpClient {
         submission: &arkret::VerifiedSubmission<EventAdmissionSubmission>,
     ) -> anyhow::Result<AuthoritySubmitResponseBody> {
         submission.validate()?;
-        let content = self.for_realm(&submission.event.realm_id).await?;
+        let content = self.for_event_submission(&submission.event).await?;
         let outcome = content
             .inner
             .submit_event(submission)
@@ -1740,7 +1787,7 @@ impl garth::AuthorityTransport for ArkretHttpClient {
         request: &arkret::StreamScanRequestBody,
     ) -> garth::Result<arkret::StreamScanResponseBody> {
         let scoped = self
-            .for_realm(&request.realm_id)
+            .for_stream(&request.stream_ref)
             .await
             .map_err(resource_session_error)?;
         garth::AuthorityTransport::scan(
@@ -3146,6 +3193,7 @@ mod tests {
             .unwrap();
         let client = ArkretHttpClient {
             inner,
+            private_exchanges: None,
             own_station: Some(own),
             session_provider: Some(provider),
             station_binding: Some(binding),

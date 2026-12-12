@@ -83,7 +83,7 @@ impl FileArkretCryptoStore {
             prepared.root_context == root.root_context,
             "Sidecar epoch changed during preparation"
         );
-        let arkret::MlsWelcomeRecipientEndpoint::AgentRuntime {
+        let arkret::EndpointId::AgentRuntime {
             verification_method,
         } = &producer.endpoint
         else {
@@ -126,7 +126,7 @@ impl FileArkretCryptoStore {
                 .as_ref()
                 .context("runtime key unavailable")?,
         )?;
-        let packet = garth::mls::content_roots::agent_sidecar_publication::seal_agent_sidecar_root(
+        let packet = garth::mls::content_roots::sidecar_publication::seal_sidecar_root(
             prepared,
             root,
             producer,

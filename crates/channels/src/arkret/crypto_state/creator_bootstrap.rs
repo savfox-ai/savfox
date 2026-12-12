@@ -55,7 +55,7 @@ impl FileArkretCryptoStore {
         anyhow::ensure!(
             matches!(
                 intent.creator_endpoint(),
-                arkret::MlsWelcomeRecipientEndpoint::AgentRuntime { .. }
+                arkret::EndpointId::AgentRuntime { .. }
             ),
             "runtime creator requires its own Agent endpoint"
         );
@@ -381,7 +381,7 @@ fn retain_creator_current(
         .context("creator accepted cut omits MLS current")?;
     anyhow::ensure!(matching.next().is_none(), "creator cut repeats MLS current");
     anyhow::ensure!(
-        stream == &arkret::CommitStreamRef::from_scope(scope, None)?,
+        stream == &arkret::StreamRef::from_scope(scope, None)?,
         "creator current has another source stream"
     );
     let current: arkret::MlsGroupValue = serde_json::from_value(value.clone())?;
@@ -704,7 +704,9 @@ impl ArkretHttpClient {
                         request_id: arkret::RequestId::new(arkret::base64url_encode(
                             rand::random::<[u8; 32]>(),
                         ))?,
-                        realm_id: scope.realm_id().clone(),
+                        stream_ref: arkret::StreamRef::Realm {
+                            realm_id: scope.require_realm_id()?.clone(),
+                        },
                         recipient_account_id: Some(client.session()?.account_id().clone()),
                         recipient_actor_id: None,
                         queries: vec![arkret::SignerKeyQuerySelector::CurrentAdmission {
@@ -799,6 +801,7 @@ impl ArkretHttpClient {
                     };
                     let now = arkret::canonical::normalize_timestamp_canonical(Utc::now());
                     let payload = arkret::MlsGenesisPayload {
+                        encryption_backup_strategy: None,
                         cipher_suite: arkret::NonEmptyString::new(checks.cipher_suite)
                             .map_err(anyhow::Error::msg)?,
                         group_info_ref: blob_ref(&checks.group_info_bytes)?,
@@ -814,7 +817,7 @@ impl ArkretHttpClient {
                     )?
                     .into_intent(now)?
                     .author_with_digest_suite(
-                        scope.realm_id().digest_suite_code().digest_suite(),
+                        scope.require_realm_id()?.digest_suite_code().digest_suite(),
                     )?;
                     next.persist_epoch_zero(MlsCreatorBootstrapEpochZero::new(
                         record.intent(),
@@ -1117,14 +1120,14 @@ mod tests {
         );
         super::super::super::outbound::sign_outbound_event(&mut authored, &signer).unwrap();
         let scope = ScopeRef::Realm {
-            realm_id: authored.realm_id.clone(),
+            realm_id: authored.require_realm_id().unwrap(),
         };
         MlsCreatorBootstrapIntent::new_with_endpoint(
             actor,
             scope.clone(),
             DeviceId::new("ak:device:0198ff00-0000-7000-8000-000000000001").unwrap(),
             method.clone(),
-            arkret::MlsWelcomeRecipientEndpoint::AgentRuntime {
+            arkret::EndpointId::AgentRuntime {
                 verification_method: method,
             },
             arkret::MlsGovernanceBindingPayload::new(scope, None, 0, 0, 0).unwrap(),
@@ -1209,22 +1212,22 @@ mod tests {
             created_at: now,
             signature: arkret::Base64UrlString::new("AA").unwrap(),
         };
-        let commit = arkret::RealmCommit {
-            commit_id: arkret::RealmCommitId::from_digest([1; 32]),
-            realm_id: create.event.realm_id.clone(),
-            stream_ref: arkret::CommitStreamRef::Realm {
-                realm_id: create.event.realm_id.clone(),
+        let commit = arkret::StreamCommit {
+            commit_id: arkret::StreamCommitId::from_digest([1; 32]),
+
+            stream_ref: arkret::StreamRef::Realm {
+                realm_id: create.event.require_realm_id().unwrap().clone(),
             },
             stream_position: 0,
             previous_commit_ref: None,
             event_ref: create.event.event_id.clone(),
             governance_generation: 0,
-            authority_ref: arkret::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 create.event.event_id.clone(),
             ),
             committed_at: now,
             producer_signer_fact_digest: None,
-            signature: signature(arkret::DetachedSignatureContext::RealmCommit),
+            signature: signature(arkret::DetachedSignatureContext::StreamCommit),
         };
         let head = arkret::CommitStreamHead {
             stream_ref: commit.stream_ref.clone(),
@@ -1232,7 +1235,7 @@ mod tests {
             commit_id: commit.commit_id.clone(),
         };
         let root = arkret::RealmAuthorityBundle {
-            realm_id: commit.realm_id.clone(),
+            realm_id: commit.require_realm_id().unwrap().clone(),
             genesis_event: create.event.clone(),
             genesis_commit: commit.clone(),
             producer_signer_fact: None,
@@ -1248,7 +1251,7 @@ mod tests {
             realm_stream_head: head.clone(),
             bundle_issued_at: now,
             current_assertion: arkret::RealmAuthorityCurrentAssertion {
-                realm_id: commit.realm_id.clone(),
+                realm_id: commit.require_realm_id().unwrap().clone(),
                 current_generation: 0,
                 current_service_id: intent
                     .owner_actor_id()
@@ -1277,7 +1280,7 @@ mod tests {
             purpose: arkret::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
             snapshot_id: arkret::RealmSnapshotId::from_digest([3; 32]),
-            realm_id: commit.realm_id.clone(),
+            realm_id: Some(commit.require_realm_id().unwrap().clone()),
             governance_generation: 0,
             visible_stream_heads: vec![head],
             current_state_entries: Vec::new(),
@@ -1390,6 +1393,7 @@ mod tests {
             .unwrap();
         let checks = creator_checks(&group, &intent).unwrap();
         let payload = arkret::MlsGenesisPayload {
+            encryption_backup_strategy: None,
             cipher_suite: arkret::NonEmptyString::new(checks.cipher_suite.clone()).unwrap(),
             group_info_ref: arkret::BlobRef::new(format!(
                 "ak:blob:{}",
@@ -1510,11 +1514,8 @@ mod tests {
                 selector: arkret::CurrentSelector::MlsGroup {
                     scope_ref: intent.effective_scope().clone(),
                 },
-                source_stream_ref: arkret::CommitStreamRef::from_scope(
-                    intent.effective_scope(),
-                    None,
-                )
-                .unwrap(),
+                source_stream_ref: arkret::StreamRef::from_scope(intent.effective_scope(), None)
+                    .unwrap(),
                 revision: arkret::CurrentRevision {
                     commit_id: next
                         .accepted_genesis()
@@ -1588,17 +1589,19 @@ mod tests {
             create.accepted_event().payload["object"]["initial_encryption_backup_strategy"].clone(),
         )
         .unwrap();
-        state
-            .realm_content_strategies
-            .insert(create.accepted_event().realm_id.clone(), strategy);
+        state.realm_content_strategies.insert(
+            create.accepted_event().require_realm_id().unwrap(),
+            strategy,
+        );
         store.save(&mut state).unwrap();
-        assert!(
+        // A shared Agent writer binds the epoch root directly, without
+        // depending on an earlier Human message or a borrowed backup ID.
+        assert!(matches!(
             store
                 .encrypt_content_block_for_scope(intent.effective_scope(), &body, &original)
-                .unwrap_err()
-                .to_string()
-                .contains("qualified durable root backup")
-        );
+                .unwrap(),
+            ArkretEncryptOutcome::Encrypted(_)
+        ));
         // This local crypto fixture supplies an authenticated request after
         // host qualification; it is not evidence of a physical Station PUT.
         let mut group = ArkretMlsGroup::restore_from_state_record(
@@ -1633,8 +1636,8 @@ mod tests {
             .try_decrypt_native_shared_reply(
                 &CommittedEventRef {
                     event_id: create.accepted_event().event_id.clone(),
-                    commit_id: arkret::RealmCommitId::from_digest([98; 32]),
-                    stream_ref: arkret::CommitStreamRef::from_scope(intent.effective_scope(), None)
+                    commit_id: arkret::StreamCommitId::from_digest([98; 32]),
+                    stream_ref: arkret::StreamRef::from_scope(intent.effective_scope(), None)
                         .unwrap(),
                     stream_position: current.epoch + 2,
                 },

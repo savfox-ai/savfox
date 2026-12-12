@@ -183,18 +183,16 @@ impl ArkretChannelConfig {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| anyhow::anyhow!("Arkret agent config is missing serviceId"))?;
-        DidCoreId::new(service_id.to_owned()).map_err(|error| {
-            anyhow::anyhow!("Arkret agent serviceId is invalid: {error}")
-        })?;
+        DidCoreId::new(service_id.to_owned())
+            .map_err(|error| anyhow::anyhow!("Arkret agent serviceId is invalid: {error}"))?;
         let agent_id = raw
             .get("agentId")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| anyhow::anyhow!("Arkret agent config is missing agentId"))?;
-        DidCoreId::new(agent_id.to_owned()).map_err(|error| {
-            anyhow::anyhow!("Arkret agent agentId is invalid: {error}")
-        })?;
+        DidCoreId::new(agent_id.to_owned())
+            .map_err(|error| anyhow::anyhow!("Arkret agent agentId is invalid: {error}"))?;
         let principal_control_realm_id = raw
             .get("principalControlRealmId")
             .and_then(Value::as_str)
@@ -1117,7 +1115,7 @@ mod strict_tests {
             DidCoreId::new(account.principal_id.clone()).unwrap(),
             DidUrl::new(account.verification_method.clone().unwrap()).unwrap(),
             serde_json::from_value(serde_json::to_value(jwk).unwrap()).unwrap(),
-            arkret::RealmCommitId::from_digest([55; 32]),
+            arkret::StreamCommitId::from_digest([55; 32]),
             "2026-09-16T00:00:00.000Z".parse().unwrap(),
         )
         .unwrap();
@@ -1594,8 +1592,8 @@ mod strict_tests {
             .parse::<DateTime<Utc>>()
             .expect("now");
 
-        let claim = build_arkret_runtime_key_claim(&parsed.accounts[0], now)
-            .expect("runtime key claim");
+        let claim =
+            build_arkret_runtime_key_claim(&parsed.accounts[0], now).expect("runtime key claim");
 
         assert_eq!(
             arkret::canonical::format_timestamp_canonical(claim.proof_of_possession.created_at),

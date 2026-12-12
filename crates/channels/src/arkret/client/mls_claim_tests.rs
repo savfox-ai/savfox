@@ -1,6 +1,6 @@
 use arkret_wire::{
-    KeyOperationSignature, MlsJoinAdmissionReceipt, MlsJoinCommitment, MlsJoinReservation,
-    MlsJoinSigner, MlsLeafAllocation, MlsWelcomeRecipientEndpoint, RealmCommitId,
+    EndpointId, KeyOperationSignature, MlsJoinAdmissionReceipt, MlsJoinCommitment,
+    MlsJoinReservation, MlsJoinSigner, MlsLeafAllocation, StreamCommitId,
 };
 use chrono::DateTime;
 
@@ -11,7 +11,7 @@ struct ClaimFixture {
     binding: KeyPackagesClaimServiceBinding,
     target: MlsJoinSigner,
     committer: MlsJoinSigner,
-    generation: RealmCommitId,
+    generation: StreamCommitId,
     now: DateTime<Utc>,
 }
 
@@ -32,7 +32,7 @@ fn fixture() -> ClaimFixture {
             DidCoreId::new(format!("ak:did_core:web:{holder}.example")).unwrap(),
             station.clone(),
         )),
-        endpoint: MlsWelcomeRecipientEndpoint::Device {
+        endpoint: EndpointId::Device {
             device_id: arkret::DeviceId::new(device).unwrap(),
         },
         authorization_event_ref: EventId::from_digest(crate::arkret::DIGEST_SUITE, [key; 32]),
@@ -50,9 +50,9 @@ fn fixture() -> ClaimFixture {
         "ak:device:01904100-0000-7000-8000-00000000000f",
         7,
     );
-    let generation = RealmCommitId::from_digest([15; 32]);
+    let generation = StreamCommitId::from_digest([15; 32]);
     let now = arkret::canonical::normalize_timestamp_canonical(Utc::now());
-    let MlsWelcomeRecipientEndpoint::Device { device_id } = &target.endpoint else {
+    let EndpointId::Device { device_id } = &target.endpoint else {
         unreachable!()
     };
     let fields = serde_json::from_value(serde_json::json!({
@@ -62,7 +62,7 @@ fn fixture() -> ClaimFixture {
         "target_account_id": target.actor_id.as_account_id().unwrap(),
         "target_device_ids": [device_id],
         "target_membership_commit_id": generation,
-        "intended_realm_id": realm, "effective_scope": scope,
+        "intended_scope": scope,
         "mls_group_id": scope.canonical_mls_group_id().unwrap(),
         "required_capabilities": ["ak.content.v1", "mimi.content.v1"],
         "expires_at": arkret::canonical::format_timestamp_canonical(now + chrono::Duration::minutes(5)),
@@ -82,8 +82,7 @@ impl ClaimFixture {
         &self,
         evidence: ArkretMlsClaimEvidence,
     ) -> anyhow::Result<KeyPackagesClaimRequestBody> {
-        let MlsWelcomeRecipientEndpoint::Device { device_id } = self.committer.endpoint.clone()
-        else {
+        let EndpointId::Device { device_id } = self.committer.endpoint.clone() else {
             unreachable!()
         };
         let auth = PeerKeyPackageRequesterAuthorization::Device {
@@ -158,7 +157,7 @@ fn authorized_agent_requester_signs_its_native_identity_and_target_generation() 
     assert_eq!(request.unsigned_request(), f.fields);
     verify_request(&request, &f.fields).unwrap();
     let mut other = f.fields.clone();
-    other.target_membership_commit_id = Some(RealmCommitId::from_digest([22; 32]));
+    other.target_membership_commit_id = Some(StreamCommitId::from_digest([22; 32]));
     assert!(verify_request(&request, &other).is_err());
     let mut wrong = authorization;
     if let PeerKeyPackageRequesterAuthorization::Agent {
@@ -188,8 +187,8 @@ fn ordinary_device_claim_signs_the_winning_receipt_and_generation() {
         admission_id: "018efe18-6042-7000-8000-000000000002".to_owned(),
         join_event_ref: EventId::from_digest(crate::arkret::DIGEST_SUITE, [13; 32]),
         join_event_envelope_digest: claim_original_digest(&"join").unwrap(),
-        realm_id: f.fields.intended_realm_id.clone(),
-        effective_scope: f.fields.effective_scope.clone(),
+        realm_id: f.fields.intended_scope.require_realm_id().unwrap().clone(),
+        effective_scope: f.fields.intended_scope.clone(),
         mls_group_id: f.fields.mls_group_id.clone(),
         governance_generation: 1,
         base_group_state_ref: EventId::from_digest(crate::arkret::DIGEST_SUITE, [12; 32]),
@@ -255,7 +254,7 @@ fn leaf_claim_signs_only_the_authorized_device_and_generation() {
         nonce: Base64UrlString::new(arkret::base64url_encode([13; 32])).unwrap(),
         genesis_event_ref: EventId::from_digest(crate::arkret::DIGEST_SUITE, [14; 32]),
         target_membership_commit_id: f.generation.clone(),
-        effective_scope: f.fields.effective_scope.clone(),
+        effective_scope: f.fields.intended_scope.clone(),
         mls_group_id: f.fields.mls_group_id.clone(),
         target: f.target.clone(),
         committer: f.committer.clone(),
@@ -278,6 +277,6 @@ fn leaf_claim_signs_only_the_authorized_device_and_generation() {
     );
     assert_eq!(request.leaf_allocation.as_deref(), Some(&allocation));
     verify_request(&request, &request.unsigned_request()).unwrap();
-    f.fields.target_membership_commit_id = Some(RealmCommitId::from_digest([23; 32]));
+    f.fields.target_membership_commit_id = Some(StreamCommitId::from_digest([23; 32]));
     assert!(f.authorize(evidence).is_err());
 }

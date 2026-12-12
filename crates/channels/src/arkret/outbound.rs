@@ -28,8 +28,11 @@ pub struct MessageCreateRequest {
 /// Build current SDK producer content before encryption and final signing.
 pub fn build_message_create_event(req: &MessageCreateRequest) -> anyhow::Result<Event> {
     anyhow::ensure!(
-        req.scope_ref.realm_id_opt().is_some(),
-        "message requires an existing Realm scope"
+        matches!(
+            req.scope_ref,
+            ScopeRef::Realm { .. } | ScopeRef::Sidecar { .. }
+        ),
+        "message requires a live scope"
     );
     anyhow::ensure!(
         !req.body.trim().is_empty(),
@@ -51,6 +54,10 @@ pub fn build_message_create_event(req: &MessageCreateRequest) -> anyhow::Result<
         req.track_name.clone(),
         ContentBlock::text(req.body.clone()),
     );
+    if matches!(req.scope_ref, ScopeRef::Sidecar { .. }) {
+        payload.strand_id = None;
+        payload.track_name = None;
+    }
     if let Some(reply_to) = &req.thread_root_id {
         payload = payload.with_reply_to_id(reply_to.to_string());
     }
@@ -61,11 +68,13 @@ pub fn build_message_create_event(req: &MessageCreateRequest) -> anyhow::Result<
     )?
     .author_with_digest_suite(
         chrono::Utc::now(),
-        req.scope_ref
-            .realm_id_opt()
-            .expect("existing scope checked")
-            .digest_suite_code()
-            .digest_suite(),
+        match &req.scope_ref {
+            ScopeRef::Realm { realm_id } => realm_id.digest_suite_code().digest_suite(),
+            ScopeRef::Sidecar { sidecar_id } => {
+                sidecar_id.event_id().digest_suite_code().digest_suite()
+            }
+            _ => anyhow::bail!("Message requires a live scope"),
+        },
     )?
     .into_event();
     if let Some(exchange) = &req.sidecar_exchange {
@@ -83,7 +92,7 @@ pub fn build_message_create_event(req: &MessageCreateRequest) -> anyhow::Result<
 /// Finalize the content-bound identity after every payload mutation, including
 /// encryption and the private exchange binding.
 pub fn finalize_outbound_event(event: Event) -> anyhow::Result<AuthoredEvent> {
-    let digest_suite = event.realm_id.digest_suite_code().digest_suite();
+    let digest_suite = event.event_id.digest_suite_code().digest_suite();
     AuthoredEvent::finalize_with_digest_suite(event, digest_suite).map_err(anyhow::Error::from)
 }
 
@@ -192,9 +201,7 @@ mod tests {
         request.sidecar_exchange = Some(exchange());
         let error = build_message_create_event(&request).unwrap_err();
         assert!(error.to_string().contains("exact Sidecar scope"));
-        let realm_id = request.scope_ref.realm_id_opt().unwrap().clone();
         request.scope_ref = ScopeRef::Sidecar {
-            realm_id,
             sidecar_id: SidecarId::from_event_id(&event_id(85)),
         };
         let event = build_message_create_event(&request).unwrap();

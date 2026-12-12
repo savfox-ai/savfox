@@ -30,7 +30,7 @@ pub(crate) struct RemoteConversationKey {
     pub account_id: String,
     pub realm_id: String,
     pub strand_id: String,
-    pub stream_ref: arkret::CommitStreamRef,
+    pub stream_ref: arkret::StreamRef,
 }
 
 impl RemoteConversationKey {
@@ -44,7 +44,9 @@ impl RemoteConversationKey {
             anyhow::ensure!(!value.trim().is_empty(), "Arkret {name} cannot be empty");
         }
         anyhow::ensure!(
-            self.stream_ref.realm_id().as_str() == self.realm_id,
+            self.stream_ref
+                .realm_id()
+                .is_none_or(|id| id.as_str() == self.realm_id),
             "Arkret conversation stream belongs to another Realm"
         );
         Ok(())
@@ -53,7 +55,7 @@ impl RemoteConversationKey {
     #[must_use]
     pub(crate) fn routing_scope(&self) -> String {
         let stream_digest = arkret::canonical::canonical_sha256(&self.stream_ref)
-            .expect("closed SDK CommitStreamRef serializes canonically");
+            .expect("closed SDK StreamRef serializes canonically");
         format!(
             "{}:{}:{}:{}:{}",
             self.channel_config_id, self.account_id, self.realm_id, self.strand_id, stream_digest
@@ -70,8 +72,8 @@ pub(crate) enum ArkretDeliveryMode {
 }
 
 impl ArkretDeliveryMode {
-    fn request_scoped(self, stream: &arkret::CommitStreamRef) -> bool {
-        self == Self::TaskDelivery || matches!(stream, arkret::CommitStreamRef::Sidecar { .. })
+    fn request_scoped(self, stream: &arkret::StreamRef) -> bool {
+        self == Self::TaskDelivery || matches!(stream, arkret::StreamRef::Sidecar { .. })
     }
 
     #[must_use]
@@ -357,7 +359,7 @@ impl NativeReplySlot {
             "native reply requires a shared scope"
         );
         anyhow::ensure!(
-            arkret::CommitStreamRef::from_scope(&self.scope, None)? == self.source.stream_ref
+            arkret::StreamRef::from_scope(&self.scope, None)? == self.source.stream_ref
                 && self.source.stream_ref == self.conversation.stream_ref
                 && self.strand_id.as_str() == self.conversation.strand_id
                 && self.source.stream_position > 0,
@@ -427,7 +429,7 @@ struct NativeReplyEntry {
     output_digest: Option<arkret::Hash>,
     submission: Option<garth::FrozenMessageSubmission>,
     submission_digest: Option<arkret::Hash>,
-    accepted: Option<arkret::RealmCommit>,
+    accepted: Option<arkret::StreamCommit>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -480,7 +482,7 @@ impl NativeReplyOnboardingReceipt {
                 "native bootstrap has no accepted position"
             );
             anyhow::ensure!(
-                matches!(bootstrap.stream_ref, arkret::CommitStreamRef::Realm { .. }),
+                matches!(bootstrap.stream_ref, arkret::StreamRef::Realm { .. }),
                 "native bootstrap requires a shared stream"
             );
             let lane = arkret::canonical::canonical_sha256(&(&self.agent, &bootstrap.stream_ref))?;
@@ -1285,7 +1287,7 @@ impl ArkretExecutionBindingStore {
         &self,
         slot: NativeReplySlot,
         input_digest: arkret::Hash,
-        commit: arkret::RealmCommit,
+        commit: arkret::StreamCommit,
     ) -> anyhow::Result<()> {
         slot.validate()?;
         commit.validate_content_address()?;
@@ -1699,7 +1701,7 @@ impl ArkretExecutionBindingStore {
     ) -> anyhow::Result<()> {
         let event = &submission.request().submission.event;
         anyhow::ensure!(
-            arkret::CommitStreamRef::from_scope(&event.scope_ref, None)? == conversation.stream_ref
+            arkret::StreamRef::from_scope(&event.scope_ref, None)? == conversation.stream_ref
                 && event
                     .payload
                     .get("strand_id")
@@ -1926,7 +1928,7 @@ pub(crate) async fn publish_checkpoint(
     anyhow::ensure!(
         matches!(
             binding.conversation.stream_ref,
-            arkret::CommitStreamRef::Realm { .. }
+            arkret::StreamRef::Realm { .. }
         ),
         "automatic task checkpoints require an ordinary Realm delivery target"
     );
@@ -1993,7 +1995,7 @@ pub(crate) async fn resume_pending_checkpoints(
     for item in pending {
         if !matches!(
             item.binding.conversation.stream_ref,
-            arkret::CommitStreamRef::Realm { .. }
+            arkret::StreamRef::Realm { .. }
         ) {
             store
                 .mark_retryable(
@@ -2153,7 +2155,7 @@ mod tests {
             account_id: "agent-account".to_owned(),
             realm_id: arkret::RealmId::from_event_id(&event).to_string(),
             strand_id: arkret::StrandId::from_event_id(&event).to_string(),
-            stream_ref: arkret::CommitStreamRef::Realm {
+            stream_ref: arkret::StreamRef::Realm {
                 realm_id: arkret::RealmId::from_event_id(&event),
             },
         }
@@ -2212,7 +2214,7 @@ mod tests {
                     arkret::canonical::DigestSuite::Sha256,
                     [34; 32],
                 ),
-                commit_id: arkret::RealmCommitId::from_digest([35; 32]),
+                commit_id: arkret::StreamCommitId::from_digest([35; 32]),
                 stream_ref: conversation.stream_ref.clone(),
                 stream_position: position,
             },
@@ -2338,7 +2340,7 @@ mod tests {
 
     fn native_other_bootstrap() -> arkret::CommittedEventRef {
         let mut bootstrap = native_slot(1).source;
-        bootstrap.stream_ref = arkret::CommitStreamRef::Realm {
+        bootstrap.stream_ref = arkret::StreamRef::Realm {
             realm_id: arkret::RealmId::from_event_id(&arkret::EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,
                 [96; 32],
@@ -2426,7 +2428,7 @@ mod tests {
         // A new explicit configuration can observe a later head for an
         // existing lane. It MUST NOT skip unconsumed events in that lane.
         let mut third = native_other_bootstrap();
-        third.stream_ref = arkret::CommitStreamRef::Realm {
+        third.stream_ref = arkret::StreamRef::Realm {
             realm_id: arkret::RealmId::from_event_id(&arkret::EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,
                 [95; 32],
@@ -2484,8 +2486,7 @@ mod tests {
             .unwrap();
         let before = std::fs::read(&store.path).unwrap();
         let mut invalid = native_other_bootstrap();
-        invalid.stream_ref = arkret::CommitStreamRef::Sidecar {
-            realm_id: native_slot(1).source.stream_ref.realm_id().clone(),
+        invalid.stream_ref = arkret::StreamRef::Sidecar {
             sidecar_id: arkret::SidecarId::from_event_id(&arkret::EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,
                 [94; 32],
@@ -2669,7 +2670,12 @@ mod tests {
         assert!(std::fs::read(&store.path).unwrap() == before);
         let mut missing_lane = native_slot(2);
         missing_lane.source = native_other_bootstrap();
-        let missing_realm = missing_lane.source.stream_ref.realm_id().clone();
+        let missing_realm = missing_lane
+            .source
+            .stream_ref
+            .require_realm_id()
+            .unwrap()
+            .clone();
         missing_lane.scope = arkret::ScopeRef::Realm {
             realm_id: missing_realm.clone(),
         };
@@ -2941,29 +2947,29 @@ mod tests {
     fn native_test_signed_commit(
         submission: &garth::FrozenMessageSubmission,
         position: u64,
-    ) -> arkret::RealmCommit {
+    ) -> arkret::StreamCommit {
         // Real signature under a test key; this is NOT a native authority-chain
         // fixture. Production's original verified receiver owns that check.
         let key = ed25519_dalek::SigningKey::from_bytes(&[79; 32]);
         let method = arkret::DidUrl::new("did:web:station.example#authority").unwrap();
         let at = DateTime::from_timestamp(1_735_689_602, 0).unwrap();
         let event = &submission.request().submission.event;
-        let mut commit = arkret::RealmCommit {
-            commit_id: arkret::RealmCommitId::from_digest([0; 32]),
-            realm_id: event.realm_id.clone(),
-            stream_ref: arkret::CommitStreamRef::from_scope(&event.scope_ref, None).unwrap(),
+        let mut commit = arkret::StreamCommit {
+            commit_id: arkret::StreamCommitId::from_digest([0; 32]),
+
+            stream_ref: arkret::StreamRef::from_scope(&event.scope_ref, None).unwrap(),
             stream_position: position,
             previous_commit_ref: Some(native_slot(2).source.commit_id),
             event_ref: event.event_id.clone(),
             governance_generation: 0,
-            authority_ref: arkret::RealmCommitAuthorityRef::GenesisOrChangeEvent(
+            authority_ref: arkret::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 native_slot(1).source.event_id,
             ),
             committed_at: at,
             producer_signer_fact_digest: None,
             signature: arkret::signatures::detached_object::sign_detached_object(
                 &serde_json::json!({}),
-                arkret::DetachedSignatureContext::RealmCommit,
+                arkret::DetachedSignatureContext::StreamCommit,
                 method.clone(),
                 at,
                 &key,
@@ -2973,13 +2979,13 @@ mod tests {
         let mut body = serde_json::to_value(&commit).unwrap();
         body.as_object_mut().unwrap().remove("commit_id");
         body.as_object_mut().unwrap().remove("signature");
-        commit.commit_id = arkret::RealmCommitId::from_digest(arkret::canonical::sha256_bytes(
+        commit.commit_id = arkret::StreamCommitId::from_digest(arkret::canonical::sha256_bytes(
             arkret::canonical::canonical_json_bytes(&body).unwrap(),
         ));
         let unsigned = arkret::canonical::unsigned_value(&commit, &["signature"]).unwrap();
         commit.signature = arkret::signatures::detached_object::sign_detached_object(
             &unsigned,
-            arkret::DetachedSignatureContext::RealmCommit,
+            arkret::DetachedSignatureContext::StreamCommit,
             method,
             at,
             &key,
@@ -2989,7 +2995,7 @@ mod tests {
         arkret::signatures::detached_object::verify_detached_object_signature(
             &commit.signature,
             &unsigned,
-            arkret::DetachedSignatureContext::RealmCommit,
+            arkret::DetachedSignatureContext::StreamCommit,
             &arkret::signatures::PublicKeyMaterial::Ed25519Raw {
                 bytes: key.verifying_key().to_bytes().to_vec(),
             },
@@ -3247,8 +3253,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let shared = canonical_conversation();
         let mut private = shared.clone();
-        private.stream_ref = arkret::CommitStreamRef::Sidecar {
-            realm_id: arkret::RealmId::new(private.realm_id.clone()).unwrap(),
+        private.stream_ref = arkret::StreamRef::Sidecar {
             sidecar_id: arkret::SidecarId::from_event_id(&arkret::EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,
                 [55; 32],
@@ -3317,7 +3322,7 @@ mod tests {
             ArkretExecutionBindingStore::validate_submission_target(&shared_submission, &private)
                 .is_err()
         );
-        let mut wrong_realm = private.clone();
+        let mut wrong_realm = shared.clone();
         wrong_realm.realm_id = arkret::RealmId::from_event_id(&arkret::EventId::from_digest(
             arkret::canonical::DigestSuite::Sha256,
             [56; 32],
@@ -3578,8 +3583,7 @@ mod tests {
     async fn task_and_sidecar_requests_keep_distinct_sessions_and_exact_retry_bindings() {
         let shared = canonical_conversation();
         let mut sidecar = shared.clone();
-        sidecar.stream_ref = arkret::CommitStreamRef::Sidecar {
-            realm_id: arkret::RealmId::new(shared.realm_id.clone()).unwrap(),
+        sidecar.stream_ref = arkret::StreamRef::Sidecar {
             sidecar_id: arkret::SidecarId::from_event_id(&arkret::EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,
                 [58; 32],

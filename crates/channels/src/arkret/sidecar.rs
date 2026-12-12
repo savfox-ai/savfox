@@ -12,10 +12,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Context;
 use arkret::{
-    AccountId, ActorId, AgentSidecarEventExchangeBinding, AgentSidecarExchangeAction,
-    AgentSidecarExchangeControl, AgentSidecarExchangeRequestContext, AgentSidecarExchangeRole,
-    CommitStreamRef, CommittedEventRef, DidCoreId, EventId, EventPayloadExt as _, MessageMetadata,
-    ScopeRef, SidecarSourceTrackRef,
+    AccountId, ActorId, CommittedEventRef, DidCoreId, EventId, EventPayloadExt as _,
+    MessageMetadata, ScopeRef, SidecarEventExchangeBinding, SidecarExchangeAction,
+    SidecarExchangeControl, SidecarExchangeRequestContext, SidecarExchangeRole,
+    SidecarSourceTrackRef, StreamRef,
 };
 use serde_json::Value;
 
@@ -43,10 +43,9 @@ pub struct SidecarExchangeContext {
 #[must_use]
 pub fn sidecar_binding_from_metadata_plaintext(
     plaintext: &Value,
-) -> Option<AgentSidecarEventExchangeBinding> {
+) -> Option<SidecarEventExchangeBinding> {
     let metadata: MessageMetadata = serde_json::from_value(plaintext.clone()).ok()?;
-    let binding: AgentSidecarEventExchangeBinding =
-        serde_json::from_value(metadata.extra.get("sidecar_exchange_binding")?.clone()).ok()?;
+    let binding = metadata.sidecar_exchange_binding?;
     binding.validate_shape().ok()?;
     if !valid_exchange_identity(&binding.exchange_id) {
         return None;
@@ -94,13 +93,13 @@ pub enum SidecarRequestGate {
 /// Identity matching is bit-identical throughout; DIDs are never case-folded.
 #[must_use]
 pub fn gate_inbound_request_binding(
-    binding: &AgentSidecarEventExchangeBinding,
+    binding: &SidecarEventExchangeBinding,
     request_event_id: &str,
     request_event_actor_id: &ActorId,
     controller_account_id: &AccountId,
     principal_id: &str,
 ) -> SidecarRequestGate {
-    if binding.role != AgentSidecarExchangeRole::Request {
+    if binding.role != SidecarExchangeRole::Request {
         return SidecarRequestGate::NotARequest;
     }
     if request_event_actor_id.as_account_id() != Some(controller_account_id) {
@@ -141,10 +140,10 @@ pub fn gate_inbound_request_binding(
 }
 
 /// Fail-closed §8 consumer validation of one decrypted
-/// `ak.agent.sidecar.exchange.control` plaintext.
+/// `ak.sidecar.exchange.control` plaintext.
 ///
 /// Checks the parts that are decidable from the plaintext and the Event
-/// envelope: closed `ak.schema.agent_sidecar_exchange_control.v1` validation,
+/// envelope: closed `ak.schema.sidecar_exchange_control.v1` validation,
 /// the Event actor being the Sidecar controller (Agent-authored control is
 /// always invalid), and the outer payload `strand_id` matching the private
 /// Strand the control was delivered on. The remaining consumer duty —
@@ -161,14 +160,14 @@ pub fn gate_inbound_exchange_control(
     delivered_strand_id: &str,
     control_event_actor_id: &ActorId,
     controller_account_id: &AccountId,
-) -> Option<AgentSidecarExchangeControl> {
+) -> Option<SidecarExchangeControl> {
     if control_event_actor_id.as_account_id() != Some(controller_account_id) {
         return None;
     }
     if payload_strand_id.is_empty() || payload_strand_id != delivered_strand_id {
         return None;
     }
-    let control: AgentSidecarExchangeControl = serde_json::from_value(plaintext.clone()).ok()?;
+    let control: SidecarExchangeControl = serde_json::from_value(plaintext.clone()).ok()?;
     control.validate_shape().ok()?;
     if !valid_exchange_identity(&control.exchange_id) {
         return None;
@@ -256,7 +255,7 @@ impl Default for SidecarExchangeFile {
 struct SidecarExchangeRecord {
     /// The host verified this reference against the independent native stream.
     request_ref: CommittedEventRef,
-    request_context: AgentSidecarExchangeRequestContext,
+    request_context: SidecarExchangeRequestContext,
     coordinator_agent_id: DidCoreId,
     coordinator_assignment_event_id: EventId,
     facts: BTreeMap<EventId, SidecarExchangeFact>,
@@ -279,18 +278,13 @@ struct SidecarExchangeFact {
 
 fn native_scope(reference: &CommittedEventRef) -> anyhow::Result<ScopeRef> {
     EventId::new(reference.event_id.to_string())?;
-    arkret::RealmCommitId::new(reference.commit_id.to_string())?;
-    let CommitStreamRef::Sidecar {
-        realm_id,
-        sidecar_id,
-    } = &reference.stream_ref
-    else {
+    arkret::StreamCommitId::new(reference.commit_id.to_string())?;
+    let StreamRef::Sidecar { sidecar_id } = &reference.stream_ref else {
         anyhow::bail!("Sidecar exchange requires an accepted native Sidecar stream");
     };
-    arkret::RealmId::new(realm_id.to_string())?;
+
     arkret::SidecarId::new(sidecar_id.to_string())?;
     Ok(ScopeRef::Sidecar {
-        realm_id: realm_id.clone(),
         sidecar_id: sidecar_id.clone(),
     })
 }
@@ -319,7 +313,7 @@ struct SidecarExchangeTerminalRecord {
     control_event_id: String,
     /// The SDK enum is persisted directly so the terminal action vocabulary
     /// stays owned by `arkret-rust-sdk` instead of being restated here.
-    action: AgentSidecarExchangeAction,
+    action: SidecarExchangeAction,
 }
 
 fn sidecar_exchange_lock(path: &Path) -> Arc<Mutex<()>> {
@@ -337,19 +331,49 @@ impl SidecarExchangeStore {
     #[must_use]
     pub fn for_account(savfox_home: &Path, channel_id: &str, account_id: &str) -> Self {
         let scope_id = account_scope_id(channel_id, account_id);
-        let path = savfox_home
-            .join("gateway")
-            .join("arkret-account-state")
-            .join(format!(
-                "{}-sidecar-exchange-audit-v1.json",
-                safe_file_stem(&scope_id)
-            ));
+        Self::for_scope(&savfox_home.join("gateway"), &scope_id)
+    }
+
+    pub(super) fn for_scope(gateway: &Path, scope_id: &str) -> Self {
+        let path = gateway.join("arkret-account-state").join(format!(
+            "{}-sidecar-exchange-audit-v1.json",
+            safe_file_stem(&scope_id)
+        ));
         Self { path }
     }
 
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Recover a retry's private route only from exact accepted request evidence.
+    pub fn accepted_response_route(
+        &self,
+        event: &arkret::Event,
+    ) -> anyhow::Result<SidecarSourceTrackRef> {
+        let state = self.load()?;
+        let mut selected = None;
+        for scopes in state.controllers.values() {
+            for record in scopes.values().flat_map(|entries| entries.values()) {
+                if native_scope(&record.request_ref)? != event.scope_ref
+                    || !event.semantic_refs.iter().any(|reference| {
+                        reference.role == "after"
+                            && reference.id == record.request_ref.event_id.as_str()
+                    })
+                {
+                    continue;
+                }
+                anyhow::ensure!(
+                    record.terminal.is_none()
+                        && record.conflicting_request_event_ids.is_empty()
+                        && selected.is_none(),
+                    "Sidecar request is closed or ambiguous"
+                );
+                selected = Some(record.request_context.source_track_ref.clone());
+            }
+        }
+        selected.context("private response has no admitted request")
     }
 
     /// The caller supplies a reference from its verified, continuous Commit
@@ -361,7 +385,7 @@ impl SidecarExchangeStore {
         exchange_id: &str,
         request_event_id: &str,
         accepted_ref: &CommittedEventRef,
-        request_context: &AgentSidecarExchangeRequestContext,
+        request_context: &SidecarExchangeRequestContext,
     ) -> anyhow::Result<SidecarExchangeAdmission> {
         controller_account_id.validate()?;
         native_scope(accepted_ref)?;
@@ -373,10 +397,10 @@ impl SidecarExchangeStore {
             request_context.source_track_ref.strand_id.as_str() == source_strand_id,
             "Sidecar source Strand differs from the controller-signed placement"
         );
-        let binding = AgentSidecarEventExchangeBinding {
-            schema: arkret::SchemaId::AGENT_SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
+        let binding = SidecarEventExchangeBinding {
+            schema: arkret::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
             exchange_id: exchange_id.to_owned(),
-            role: AgentSidecarExchangeRole::Request,
+            role: SidecarExchangeRole::Request,
             request_event_id: None,
             completes_exchange: None,
             coordinator_assignment_event_id: None,
@@ -515,7 +539,7 @@ impl SidecarExchangeStore {
         controller_account_id: &AccountId,
         context: &SidecarExchangeContext,
         event: &arkret::Event,
-        commit: &arkret::RealmCommit,
+        commit: &arkret::StreamCommit,
     ) -> anyhow::Result<()> {
         let accepted = arkret::CommittedEventFullView {
             event: event.clone(),
@@ -546,8 +570,8 @@ impl SidecarExchangeStore {
             .context("Sidecar response is not Account authored")?;
         anyhow::ensure!(
             record.request_ref.event_id.as_str() == context.request_event_id
-                && message.strand_id == record.request_context.source_track_ref.strand_id
-                && message.track_name == record.request_context.source_track_ref.track_name
+                && message.strand_id.is_none()
+                && message.track_name.is_none()
                 && actor.station_id == controller_account_id.station_id
                 && record
                     .request_context
@@ -591,7 +615,7 @@ impl SidecarExchangeStore {
         &self,
         controller_account_id: &AccountId,
         source_strand_id: &str,
-        control: &AgentSidecarExchangeControl,
+        control: &SidecarExchangeControl,
         accepted_ref: &CommittedEventRef,
         causal_after_event_ids: &[EventId],
     ) -> anyhow::Result<SidecarTerminalAdmission> {
@@ -650,7 +674,7 @@ impl SidecarExchangeStore {
                     .any(|other| closure(record, &BTreeSet::from([other.clone()])).contains(id))),
             "Sidecar control does not cover its request and assignment with maximal heads"
         );
-        if control.action == AgentSidecarExchangeAction::ReassignCoordinator {
+        if control.action == SidecarExchangeAction::ReassignCoordinator {
             let coordinator = control
                 .coordinator_agent_id
                 .as_ref()
@@ -675,8 +699,7 @@ impl SidecarExchangeStore {
                 .collect::<Vec<_>>();
             anyhow::ensure!(
                 control.response_event_ids.as_ref() == Some(&responses)
-                    && (control.action == AgentSidecarExchangeAction::Close
-                        || responses.is_empty()),
+                    && (control.action == SidecarExchangeAction::Close || responses.is_empty()),
                 "Sidecar terminal control differs from its causal response set"
             );
             record.terminal = Some(SidecarExchangeTerminalRecord {
@@ -694,7 +717,7 @@ impl SidecarExchangeStore {
         );
         self.save(&state)?;
         Ok(
-            if control.action == AgentSidecarExchangeAction::ReassignCoordinator {
+            if control.action == SidecarExchangeAction::ReassignCoordinator {
                 SidecarTerminalAdmission::Reassigned
             } else {
                 SidecarTerminalAdmission::Recorded
@@ -835,10 +858,10 @@ pub fn build_user_facing_response_metadata(
         .as_deref()
         .map(|value| EventId::new(value.to_owned()))
         .transpose()?;
-    let binding = AgentSidecarEventExchangeBinding {
-        schema: arkret::SchemaId::AGENT_SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
+    let binding = SidecarEventExchangeBinding {
+        schema: arkret::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
         exchange_id: context.exchange_id.clone(),
-        role: AgentSidecarExchangeRole::UserFacingResponse,
+        role: SidecarExchangeRole::UserFacingResponse,
         request_event_id: Some(request_event_id),
         completes_exchange: assignment.as_ref().map(|_| true),
         coordinator_assignment_event_id: assignment,
@@ -846,10 +869,7 @@ pub fn build_user_facing_response_metadata(
     };
     binding.validate_shape()?;
     let mut metadata = MessageMetadata::default();
-    metadata.extra.insert(
-        "sidecar_exchange_binding".to_owned(),
-        serde_json::to_value(binding)?,
-    );
+    metadata.sidecar_exchange_binding = Some(binding);
     Ok(metadata)
 }
 
@@ -859,8 +879,7 @@ mod tests {
     use std::sync::LazyLock;
 
     use arkret::{
-        AgentSidecarExchangeRequestContext, DidCoreId, Hlc, RealmId, SidecarSourceTrackRef,
-        StrandId,
+        DidCoreId, Hlc, RealmId, SidecarExchangeRequestContext, SidecarSourceTrackRef, StrandId,
     };
     use serde_json::json;
 
@@ -904,8 +923,8 @@ mod tests {
         ActorId::account(account(principal_id, station_id))
     }
 
-    fn request_context(addressed: &[&str]) -> AgentSidecarExchangeRequestContext {
-        AgentSidecarExchangeRequestContext {
+    fn request_context(addressed: &[&str]) -> SidecarExchangeRequestContext {
+        SidecarExchangeRequestContext {
             source_track_ref: SidecarSourceTrackRef {
                 realm_id: RealmId::new(REALM_ID.as_str()).unwrap(),
                 strand_id: StrandId::new(STRAND_ID.as_str()).unwrap(),
@@ -923,11 +942,11 @@ mod tests {
         }
     }
 
-    fn request_binding(addressed: &[&str]) -> AgentSidecarEventExchangeBinding {
-        AgentSidecarEventExchangeBinding {
-            schema: arkret::SchemaId::AGENT_SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
+    fn request_binding(addressed: &[&str]) -> SidecarEventExchangeBinding {
+        SidecarEventExchangeBinding {
+            schema: arkret::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
             exchange_id: EXCHANGE_ID.to_owned(),
-            role: AgentSidecarExchangeRole::Request,
+            role: SidecarExchangeRole::Request,
             request_event_id: None,
             completes_exchange: None,
             coordinator_assignment_event_id: None,
@@ -937,13 +956,13 @@ mod tests {
 
     /// A closed `action=close` control with no delivered response, which
     /// §8 folds to `failed/controller_closed_empty`.
-    fn terminal_control(request_event_id: &str) -> AgentSidecarExchangeControl {
-        AgentSidecarExchangeControl {
-            schema: arkret::SchemaId::AGENT_SIDECAR_EXCHANGE_CONTROL_V1.to_owned(),
+    fn terminal_control(request_event_id: &str) -> SidecarExchangeControl {
+        SidecarExchangeControl {
+            schema: arkret::SchemaId::SIDECAR_EXCHANGE_CONTROL_V1.to_owned(),
             exchange_id: EXCHANGE_ID.to_owned(),
             request_event_id: EventId::new(request_event_id.to_owned()).unwrap(),
             basis_event_ids: vec![EventId::new(request_event_id.to_owned()).unwrap()],
-            action: AgentSidecarExchangeAction::Close,
+            action: SidecarExchangeAction::Close,
             response_event_ids: Some(Vec::new()),
             failure_reason_code: None,
             expected_coordinator_agent_id: None,
@@ -951,12 +970,9 @@ mod tests {
         }
     }
 
-    fn metadata_plaintext_with_binding(binding: &AgentSidecarEventExchangeBinding) -> Value {
+    fn metadata_plaintext_with_binding(binding: &SidecarEventExchangeBinding) -> Value {
         let mut metadata = MessageMetadata::default();
-        metadata.extra.insert(
-            "sidecar_exchange_binding".to_owned(),
-            serde_json::to_value(binding).unwrap(),
-        );
+        metadata.sidecar_exchange_binding = Some(binding.clone());
         serde_json::to_value(&metadata).unwrap()
     }
 
@@ -977,7 +993,7 @@ mod tests {
     fn binding_parse_fails_closed_on_bad_schema_or_unknown_role() {
         let bad_schema = json!({
             "sidecar_exchange_binding": {
-                "schema": "ak.schema.agent_sidecar_event_exchange_binding.v99",
+                "schema": "ak.schema.sidecar_event_exchange_binding.v99",
                 "exchange_id": EXCHANGE_ID,
                 "role": "request"
             }
@@ -986,7 +1002,7 @@ mod tests {
 
         let unknown_role = json!({
             "sidecar_exchange_binding": {
-                "schema": "ak.schema.agent_sidecar_event_exchange_binding.v1",
+                "schema": "ak.schema.sidecar_event_exchange_binding.v1",
                 "exchange_id": EXCHANGE_ID,
                 "role": "supervisor",
                 "request_event_id": REQUEST_EVENT_ID.as_str()
@@ -997,7 +1013,7 @@ mod tests {
         // role=request without request_context fails closed validation.
         let missing_context = json!({
             "sidecar_exchange_binding": {
-                "schema": "ak.schema.agent_sidecar_event_exchange_binding.v1",
+                "schema": "ak.schema.sidecar_event_exchange_binding.v1",
                 "exchange_id": EXCHANGE_ID,
                 "role": "request"
             }
@@ -1012,7 +1028,7 @@ mod tests {
     fn binding_parse_accepts_valid_request_binding() {
         let plaintext = metadata_plaintext_with_binding(&request_binding(&[AGENT_DID]));
         let binding = sidecar_binding_from_metadata_plaintext(&plaintext).expect("binding");
-        assert_eq!(binding.role, AgentSidecarExchangeRole::Request);
+        assert_eq!(binding.role, SidecarExchangeRole::Request);
         assert_eq!(binding.exchange_id.as_str(), EXCHANGE_ID);
     }
 
@@ -1114,10 +1130,10 @@ mod tests {
 
     #[test]
     fn gate_treats_response_bindings_as_non_requests() {
-        let binding = AgentSidecarEventExchangeBinding {
-            schema: arkret::SchemaId::AGENT_SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
+        let binding = SidecarEventExchangeBinding {
+            schema: arkret::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
             exchange_id: EXCHANGE_ID.to_owned(),
-            role: AgentSidecarExchangeRole::UserFacingResponse,
+            role: SidecarExchangeRole::UserFacingResponse,
             request_event_id: Some(REQUEST_EVENT_ID.clone()),
             completes_exchange: None,
             coordinator_assignment_event_id: None,
@@ -1138,9 +1154,8 @@ mod tests {
     fn request_ref(id: &EventId, position: u64) -> CommittedEventRef {
         CommittedEventRef {
             event_id: id.clone(),
-            commit_id: arkret::RealmCommitId::from_digest([position as u8 + 80; 32]),
-            stream_ref: CommitStreamRef::Sidecar {
-                realm_id: RealmId::new(REALM_ID.as_str()).unwrap(),
+            commit_id: arkret::StreamCommitId::from_digest([position as u8 + 80; 32]),
+            stream_ref: StreamRef::Sidecar {
                 sidecar_id: arkret::SidecarId::from_event_id(&fixture_event_id(33)),
             },
             stream_position: position,
@@ -1248,7 +1263,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = SidecarExchangeStore::for_account(home.path(), "c1", "a1");
         let mut reference = request_ref(&REQUEST_EVENT_ID, 7);
-        reference.stream_ref = CommitStreamRef::Realm {
+        reference.stream_ref = StreamRef::Realm {
             realm_id: RealmId::new(REALM_ID.as_str()).unwrap(),
         };
         assert!(
@@ -1295,7 +1310,7 @@ mod tests {
                 .unwrap()
         );
         let mut independent = request_ref(&OTHER_EVENT_ID, 2);
-        if let CommitStreamRef::Sidecar { sidecar_id, .. } = &mut independent.stream_ref {
+        if let StreamRef::Sidecar { sidecar_id, .. } = &mut independent.stream_ref {
             *sidecar_id = arkret::SidecarId::from_event_id(&fixture_event_id(34));
         }
         assert_eq!(
@@ -1417,7 +1432,7 @@ mod tests {
             )
             .unwrap();
         let mut control = terminal_control(REQUEST_EVENT_ID.as_str());
-        control.action = AgentSidecarExchangeAction::ReassignCoordinator;
+        control.action = SidecarExchangeAction::ReassignCoordinator;
         control.response_event_ids = None;
         control.expected_coordinator_agent_id = Some(DidCoreId::new(OTHER_DID).unwrap());
         control.coordinator_agent_id = Some(DidCoreId::new(OTHER_DID).unwrap());
@@ -1560,7 +1575,7 @@ mod tests {
         );
         assert!(
             gate_inbound_exchange_control(
-                &json!({"schema": "ak.schema.agent_sidecar_exchange_control.v1"}),
+                &json!({"schema": "ak.schema.sidecar_exchange_control.v1"}),
                 STRAND_ID.as_str(),
                 STRAND_ID.as_str(),
                 &account_actor(CONTROLLER_DID, CONTROLLER_STATION_DID),
@@ -1606,7 +1621,7 @@ mod tests {
         let plaintext = build_user_facing_response_metadata(&context).expect("metadata");
         let plaintext = serde_json::to_value(plaintext).expect("serialize metadata");
         let binding = sidecar_binding_from_metadata_plaintext(&plaintext).expect("binding");
-        assert_eq!(binding.role, AgentSidecarExchangeRole::UserFacingResponse);
+        assert_eq!(binding.role, SidecarExchangeRole::UserFacingResponse);
         assert_eq!(binding.exchange_id.as_str(), EXCHANGE_ID);
         assert_eq!(
             binding.request_event_id.as_ref().map(|id| id.as_str()),

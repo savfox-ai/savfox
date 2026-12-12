@@ -44,8 +44,9 @@ pub(super) fn material(
     let root = group.export_content_root(&context)?;
     let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
     ensure!(
-        protection.root_refs.contains(&root_ref) && !protection.backup_refs.is_empty(),
-        "content fixture lacks its explicit backup dependency"
+        protection.root_refs.contains(&root_ref)
+            && protection.backup_refs.is_empty() == shared_agent(group)?,
+        "content fixture does not match its root protection"
     );
     let content_context = ContentContext {
         root_context: context,
@@ -68,13 +69,20 @@ pub(super) fn material(
     })
 }
 
+fn shared_agent(group: &ArkretMlsGroup) -> Result<bool> {
+    Ok(matches!(group.scope(), arkret::ScopeRef::Realm { .. })
+        && matches!(
+            group.local_content_endpoint()?.endpoint,
+            arkret_wire::EndpointId::AgentRuntime { .. }
+        ))
+}
+
 /// Standalone AEAD tests only; its local backup selector is not a server receipt.
 pub(super) fn local_material(
     group: &ArkretMlsGroup,
     kind: &str,
     reference: &EventId,
 ) -> Result<EventContentMaterial> {
-    let realm = group.scope().realm_id();
     let context = ContentRootContext {
         effective_scope: group.scope().clone(),
         genesis_event_ref: reference.clone(),
@@ -82,10 +90,10 @@ pub(super) fn local_material(
         group_state_ref: reference.clone(),
         cipher_suite: group.group_ciphersuite_canonical_id()?.to_owned(),
         encryption_backup_strategy: arkret::EncryptionBackupStrategy::EpochContentRoots,
-        backup_strategy_ref: EventId::from_digest(
-            realm.digest_suite_code().digest_suite(),
-            realm.digest_bytes(),
-        ),
+        backup_strategy_ref: match group.scope() {
+            arkret::ScopeRef::Sidecar { sidecar_id } => sidecar_id.event_id(),
+            scope => scope.require_realm_id()?.event_id(),
+        },
     };
     let root = group.export_content_root(&context)?;
     let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
@@ -103,9 +111,13 @@ pub(super) fn local_material(
         ContentProtection {
             root_refs: vec![root_ref],
             blob_refs: vec![],
-            backup_refs: vec![arkret::BackupId::new(arkret::new_prefixed_uuid7(
-                "ak:backup:",
-            ))?],
+            backup_refs: if shared_agent(group)? {
+                vec![]
+            } else {
+                vec![arkret::BackupId::new(arkret::new_prefixed_uuid7(
+                    "ak:backup:",
+                ))?]
+            },
         },
     )
 }

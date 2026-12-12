@@ -11,32 +11,20 @@ pub(crate) async fn accepted_commit_for_welcome(
     delivery: &arkret::MlsWelcomeDelivery,
 ) -> anyhow::Result<arkret::CommittedEventFullView> {
     delivery.validate_shape()?;
-    accepted_commit_for_event(
-        http,
-        &delivery.realm_id,
-        &delivery.effective_scope,
-        &delivery.commit_event_ref,
-    )
-    .await
+    accepted_commit_for_event(http, &delivery.effective_scope, &delivery.commit_event_ref).await
 }
 
 pub(crate) async fn accepted_commit_for_event(
     http: &savfox_channels::arkret::ArkretHttpClient,
-    realm_id: &arkret::RealmId,
     scope: &arkret::ScopeRef,
     event_ref: &arkret::EventId,
 ) -> anyhow::Result<arkret::CommittedEventFullView> {
-    anyhow::ensure!(
-        scope.realm_id_opt() == Some(realm_id),
-        "MLS Commit scope Realm mismatch"
-    );
-    let stream_ref = arkret::CommitStreamRef::from_scope(scope, None)?;
+    let stream_ref = arkret::StreamRef::from_scope(scope, None)?;
     let own = http.own_station()?;
     let mut after = None;
     let mut bytes = 0usize;
     for _ in 0..MLS_HISTORY_MAX_PAGES {
         let request = arkret::StreamScanRequestBody {
-            realm_id: realm_id.clone(),
             stream_ref: stream_ref.clone(),
             direction: arkret::StreamScanDirection::After(after),
             limit: MLS_WELCOME_COMMIT_SCAN_PAGE,
@@ -57,7 +45,7 @@ pub(crate) async fn accepted_commit_for_event(
                 anyhow::bail!("Welcome original is withheld")
             };
             anyhow::ensure!(
-                full.event.realm_id == *realm_id && full.event.scope_ref == *scope,
+                full.commit.stream_ref == stream_ref && full.event.scope_ref == *scope,
                 "Welcome original differs from exact delivery scope"
             );
             return exact_scanned_original(own, &full.commit, Some(full)).await;
@@ -84,21 +72,20 @@ pub(super) async fn verified_mls_prefix(
     target: &arkret::CommittedEventFullView,
     installed_base: &arkret::EventId,
     base_candidate: Option<arkret::CommittedEventFullView>,
-    continuation: Option<arkret::RealmCommit>,
+    continuation: Option<arkret::StreamCommit>,
 ) -> anyhow::Result<(
     arkret::CommittedEventFullView,
     Vec<arkret::CommittedEventFullView>,
-    Option<arkret::RealmCommit>,
+    Option<arkret::StreamCommit>,
 )> {
     target.validate_shape()?;
-    let realm = &target.event.realm_id;
     let scope = &target.event.scope_ref;
-    let stream = arkret::CommitStreamRef::from_scope(scope, None)?;
+    let stream = arkret::StreamRef::from_scope(scope, None)?;
     let own = http.own_station()?;
     let base = if let Some(saved) = base_candidate.as_ref() {
         exact_scanned_original(own, &saved.commit, Some(saved)).await?
     } else {
-        accepted_commit_for_event(http, realm, scope, installed_base).await?
+        accepted_commit_for_event(http, scope, installed_base).await?
     };
     anyhow::ensure!(
         base.event.event_id == *installed_base
@@ -107,7 +94,7 @@ pub(super) async fn verified_mls_prefix(
             && target.commit.stream_ref == stream,
         "historical MLS anchor scope/stream mismatch"
     );
-    let mut replica = garth::own_station_results::OwnStationReplica::new(realm.clone());
+    let mut replica = garth::own_station_results::OwnStationReplica::for_stream(stream.clone());
     replica
         .restore_checkpoint_head(own, &stream_head(&base.commit))
         .await?;
@@ -135,7 +122,6 @@ pub(super) async fn verified_mls_prefix(
     let mut prefix_bytes = 0usize;
     for _ in 0..MLS_HISTORY_MAX_PAGES {
         let scan_request = arkret::StreamScanRequestBody {
-            realm_id: realm.clone(),
             stream_ref: stream.clone(),
             direction: arkret::StreamScanDirection::After(Some(position)),
             limit: MLS_WELCOME_COMMIT_SCAN_PAGE,
@@ -198,7 +184,7 @@ pub(super) async fn admit_mls_prefix_page(
     // An installed MLS base is not a history-floor basis. Freeze a covering
     // authenticated current cut after the candidate page, before admitting
     // any original or advancing MLS state. Garth binds its floor and heads.
-    let current = own.snapshot_head(&response.request().realm_id).await?;
+    let current = own.snapshot_head(&response.request().stream_ref).await?;
     replica.install_bound_snapshot(&current)?;
     Ok(replica.apply_bound_scan(own, response).await?)
 }
@@ -231,7 +217,7 @@ pub(crate) async fn admit_owned_agent_welcome_delivery(
     .map_err(anyhow::Error::msg)?;
     anyhow::ensure!(
         delivery.recipient_endpoint
-            == arkret::MlsWelcomeRecipientEndpoint::AgentRuntime {
+            == arkret::EndpointId::AgentRuntime {
                 verification_method: verification_method.clone(),
             },
         "MLS Welcome is addressed to another Agent runtime key"
@@ -285,12 +271,17 @@ pub(super) async fn verified_scope_snapshot(
     http: &savfox_channels::arkret::ArkretHttpClient,
     realm_id: &arkret::RealmId,
 ) -> anyhow::Result<(arkret::RealmStateSnapshot, arkret::DidCoreId)> {
-    let response = http.own_station()?.snapshot_head(realm_id).await?;
+    let response = http
+        .own_station()?
+        .snapshot_head(&arkret::StreamRef::Realm {
+            realm_id: realm_id.clone(),
+        })
+        .await?;
     let mut replica = garth::own_station_results::OwnStationReplica::new(realm_id.clone());
     replica.install_bound_snapshot(&response)?;
     let snapshot = response.into_value()?;
     anyhow::ensure!(
-        snapshot.realm_id == *realm_id,
+        snapshot.realm_id.as_ref() == Some(realm_id),
         "own-Station snapshot differs from requested Realm"
     );
     let (controller, _) = snapshot
@@ -313,7 +304,7 @@ async fn welcome_roster(
 ) -> anyhow::Result<savfox_channels::arkret::ArkretMlsRosterMaterial> {
     if matches!(delivery.effective_scope, arkret::ScopeRef::Realm { .. }) {
         store.upsert_realm_policy(savfox_channels::arkret::ArkretRealmCryptoPolicy {
-            realm_id: delivery.realm_id.to_string(),
+            realm_id: delivery.effective_scope.require_realm_id()?.to_string(),
             content_encryption_floor:
                 savfox_channels::arkret::ArkretContentEncryptionFloor::E2eeRequired,
             encryption_profile: Some("mls_rfc9420".to_owned()),
@@ -329,7 +320,8 @@ async fn welcome_roster(
     }
 
     anyhow::ensure!(
-        accepted.event.scope_ref.realm_id_opt() == Some(&accepted.event.realm_id),
+        accepted.event.scope_ref == delivery.effective_scope
+            && accepted.event.stream_ref()? == accepted.commit.stream_ref,
         "MLS roster target differs from accepted Realm"
     );
     accepted_commit_roster(http, accepted, account).await
@@ -355,7 +347,8 @@ pub(super) async fn accepted_commit_roster(
         "MLS roster target payload differs from its accepted scope"
     );
     let mut request = arkret::MlsMemberRosterAuthorityReadRequestBody {
-        realm_id: accepted.event.realm_id.clone(),
+        installation_nonce: None,
+        full_manifest_digest: None,
         effective_scope: accepted.event.scope_ref.clone(),
         mls_group_id: payload.mls_group_id()?,
         target_commit_event_ref: accepted.event.event_id.clone(),
@@ -397,14 +390,27 @@ pub(super) async fn accepted_commit_roster(
         .self_mls_group_state_material(&material_request)
         .await?
         .into_value()?;
+    let sidecar_initial_mode =
+        if let arkret::ScopeRef::Sidecar { sidecar_id } = &accepted.event.scope_ref {
+            Some(
+                http.sidecar_creation(&arkret::StreamRef::Sidecar {
+                    sidecar_id: sidecar_id.clone(),
+                })
+                .await?
+                .encryption_mode,
+            )
+        } else {
+            None
+        };
     Ok(savfox_channels::arkret::ArkretMlsRosterMaterial {
+        sidecar_initial_mode,
         request: first_request,
         pages,
         genesis_material: material,
     })
 }
 
-fn commit_reference(commit: &arkret::RealmCommit) -> arkret::CommittedEventRef {
+fn commit_reference(commit: &arkret::StreamCommit) -> arkret::CommittedEventRef {
     arkret::CommittedEventRef {
         event_id: commit.event_ref.clone(),
         commit_id: commit.commit_id.clone(),
@@ -413,7 +419,7 @@ fn commit_reference(commit: &arkret::RealmCommit) -> arkret::CommittedEventRef {
     }
 }
 
-fn stream_head(commit: &arkret::RealmCommit) -> arkret::CommitStreamHead {
+fn stream_head(commit: &arkret::StreamCommit) -> arkret::CommitStreamHead {
     arkret::CommitStreamHead {
         stream_ref: commit.stream_ref.clone(),
         stream_position: commit.stream_position,
@@ -423,11 +429,10 @@ fn stream_head(commit: &arkret::RealmCommit) -> arkret::CommitStreamHead {
 
 async fn exact_scanned_original(
     client: &arkret::http_client::own_station_results::OwnStationStateClient,
-    commit: &arkret::RealmCommit,
+    commit: &arkret::StreamCommit,
     expected: Option<&arkret::CommittedEventFullView>,
 ) -> anyhow::Result<arkret::CommittedEventFullView> {
     let request = arkret::StreamScanRequestBody {
-        realm_id: commit.realm_id.clone(),
         stream_ref: commit.stream_ref.clone(),
         direction: arkret::StreamScanDirection::Before(Some(
             commit

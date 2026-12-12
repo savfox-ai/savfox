@@ -3338,7 +3338,7 @@ mod tests {
             arkret::DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
             arkret::DidUrl::new(sdk_agent_verification_method()).unwrap(),
             serde_json::from_value(serde_json::to_value(jwk).unwrap()).unwrap(),
-            arkret::RealmCommitId::from_digest([55; 32]),
+            arkret::StreamCommitId::from_digest([55; 32]),
             "2026-09-16T00:00:00.000Z".parse().unwrap(),
         )
         .unwrap();
