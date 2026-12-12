@@ -1,11 +1,12 @@
 use std::path::PathBuf;
 
+use savfox_app_server_protocol as api;
 use savfox_app_server_protocol::{
     ConfigBatchWriteParams, ConfigReadParams, ConfigReadResponse, ConfigRequirements,
     ConfigRequirementsReadResponse, ConfigValueWriteParams, ConfigWriteErrorCode,
     ConfigWriteResponse, JSONRPCErrorError, SandboxMode,
 };
-use savfox_core::config::{ConfigService, ConfigServiceError};
+use savfox_core::config::{ConfigService, ConfigServiceError, layers};
 use savfox_core::config_loader::{
     CloudRequirementsLoader, ConfigRequirementsToml, LoaderOverrides,
     ResidencyRequirement as CoreResidencyRequirement,
@@ -42,7 +43,35 @@ impl ConfigApi {
         &self,
         params: ConfigReadParams,
     ) -> Result<ConfigReadResponse, JSONRPCErrorError> {
-        self.service.read(params).await.map_err(map_error)
+        let snapshot = self
+            .service
+            .read(params.cwd.as_deref(), params.include_layers)
+            .await
+            .map_err(map_error)?;
+        let config = serde_json::from_value(snapshot.config).map_err(|err| JSONRPCErrorError {
+            code: INTERNAL_ERROR_CODE,
+            message: format!("failed to deserialize configuration: {err}"),
+            data: None,
+        })?;
+        Ok(ConfigReadResponse {
+            config,
+            origins: snapshot
+                .origins
+                .into_iter()
+                .map(|(k, meta)| (k, metadata(meta)))
+                .collect(),
+            layers: snapshot.layers.map(|layers| {
+                layers
+                    .into_iter()
+                    .map(|layer| api::ConfigLayer {
+                        name: source(layer.name),
+                        version: layer.version,
+                        config: layer.config,
+                        disabled_reason: layer.disabled_reason,
+                    })
+                    .collect()
+            }),
+        })
     }
 
     pub(crate) async fn config_requirements_read(
@@ -62,14 +91,71 @@ impl ConfigApi {
         &self,
         params: ConfigValueWriteParams,
     ) -> Result<ConfigWriteResponse, JSONRPCErrorError> {
-        self.service.write_value(params).await.map_err(map_error)
+        self.batch_write(ConfigBatchWriteParams {
+            edits: vec![api::ConfigEdit {
+                key_path: params.key_path,
+                value: params.value,
+                merge_strategy: params.merge_strategy,
+            }],
+            file_path: params.file_path,
+            expected_version: params.expected_version,
+        })
+        .await
     }
 
     pub(crate) async fn batch_write(
         &self,
         params: ConfigBatchWriteParams,
     ) -> Result<ConfigWriteResponse, JSONRPCErrorError> {
-        self.service.batch_write(params).await.map_err(map_error)
+        let edits = params
+            .edits
+            .into_iter()
+            .map(|edit| {
+                let strategy = match edit.merge_strategy {
+                    api::MergeStrategy::Replace => layers::MergeStrategy::Replace,
+                    api::MergeStrategy::Upsert => layers::MergeStrategy::Upsert,
+                };
+                (edit.key_path, edit.value, strategy)
+            })
+            .collect();
+        let result = self
+            .service
+            .apply_edits(params.file_path, params.expected_version, edits)
+            .await
+            .map_err(map_error)?;
+        Ok(ConfigWriteResponse {
+            status: match result.status {
+                layers::WriteStatus::Ok => api::WriteStatus::Ok,
+                layers::WriteStatus::OkOverridden => api::WriteStatus::OkOverridden,
+            },
+            version: result.version,
+            file_path: result.file_path,
+            overridden_metadata: result.overridden_metadata.map(|m| api::OverriddenMetadata {
+                message: m.message,
+                overriding_layer: metadata(m.overriding_layer),
+                effective_value: m.effective_value,
+            }),
+        })
+    }
+}
+
+fn source(layer: layers::ConfigLayerSource) -> api::ConfigLayerSource {
+    use layers::ConfigLayerSource as Source;
+    match layer {
+        Source::User { file } => api::ConfigLayerSource::User { file },
+        Source::System { file } => api::ConfigLayerSource::System { file },
+        Source::Project { dot_savfox_folder } => {
+            api::ConfigLayerSource::Project { dot_savfox_folder }
+        }
+        Source::Mdm { domain, key } => api::ConfigLayerSource::Mdm { domain, key },
+        Source::SessionFlags => api::ConfigLayerSource::SessionFlags,
+    }
+}
+
+fn metadata(meta: layers::ConfigLayerMetadata) -> api::ConfigLayerMetadata {
+    api::ConfigLayerMetadata {
+        name: source(meta.name),
+        version: meta.version,
     }
 }
 
@@ -112,6 +198,15 @@ fn map_residency_requirement_to_api(
 
 fn map_error(err: ConfigServiceError) -> JSONRPCErrorError {
     if let Some(code) = err.write_error_code() {
+        use layers::ConfigWriteErrorCode as Code;
+        let code = match code {
+            Code::ConfigLayerReadonly => ConfigWriteErrorCode::ConfigLayerReadonly,
+            Code::ConfigVersionConflict => ConfigWriteErrorCode::ConfigVersionConflict,
+            Code::ConfigValidationError => ConfigWriteErrorCode::ConfigValidationError,
+            Code::ConfigPathNotFound => ConfigWriteErrorCode::ConfigPathNotFound,
+            Code::ConfigSchemaUnknownKey => ConfigWriteErrorCode::ConfigSchemaUnknownKey,
+            Code::UserLayerNotFound => ConfigWriteErrorCode::UserLayerNotFound,
+        };
         return config_write_error(code, err.to_string());
     }
 

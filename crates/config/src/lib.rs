@@ -10,6 +10,7 @@
 pub mod channel_store;
 mod constraint;
 pub mod fingerprint;
+pub mod layers;
 mod merge;
 mod overrides;
 mod requirement_source;

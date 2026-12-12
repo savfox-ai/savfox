@@ -5,7 +5,6 @@ use core_test_support::test_savfox::test_savfox;
 use core_test_support::{load_default_config_for_test, responses};
 use futures::StreamExt;
 use pretty_assertions::assert_eq;
-use savfox_app_server_protocol::AuthMode;
 use savfox_core::models_manager::manager::ModelsManager;
 use savfox_core::{
     AuthManager, ContentItem, ModelClient, ModelProviderInfo, Prompt, ResponseEvent, ResponseItem,
@@ -13,6 +12,7 @@ use savfox_core::{
 };
 use savfox_otel::OtelManager;
 use savfox_protocol::SessionId;
+use savfox_protocol::account::AuthMode;
 use savfox_protocol::config_types::{ReasoningSummary, WebSearchMode};
 use savfox_protocol::protocol::{SessionSource, SubAgentSource};
 use tempfile::TempDir;

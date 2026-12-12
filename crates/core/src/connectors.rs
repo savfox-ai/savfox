@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::env;
 use std::path::PathBuf;
 
-pub use savfox_app_server_protocol::AppInfo;
+pub use savfox_protocol::AppInfo;
 use savfox_protocol::protocol::SandboxPolicy;
 use tokio_util::sync::CancellationToken;
 

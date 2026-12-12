@@ -27,8 +27,8 @@ pub(crate) use diagnostics::{
     io_error_from_config_error,
 };
 use dunce::canonicalize as normalize_path;
-use savfox_app_server_protocol::ConfigLayerSource;
 pub(crate) use savfox_config::build_cli_overrides_layer;
+use savfox_config::layers::ConfigLayerSource;
 pub use savfox_config::merge_toml_values;
 use savfox_protocol::config_types::TrustLevel;
 use savfox_utils::absolute_path::{AbsolutePathBuf, AbsolutePathBufGuard};
