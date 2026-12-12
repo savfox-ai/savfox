@@ -1,5 +1,6 @@
 use std::io;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 use reqwest::StatusCode;
 use serde::de::{
@@ -105,49 +106,61 @@ async fn poll_for_token(
     interval: u64,
 ) -> std::io::Result<CodeSuccessResp> {
     let url = format!("{auth_base_url}/deviceauth/token");
-    let max_wait = Duration::from_secs(15 * 60);
-    let start = Instant::now();
-    // Clamp the server-provided polling interval to sane bounds so a hostile or
-    // misbehaving server cannot stall the login (huge interval) or trigger a
-    // tight CPU/network poll loop (zero interval).
-    let interval = interval.clamp(1, 60);
-
-    loop {
-        let body = serde_json::to_string(&TokenPollReq {
-            device_auth_id: device_auth_id.to_owned(),
-            user_code: user_code.to_owned(),
-        })
-        .map_err(std::io::Error::other)?;
-        let resp = client
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .body(body)
-            .send()
-            .await
-            .map_err(std::io::Error::other)?;
-
-        let status = resp.status();
-
-        if status.is_success() {
-            return resp.json().await.map_err(std::io::Error::other);
-        }
-
-        if status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND {
-            if start.elapsed() >= max_wait {
-                return Err(std::io::Error::other(
-                    "device auth timed out after 15 minutes",
-                ));
+    let body = serde_json::to_string(&TokenPollReq {
+        device_auth_id: device_auth_id.to_owned(),
+        user_code: user_code.to_owned(),
+    })
+    .map_err(io::Error::other)?;
+    poll_until(
+        Instant::now() + Duration::from_secs(15 * 60),
+        interval,
+        || async {
+            let resp = client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .body(body.clone())
+                .send()
+                .await
+                .map_err(io::Error::other)?;
+            match resp.status() {
+                status if status.is_success() => {
+                    resp.json().await.map(Some).map_err(io::Error::other)
+                }
+                StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Ok(None),
+                status => Err(io::Error::other(format!(
+                    "device auth failed with status {status}"
+                ))),
             }
-            let sleep_for = Duration::from_secs(interval).min(max_wait - start.elapsed());
-            tokio::time::sleep(sleep_for).await;
-            continue;
-        }
+        },
+    )
+    .await
+}
 
-        return Err(std::io::Error::other(format!(
-            "device auth failed with status {}",
-            resp.status()
-        )));
+// The request future includes reading the body. Check the boundary explicitly:
+// an immediately ready future may win a race with an expired Tokio timeout.
+async fn poll_until<F: Future<Output = io::Result<Option<CodeSuccessResp>>>>(
+    deadline: Instant,
+    interval: u64,
+    mut request: impl FnMut() -> F,
+) -> io::Result<CodeSuccessResp> {
+    let interval = Duration::from_secs(interval.clamp(1, 60));
+    while Instant::now() < deadline {
+        let Ok(result) = timeout_at(deadline, request()).await else {
+            break;
+        };
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        if let Some(code) = result? {
+            return Ok(code);
+        }
+        sleep_until(deadline.min(now + interval)).await;
     }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "device auth timed out after 15 minutes",
+    ))
 }
 
 fn print_device_code_prompt(verification_url: &str, code: &str) {
@@ -231,4 +244,40 @@ pub async fn run_device_code_login(opts: ServerOptions) -> std::io::Result<()> {
     let device_code = request_device_code(&opts).await?;
     print_device_code_prompt(&device_code.verification_url, &device_code.user_code);
     complete_device_code_login(opts, device_code).await
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn clamps_zero_and_does_not_poll_at_expiry() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(2);
+        let mut times = Vec::new();
+        let result = poll_until(deadline, 0, || {
+            times.push(start.elapsed());
+            std::future::ready(Ok(None))
+        })
+        .await;
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(times, [Duration::ZERO, Duration::from_secs(1)]);
+        assert_eq!(Instant::now(), deadline);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pending_body_and_oversized_interval_share_one_budget() {
+        for pending in [false, true] {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let result = poll_until(deadline, u64::MAX, || async {
+                if pending {
+                    std::future::pending::<()>().await;
+                }
+                Ok(None)
+            })
+            .await;
+            assert_eq!(result.err().unwrap().kind(), io::ErrorKind::TimedOut);
+            assert_eq!(Instant::now(), deadline);
+        }
+    }
 }
