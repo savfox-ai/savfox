@@ -54,20 +54,12 @@ npm-packages/
 ├── savfox-linux-arm64/       # Linux ARM64 binary
 ├── savfox-darwin-x64/        # macOS Intel binary
 ├── savfox-darwin-arm64/      # macOS Apple Silicon binary
-├── savfox-win32-x64/         # Windows x64 binary
-└── savfox-win32-arm64/       # Windows ARM64 binary
+└── savfox-win32-x64/         # Windows x64 binary
 ```
 
 ## Supported Platforms
 
-| Platform | Architecture | Target Triple |
-|----------|-------------|---------------|
-| Linux | x64 | x86_64-unknown-linux-musl |
-| Linux | ARM64 | aarch64-unknown-linux-musl |
-| macOS | x64 | x86_64-apple-darwin |
-| macOS | ARM64 | aarch64-apple-darwin |
-| Windows | x64 | x86_64-pc-windows-msvc |
-| Windows | ARM64 | aarch64-pc-windows-msvc |
+See [platforms.json](platforms.json) for the OS, CPU, package suffix and Rust target of each published binary.
 
 ## Local Development
 
