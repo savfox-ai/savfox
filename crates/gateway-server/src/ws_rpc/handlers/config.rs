@@ -67,7 +67,6 @@ pub(crate) async fn handle_config_get(channel: &Arc<GatewayChannel>) -> RpcResul
             "health": "/health",
             "chat_completions": "/v1/chat/completions",
             "responses": "/v1/responses",
-            "tools_invoke": "/tools/invoke",
         },
         "revision": revision,
         "removed_fields": removed,

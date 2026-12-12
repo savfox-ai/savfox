@@ -112,7 +112,6 @@ curl -X POST http://localhost:18881/api/token/validate \
 | `/api/exec/approval/*` | GET/POST | Execution approval management |
 | `/v1/chat/completions` | POST | OpenAI-compatible chat API |
 | `/v1/responses` | POST | OpenResponses API |
-| `/tools/invoke` | POST | Tool invocation endpoint |
 
 ### Chat completion streaming limits
 
@@ -303,3 +302,7 @@ Schedule types:
 ## Rate Limiting
 
 The gateway includes a token-bucket rate limiter to prevent abuse. Rate limits are applied per-token and can be configured as needed.
+
+## Tool invocation
+
+The gateway no longer exposes `POST /tools/invoke` or `tools.invoke`. Use `POST /api/agent` to delegate work. An agent reply does not confirm that a particular tool executed.

@@ -430,9 +430,6 @@ pub(crate) async fn dispatch_rpc(
         "models.setdefault" => Box::pin(handle_models_setdefault(&params, channel)),
         "models.import" => Box::pin(handle_models_import(&params, channel)),
 
-        // ── Tools ───────────────────────────────────────────────────────
-        "tools.invoke" => Box::pin(handle_tools_invoke(&params, channel)),
-
         // ── Browser ─────────────────────────────────────────────────────
         "browser.request" => Box::pin(handle_browser_request(&params, channel)),
         "browser.start" => Box::pin(handle_browser_start(&params, channel)),

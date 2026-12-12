@@ -317,7 +317,7 @@ impl std::fmt::Display for Scope {
 ///
 /// - `config.*`, `gateway.*` -> `Admin`
 /// - `sessions.*`, `models.*`, `agents.*`, `memory.*`, `usage.*`, `cron.*`, `logs.*`, `skills.*`,
-///   `tts.*`, `node.*` (non-pairing), `tools.*`, `wizard.*` -> `Read` for
+///   `tts.*`, `node.*` (non-pairing), `wizard.*` -> `Read` for
 ///   list/get/status/search/layers/preview/tail/runs, `Write` for
 ///   create/update/delete/patch/set/compact/reset/promote/run
 /// - approval reads -> `ApprovalsRead`; resolution -> `ApprovalsResolve`
@@ -494,7 +494,6 @@ pub fn required_scope(method: &str) -> Scope {
         || method.starts_with("tts.")
         || method.starts_with("stt.")
         || method.starts_with("node.")
-        || method.starts_with("tools.")
         || method.starts_with("wizard.")
         || method.starts_with("webhooks.")
         || method.starts_with("dm.")

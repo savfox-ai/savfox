@@ -104,7 +104,6 @@ curl -X POST http://localhost:18881/api/token/validate \
 | `/api/exec/approval/*` | GET/POST | 执行审批管理 |
 | `/v1/chat/completions` | POST | OpenAI 兼容的 Chat API |
 | `/v1/responses` | POST | OpenResponses API |
-| `/tools/invoke` | POST | 工具调用端点 |
 
 ### 聊天流式响应限制
 
@@ -300,3 +299,7 @@ app-server 分发器已经移除，不提供兼容或回退入口。这些帧会
 由同一个入口校验方法权限及会话所有权。审批使用 `exec.approval.resolve`，并提供
 `request_id`、一次性 `nonce` 和 `decision`；原有审批权限及所有权校验继续适用。
 认证、事件推送及 ping/pong 使用控制帧。
+
+## 工具调用
+
+网关已移除 `POST /tools/invoke` 和 `tools.invoke`。需要委托智能体时使用 `POST /api/agent`。智能体回复不能作为某个工具已执行的凭据。
