@@ -9,16 +9,27 @@ OpenAI API key、ChatGPT OAuth token 或 ChatGPT 账户 ID。
 远程模型发现返回 HTTP 错误时，这两个方法都会在错误信息中附上可用的服务商请求 ID。
 如果响应只提供 Cloudflare 的 `cf-ray`，则显示该标识。
 
-修改持久 provider 与模型配置的操作（`models.add`、`models.update`、
-`models.delete`、`models.deleteAccount`、`models.setdefault`、`models.import`、
-`models.aliases.set`）要求 `operator_admin`。普通写权限不能通过覆盖导入已有账户
-或改变默认模型来重定向已保存凭据。`models.list` 继续使用读权限，`models.test`
-保留其写权限要求。
+`models.import`、`models.deleteAccount` 和 `models.aliases.set` 需要
+`operator_admin` 权限。普通写权限不能通过覆盖导入已有账户或改变默认模型来
+重定向已保存凭据。`models.list` 需要读权限，`models.test` 需要写权限。
 
 仅访问 `api.openai.com` 的 HTTPS 443 端口、根路径或 `/v1` 路径时，才会隐式
 使用本机 OpenAI 凭据。URL 内嵌用户名密码、查询参数、片段、其他端口或路径
 均禁用此回退。使用 ChatGPT 登录时，这类可信 OpenAI 发现请求会被转换为
 管理员配置的 ChatGPT Codex 地址。最终目标仍受 SSRF 策略和 DNS 固定解析约束。
+
+## 模型账户
+
+`models.import` 会替换一个账户的完整模型列表。新增、改名或移除模型时，
+用相同的 `provider_id` 和 `name` 提交完整的非空列表。导入会保留禁用列表，
+只有提供新 `api_key` 才会替换已有凭据。用 `is_default` 标明全局默认模型，
+未指定时选中第一项。只改默认模型时，用 `config.patch` 更新 `model.provider`
+和 `model.slug`。`models.deleteAccount` 会移除整个账户及其凭据。
+
+网关已移除 `models.add`、`models.update`、`models.delete` 和
+`models.setdefault`。账户文件无法读取或损坏时，导入和删除会返回错误并保留原文件。
+如果导入已保存账户但更新 `config.toml` 失败，错误信息会注明已保存的账户。
+修复配置后可以重试同一导入请求。
 
 ## WebChat 会话引导
 

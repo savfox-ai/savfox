@@ -888,43 +888,41 @@ List run history for a job.
 
 ### `models.list`
 
-List all available models from configured providers.
+List the model snapshots saved for each account. Local IDs include the account
+prefix. The global default comes from `model.provider` and `model.slug` in
+`config.toml`.
 
 - **Scope**: Read
 - **Params**: none
-- **Response**: `{ "models": [{ "id": "gpt-4o", "provider": "openai" }, ...] }`
+- **Response**: `{ "models": [{ "id": "openai-work/gpt-4o", "provider": "openai-work", "is_default": true }] }`
 
-### `models.add`
+### `models.import`
 
-Add a custom model definition.
+Create an account or replace its complete model list. The provider ID and
+normalized display name determine the account ID. A replacement keeps the
+disabled list and existing credentials unless a new `api_key` is supplied.
+Each model needs a unique `id` or slug. Mark the desired model with
+`is_default` or the first entry becomes the global default. To change only
+the selection, use `config.patch` with `model.provider` and `model.slug`.
 
-- **Scope**: Write
-- **Params**: `{ "id": "my-model", "provider": "openai", "config": {...} }`
-- **Response**: `{ "status": "added" }`
+- **Scope**: Admin
+- **Params**: `{ "provider_id": "openai", "name": "Work", "models": [{ "id": "gpt-4o", "is_default": true }] }`
+- **Optional connection fields**: `api_key`, `env_key`, `base_url`
+- **Response**: `{ "status": "imported", "provider_id": "openai", "account_id": "openai-work", "model_count": 1 }`
 
-### `models.update`
+An unreadable or invalid account stops the import before any write. If the
+account was saved but updating `config.toml` failed, the error identifies
+the saved account. Repair the configuration and retry the same request.
 
-Update a model definition.
+### `models.deleteAccount`
 
-- **Scope**: Write
-- **Params**: `{ "id": "my-model", "config": {...} }`
-- **Response**: `{ "status": "updated" }`
+Remove the entire account, including saved credentials and models. Repeat
+requests for an absent account succeed. A damaged account file is preserved
+and returns an error.
 
-### `models.delete`
-
-Delete a custom model.
-
-- **Scope**: Write
-- **Params**: `{ "id": "my-model" }`
-- **Response**: `{ "status": "deleted" }`
-
-### `models.setdefault`
-
-Set the default model for agent sessions.
-
-- **Scope**: Write
-- **Params**: `{ "model": "gpt-4o" }`
-- **Response**: `{ "status": "ok" }`
+- **Scope**: Admin
+- **Params**: `{ "account_id": "openai-work" }`
+- **Response**: `{ "account_id": "openai-work", "status": "deleted" }`
 
 ### `models.aliases.get`
 
@@ -938,7 +936,7 @@ Get model alias mappings.
 
 Set model alias mappings.
 
-- **Scope**: Write
+- **Scope**: Admin
 - **Params**: `{ "aliases": { "fast": "gpt-4o-mini", "smart": "claude-opus-4-20250514" } }`
 - **Response**: `{ "status": "ok" }`
 

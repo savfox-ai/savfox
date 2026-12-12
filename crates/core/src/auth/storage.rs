@@ -1,9 +1,5 @@
 use std::collections::HashMap;
 use std::fmt::Debug;
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -11,14 +7,14 @@ use chrono::{DateTime, Utc};
 use once_cell::sync::Lazy;
 use savfox_app_server_protocol::AuthMode;
 use savfox_keyring_store::{DefaultKeyringStore, KeyringStore};
-use savfox_utils::home_dir::MODELS_SUBDIR;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::warn;
 
 use crate::config::provider_store::{
-    PROVIDER_STORE_FILE_VERSION, ProviderStoreAuth, ProviderStoreFile, provider_store_path,
+    ProviderStoreAuth, ProviderStoreFile, list_provider_store_files, load_provider_store_file,
+    modify_provider_store_file, provider_store_path,
 };
 use crate::token_data::TokenData;
 
@@ -56,7 +52,7 @@ pub struct AuthDotJson {
 const AUTH_PROVIDER_ID: &str = "openai";
 const AUTH_PROVIDER_DISPLAY_NAME: &str = "OpenAI";
 
-impl From<&AuthDotJson> for ProviderStoreFile {
+impl From<&AuthDotJson> for ProviderStoreAuth {
     fn from(auth: &AuthDotJson) -> Self {
         let auth_type = if auth.tokens.is_some() || auth.auth_mode == Some(AuthMode::Chatgpt) {
             "chatgpt_oauth".to_owned()
@@ -64,22 +60,12 @@ impl From<&AuthDotJson> for ProviderStoreFile {
             "api_key".to_owned()
         };
         Self {
-            version: PROVIDER_STORE_FILE_VERSION,
-            id: AUTH_PROVIDER_ID.to_owned(),
-            provider_id: AUTH_PROVIDER_ID.to_owned(),
-            name: AUTH_PROVIDER_DISPLAY_NAME.to_owned(),
-            slug: String::new(),
-            auth: Some(ProviderStoreAuth {
-                auth_type,
-                env_key: Some("OPENAI_API_KEY".to_owned()),
-                api_key: auth.openai_api_key.clone(),
-                auth_mode: auth.auth_mode,
-                tokens: auth.tokens.clone(),
-                last_refresh: auth.last_refresh,
-            }),
-            disabled_models: Vec::new(),
-            models: Vec::new(),
-            models_fetched_at: None,
+            auth_type,
+            env_key: Some("OPENAI_API_KEY".to_owned()),
+            api_key: auth.openai_api_key.clone(),
+            auth_mode: auth.auth_mode,
+            tokens: auth.tokens.clone(),
+            last_refresh: auth.last_refresh,
         }
     }
 }
@@ -100,20 +86,27 @@ impl ProviderStoreFile {
     }
 }
 
+#[cfg(test)]
 pub(super) fn get_auth_file(savfox_home: &Path) -> PathBuf {
     provider_store_path(savfox_home, AUTH_PROVIDER_ID)
 }
 
-fn remove_file_if_exists(path: &Path) -> std::io::Result<bool> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(true),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(err),
-    }
-}
-
-pub(super) fn delete_file_if_exists(savfox_home: &Path) -> std::io::Result<bool> {
-    remove_file_if_exists(get_auth_file(savfox_home).as_path())
+fn delete_provider_auth(savfox_home: &Path, account_id: &str) -> std::io::Result<bool> {
+    modify_provider_store_file(savfox_home, account_id, |account| {
+        let Some(file) = account else {
+            return Ok(false);
+        };
+        let removed = file.auth.take().is_some();
+        if removed
+            && account_id == AUTH_PROVIDER_ID
+            && file.models.is_empty()
+            && file.disabled_models.is_empty()
+            && file.models_fetched_at.is_none()
+        {
+            *account = None;
+        }
+        Ok(removed)
+    })
 }
 
 pub(super) trait AuthStorageBackend: Debug + Send + Sync {
@@ -125,193 +118,77 @@ pub(super) trait AuthStorageBackend: Debug + Send + Sync {
 #[derive(Clone, Debug)]
 pub(super) struct FileAuthStorage {
     savfox_home: PathBuf,
-    resolved_auth_file: Arc<Mutex<Option<PathBuf>>>,
+    resolved_account_id: Arc<Mutex<String>>,
 }
 
 impl FileAuthStorage {
     pub(super) fn new(savfox_home: PathBuf) -> Self {
         Self {
             savfox_home,
-            resolved_auth_file: Arc::new(Mutex::new(None)),
+            resolved_account_id: Arc::new(Mutex::new(AUTH_PROVIDER_ID.to_owned())),
         }
     }
 
-    /// Attempt to read and parse a persisted auth file in the given `SAVFOX_HOME` directory.
-    pub(super) fn try_read_auth_json(&self, auth_file: &Path) -> std::io::Result<AuthDotJson> {
-        let mut file = File::open(auth_file)?;
-        let mut contents = String::new();
-        file.read_to_string(&mut contents)?;
-        if let Ok(provider_file) = serde_json::from_str::<ProviderStoreFile>(&contents)
-            && let Some(auth) = provider_file.into_auth_dot_json()
-        {
-            return Ok(auth);
-        }
-        serde_json::from_str(&contents).map_err(Into::into)
-    }
-
-    fn set_resolved_auth_file(&self, path: PathBuf) {
-        if let Ok(mut guard) = self.resolved_auth_file.lock() {
-            *guard = Some(path);
-        }
-    }
-
-    fn current_auth_file(&self) -> PathBuf {
-        self.resolved_auth_file
+    fn current_account_id(&self) -> String {
+        self.resolved_account_id
             .lock()
-            .ok()
-            .and_then(|guard| guard.clone())
-            .unwrap_or_else(|| get_auth_file(&self.savfox_home))
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
-    fn find_named_provider_auth_file(&self) -> std::io::Result<Option<PathBuf>> {
-        let models_dir = self.savfox_home.join(MODELS_SUBDIR);
-        let entries = match std::fs::read_dir(models_dir) {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err),
-        };
-
-        let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                continue;
-            }
-            if path == get_auth_file(&self.savfox_home) {
-                continue;
-            }
-
-            let Ok(data) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(file) = serde_json::from_str::<ProviderStoreFile>(&data) else {
-                continue;
-            };
-            if file.provider_id.trim() != AUTH_PROVIDER_ID || file.auth.is_none() {
-                continue;
-            }
-
-            let modified = entry
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-            candidates.push((modified, path));
-        }
-
-        candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        Ok(candidates.into_iter().map(|(_, path)| path).next())
-    }
-
-    fn save_provider_store_auth_file(
-        &self,
-        auth_file: &Path,
-        auth_dot_json: &AuthDotJson,
-    ) -> std::io::Result<()> {
-        if let Some(parent) = auth_file.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        let existing_provider_file = std::fs::read_to_string(auth_file)
-            .ok()
-            .and_then(|contents| serde_json::from_str::<ProviderStoreFile>(&contents).ok());
-        let auth_only_file = ProviderStoreFile::from(auth_dot_json);
-        let mut provider_file = existing_provider_file.unwrap_or(auth_only_file.clone());
-        provider_file.version = PROVIDER_STORE_FILE_VERSION;
-        if provider_file.id.trim().is_empty() {
-            provider_file.id = auth_file
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or(AUTH_PROVIDER_ID)
-                .to_owned();
-        }
-        if provider_file.provider_id.trim().is_empty() {
-            provider_file.provider_id = AUTH_PROVIDER_ID.to_owned();
-        }
-        if provider_file.name.trim().is_empty() {
-            provider_file.name = AUTH_PROVIDER_DISPLAY_NAME.to_owned();
-        }
-        if provider_file.slug.trim().is_empty() && !provider_file.name.trim().is_empty() {
-            provider_file.slug =
-                savfox_utils::string::normalize_slug(&provider_file.name).unwrap_or_default();
-        }
-        if provider_file.models.is_empty() {
-            provider_file.disabled_models = auth_only_file.disabled_models;
-        }
-        provider_file.auth = auth_only_file.auth;
-
-        let json_data = serde_json::to_string_pretty(&provider_file)?;
-        let mut options = OpenOptions::new();
-        options.truncate(true).write(true).create(true);
-        #[cfg(unix)]
-        {
-            options.mode(0o600);
-        }
-        let mut file = options.open(auth_file)?;
-        file.write_all(json_data.as_bytes())?;
-        file.flush()?;
-        self.set_resolved_auth_file(auth_file.to_path_buf());
-        Ok(())
-    }
-
-    fn delete_provider_auth_file(&self, auth_file: &Path) -> std::io::Result<bool> {
-        let existing = match std::fs::read_to_string(auth_file) {
-            Ok(data) => data,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(err) => return Err(err),
-        };
-
-        if let Ok(mut provider_file) = serde_json::from_str::<ProviderStoreFile>(&existing) {
-            let should_preserve_file =
-                !provider_file.models.is_empty() || provider_file.id.trim() != AUTH_PROVIDER_ID;
-            if provider_file.auth.is_some() && should_preserve_file {
-                provider_file.auth = None;
-                let json_data = serde_json::to_string_pretty(&provider_file)?;
-                std::fs::write(auth_file, json_data)?;
-                return Ok(true);
-            }
-        }
-
-        remove_file_if_exists(auth_file)
+    fn latest_named_account(&self) -> Option<ProviderStoreFile> {
+        list_provider_store_files(&self.savfox_home)
+            .into_iter()
+            .filter(|file| {
+                file.account_id() != AUTH_PROVIDER_ID
+                    && file.provider_id.trim() == AUTH_PROVIDER_ID
+                    && file.auth.is_some()
+            })
+            .max_by_key(|file| {
+                let path = provider_store_path(&self.savfox_home, file.account_id());
+                let modified = std::fs::metadata(&path)
+                    .and_then(|metadata| metadata.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                (modified, std::cmp::Reverse(path))
+            })
     }
 }
 
 impl AuthStorageBackend for FileAuthStorage {
     fn load(&self) -> std::io::Result<Option<AuthDotJson>> {
-        let auth_dot_json =
-            match self.try_read_auth_json(get_auth_file(&self.savfox_home).as_path()) {
-                Ok(auth) => {
-                    self.set_resolved_auth_file(get_auth_file(&self.savfox_home));
-                    auth
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    if let Some(named_auth_file) = self.find_named_provider_auth_file()? {
-                        let auth = self.try_read_auth_json(&named_auth_file)?;
-                        self.set_resolved_auth_file(named_auth_file);
-                        auth
-                    } else {
-                        return Ok(None);
-                    }
-                }
-                Err(err) => return Err(err),
-            };
-        Ok(Some(auth_dot_json))
+        let file = load_provider_store_file(&self.savfox_home, AUTH_PROVIDER_ID)?
+            .or_else(|| self.latest_named_account());
+        let Some(file) = file else {
+            return Ok(None);
+        };
+        *self
+            .resolved_account_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = file.account_id().to_owned();
+        Ok(file.into_auth_dot_json())
     }
 
     fn save(&self, auth_dot_json: &AuthDotJson) -> std::io::Result<()> {
-        let auth_file = self.current_auth_file();
-        self.save_provider_store_auth_file(&auth_file, auth_dot_json)?;
-        Ok(())
+        let account_id = self.current_account_id();
+        modify_provider_store_file(&self.savfox_home, &account_id, |account| {
+            let file = account.get_or_insert_with(|| ProviderStoreFile::empty(AUTH_PROVIDER_ID));
+            file.id = account_id.clone();
+            if file.provider_id.trim().is_empty() {
+                file.provider_id = AUTH_PROVIDER_ID.to_owned();
+            }
+            if file.name.trim().is_empty() {
+                file.name = AUTH_PROVIDER_DISPLAY_NAME.to_owned();
+            }
+            if file.slug.trim().is_empty() {
+                file.slug = savfox_utils::string::normalize_slug(&file.name).unwrap_or_default();
+            }
+            file.auth = Some(ProviderStoreAuth::from(auth_dot_json));
+            Ok(())
+        })
     }
 
     fn delete(&self) -> std::io::Result<bool> {
-        let auth_file = self.current_auth_file();
-        let current_removed = self.delete_provider_auth_file(&auth_file)?;
-        let default_removed = if auth_file != get_auth_file(&self.savfox_home) {
-            self.delete_provider_auth_file(get_auth_file(&self.savfox_home).as_path())?
-        } else {
-            false
-        };
-        Ok(current_removed || default_removed)
+        delete_provider_auth(&self.savfox_home, &self.current_account_id())
     }
 }
 
@@ -389,7 +266,7 @@ impl AuthStorageBackend for KeyringAuthStorage {
         // Simpler error mapping per style: prefer method reference over closure
         let serialized = serde_json::to_string(auth).map_err(std::io::Error::other)?;
         self.save_to_keyring(&key, &serialized)?;
-        if let Err(err) = delete_file_if_exists(&self.savfox_home) {
+        if let Err(err) = delete_provider_auth(&self.savfox_home, AUTH_PROVIDER_ID) {
             warn!("failed to remove CLI auth fallback file: {err}");
         }
         Ok(())
@@ -403,7 +280,7 @@ impl AuthStorageBackend for KeyringAuthStorage {
             .map_err(|err| {
                 std::io::Error::other(format!("failed to delete auth from keyring: {err}"))
             })?;
-        let file_removed = delete_file_if_exists(&self.savfox_home)?;
+        let file_removed = delete_provider_auth(&self.savfox_home, AUTH_PROVIDER_ID)?;
         Ok(keyring_removed || file_removed)
     }
 }
@@ -569,7 +446,7 @@ mod tests {
             .context("failed to save auth file")?;
 
         let same_auth_dot_json = storage
-            .try_read_auth_json(&file)
+            .load()?
             .context("failed to read auth file after save")?;
         assert_eq!(auth_dot_json, same_auth_dot_json);
 
@@ -587,6 +464,34 @@ mod tests {
             disabled_models.is_empty(),
             "provider store file should have empty disabled_models (all models enabled by default)"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn credential_changes_preserve_model_data_and_refuse_corrupt_files() -> anyhow::Result<()> {
+        let home = tempdir()?;
+        let file = get_auth_file(home.path());
+        let storage = FileAuthStorage::new(home.path().to_owned());
+        let auth = auth_with_prefix("test");
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(&file, "damaged")?;
+        assert!(storage.save(&auth).is_err());
+        assert!(storage.delete().is_err());
+        assert_eq!(std::fs::read_to_string(&file)?, "damaged");
+
+        for models in [json!([]), json!([{"id":"a"},{"id":"b"}])] {
+            let data = json!({"provider_id":"openai","models":models,"disabled_models":["b"]});
+            std::fs::write(&file, data.to_string())?;
+            storage.save(&auth)?;
+            assert!(storage.delete()?);
+            assert!(!storage.delete()?);
+            assert!(storage.load()?.is_none());
+            let account: ProviderStoreFile =
+                serde_json::from_str(&std::fs::read_to_string(&file)?)?;
+            assert_eq!(account.models, *models.as_array().unwrap());
+            assert_eq!(account.disabled_models, vec!["b"]);
+            assert!(account.auth.is_none());
+        }
         Ok(())
     }
 
@@ -649,7 +554,10 @@ mod tests {
         if let Some(parent) = auth_file.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&auth_file, "stale")?;
+        std::fs::write(
+            &auth_file,
+            r#"{"provider_id":"openai","auth":{"api_key":"stale"}}"#,
+        )?;
         Ok((key, auth_file))
     }
 
@@ -773,7 +681,10 @@ mod tests {
         if let Some(parent) = auth_file.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&auth_file, "stale")?;
+        std::fs::write(
+            &auth_file,
+            r#"{"provider_id":"openai","auth":{"api_key":"stale"}}"#,
+        )?;
         let auth = AuthDotJson {
             auth_mode: Some(AuthMode::Chatgpt),
             openai_api_key: None,

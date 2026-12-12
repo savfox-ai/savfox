@@ -1,6 +1,6 @@
 use anyhow::Result;
 use core_test_support::load_config_without_catalog_for_test;
-use savfox_core::config::provider_store::{ProviderStoreFile, save_provider_store_file};
+use savfox_core::config::provider_store::persist_provider_connection;
 use savfox_core::models_manager::manager::RefreshStrategy;
 use savfox_core::{SavfoxAuth, SessionManager, built_in_model_providers};
 use savfox_protocol::openai_models::ModelInfo;
@@ -9,13 +9,20 @@ use tempfile::{TempDir, tempdir};
 /// There is no bundled catalog any more, so a test that wants models on offer
 /// publishes them the way a real account does: through the provider store.
 fn publish_models(savfox_home: &TempDir, models: &[ModelInfo]) {
-    let mut file = ProviderStoreFile::empty("openai");
-    file.models = models
+    let entries: Vec<_> = models
         .iter()
         .map(|model| serde_json::to_value(model).expect("model serializes"))
         .collect();
-    file.models_fetched_at = Some(chrono::Utc::now());
-    save_provider_store_file(savfox_home.path(), "openai", &file).expect("store file persists");
+    persist_provider_connection(
+        savfox_home.path(),
+        "openai",
+        "openai",
+        "OpenAI",
+        &entries,
+        None,
+        None,
+    )
+    .expect("store file persists");
 }
 
 fn model(slug: &str, supported_in_api: bool) -> ModelInfo {
