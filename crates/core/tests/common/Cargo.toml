@@ -30,5 +30,6 @@ shlex = { workspace = true }
 zstd = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 pretty_assertions = { workspace = true }
 reqwest = { workspace = true }

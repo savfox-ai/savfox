@@ -229,17 +229,58 @@ pub async fn wait_for_event_with_timeout<F>(
 where
     F: FnMut(&savfox_core::protocol::EventMsg) -> bool,
 {
-    use tokio::time::{Duration, timeout};
-    loop {
-        // Allow a bit more time to accommodate async startup work (e.g. config IO, tool discovery)
-        let ev = timeout(wait_time.max(Duration::from_secs(10)), savfox.next_event())
-            .await
-            .expect("timeout waiting for event")
-            .expect("stream ended unexpectedly");
-        if predicate(&ev.msg) {
-            return ev.msg;
+    wait_for_matching_event(
+        || async {
+            savfox
+                .next_event()
+                .await
+                .expect("stream ended unexpectedly")
+                .msg
+        },
+        &mut predicate,
+        wait_time,
+    )
+    .await
+}
+
+async fn wait_for_matching_event(
+    mut next: impl AsyncFnMut() -> savfox_core::protocol::EventMsg,
+    mut predicate: impl FnMut(&savfox_core::protocol::EventMsg) -> bool,
+    budget: tokio::time::Duration,
+) -> savfox_core::protocol::EventMsg {
+    use tokio::time::{Instant, timeout_at};
+    let deadline = Instant::now() + budget;
+    let mut last = None;
+    while Instant::now() < deadline {
+        let Ok(msg) = timeout_at(deadline, next()).await else {
+            break;
+        };
+        if Instant::now() < deadline && predicate(&msg) {
+            return msg;
         }
+        last = Some(msg.to_string());
     }
+    panic!(
+        "timeout waiting for event after {budget:?}, last event: {}",
+        last.as_deref().unwrap_or("none")
+    )
+}
+
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "timeout waiting for event after 1s, last event: shutdown_complete")]
+async fn unrelated_events_do_not_restart_the_deadline() {
+    use tokio::time::{Duration, Instant, sleep};
+    let start = Instant::now();
+    wait_for_matching_event(
+        async || {
+            sleep(Duration::from_millis(400)).await;
+            assert!(start.elapsed() < Duration::from_secs(1), "budget was reset");
+            savfox_core::protocol::EventMsg::ShutdownComplete
+        },
+        |_| false,
+        Duration::from_secs(1),
+    )
+    .await;
 }
 
 pub fn sandbox_env_var() -> &'static str {
