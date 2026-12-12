@@ -157,3 +157,7 @@ Exact vector search streams IDs and embeddings through a blocking worker, keepin
 ## QMD document round trips
 
 The `.qmd` store recognizes YAML frontmatter only between complete `---` lines, with LF or CRLF line endings. The closing delimiter may end at EOF. Loading a document or updating only its metadata preserves the body's whitespace, line endings, and Markdown dividers without accumulating blank lines. A document without an opening delimiter is preserved as plain content; `---word` is not a delimiter. An opening delimiter without a complete closing line is reported as missing frontmatter.
+
+## Gateway memory keyword matching
+
+Keyword search in the vector store matches a contiguous, literal substring with ASCII case folding. Percent and underscore are ordinary characters. Blank queries return no keyword matches. Equally relevant keyword matches prefer the newest inserted chunk. Hybrid and vector queries share a cache of query embeddings. A zero result limit skips embedding requests.

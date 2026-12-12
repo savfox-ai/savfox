@@ -265,31 +265,31 @@ impl MemoryManager {
         Ok(chunks)
     }
 
-    pub async fn search(&self, query: &str) -> Result<Vec<MemorySearchResult>, MemoryError> {
-        let storage = self.storage.read().await;
-
-        let results = self
-            .search
-            .search(
-                &storage,
-                self.provider.as_ref(),
-                query,
-                self.config.max_results,
-            )
-            .await
-            .map_err(|e| MemoryError::SearchError(e.to_string()))?;
-
-        Ok(results)
-    }
-
-    pub async fn search_vector(&self, query: &str) -> Result<Vec<MemorySearchResult>, MemoryError> {
-        let query_embedding = self
-            .embed_texts_cached(&[query.to_owned()])
+    async fn query_embedding(&self, query: &str) -> Result<Vec<f32>, MemoryError> {
+        self.embed_texts_cached(&[query.to_owned()])
             .await?
             .into_iter()
             .next()
-            .ok_or_else(|| MemoryError::EmbeddingError("empty embedding response".to_owned()))?;
+            .ok_or_else(|| MemoryError::EmbeddingError("empty embedding response".to_owned()))
+    }
 
+    pub async fn search(&self, query: &str) -> Result<Vec<MemorySearchResult>, MemoryError> {
+        if self.config.max_results == 0 {
+            return Ok(Vec::new());
+        }
+        let embedding = self.query_embedding(query).await?;
+        let storage = self.storage.read().await;
+        self.search
+            .search(&storage, &embedding, query, self.config.max_results)
+            .await
+            .map_err(|e| MemoryError::SearchError(e.to_string()))
+    }
+
+    pub async fn search_vector(&self, query: &str) -> Result<Vec<MemorySearchResult>, MemoryError> {
+        if self.config.max_results == 0 {
+            return Ok(Vec::new());
+        }
+        let query_embedding = self.query_embedding(query).await?;
         let storage = self.storage.read().await;
         let results = self
             .search
@@ -544,6 +544,19 @@ mod tests {
             calls: Arc::clone(&calls),
         });
         (manager, fail, calls)
+    }
+
+    #[tokio::test]
+    async fn hybrid_and_vector_queries_share_embeddings_and_skip_zero_limits() {
+        let home = tempfile::tempdir().unwrap();
+        let (mut manager, _, calls) = manager(home.path()).await;
+        manager.search("cached").await.unwrap();
+        manager.search_vector("cached").await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        manager.config.max_results = 0;
+        assert!(manager.search("another").await.unwrap().is_empty());
+        assert!(manager.search_vector("another").await.unwrap().is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

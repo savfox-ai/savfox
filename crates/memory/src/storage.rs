@@ -4,7 +4,7 @@ use std::path::Path;
 
 use futures::TryStreamExt;
 use sqlx::SqlitePool;
-use sqlx::migrate::MigrateDatabase;
+use sqlx::sqlite::SqliteConnectOptions;
 use tracing::info;
 
 use crate::types::{MemoryChunk, MemoryIndexMeta, MemoryMetadata, MemorySource};
@@ -16,20 +16,14 @@ pub struct VectorStorage {
 
 impl VectorStorage {
     pub async fn new(path: &Path, vector_dims: usize) -> Result<Self, sqlx::Error> {
-        let db_url = if path.to_str() == Some(":memory:") {
-            "sqlite::memory:".to_owned()
+        let pool = if path == Path::new(":memory:") {
+            SqlitePool::connect("sqlite::memory:").await?
         } else {
-            format!("sqlite:{}", path.to_string_lossy())
+            let options = SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(true);
+            SqlitePool::connect_with(options).await?
         };
-
-        if !sqlx::Sqlite::database_exists(&db_url)
-            .await
-            .unwrap_or(false)
-        {
-            sqlx::Sqlite::create_database(&db_url).await?;
-        }
-
-        let pool = SqlitePool::connect(&db_url).await?;
 
         let storage = Self { pool, vector_dims };
         storage.initialize().await?;
@@ -301,38 +295,35 @@ impl VectorStorage {
         }).await.map_err(|error| sqlx::Error::Io(std::io::Error::other(error)))?
     }
 
-    pub async fn search_fts(
+    /// A literal substring match has a single relevance level. Prefer recent ties.
+    pub async fn search_keyword(
         &self,
         query: &str,
         limit: usize,
     ) -> Result<Vec<(MemoryChunk, f32)>, sqlx::Error> {
-        let pattern = format!("%{query}%");
+        if query.trim().is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
 
         let rows = sqlx::query_as::<_, ChunkRow>(
             r#"
-            SELECT id, source, content, file_path, line_start, line_end, 
+            SELECT id, source, content, file_path, line_start, line_end,
                    token_count, hash, created_at, updated_at
             FROM chunks
-            WHERE content LIKE ?1
+            WHERE instr(lower(content), lower(?1)) > 0
             ORDER BY rowid DESC
             LIMIT ?2
             "#,
         )
-        .bind(&pattern)
-        .bind(limit as i32)
+        .bind(query)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
         .fetch_all(&self.pool)
         .await?;
 
-        let results: Vec<(MemoryChunk, f32)> = rows
+        Ok(rows
             .into_iter()
-            .map(|row| {
-                let chunk = row.into_chunk();
-                let score = bm25_score(&chunk.content, query);
-                (chunk, score)
-            })
-            .collect();
-
-        Ok(results)
+            .map(|row| (row.into_chunk(), 1.0))
+            .collect())
     }
 
     pub async fn get_index_meta(&self) -> Result<Option<MemoryIndexMeta>, sqlx::Error> {
@@ -576,22 +567,6 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     dot / (mag_a * mag_b)
 }
 
-fn bm25_score(content: &str, query: &str) -> f32 {
-    let query_lower = query.to_lowercase();
-    let content_lower = content.to_lowercase();
-
-    let query_terms: Vec<&str> = query_lower.split_whitespace().collect();
-    let mut score = 0.0;
-
-    for term in query_terms {
-        if content_lower.contains(term) {
-            score += 1.0;
-        }
-    }
-
-    score
-}
-
 #[cfg(test)]
 mod sync_tests {
     use super::*;
@@ -612,6 +587,41 @@ mod sync_tests {
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         }
+    }
+
+    #[tokio::test]
+    async fn native_filename_is_created_and_reopened_without_url_decoding() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("notes # %20 记忆.db");
+        let storage = VectorStorage::new(&path, 2).await.unwrap();
+        storage.insert_chunk(&chunk("saved", "text")).await.unwrap();
+        storage.pool.close().await;
+        assert!(path.is_file());
+        let reopened = VectorStorage::new(&path, 2).await.unwrap();
+        assert_eq!(reopened.get_chunk_count().await.unwrap(), 1);
+        reopened.pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn keyword_search_treats_wildcards_as_literal_characters() {
+        let storage = VectorStorage::new(Path::new(":memory:"), 2).await.unwrap();
+        storage
+            .insert_chunk(&chunk("literal", "折扣 50% off_sale"))
+            .await
+            .unwrap();
+        storage
+            .insert_chunk(&chunk("other", "折扣 500 off sale"))
+            .await
+            .unwrap();
+        for term in ["%", "_", "OFF_sale", "折扣 50%"] {
+            let results = storage.search_keyword(term, 5).await.unwrap();
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].0.id, "literal");
+        }
+        let latest = storage.search_keyword("折扣", 1).await.unwrap();
+        assert_eq!(latest[0].0.id, "other");
+        assert!(storage.search_keyword(" ", 10).await.unwrap().is_empty());
+        assert!(storage.search_keyword("折扣", 0).await.unwrap().is_empty());
     }
 
     #[tokio::test]
