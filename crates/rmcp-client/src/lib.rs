@@ -21,7 +21,7 @@ pub use perform_oauth_login::{
 };
 pub use rmcp::model::ElicitationAction;
 pub use rmcp_client::{
-    Elicitation, ElicitationResponse, ListToolsWithConnectorIdResult, RmcpClient, SendElicitation,
-    ToolWithConnectorId,
+    Elicitation, ElicitationResponse, ListToolsWithConnectorIdResult, PendingClient, RmcpClient,
+    SendElicitation, ToolWithConnectorId,
 };
 pub use savfox_protocol::protocol::McpAuthStatus;
