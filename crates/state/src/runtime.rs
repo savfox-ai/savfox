@@ -79,6 +79,13 @@ impl StateRuntime {
         &self,
         id: SessionId,
     ) -> anyhow::Result<Option<crate::SessionMetadata>> {
+        Self::get_session_on(&mut *self.pool.acquire().await?, id).await
+    }
+
+    async fn get_session_on(
+        conn: &mut sqlx::SqliteConnection,
+        id: SessionId,
+    ) -> anyhow::Result<Option<SessionMetadata>> {
         let row = sqlx::query(
             r#"
 SELECT
@@ -103,7 +110,7 @@ WHERE id = ?
             "#,
         )
         .bind(id.to_string())
-        .fetch_optional(self.pool.as_ref())
+        .fetch_optional(conn)
         .await?;
         row.map(|row| SessionRow::try_from_row(&row).and_then(SessionMetadata::try_from))
             .transpose()
@@ -330,7 +337,10 @@ FROM sessions
     }
 
     /// Insert or replace session metadata directly.
-    pub async fn upsert_session(&self, metadata: &crate::SessionMetadata) -> anyhow::Result<()> {
+    async fn upsert_session(
+        conn: &mut sqlx::SqliteConnection,
+        metadata: &SessionMetadata,
+    ) -> anyhow::Result<()> {
         sqlx::query(
             r#"
 INSERT INTO sessions (
@@ -388,35 +398,31 @@ ON CONFLICT(id) DO UPDATE SET
         .bind(metadata.git_sha.as_deref())
         .bind(metadata.git_branch.as_deref())
         .bind(metadata.git_origin_url.as_deref())
-        .execute(self.pool.as_ref())
+        .execute(conn)
         .await?;
         Ok(())
     }
 
-    /// Persist dynamic tools for a session if none have been stored yet.
-    ///
-    /// Dynamic tools are defined at session start and should not change afterward.
-    /// This only writes the first time we see tools for a given session.
-    pub async fn persist_dynamic_tools(
-        &self,
-        session_id: SessionId,
+    // The first non-empty tool list is immutable for the lifetime of a session.
+    async fn project(
+        conn: &mut sqlx::SqliteConnection,
+        metadata: &SessionMetadata,
         tools: Option<&[DynamicToolSpec]>,
     ) -> anyhow::Result<()> {
+        Self::upsert_session(conn, metadata).await?;
         let Some(tools) = tools else {
             return Ok(());
         };
         if tools.is_empty() {
             return Ok(());
         }
-        let mut tx = self.pool.begin().await?;
-        let session_id = session_id.to_string();
+        let session_id = metadata.id.to_string();
         let existing: Option<i64> =
             sqlx::query_scalar("SELECT 1 FROM session_dynamic_tools WHERE session_id = ? LIMIT 1")
                 .bind(session_id.as_str())
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut *conn)
                 .await?;
         if existing.is_some() {
-            tx.commit().await?;
             return Ok(());
         }
         for (idx, tool) in tools.iter().enumerate() {
@@ -438,9 +444,48 @@ INSERT INTO session_dynamic_tools (
             .bind(tool.name.as_str())
             .bind(tool.description.as_str())
             .bind(input_schema)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
         }
+
+        Ok(())
+    }
+
+    /// Reserve a full replay before reading the file. A newer reader invalidates this ticket.
+    pub async fn begin_replay(&self, path: &Path) -> anyhow::Result<i64> {
+        Ok(
+            sqlx::query("INSERT OR REPLACE INTO projection_replays (rollout_path) VALUES (?)")
+                .bind(path.display().to_string())
+                .execute(self.pool.as_ref())
+                .await?
+                .last_insert_rowid(),
+        )
+    }
+
+    pub async fn pending_replays(&self) -> anyhow::Result<Vec<PathBuf>> {
+        let paths: Vec<String> =
+            sqlx::query_scalar("SELECT rollout_path FROM projection_replays ORDER BY generation")
+                .fetch_all(self.pool.as_ref())
+                .await?;
+        Ok(paths.into_iter().map(PathBuf::from).collect())
+    }
+
+    /// A rollback restores the ticket as well as the previous session and tools.
+    pub async fn finish_replay(
+        &self,
+        ticket: i64,
+        outcome: &crate::ExtractionOutcome,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(outcome.parse_errors == 0, "incomplete rollout");
+        let mut tx = self.pool.begin().await?;
+        let deleted =
+            sqlx::query("DELETE FROM projection_replays WHERE generation = ? AND rollout_path = ?")
+                .bind(ticket)
+                .bind(outcome.metadata.rollout_path.display().to_string())
+                .execute(&mut *tx)
+                .await?;
+        anyhow::ensure!(deleted.rows_affected() == 1, "superseded replay");
+        Self::project(&mut tx, &outcome.metadata, outcome.dynamic_tools.as_deref()).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -455,84 +500,71 @@ INSERT INTO session_dynamic_tools (
         if items.is_empty() {
             return Ok(());
         }
-        let mut metadata = self
-            .get_session(builder.id)
+        let updated_at = file_modified_time_utc(&builder.rollout_path).await;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM projection_replays WHERE rollout_path = ?)",
+        )
+        .bind(builder.rollout_path.display().to_string())
+        .fetch_one(&mut *tx)
+        .await?;
+        anyhow::ensure!(!pending, "rollout needs full replay");
+        let mut metadata = Self::get_session_on(&mut tx, builder.id)
             .await?
             .unwrap_or_else(|| builder.build(&self.default_provider));
         metadata.rollout_path = builder.rollout_path.clone();
         for item in items {
             apply_rollout_item(&mut metadata, item, &self.default_provider);
         }
-        if let Some(updated_at) = file_modified_time_utc(builder.rollout_path.as_path()).await {
+        if let Some(updated_at) = updated_at {
             metadata.updated_at = updated_at;
         }
-        // Keep the session upsert before dynamic tools to satisfy the foreign key constraint:
-        // session_dynamic_tools.session_id -> sessions.id.
-        if let Err(err) = self.upsert_session(&metadata).await {
-            if let Some(otel) = otel {
-                otel.counter(DB_ERROR_METRIC, 1, &[("stage", "apply_rollout_items")]);
-            }
-            return Err(err);
-        }
-        let dynamic_tools = extract_dynamic_tools(items);
-        if let Some(dynamic_tools) = dynamic_tools
-            && let Err(err) = self
-                .persist_dynamic_tools(builder.id, dynamic_tools.as_deref())
-                .await
-        {
-            if let Some(otel) = otel {
-                otel.counter(DB_ERROR_METRIC, 1, &[("stage", "persist_dynamic_tools")]);
-            }
-            return Err(err);
-        }
+        Self::project(&mut tx, &metadata, extract_dynamic_tools(items))
+            .await
+            .inspect_err(|_| {
+                if let Some(otel) = otel {
+                    otel.counter(DB_ERROR_METRIC, 1, &[("stage", "apply_rollout_items")]);
+                }
+            })?;
+        tx.commit().await?;
         Ok(())
     }
 
-    /// Mark a session as archived using the underlying database.
     pub async fn mark_archived(
         &self,
         session_id: SessionId,
         rollout_path: &Path,
         archived_at: DateTime<Utc>,
     ) -> anyhow::Result<()> {
-        let Some(mut metadata) = self.get_session(session_id).await? else {
-            return Ok(());
-        };
-        metadata.archived_at = Some(archived_at);
-        metadata.rollout_path = rollout_path.to_path_buf();
-        if let Some(updated_at) = file_modified_time_utc(rollout_path).await {
-            metadata.updated_at = updated_at;
-        }
-        if metadata.id != session_id {
-            warn!(
-                "session id mismatch during archive: expected {session_id}, got {}",
-                metadata.id
-            );
-        }
-        self.upsert_session(&metadata).await
+        self.move_rollout(session_id, rollout_path, Some(archived_at))
+            .await
     }
 
-    /// Mark a session as unarchived using the underlying database.
     pub async fn mark_unarchived(
         &self,
         session_id: SessionId,
         rollout_path: &Path,
     ) -> anyhow::Result<()> {
-        let Some(mut metadata) = self.get_session(session_id).await? else {
-            return Ok(());
-        };
-        metadata.archived_at = None;
-        metadata.rollout_path = rollout_path.to_path_buf();
-        if let Some(updated_at) = file_modified_time_utc(rollout_path).await {
-            metadata.updated_at = updated_at;
-        }
-        if metadata.id != session_id {
-            warn!(
-                "session id mismatch during unarchive: expected {session_id}, got {}",
-                metadata.id
-            );
-        }
-        self.upsert_session(&metadata).await
+        self.move_rollout(session_id, rollout_path, None).await
+    }
+
+    async fn move_rollout(
+        &self,
+        id: SessionId,
+        path: &Path,
+        archived_at: Option<DateTime<Utc>>,
+    ) -> anyhow::Result<()> {
+        let updated = file_modified_time_utc(path)
+            .await
+            .map(datetime_to_epoch_seconds);
+        let mut tx = self.pool.begin().await?;
+        let new_path = path.display().to_string();
+        sqlx::query("UPDATE OR REPLACE projection_replays SET rollout_path = ? WHERE rollout_path = (SELECT rollout_path FROM sessions WHERE id = ?)")
+            .bind(&new_path).bind(id.to_string()).execute(&mut *tx).await?;
+        sqlx::query("UPDATE sessions SET rollout_path = ?, archived = ?, archived_at = ?, updated_at = COALESCE(?, updated_at) WHERE id = ?")
+            .bind(new_path).bind(archived_at.is_some()).bind(archived_at.map(datetime_to_epoch_seconds)).bind(updated).bind(id.to_string()).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
     }
 }
 
@@ -592,14 +624,17 @@ fn push_like_filters(builder: &mut QueryBuilder<Sqlite>, column: &str, filters: 
     builder.push(")");
 }
 
-fn extract_dynamic_tools(items: &[RolloutItem]) -> Option<Option<Vec<DynamicToolSpec>>> {
-    items.iter().find_map(|item| match item {
-        RolloutItem::SessionMeta(meta_line) => Some(meta_line.meta.dynamic_tools.clone()),
-        RolloutItem::ResponseItem(_)
-        | RolloutItem::Compacted(_)
-        | RolloutItem::TurnContext(_)
-        | RolloutItem::EventMsg(_) => None,
-    })
+pub fn extract_dynamic_tools(items: &[RolloutItem]) -> Option<&[DynamicToolSpec]> {
+    items
+        .iter()
+        .find_map(|item| match item {
+            RolloutItem::SessionMeta(meta_line) => Some(meta_line.meta.dynamic_tools.as_deref()),
+            RolloutItem::ResponseItem(_)
+            | RolloutItem::Compacted(_)
+            | RolloutItem::TurnContext(_)
+            | RolloutItem::EventMsg(_) => None,
+        })
+        .flatten()
 }
 
 async fn open_sqlite(path: &Path) -> anyhow::Result<SqlitePool> {
@@ -692,6 +727,56 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[tokio::test]
+    async fn second_tool_failure_rolls_back_and_replay_survives_reopen() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("session.jsonl");
+        let state = StateRuntime::init(home.path().to_owned(), "test".into(), None).await?;
+        let id = SessionId::from_string(&uuid::Uuid::now_v7().to_string())?;
+        let tools: Vec<_> = ["one", "two"]
+            .into_iter()
+            .map(|name| DynamicToolSpec {
+                name: name.to_owned(),
+                description: String::new(),
+                input_schema: serde_json::json!({}),
+            })
+            .collect();
+        let mut outcome = crate::ExtractionOutcome {
+            metadata: SessionMetadataBuilder::new(id, path.clone(), Utc::now(), Default::default())
+                .build("test"),
+            dynamic_tools: Some(tools.clone()),
+            parse_errors: 0,
+        };
+        sqlx::query("CREATE TRIGGER fail_second BEFORE INSERT ON session_dynamic_tools WHEN NEW.position = 1 BEGIN SELECT RAISE(ABORT, 'second tool'); END")
+            .execute(state.pool.as_ref()).await?;
+        let ticket = state.begin_replay(&path).await?;
+        assert!(
+            state
+                .finish_replay(ticket, &outcome)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("second tool")
+        );
+        let reader = StateRuntime::init(home.path().to_owned(), "test".into(), None).await?;
+        assert_eq!(reader.get_session(id).await?, None);
+        assert_eq!(reader.get_dynamic_tools(id).await?, None);
+        assert_eq!(reader.pending_replays().await?, vec![path.clone()]);
+        sqlx::query("DROP TRIGGER fail_second")
+            .execute(reader.pool.as_ref())
+            .await?;
+        let current = reader.begin_replay(&path).await?;
+        assert!(state.finish_replay(ticket, &outcome).await.is_err());
+        reader.finish_replay(current, &outcome).await?;
+        outcome.dynamic_tools = Some(vec![tools[1].clone()]);
+        reader
+            .finish_replay(reader.begin_replay(&path).await?, &outcome)
+            .await?;
+        assert_eq!(reader.get_dynamic_tools(id).await?, Some(tools));
+        assert!(reader.pending_replays().await?.is_empty());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn sqlite_migrations_and_bound_log_filters_survive_reopening() {
