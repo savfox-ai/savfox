@@ -142,7 +142,7 @@ impl McpProcess {
                 "serverInfo": {
                     "name": "savfox-mcp-server",
                     "title": "Savfox",
-                    "version": "0.0.0",
+                    "version": build_version,
                     "user_agent": user_agent
                 },
                 "protocolVersion": ProtocolVersion::V_2025_03_26
@@ -176,6 +176,12 @@ impl McpProcess {
             Some(serde_json::to_value(savfox_tool_call_params)?),
         )
         .await
+    }
+
+    pub async fn send_ping(&mut self) -> anyhow::Result<RequestId> {
+        self.send_request("ping", Some(json!({})))
+            .await
+            .map(RequestId::Number)
     }
 
     async fn send_request(
