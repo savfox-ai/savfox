@@ -25,6 +25,7 @@ pub struct SessionConfigSnapshot {
 }
 
 pub struct SavfoxSession {
+    pub(crate) announced: std::sync::atomic::AtomicBool,
     handle: SessionHandle,
     rollout_path: Option<PathBuf>,
 }
@@ -34,6 +35,7 @@ pub struct SavfoxSession {
 impl SavfoxSession {
     pub(crate) fn new(handle: SessionHandle, rollout_path: Option<PathBuf>) -> Self {
         Self {
+            announced: Default::default(),
             handle,
             rollout_path,
         }

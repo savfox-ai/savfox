@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use async_channel::Sender;
 use futures::future::{BoxFuture, FutureExt, Shared};
 use rmcp::model::{
     ClientCapabilities, Implementation, InitializeRequestParams, ListResourceTemplatesResult,
@@ -158,7 +157,11 @@ impl ElicitationRequestManager {
             .map_err(|e| anyhow!("failed to send elicitation response: {e:?}"))
     }
 
-    fn make_sender(&self, server_name: String, tx_event: Sender<Event>) -> SendElicitation {
+    fn make_sender(
+        &self,
+        server_name: String,
+        tx_event: crate::event_queue::EventSender,
+    ) -> SendElicitation {
         let elicitation_requests = self.requests.clone();
         Box::new(move |id, elicitation| {
             let elicitation_requests = elicitation_requests.clone();
@@ -243,7 +246,7 @@ impl AsyncManagedClient {
         config: McpServerConfig,
         store_mode: OAuthCredentialsStoreMode,
         cancel_token: CancellationToken,
-        tx_event: Sender<Event>,
+        tx_event: crate::event_queue::EventSender,
         elicitation_requests: ElicitationRequestManager,
     ) -> Self {
         let tool_filter = ToolFilter::from_config(&config);
@@ -322,7 +325,7 @@ impl McpConnectionManager {
         mcp_servers: &HashMap<String, McpServerConfig>,
         store_mode: OAuthCredentialsStoreMode,
         auth_entries: HashMap<String, McpAuthStatusEntry>,
-        tx_event: Sender<Event>,
+        tx_event: crate::event_queue::EventSender,
         cancel_token: CancellationToken,
         initial_sandbox_state: SandboxState,
     ) {
@@ -690,7 +693,7 @@ impl McpConnectionManager {
 }
 
 async fn emit_update(
-    tx_event: &Sender<Event>,
+    tx_event: &crate::event_queue::EventSender,
     update: McpStartupUpdateEvent,
 ) -> Result<(), async_channel::SendError<Event>> {
     tx_event
@@ -820,7 +823,7 @@ async fn start_server_task(
     startup_timeout: Duration,
     tool_timeout: Duration,
     tool_filter: ToolFilter,
-    tx_event: Sender<Event>,
+    tx_event: crate::event_queue::EventSender,
     elicitation_requests: ElicitationRequestManager,
 ) -> Result<ManagedClient, StartupOutcomeError> {
     let params = {

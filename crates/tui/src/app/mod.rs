@@ -52,7 +52,7 @@ use savfox_utils::absolute_path::AbsolutePathBuf;
 use tokio::select;
 use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 use tokio::sync::mpsc::unbounded_channel;
-use tokio::sync::{Mutex, broadcast, mpsc};
+use tokio::sync::{Mutex, mpsc};
 use toml_edit::value as toml_edit_value;
 
 use crate::app_backtrack::BacktrackState;
@@ -1134,7 +1134,7 @@ impl App {
         crate::ascii_logo::set_terminal_title("Savfox");
         tui.frame_requester().schedule_frame();
 
-        let mut session_created_rx = session_manager.subscribe_session_created();
+        let mut session_created_rx = session_manager.subscribe_agent_sessions().await;
         let mut listen_for_sessions = true;
 
         let exit_reason = loop {
@@ -1165,13 +1165,10 @@ impl App {
                 // Listen on new session creation due to collab tools.
                 created = session_created_rx.recv(), if listen_for_sessions => {
                     match created {
-                        Ok(session_id) => {
-                            app.handle_session_created(session_id).await?;
+                        Some((session_id, session)) => {
+                            app.handle_session_created(session_id, session).await?;
                         }
-                        Err(broadcast::error::RecvError::Lagged(_)) => {
-                            tracing::warn!("session_created receiver lagged; skipping resync");
-                        }
-                        Err(broadcast::error::RecvError::Closed) => {
+                        None => {
                             listen_for_sessions = false;
                         }
                     }
@@ -2544,17 +2541,14 @@ impl App {
         Ok(())
     }
 
-    async fn handle_session_created(&mut self, session_id: SessionId) -> Result<()> {
+    async fn handle_session_created(
+        &mut self,
+        session_id: SessionId,
+        session: Arc<savfox_core::SavfoxSession>,
+    ) -> Result<()> {
         if self.session_event_channels.contains_key(&session_id) {
             return Ok(());
         }
-        let session = match self.server.get_session(session_id).await {
-            Ok(session) => session,
-            Err(err) => {
-                tracing::warn!("failed to attach listener for session {session_id}: {err}");
-                return Ok(());
-            }
-        };
         let config_snapshot = session.config_snapshot().await;
         let event = Event {
             id: String::new(),

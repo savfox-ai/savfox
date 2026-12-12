@@ -59,8 +59,8 @@ use savfox_protocol::config_types::SandboxMode;
 use savfox_protocol::user_input::UserInput;
 use serde_json::Value;
 use supports_color::Stream;
-use tokio::sync::{Mutex, oneshot};
-use tracing::{debug, error, info, warn};
+use tokio::sync::oneshot;
+use tracing::{debug, error, info};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::prelude::*;
 use uuid::Uuid;
@@ -170,7 +170,7 @@ async fn next_exec_input(
     signal_finished: bool,
     submission: &mut (impl Future<Output = savfox_core::error::Result<String>> + Unpin),
     can_submit: bool,
-    events: &mut tokio::sync::mpsc::UnboundedReceiver<SessionEventEnvelope>,
+    events: &mut tokio::sync::mpsc::Receiver<SessionEventEnvelope>,
 ) -> ExecLoopInput {
     tokio::select! {
         biased;
@@ -537,8 +537,7 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
 
     info!("Savfox initialized with event: {session_configured:?}");
 
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEventEnvelope>();
-    let attached_sessions = Arc::new(Mutex::new(HashSet::from([primary_session_id])));
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<SessionEventEnvelope>(64);
     spawn_session_listener(primary_session_id, session.clone(), tx.clone());
 
     let (interrupt_tx, mut interrupt_rx) = oneshot::channel();
@@ -567,36 +566,18 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
     });
     let _ = signal_ready_rx.await;
 
-    {
-        let session_manager = Arc::clone(&session_manager);
-        let attached_sessions = Arc::clone(&attached_sessions);
-        let tx = tx.clone();
-        let mut session_created_rx = session_manager.subscribe_session_created();
-        tokio::spawn(async move {
-            loop {
-                match session_created_rx.recv().await {
-                    Ok(session_id) => {
-                        if attached_sessions.lock().await.contains(&session_id) {
-                            continue;
-                        }
-                        match session_manager.get_session(session_id).await {
-                            Ok(session) => {
-                                attached_sessions.lock().await.insert(session_id);
-                                spawn_session_listener(session_id, session, tx.clone());
-                            }
-                            Err(err) => {
-                                warn!("failed to attach listener for session {session_id}: {err}")
-                            }
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        warn!("session_created receiver lagged; skipping resync");
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+    let mut agents = session_manager.subscribe_agent_sessions().await;
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = tx.closed() => break,
+                agent = agents.recv() => match agent {
+                    Some((id, session)) => spawn_session_listener(id, session, tx.clone()),
+                    None => break,
                 }
             }
-        });
-    }
+        }
+    });
 
     let mut initial_submission = Box::pin(async {
         match initial_operation {
@@ -630,6 +611,7 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
     // exit with a non-zero status for automation-friendly signaling.
     let mut error_seen = false;
     let mut lifecycle = ExecLifecycle::default();
+    let mut terminal_output = String::new();
     let mut signal_finished = false;
     let mut shutdown_state = ExecShutdown::default();
     loop {
@@ -716,7 +698,15 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
         if !lifecycle.accept_event(session_id == primary_session_id, &event.msg) {
             continue;
         }
+        let terminal = session_id == primary_session_id
+            && matches!(
+                event.msg,
+                EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_)
+            );
         let shutdown = event_processor.process_event(event);
+        if terminal {
+            terminal_output.push_str(&event_processor.take_stdout());
+        }
         if session_id != primary_session_id && matches!(shutdown, SavfoxStatus::InitiateShutdown) {
             continue;
         }
@@ -754,9 +744,9 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
         event_processor.process_event(event);
     }
     let mut last = event_processor.take_stdout();
+    last.push_str(&terminal_output);
     last.push_str(&event_processor.final_output());
-    let _ = writer.send(last, &mut stop_rx).await;
-    let output_result = writer.finish(&mut stop_rx).await;
+    let output_result = writer.finish(last, &mut stop_rx).await;
     if lifecycle.interrupted || *stop_rx.borrow() {
         std::process::exit(130);
     }
@@ -771,20 +761,27 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
 fn spawn_session_listener(
     session_id: savfox_protocol::SessionId,
     session: Arc<savfox_core::SavfoxSession>,
-    tx: tokio::sync::mpsc::UnboundedSender<SessionEventEnvelope>,
+    tx: tokio::sync::mpsc::Sender<SessionEventEnvelope>,
 ) {
     tokio::spawn(async move {
         loop {
-            match session.next_event().await {
+            let next = tokio::select! {
+                _ = tx.closed() => break,
+                next = session.next_event() => next,
+            };
+            match next {
                 Ok(event) => {
                     debug!("Received event: {event:?}");
 
                     let is_shutdown_complete = matches!(event.msg, EventMsg::ShutdownComplete);
-                    if let Err(err) = tx.send(SessionEventEnvelope {
-                        session_id,
-                        session: Arc::clone(&session),
-                        event,
-                    }) {
+                    if let Err(err) = tx
+                        .send(SessionEventEnvelope {
+                            session_id,
+                            session: Arc::clone(&session),
+                            event,
+                        })
+                        .await
+                    {
                         error!("Error sending event: {err:?}");
                         break;
                     }
@@ -1200,7 +1197,7 @@ mod tests {
             polled.set(true);
             std::task::Poll::Ready(Ok("initial-turn".to_owned()))
         });
-        let (_events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let (_events_tx, mut events) = tokio::sync::mpsc::channel(1);
         let input =
             next_exec_input(&mut signal_rx, false, &mut submission, true, &mut events).await;
         assert!(matches!(input, ExecLoopInput::Signal(true)));
@@ -1219,7 +1216,7 @@ mod tests {
     async fn interrupt_after_submission_is_observed_without_a_core_abort_event() {
         let (signal_tx, mut signal_rx) = oneshot::channel();
         let mut submission = std::future::ready(Ok("initial-turn".to_owned()));
-        let (_events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let (_events_tx, mut events) = tokio::sync::mpsc::channel(1);
         let mut lifecycle = ExecLifecycle::default();
         let input =
             next_exec_input(&mut signal_rx, false, &mut submission, true, &mut events).await;

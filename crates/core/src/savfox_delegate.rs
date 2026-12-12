@@ -82,7 +82,7 @@ pub(crate) async fn run_savfox_session_interactive(
     Ok(SessionHandle {
         next_id: AtomicU64::new(0),
         tx_sub: tx_ops,
-        rx_event: rx_sub,
+        rx_event: crate::event_queue::EventReceiver::Direct(rx_sub),
         agent_status: handle.agent_status.clone(),
         session: Arc::clone(&handle.session),
     })
@@ -157,7 +157,7 @@ pub(crate) async fn run_savfox_session_one_shot(
 
     Ok(SessionHandle {
         next_id: AtomicU64::new(0),
-        rx_event: rx_channel,
+        rx_event: crate::event_queue::EventReceiver::Direct(rx_channel),
         tx_sub: tx_closed,
         agent_status,
         session,
@@ -442,7 +442,7 @@ mod tests {
         let handle = Arc::new(SessionHandle {
             next_id: AtomicU64::new(0),
             tx_sub,
-            rx_event: rx_events,
+            rx_event: crate::event_queue::EventReceiver::Direct(rx_events),
             agent_status,
             session: Arc::clone(&session),
         });

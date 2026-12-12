@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::env;
 use std::path::PathBuf;
 
-use async_channel::unbounded;
 pub use savfox_app_server_protocol::AppInfo;
 use savfox_protocol::protocol::SandboxPolicy;
 use tokio_util::sync::CancellationToken;
@@ -32,7 +31,7 @@ pub async fn list_accessible_connectors_from_mcp_tools(
         compute_auth_statuses(mcp_servers.iter(), config.mcp_oauth_credentials_store_mode).await;
 
     let mut mcp_connection_manager = McpConnectionManager::default();
-    let (tx_event, rx_event) = unbounded();
+    let (tx_event, rx_event) = crate::event_queue::channel();
     drop(rx_event);
     let cancel_token = CancellationToken::new();
 

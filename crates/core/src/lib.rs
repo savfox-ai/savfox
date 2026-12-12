@@ -42,6 +42,7 @@ pub mod embedding;
 pub mod env;
 mod environment_context;
 pub mod error;
+mod event_queue;
 pub mod exec;
 pub mod exec_env;
 mod exec_policy;
@@ -95,7 +96,7 @@ pub mod web_search;
 // Re-export common auth types for workspace consumers
 pub use auth::{AuthManager, SavfoxAuth};
 pub use savfox_protocol::protocol::InitialHistory;
-pub use session_manager::{NewSession, SessionManager};
+pub use session_manager::{AgentSessions, NewSession, SessionManager};
 pub mod default_client;
 pub mod rollout;
 pub(crate) mod safety;

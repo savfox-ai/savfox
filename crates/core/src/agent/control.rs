@@ -95,7 +95,7 @@ impl AgentControl {
         // Notify a new session has been created. This notification will be processed by clients
         // to subscribe or drain this newly created session.
         // TODO(jif) add helper for drain
-        state.notify_session_created(new_session.session_id);
+        state.notify_session_created(&new_session.session);
 
         Ok(new_session)
     }
@@ -272,6 +272,56 @@ mod tests {
                 .expect("start session");
             (new_session.session_id, new_session.session)
         }
+    }
+
+    #[tokio::test]
+    async fn lagged_agent_listener_claims_live_and_closed_children_once() {
+        let harness = AgentControlHarness::new().await;
+        let root = harness
+            .manager
+            .start_session(harness.config.clone())
+            .await
+            .expect("root");
+        let (first, _) = harness.start_session().await;
+        let mut feed = harness.manager.subscribe_agent_sessions().await;
+        assert_eq!(feed.recv().await.expect("snapshot").0, first);
+        let mut expected = std::collections::HashSet::new();
+        for _ in 0..4 {
+            let (id, _) = harness.start_session().await;
+            expected.insert(id);
+            harness.control.shutdown_agent(id).await.expect("shutdown");
+        }
+        let (live, _) = harness.start_session().await;
+        expected.insert(live);
+        while !expected.is_empty() {
+            let (id, session) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), feed.recv())
+                    .await
+                    .expect("timely")
+                    .expect("agent");
+            assert!(expected.remove(&id));
+            if id != live {
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while !matches!(
+                        session.next_event().await.expect("event").msg,
+                        crate::protocol::EventMsg::ShutdownComplete
+                    ) {}
+                })
+                .await
+                .expect("queued terminal event");
+            }
+        }
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), feed.recv())
+                .await
+                .is_err()
+        );
+        harness.control.shutdown_agent(first).await.expect("first");
+        harness.control.shutdown_agent(live).await.expect("live");
+        root.session
+            .submit(crate::protocol::Op::Shutdown)
+            .await
+            .expect("root");
     }
 
     #[tokio::test]
