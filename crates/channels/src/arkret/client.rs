@@ -1097,13 +1097,16 @@ impl ArkretHttpClient {
         if let Some(realm) = stream.realm_id() {
             return Ok(realm.clone());
         }
-        Ok(self.sidecar_creation(stream).await?.source_realm_id)
+        Ok(self.sidecar_creation(stream).await?.1.source_realm_id)
     }
 
     pub async fn sidecar_creation(
         &self,
         stream: &arkret::StreamRef,
-    ) -> anyhow::Result<arkret_models_collaboration::events_payloads::SidecarCreatePayload> {
+    ) -> anyhow::Result<(
+        arkret::AccountId,
+        arkret_models_collaboration::events_payloads::SidecarCreatePayload,
+    )> {
         let own = self.own_station()?;
         let snapshot = own.snapshot_head(stream).await?;
         garth::own_station_results::consume_bound_snapshot(&snapshot, stream)?;
@@ -1116,7 +1119,12 @@ impl ArkretHttpClient {
             serde_json::from_value(serde_json::to_value(&full.event.payload)?)?;
         payload.validate()?;
         create.session()?;
-        Ok(payload)
+        let owner = full
+            .event
+            .actor_id
+            .as_account_id()
+            .context("Sidecar creation must name its owner")?;
+        Ok((owner.clone(), payload))
     }
 
     pub async fn for_stream(&self, stream: &arkret::StreamRef) -> anyhow::Result<Self> {

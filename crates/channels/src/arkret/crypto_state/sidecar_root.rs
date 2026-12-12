@@ -18,24 +18,11 @@ impl std::fmt::Display for MissingRootBackup {
 
 impl std::error::Error for MissingRootBackup {}
 
-fn stale_predecessor(error: &arkret::http_client::Error) -> bool {
-    let arkret::http_client::Error::Api { status: 409, error } = error else {
-        return false;
-    };
-    matches!(
-        error.extensions.get("reason_code").and_then(|v| v.as_str()),
-        Some(
-            arkret_wire::ReasonCode::SERIES_SEQ_NOT_MONOTONIC
-                | arkret_wire::ReasonCode::SERIES_CHAIN_BROKEN
-        )
-    )
-}
-
 impl FileArkretCryptoStore {
-    fn missing_sidecar_root(
+    fn current_sidecar_root(
         &self,
         original: &arkret::Event,
-    ) -> anyhow::Result<Option<(ContentRootBackupEntry, ContentEndpoint)>> {
+    ) -> anyhow::Result<(ContentRootBackupEntry, ContentEndpoint)> {
         let state = self.load()?;
         let group_id = original.scope_ref.canonical_mls_group_id()?;
         let record = state
@@ -50,11 +37,6 @@ impl FileArkretCryptoStore {
             original.actual_signer() == group.local_actor_id(),
             "Sidecar author differs from the installed runtime"
         );
-        match content_root_basis(&state, &group, original, &reference, group.epoch()) {
-            Ok(_) => return Ok(None),
-            Err(error) if error.is::<MissingRootBackup>() => (),
-            Err(error) => return Err(error),
-        }
         let context =
             accepted_content_root_context(&state, &group, original, &reference, group.epoch())?;
         let root = group.export_content_root(&context)?;
@@ -66,7 +48,7 @@ impl FileArkretCryptoStore {
             root_ref,
             root_base64url: root,
         };
-        Ok(Some((entry, group.local_content_endpoint()?)))
+        Ok((entry, group.local_content_endpoint()?))
     }
 
     fn freeze_sidecar_root(
@@ -75,10 +57,19 @@ impl FileArkretCryptoStore {
         producer: &ContentEndpoint,
         account: &crate::arkret::ArkretAccountConfig,
         prepared: &arkret_models_crypto::SidecarBackupSeriesContextResponseBody,
-    ) -> anyhow::Result<KeyBackup> {
+    ) -> anyhow::Result<Option<KeyBackup>> {
         let _guard = self.acquire_mutation()?;
         let mut state = self.load()?;
         let key = root.root_ref.as_str();
+        prepared.validate().map_err(anyhow::Error::msg)?;
+        let (owner, ..) = state
+            .sidecar_content_strategies
+            .get(&prepared.sidecar_id)
+            .context("missing admitted Sidecar creation")?;
+        anyhow::ensure!(
+            owner == &account.controller_account_id,
+            "runtime controller differs from the Sidecar owner"
+        );
         anyhow::ensure!(
             prepared.root_context == root.root_context,
             "Sidecar epoch changed during preparation"
@@ -96,9 +87,28 @@ impl FileArkretCryptoStore {
                     == Some(producer.authorization_event_ref.as_str()),
             "configured runtime differs from installed Sidecar leaf"
         );
-        if let Some(packet) = state.pending_sidecar_roots.get(key) {
+        if let Some(covered) = prepared
+            .current_epoch_covered_backup
+            .as_ref()
+            .filter(|covered| covered.root_ref == root.root_ref)
+        {
+            state.pending_sidecar_roots.remove(key);
+            state
+                .sidecar_root_backups
+                .insert(root.root_ref.clone(), covered.backup_id.clone());
+            self.save(&mut state)?;
+            return Ok(None);
+        }
+        if let Some(packet) = state.pending_sidecar_roots.get(key).filter(|packet| {
+            packet.series_id == prepared.series_id
+                && packet.series_sequence == prepared.series_sequence
+                && packet.recovery_policy_ref.as_ref() == Some(&prepared.recovery_policy_ref)
+                && packet.encryption.recipient_key_ref.as_deref()
+                    == Some(prepared.backup_hpke.key_agreement_ref.as_str())
+        }) {
             anyhow::ensure!(
-                packet.actor_id == producer.actor_id
+                packet.actor_id.as_account_id() == Some(owner)
+                    && packet.custodian_actor_id.is_none()
                     && packet.custody_authorization_ref.is_none()
                     && packet
                         .signature_proof
@@ -108,17 +118,7 @@ impl FileArkretCryptoStore {
                     && packet.signature_proof.verification_method == *verification_method,
                 "frozen Sidecar backup belongs to a different authorization"
             );
-            return Ok(packet.clone());
-        }
-        // A competing writer may already have installed a verified receipt while we awaited H.
-        if let Some(packet) = state.content_backup_manifests.values().find(|b| {
-            b.actor_id == producer.actor_id
-                && b.contents.iter().any(|item| {
-                    item.root_ref.as_ref() == Some(&root.root_ref)
-                        && item.root_context.as_ref() == Some(&root.root_context)
-                })
-        }) {
-            return Ok(packet.clone());
+            return Ok(Some(packet.clone()));
         }
         let signer = crate::arkret::signer::load_ed25519_signing_key(
             account
@@ -138,7 +138,7 @@ impl FileArkretCryptoStore {
             .pending_sidecar_roots
             .insert(key.to_owned(), packet.clone());
         self.save(&mut state)?;
-        Ok(packet)
+        Ok(Some(packet))
     }
 
     pub async fn ensure_sidecar_content_root(
@@ -150,9 +150,7 @@ impl FileArkretCryptoStore {
         let arkret::ScopeRef::Sidecar { sidecar_id, .. } = &original.scope_ref else {
             return Ok(());
         };
-        let Some((root, producer)) = self.missing_sidecar_root(original)? else {
-            return Ok(());
-        };
+        let (root, producer) = self.current_sidecar_root(original)?;
         anyhow::ensure!(
             own.session()?.account_id() == &account.actor_account_id,
             "Sidecar publisher session changed"
@@ -163,10 +161,14 @@ impl FileArkretCryptoStore {
         let mut refreshed = false;
         let (packet, receipt) = loop {
             let prepared = own.prepare_sidecar_backup(&query).await?;
-            let packet = self.freeze_sidecar_root(&root, &producer, account, prepared.value()?)?;
+            let Some(packet) =
+                self.freeze_sidecar_root(&root, &producer, account, prepared.value()?)?
+            else {
+                return Ok(());
+            };
             match own.put_own_key_backup(&packet).await {
                 Ok(receipt) => break (packet, receipt),
-                Err(error) if stale_predecessor(&error) => {
+                Err(error @ arkret::http_client::Error::Api { status: 409, .. }) => {
                     // The Station definitively refused this predecessor. Network errors
                     // and lost receipts retain the exact signed packet.
                     let _guard = self.acquire_mutation()?;
@@ -193,6 +195,9 @@ impl FileArkretCryptoStore {
             );
         }
         state.pending_sidecar_roots.remove(root.root_ref.as_str());
+        state
+            .sidecar_root_backups
+            .insert(root.root_ref.clone(), packet.backup_id.clone());
         state
             .content_backup_manifests
             .insert(packet.backup_id.clone(), packet);

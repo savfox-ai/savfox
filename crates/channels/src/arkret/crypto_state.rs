@@ -217,7 +217,10 @@ pub struct ArkretMlsReplayContinuation {
 /// Historical roster material fetched through the authenticated own Station.
 #[derive(Debug, Clone)]
 pub struct ArkretMlsRosterMaterial {
-    pub sidecar_initial_mode: Option<arkret_models_collaboration::sidecar::SidecarEncryptionMode>,
+    pub sidecar_origin: Option<(
+        arkret::AccountId,
+        arkret_models_collaboration::sidecar::SidecarEncryptionMode,
+    )>,
     pub request: arkret::MlsMemberRosterAuthorityReadRequestBody,
     pub pages: Vec<arkret::MlsSelfRosterAuthorityReadResponseBody>,
     pub genesis_material: arkret::MlsGroupStateMaterialResponseBody,
@@ -317,8 +320,17 @@ pub struct ArkretCryptoStateFile {
     #[serde(default)]
     realm_content_strategies: BTreeMap<RealmId, arkret_wire::EncryptionBackupStrategy>,
     #[serde(default)]
-    sidecar_content_strategies:
-        BTreeMap<arkret::SidecarId, (arkret_wire::EncryptionBackupStrategy, EventId)>,
+    sidecar_content_strategies: BTreeMap<
+        arkret::SidecarId,
+        (
+            arkret::AccountId,
+            arkret_wire::EncryptionBackupStrategy,
+            EventId,
+        ),
+    >,
+    /// Latest owner coverage confirmed by the Station for this exact private root.
+    #[serde(default)]
+    sidecar_root_backups: BTreeMap<arkret::Hash, arkret::BackupId>,
     /// Candidate accepted base bytes, atomically saved with the actual MLS
     /// checkpoint. Re-admitted through the current bound own-Station session before replay.
     #[serde(default)]
@@ -378,6 +390,7 @@ impl ArkretCryptoStateFile {
             mls_station_currents: BTreeMap::new(),
             realm_content_strategies: BTreeMap::new(),
             sidecar_content_strategies: BTreeMap::new(),
+            sidecar_root_backups: BTreeMap::new(),
             mls_accepted_bases: BTreeMap::new(),
             mls_replay_continuations: BTreeMap::new(),
             mls_identities: BTreeMap::new(),
@@ -3155,13 +3168,15 @@ fn retain_verified_sidecar_epoch(
     if !matches!(group.scope(), arkret::ScopeRef::Sidecar { .. }) {
         return Ok(());
     }
+    let origin = roster
+        .sidecar_origin
+        .as_ref()
+        .context("private activation needs the admitted Sidecar creation")?;
     let context = arkret::verified_sidecar_root_context(
         &roster.pages,
         &roster.request,
         group.group_ciphersuite_canonical_id()?,
-        roster
-            .sidecar_initial_mode
-            .context("private activation needs the admitted Sidecar creation")?,
+        origin.1,
     )?;
     anyhow::ensure!(
         context.effective_scope == *group.scope()
@@ -3188,6 +3203,7 @@ fn retain_verified_sidecar_epoch(
         .context("verified group lacks Sidecar scope")?
         .clone();
     let strategy = (
+        origin.0.clone(),
         context.encryption_backup_strategy,
         context.backup_strategy_ref,
     );
@@ -3220,7 +3236,7 @@ fn content_strategy(
         ScopeRef::Sidecar { sidecar_id } => state
             .sidecar_content_strategies
             .get(sidecar_id)
-            .cloned()
+            .map(|(_, strategy, reference)| (*strategy, reference.clone()))
             .context("content is waiting for the accepted Sidecar protection choice"),
         _ => anyhow::bail!("content strategy needs an effective MLS scope"),
     }
@@ -3293,6 +3309,16 @@ fn content_root_basis(
         let root = group.export_content_root(&context)?;
         let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
         return Ok((context, root_ref, vec![]));
+    }
+    if matches!(original.scope_ref, ScopeRef::Sidecar { .. }) {
+        let context = accepted_content_root_context(state, group, original, reference, epoch)?;
+        let root = group.export_content_root(&context)?;
+        let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
+        let backup = state
+            .sidecar_root_backups
+            .get(&root_ref)
+            .context("private epoch lacks current owner backup coverage")?;
+        return Ok((context, root_ref, vec![backup.clone()]));
     }
     let mut selected = None;
     let mut backups = BTreeSet::new();
@@ -5215,9 +5241,10 @@ mod tests {
             signed_test_roster_pages(&records, &manifest, &request, &resolution, &seed, &method);
         let material:arkret::MlsGroupStateMaterialResponseBody=serde_json::from_value(json!({"effective_scope":scope,"mls_group_id":alice_group.group_id(),"epoch":"0","group_state_event_id":*FIXTURE_EVENT_1,"group_info_ref":info_ref,"group_info_base64url":arkret::base64url_encode(group_info),"ratchet_tree_ref":tree_ref,"ratchet_tree_base64url":arkret::base64url_encode(tree)})).unwrap();
         let roster = ArkretMlsRosterMaterial {
-            sidecar_initial_mode: Some(
+            sidecar_origin: Some((
+                test_account("ak:did_core:web:alice.example"),
                 arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired,
-            ),
+            )),
             request: request.clone(),
             pages: pages.clone(),
             genesis_material: material.clone(),
@@ -5227,7 +5254,7 @@ mod tests {
                 .install_accepted_mls_commit(
                     &accepted,
                     &base,
-                    &ArkretMlsRosterMaterial { sidecar_initial_mode:Some(arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired),
+                    &ArkretMlsRosterMaterial { sidecar_origin: Some((test_account("ak:did_core:web:alice.example"),arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired)),
                         request: roster.request.clone(),
                         pages: Vec::new(),
                         genesis_material: roster.genesis_material.clone(),
@@ -5237,9 +5264,10 @@ mod tests {
         );
         for change in 0..5 {
             let mut invalid = ArkretMlsRosterMaterial {
-                sidecar_initial_mode: Some(
+                sidecar_origin: Some((
+                    test_account("ak:did_core:web:alice.example"),
                     arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired,
-                ),
+                )),
                 request: request.clone(),
                 pages: pages.clone(),
                 genesis_material: material.clone(),
@@ -5617,9 +5645,10 @@ mod tests {
         next_request.target_epoch = next_epoch;
         next_request.target_commit_event_ref = next_accepted.event.event_id.clone();
         let next_roster = ArkretMlsRosterMaterial {
-            sidecar_initial_mode: Some(
+            sidecar_origin: Some((
+                test_account("ak:did_core:web:alice.example"),
                 arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired,
-            ),
+            )),
             pages: signed_test_roster_pages(
                 &next_records,
                 &next_manifest,
@@ -5687,7 +5716,7 @@ mod tests {
                 .install_accepted_mls_commit(
                     &next_accepted,
                     &next_base,
-                    &ArkretMlsRosterMaterial { sidecar_initial_mode:Some(arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired),
+                    &ArkretMlsRosterMaterial { sidecar_origin: Some((test_account("ak:did_core:web:alice.example"),arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired)),
                         request: next_roster.request.clone(),
                         pages: Vec::new(),
                         genesis_material: next_roster.genesis_material.clone(),
@@ -6284,9 +6313,10 @@ mod tests {
             public_tree_ref: arkret::BlobRef::from_bytes(b"unused public tree"),
         };
         let roster = ArkretMlsRosterMaterial {
-            sidecar_initial_mode: Some(
+            sidecar_origin: Some((
+                test_account("ak:did_core:web:alice.example"),
                 arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired,
-            ),
+            )),
             request: arkret::MlsMemberRosterAuthorityReadRequestBody {
                 installation_nonce: None,
                 full_manifest_digest: None,
@@ -6375,9 +6405,14 @@ mod tests {
         )
         .unwrap();
         let context = &material.content_context.root_context;
+        state.sidecar_root_backups.insert(
+            material.content_context.root_ref.clone(),
+            material.protection.backup_refs[0].clone(),
+        );
         state.sidecar_content_strategies.insert(
             arkret::SidecarId::from_event_id(&FIXTURE_EVENT_1),
             (
+                test_account("ak:did_core:web:alice.example"),
                 context.encryption_backup_strategy,
                 context.backup_strategy_ref.clone(),
             ),

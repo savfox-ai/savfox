@@ -390,20 +390,19 @@ pub(super) async fn accepted_commit_roster(
         .self_mls_group_state_material(&material_request)
         .await?
         .into_value()?;
-    let sidecar_initial_mode =
-        if let arkret::ScopeRef::Sidecar { sidecar_id } = &accepted.event.scope_ref {
-            Some(
-                http.sidecar_creation(&arkret::StreamRef::Sidecar {
-                    sidecar_id: sidecar_id.clone(),
-                })
-                .await?
-                .encryption_mode,
-            )
-        } else {
-            None
-        };
+    let sidecar_origin = if let arkret::ScopeRef::Sidecar { sidecar_id } = &accepted.event.scope_ref
+    {
+        let (owner, creation) = http
+            .sidecar_creation(&arkret::StreamRef::Sidecar {
+                sidecar_id: sidecar_id.clone(),
+            })
+            .await?;
+        Some((owner, creation.encryption_mode))
+    } else {
+        None
+    };
     Ok(savfox_channels::arkret::ArkretMlsRosterMaterial {
-        sidecar_initial_mode,
+        sidecar_origin,
         request: first_request,
         pages,
         genesis_material: material,
