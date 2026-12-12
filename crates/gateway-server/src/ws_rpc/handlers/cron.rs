@@ -10,7 +10,17 @@ use serde_json::{Value, json};
 use super::super::types::{INTERNAL_ERROR, INVALID_REQUEST, RpcResult};
 use super::super::utils::{opt_u64, require_str};
 use crate::channel::GatewayChannel;
-use crate::cron_service::CronService;
+use crate::cron_service::{CronError, CronService};
+
+fn cron_error(err: CronError) -> (i64, String) {
+    match err {
+        CronError::NotFound(_) => (INVALID_REQUEST, err.to_string()),
+        CronError::Storage(_) => {
+            tracing::error!("{err}");
+            (INTERNAL_ERROR, "cron storage failed".into())
+        }
+    }
+}
 
 pub(crate) fn cron_param_job_id(params: &Value) -> Option<&str> {
     params
@@ -222,7 +232,8 @@ pub(crate) async fn handle_cron_add(params: &Value, cron_service: &Arc<CronServi
             session_target,
             agent_id,
         )
-        .await;
+        .await
+        .map_err(cron_error)?;
     Ok(json!({ "id": id, "name": name, "status": "added" }))
 }
 
@@ -264,7 +275,7 @@ pub(crate) async fn handle_cron_update(
             "status": "updated",
             "job": cron_job_summary_value(&job),
         })),
-        Err(err) => Err((INVALID_REQUEST, err)),
+        Err(err) => Err(cron_error(err)),
     }
 }
 
@@ -276,7 +287,7 @@ pub(crate) async fn handle_cron_remove(
     if id.is_empty() {
         return Err((INVALID_REQUEST, "missing 'id' parameter".to_owned()));
     }
-    let removed = cron_service.remove_job(id).await;
+    let removed = cron_service.remove_job(id).await.map_err(cron_error)?;
     if removed {
         Ok(json!({ "id": id, "status": "removed" }))
     } else {
@@ -295,7 +306,7 @@ pub(crate) async fn handle_cron_run(
     }
     match cron_service.run_job(id, channel).await {
         Ok(()) => Ok(json!({ "id": id, "status": "triggered" })),
-        Err(err) => Err((INTERNAL_ERROR, err)),
+        Err(err) => Err(cron_error(err)),
     }
 }
 
