@@ -6,6 +6,10 @@ use savfox_core::connectors::{AppInfo, connector_mention_slug};
 use savfox_core::protocol::{
     ListSkillsResponseEvent, SkillMetadata as ProtocolSkillMetadata, SkillsListEntry,
 };
+use savfox_core::skills::injection::{
+    ToolMentionKind, app_id_from_path, normalize_skill_path, parse_tool_mentions,
+    tool_kind_for_path,
+};
 use savfox_core::skills::model::{
     SkillDependencies, SkillInterface, SkillMetadata, SkillToolDependency,
 };
@@ -218,10 +222,26 @@ pub(crate) fn collect_tool_mentions(
     text: &str,
     mention_paths: &HashMap<String, String>,
 ) -> ToolMentions {
-    let mut mentions = extract_tool_mentions_from_text(text);
-    for (name, path) in mention_paths {
-        if mentions.names.contains(name) {
-            mentions.linked_paths.insert(name.clone(), path.clone());
+    let mut mentions = ToolMentions {
+        names: HashSet::new(),
+        linked_paths: Vec::new(),
+    };
+    for mention in parse_tool_mentions(text) {
+        let target = mention.target.or_else(|| {
+            mention_paths
+                .get(mention.name)
+                .map(|path| (tool_kind_for_path(path), path.as_str()))
+        });
+        match target {
+            Some((ToolMentionKind::Skill | ToolMentionKind::App, path)) => {
+                mentions
+                    .linked_paths
+                    .push((mention.name.to_owned(), path.to_owned()));
+            }
+            Some(_) => {}
+            None => {
+                mentions.names.insert(mention.name.to_owned());
+            }
         }
     }
     mentions
@@ -233,11 +253,16 @@ pub(crate) fn find_skill_mentions_with_tool_mentions(
 ) -> Vec<SkillMetadata> {
     let mention_skill_paths: HashSet<&str> = mentions
         .linked_paths
-        .values()
-        .filter(|path| is_skill_path(path))
+        .iter()
+        .map(|(_, path)| path)
+        .filter(|path| tool_kind_for_path(path) == ToolMentionKind::Skill)
         .map(|path| normalize_skill_path(path))
         .collect();
 
+    let mut counts = HashMap::new();
+    for skill in skills {
+        *counts.entry(skill.name.as_str()).or_insert(0usize) += 1;
+    }
     let mut seen_names = HashSet::new();
     let mut seen_paths = HashSet::new();
     let mut matches: Vec<SkillMetadata> = Vec::new();
@@ -258,7 +283,10 @@ pub(crate) fn find_skill_mentions_with_tool_mentions(
         if seen_paths.contains(&skill.path) {
             continue;
         }
-        if mentions.names.contains(&skill.name) && seen_names.insert(skill.name.clone()) {
+        if counts.get(skill.name.as_str()) == Some(&1)
+            && mentions.names.contains(&skill.name)
+            && seen_names.insert(skill.name.clone())
+        {
             seen_paths.insert(skill.path.clone());
             matches.push(skill.clone());
         }
@@ -307,159 +335,21 @@ pub(crate) fn find_app_mentions(
 
 pub(crate) struct ToolMentions {
     names: HashSet<String>,
-    linked_paths: HashMap<String, String>,
+    linked_paths: Vec<(String, String)>,
 }
 
-fn extract_tool_mentions_from_text(text: &str) -> ToolMentions {
-    let text_bytes = text.as_bytes();
-    let mut names: HashSet<String> = HashSet::new();
-    let mut linked_paths: HashMap<String, String> = HashMap::new();
-
-    let mut index = 0;
-    while index < text_bytes.len() {
-        let byte = text_bytes[index];
-        if byte == b'['
-            && let Some((name, path, end_index)) =
-                parse_linked_tool_mention(text, text_bytes, index)
-        {
-            if !is_common_env_var(name) {
-                if !is_app_or_mcp_path(path) {
-                    names.insert(name.to_owned());
-                }
-                linked_paths
-                    .entry(name.to_owned())
-                    .or_insert(path.to_owned());
-            }
-            index = end_index;
-            continue;
-        }
-
-        if byte != b'$' {
-            index += 1;
-            continue;
-        }
-
-        let name_start = index + 1;
-        let Some(first_name_byte) = text_bytes.get(name_start) else {
-            index += 1;
-            continue;
-        };
-        if !is_mention_name_char(*first_name_byte) {
-            index += 1;
-            continue;
-        }
-
-        let mut name_end = name_start + 1;
-        while let Some(next_byte) = text_bytes.get(name_end)
-            && is_mention_name_char(*next_byte)
-        {
-            name_end += 1;
-        }
-
-        let name = &text[name_start..name_end];
-        if !is_common_env_var(name) {
-            names.insert(name.to_owned());
-        }
-        index = name_end;
-    }
-
-    ToolMentions {
-        names,
-        linked_paths,
-    }
-}
-
-fn parse_linked_tool_mention<'a>(
-    text: &'a str,
-    text_bytes: &[u8],
-    start: usize,
-) -> Option<(&'a str, &'a str, usize)> {
-    let dollar_index = start + 1;
-    if text_bytes.get(dollar_index) != Some(&b'$') {
-        return None;
-    }
-
-    let name_start = dollar_index + 1;
-    let first_name_byte = text_bytes.get(name_start)?;
-    if !is_mention_name_char(*first_name_byte) {
-        return None;
-    }
-
-    let mut name_end = name_start + 1;
-    while let Some(next_byte) = text_bytes.get(name_end)
-        && is_mention_name_char(*next_byte)
-    {
-        name_end += 1;
-    }
-
-    if text_bytes.get(name_end) != Some(&b']') {
-        return None;
-    }
-
-    let mut path_start = name_end + 1;
-    while let Some(next_byte) = text_bytes.get(path_start)
-        && next_byte.is_ascii_whitespace()
-    {
-        path_start += 1;
-    }
-    if text_bytes.get(path_start) != Some(&b'(') {
-        return None;
-    }
-
-    let mut path_end = path_start + 1;
-    while let Some(next_byte) = text_bytes.get(path_end)
-        && *next_byte != b')'
-    {
-        path_end += 1;
-    }
-    if text_bytes.get(path_end) != Some(&b')') {
-        return None;
-    }
-
-    let path = text[path_start + 1..path_end].trim();
-    if path.is_empty() {
-        return None;
-    }
-
-    let name = &text[name_start..name_end];
-    Some((name, path, path_end + 1))
-}
-
-fn is_common_env_var(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "PATH"
-            | "HOME"
-            | "USER"
-            | "SHELL"
-            | "PWD"
-            | "TMPDIR"
-            | "TEMP"
-            | "TMP"
-            | "LANG"
-            | "TERM"
-            | "XDG_CONFIG_HOME"
-    )
-}
-
-fn is_mention_name_char(byte: u8) -> bool {
-    matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-')
-}
-
-fn is_skill_path(path: &str) -> bool {
-    !is_app_or_mcp_path(path)
-}
-
-fn normalize_skill_path(path: &str) -> &str {
-    path.strip_prefix("skill://").unwrap_or(path)
-}
-
-fn app_id_from_path(path: &str) -> Option<&str> {
-    path.strip_prefix("app://")
-        .filter(|value| !value.is_empty())
-}
-
-fn is_app_or_mcp_path(path: &str) -> bool {
-    path.starts_with("app://") || path.starts_with("mcp://")
+#[test]
+fn explicit_links_do_not_collapse_or_fall_back_to_plain_skill_names() {
+    let mentions = collect_tool_mentions(
+        "[$foo](a/SKILL.md) [$foo](b/SKILL.md) [$foo](other.txt) $HOME",
+        &HashMap::new(),
+    );
+    assert!(mentions.names.is_empty());
+    assert_eq!(
+        mentions.linked_paths,
+        vec![
+            ("foo".to_owned(), "a/SKILL.md".to_owned()),
+            ("foo".to_owned(), "b/SKILL.md".to_owned())
+        ]
+    );
 }

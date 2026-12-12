@@ -145,7 +145,7 @@ impl<'a> ToolMentions<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ToolMentionKind {
+pub enum ToolMentionKind {
     App,
     Mcp,
     Skill,
@@ -157,7 +157,7 @@ const MCP_PATH_PREFIX: &str = "mcp://";
 const SKILL_PATH_PREFIX: &str = "skill://";
 const SKILL_FILENAME: &str = "SKILL.md";
 
-pub(crate) fn tool_kind_for_path(path: &str) -> ToolMentionKind {
+pub fn tool_kind_for_path(path: &str) -> ToolMentionKind {
     if path.starts_with(APP_PATH_PREFIX) {
         ToolMentionKind::App
     } else if path.starts_with(MCP_PATH_PREFIX) {
@@ -174,26 +174,26 @@ fn is_skill_filename(path: &str) -> bool {
     file_name.eq_ignore_ascii_case(SKILL_FILENAME)
 }
 
-pub(crate) fn app_id_from_path(path: &str) -> Option<&str> {
+pub fn app_id_from_path(path: &str) -> Option<&str> {
     path.strip_prefix(APP_PATH_PREFIX)
         .filter(|value| !value.is_empty())
 }
 
-pub(crate) fn normalize_skill_path(path: &str) -> &str {
+pub fn normalize_skill_path(path: &str) -> &str {
     path.strip_prefix(SKILL_PATH_PREFIX).unwrap_or(path)
 }
 
-/// Extract `$tool-name` mentions from a single text input.
-///
-/// Supports explicit resource links in the form `[$tool-name](resource path)`. When a
-/// resource path is present, it is captured for exact path matching while also tracking
-/// the name for fallback matching.
-pub(crate) fn extract_tool_mentions(text: &str) -> ToolMentions<'_> {
-    let text_bytes = text.as_bytes();
-    let mut mentioned_names: HashSet<&str> = HashSet::new();
-    let mut mentioned_paths: HashSet<&str> = HashSet::new();
-    let mut plain_names: HashSet<&str> = HashSet::new();
+/// A source occurrence. Ranges use UTF-8 byte offsets into the original input.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ToolMention<'a> {
+    pub name: &'a str,
+    pub target: Option<(ToolMentionKind, &'a str)>,
+    pub range: std::ops::Range<usize>,
+}
 
+pub fn parse_tool_mentions(text: &str) -> Vec<ToolMention<'_>> {
+    let text_bytes = text.as_bytes();
+    let mut mentions = Vec::new();
     let mut index = 0;
     while index < text_bytes.len() {
         let byte = text_bytes[index];
@@ -202,11 +202,11 @@ pub(crate) fn extract_tool_mentions(text: &str) -> ToolMentions<'_> {
                 parse_linked_tool_mention(text, text_bytes, index)
         {
             if !is_common_env_var(name) {
-                let kind = tool_kind_for_path(path);
-                if !matches!(kind, ToolMentionKind::App | ToolMentionKind::Mcp) {
-                    mentioned_names.insert(name);
-                }
-                mentioned_paths.insert(path);
+                mentions.push(ToolMention {
+                    name,
+                    target: Some((tool_kind_for_path(path), path)),
+                    range: index..end_index,
+                });
             }
             index = end_index;
             continue;
@@ -236,17 +236,36 @@ pub(crate) fn extract_tool_mentions(text: &str) -> ToolMentions<'_> {
 
         let name = &text[name_start..name_end];
         if !is_common_env_var(name) {
-            mentioned_names.insert(name);
-            plain_names.insert(name);
+            mentions.push(ToolMention {
+                name,
+                target: None,
+                range: index..name_end,
+            });
         }
         index = name_end;
     }
 
-    ToolMentions {
-        names: mentioned_names,
-        paths: mentioned_paths,
-        plain_names,
+    mentions
+}
+
+pub(crate) fn extract_tool_mentions(text: &str) -> ToolMentions<'_> {
+    let mut result = ToolMentions {
+        names: HashSet::new(),
+        paths: HashSet::new(),
+        plain_names: HashSet::new(),
+    };
+    for mention in parse_tool_mentions(text) {
+        if let Some((kind, path)) = mention.target {
+            result.paths.insert(path);
+            if matches!(kind, ToolMentionKind::App | ToolMentionKind::Mcp) {
+                continue;
+            }
+        } else {
+            result.plain_names.insert(mention.name);
+        }
+        result.names.insert(mention.name);
     }
+    result
 }
 
 /// Select mentioned skills while preserving the order of `skills`.
@@ -537,6 +556,27 @@ mod tests {
             &["alpha", "beta"],
             &["/tmp/beta"],
         );
+    }
+
+    #[test]
+    fn mention_ranges_preserve_each_path_and_ignore_environment_variables() {
+        let text = "读 [$same](a/SKILL.md) [$same](skill://b) [$same](readme.md) $HOME $same";
+        let mentions = parse_tool_mentions(text);
+        assert_eq!(mentions.len(), 4);
+        assert_eq!(
+            mentions[0].target,
+            Some((ToolMentionKind::Skill, "a/SKILL.md"))
+        );
+        assert_eq!(
+            mentions[1].target,
+            Some((ToolMentionKind::Skill, "skill://b"))
+        );
+        assert_eq!(
+            mentions[2].target,
+            Some((ToolMentionKind::Other, "readme.md"))
+        );
+        assert_eq!(&text[mentions[1].range.clone()], "[$same](skill://b)");
+        assert_eq!(mentions[3].target, None);
     }
 
     #[test]

@@ -30,11 +30,10 @@ use savfox_core::protocol::{
     FileChange as CoreFileChange, McpToolCallBeginEvent, McpToolCallEndEvent, Op, ReviewDecision,
     SavfoxErrorInfo as CoreSavfoxErrorInfo, TokenCountEvent, TurnDiffEvent,
 };
-use savfox_core::review_format::format_review_findings_block;
+use savfox_core::review_format::render_review_output_text;
 use savfox_core::{SavfoxSession, review_prompts};
 use savfox_protocol::SessionId;
 use savfox_protocol::plan_tool::UpdatePlanArgs;
-use savfox_protocol::protocol::ReviewOutputEvent;
 use savfox_protocol::request_user_input::{
     RequestUserInputAnswer as CoreRequestUserInputAnswer,
     RequestUserInputResponse as CoreRequestUserInputResponse,
@@ -669,10 +668,7 @@ pub(crate) async fn apply_bespoke_event_handling(
                 .await;
         }
         EventMsg::ExitedReviewMode(review_event) => {
-            let review = match review_event.review_output {
-                Some(output) => render_review_output_text(&output),
-                None => REVIEW_FALLBACK_MESSAGE.to_owned(),
-            };
+            let review = render_review_output_text(&review_event.review_output.unwrap_or_default());
             let item = SessionItem::ExitedReviewMode {
                 id: event_turn_id.clone(),
                 review,
@@ -1294,28 +1290,6 @@ async fn on_request_user_input_response(
         .await
     {
         error!("failed to submit UserInputAnswer: {err}");
-    }
-}
-
-const REVIEW_FALLBACK_MESSAGE: &str = "Reviewer failed to output a response.";
-
-fn render_review_output_text(output: &ReviewOutputEvent) -> String {
-    let mut sections = Vec::new();
-    let explanation = output.overall_explanation.trim();
-    if !explanation.is_empty() {
-        sections.push(explanation.to_owned());
-    }
-    if !output.findings.is_empty() {
-        let findings = format_review_findings_block(&output.findings, None);
-        let trimmed = findings.trim();
-        if !trimmed.is_empty() {
-            sections.push(trimmed.to_owned());
-        }
-    }
-    if sections.is_empty() {
-        REVIEW_FALLBACK_MESSAGE.to_owned()
-    } else {
-        sections.join("\n\n")
     }
 }
 

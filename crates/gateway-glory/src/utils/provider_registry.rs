@@ -1,6 +1,8 @@
 // Pure id/url helpers live in savfox-utils so native and WASM share the same
 // source of truth.
-pub use savfox_utils::provider_id::{canonical_provider_id, provider_default_base_url};
+pub use savfox_utils::provider_id::{
+    canonical_provider_id, known_provider_ids, provider_default_base_url,
+};
 
 const POPULAR_PROVIDER_ORDER: [&str; 7] = [
     "opencode",
@@ -10,89 +12,6 @@ const POPULAR_PROVIDER_ORDER: [&str; 7] = [
     "google",
     "openrouter",
     "vercel",
-];
-
-// Synced with opencode's provider icon registry plus a few savfox-specific extras.
-const KNOWN_PROVIDER_IDS: [&str; 79] = [
-    "abacus",
-    "aihubmix",
-    "alibaba",
-    "alibaba-cn",
-    "amazon-bedrock",
-    "anthropic",
-    "azure",
-    "azure-cognitive-services",
-    "bailing",
-    "baseten",
-    "cerebras",
-    "chutes",
-    "cloudflare-ai-gateway",
-    "cloudflare-workers-ai",
-    "cohere",
-    "cortecs",
-    "deepinfra",
-    "deepseek",
-    "fastrouter",
-    "fireworks-ai",
-    "friendli",
-    "github-copilot",
-    "github-copilot-enterprise",
-    "github-models",
-    "gitlab",
-    "google",
-    "google-vertex",
-    "google-vertex-anthropic",
-    "groq",
-    "helicone",
-    "huggingface",
-    "iflowcn",
-    "inception",
-    "inference",
-    "io-net",
-    "kimi-for-coding",
-    "llama",
-    "lmstudio",
-    "lucidquery",
-    "minimax",
-    "minimax-cn",
-    "mistral",
-    "modelscope",
-    "moonshotai",
-    "moonshotai-cn",
-    "morph",
-    "nano-gpt",
-    "nebius",
-    "nvidia",
-    "ollama",
-    "ollama-chat",
-    "ollama-cloud",
-    "openai",
-    "opencode",
-    "openrouter",
-    "other",
-    "ovhcloud",
-    "perplexity",
-    "poe",
-    "requesty",
-    "sap-ai-core",
-    "scaleway",
-    "siliconflow",
-    "siliconflow-cn",
-    "togetherai",
-    "upstage",
-    "v0",
-    "venice",
-    "vercel",
-    "vultr",
-    "wandb",
-    "xai",
-    "xiaomi",
-    "zai",
-    "zai-coding-plan",
-    "zenmux",
-    "zhipuai",
-    "zhipuai-coding-plan",
-    "volcengine",
 ];
 
 fn to_title_case(token: &str) -> String {
@@ -139,10 +58,6 @@ fn humanize_provider_id(provider_id: &str) -> String {
         .map(humanize_token)
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-pub fn known_provider_ids() -> &'static [&'static str] {
-    &KNOWN_PROVIDER_IDS
 }
 
 pub fn provider_sort_rank(provider_id: &str) -> usize {
