@@ -1394,11 +1394,10 @@ mod tests {
     use savfox_protocol::account::PlanType as AccountPlanType;
     use savfox_protocol::config_types::ForcedLoginMethod;
     use serde::Serialize;
-    use serde_json::json;
     use tempfile::tempdir;
 
     use super::*;
-    use crate::auth::storage::{FileAuthStorage, get_auth_file};
+    use crate::auth::storage::get_auth_file;
     use crate::config::{Config, ConfigBuilder};
     use crate::token_data::{
         IdTokenInfo, KnownPlan as InternalKnownPlan, PlanType as InternalPlanType,
@@ -1438,40 +1437,22 @@ mod tests {
     #[test]
     fn login_with_api_key_overwrites_existing_chatgpt_provider_store_auth() {
         let dir = tempdir().unwrap();
-        let auth_path = get_auth_file(dir.path());
-        let stale_auth = json!({
-            "version": 2,
-            "provider_id": "chatgpt",
-            "name": "ChatGPT",
-            "auth": {
-                "type": "chatgpt_oauth",
-                "env_key": "OPENAI_API_KEY",
-                "api_key": "sk-old",
-                "tokens": {
-                    "id_token": "stale.header.payload",
-                    "access_token": "stale-access",
-                    "refresh_token": "stale-refresh",
-                    "account_id": "stale-acc"
-                }
+        write_auth_file(
+            AuthFileParams {
+                openai_api_key: None,
+                chatgpt_plan_type: "pro".to_owned(),
+                chatgpt_account_id: Some("stale-acc".to_owned()),
             },
-            "models": []
-        });
-        if let Some(parent) = auth_path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::write(
-            &auth_path,
-            serde_json::to_string_pretty(&stale_auth).unwrap(),
+            dir.path(),
         )
-        .unwrap();
+        .expect("seed a valid previous login");
 
         super::login_with_api_key(dir.path(), "sk-new", AuthCredentialsStoreMode::File)
             .expect("login_with_api_key should succeed");
 
-        let storage = FileAuthStorage::new(dir.path().to_path_buf());
-        let auth = storage
-            .try_read_auth_json(&auth_path)
-            .expect("auth file should parse");
+        let auth = super::load_auth_dot_json(dir.path(), AuthCredentialsStoreMode::File)
+            .expect("auth file should parse")
+            .expect("API key should be present");
         assert_eq!(auth.openai_api_key.as_deref(), Some("sk-new"));
         assert!(auth.tokens.is_none(), "tokens should be cleared");
     }

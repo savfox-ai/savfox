@@ -465,9 +465,10 @@ impl ModelsManager {
             model.insert("default_reasoning_level".to_owned(), value);
         }
 
-        let bare_slug = crate::parse_provider_prefixed_model(&slug)
-            .map(|(_, model_slug)| model_slug)
-            .unwrap_or(slug.as_str());
+        let bare_slug = slug
+            .split_once('/')
+            .filter(|(prefix, _)| prefix.eq_ignore_ascii_case(account))
+            .map_or(slug.as_str(), |(_, native_slug)| native_slug);
         let disabled = file
             .disabled_models
             .iter()
@@ -1383,7 +1384,9 @@ mod tests {
         );
         for (account, parallel) in [("openai-work", true), ("openai-personal", false)] {
             config.model_provider_id = account.into();
-            let stored = load_provider_store_file(home.path(), account);
+            let stored = load_provider_store_file(home.path(), account)
+                .unwrap()
+                .unwrap();
             assert_eq!(stored.models[0]["name"], account);
             let found = manager.get_model_info("shared", &config).await;
             assert_eq!(found.name, account);

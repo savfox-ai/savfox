@@ -346,13 +346,7 @@ pub fn required_scope(method: &str) -> Scope {
     // behind the same boundary as config and credential administration.
     if matches!(
         method,
-        "models.add"
-            | "models.update"
-            | "models.delete"
-            | "models.deleteAccount"
-            | "models.setdefault"
-            | "models.import"
-            | "models.aliases.set"
+        "models.deleteAccount" | "models.import" | "models.aliases.set"
     ) {
         return Scope::Admin;
     }
@@ -800,11 +794,7 @@ mod tests {
     #[test]
     fn provider_mutations_cannot_redirect_saved_credentials_with_write_scope() {
         for method in [
-            "models.add",
-            "models.update",
-            "models.delete",
             "models.deleteAccount",
-            "models.setdefault",
             "models.import",
             "models.aliases.set",
         ] {

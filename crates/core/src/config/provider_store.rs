@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -84,7 +85,18 @@ impl ProviderStoreFile {
         self.disabled_models = self
             .disabled_models
             .iter()
-            .filter_map(|slug| normalize_model_slug(slug))
+            .filter_map(|raw| {
+                let slug = match raw.trim().split_once('/') {
+                    Some((prefix, slug))
+                        if prefix.eq_ignore_ascii_case(self.account_id())
+                            || prefix.eq_ignore_ascii_case(&self.provider_id) =>
+                    {
+                        slug
+                    }
+                    _ => raw,
+                };
+                trim_nonempty(slug)
+            })
             .collect();
     }
 }
@@ -137,14 +149,6 @@ impl Default for ProviderStoreAuth {
 fn trim_nonempty(value: &str) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
-fn normalize_model_slug(raw: &str) -> Option<String> {
-    let raw = trim_nonempty(raw)?;
-    if let Some((_provider_id, model_slug)) = crate::parse_provider_prefixed_model(&raw) {
-        return Some(model_slug.to_owned());
-    }
-    Some(raw)
 }
 
 fn env_var_looks_like_secret(env_var: &str) -> bool {
@@ -215,28 +219,43 @@ pub fn list_provider_store_files(savfox_home: &Path) -> Vec<ProviderStoreFile> {
         if id_from_filename.is_empty() {
             continue;
         }
-        let file = load_provider_store_file(savfox_home, id_from_filename);
-        files.push(file);
+        if let Ok(Some(file)) = load_provider_store_file(savfox_home, id_from_filename) {
+            files.push(file);
+        }
     }
     files
 }
 
-/// Load a provider store file. The `account_id` is the filename stem
-/// (a full account id like `"openai-work"`).
-#[must_use]
-pub fn load_provider_store_file(savfox_home: &Path, account_id: &str) -> ProviderStoreFile {
-    let path = provider_store_path(savfox_home, account_id);
-    let data = std::fs::read_to_string(&path);
-    let Ok(data) = data else {
-        return ProviderStoreFile::empty(account_id);
-    };
-
-    if let Ok(mut file) = serde_json::from_str::<ProviderStoreFile>(&data) {
-        file.normalize_disabled_models();
-        return file;
+/// Only a missing file is an absent account. A damaged or incompatible file
+/// must never become the starting point for a new account.
+pub fn load_provider_store_file(
+    savfox_home: &Path,
+    account_id: &str,
+) -> io::Result<Option<ProviderStoreFile>> {
+    if sanitize_account_component(account_id) != account_id {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "invalid account id",
+        ));
     }
-
-    ProviderStoreFile::empty(account_id)
+    let data = match std::fs::read_to_string(provider_store_path(savfox_home, account_id)) {
+        Ok(data) => data,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    // Avoid echoing credential fields from serde diagnostics back to RPC callers.
+    let invalid = || io::Error::new(ErrorKind::InvalidData, "invalid provider account file");
+    if !data.trim_start().starts_with('{') {
+        return Err(invalid());
+    }
+    let mut file: ProviderStoreFile = serde_json::from_str(&data).map_err(|_| invalid())?;
+    if file.version != PROVIDER_STORE_FILE_VERSION
+        || !file.account_id().eq_ignore_ascii_case(account_id)
+    {
+        return Err(invalid());
+    }
+    file.normalize_disabled_models();
+    Ok(Some(file))
 }
 
 /// Per-account-id lock serializing the load→mutate→save critical section so
@@ -250,28 +269,51 @@ fn provider_store_lock(account_id: &str) -> Arc<Mutex<()>> {
     let mut guard = registry.lock().unwrap_or_else(|e| e.into_inner());
     Arc::clone(
         guard
-            .entry(sanitize_account_component(account_id))
+            .entry(sanitize_account_component(account_id).to_ascii_lowercase())
             .or_default(),
     )
 }
 
-pub fn save_provider_store_file(
+/// Serialize all account changes, including credential refreshes, with the
+/// same lock and atomic writer. Taking an existing account removes its file.
+pub(crate) fn modify_provider_store_file<T>(
     savfox_home: &Path,
     account_id: &str,
-    file: &ProviderStoreFile,
-) -> std::io::Result<()> {
+    modify: impl FnOnce(&mut Option<ProviderStoreFile>) -> io::Result<T>,
+) -> io::Result<T> {
+    let lock = provider_store_lock(account_id);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut account = load_provider_store_file(savfox_home, account_id)?;
+    let existed = account.is_some();
+    let result = modify(&mut account)?;
+    let Some(file) = account else {
+        if existed {
+            std::fs::remove_file(provider_store_path(savfox_home, account_id))?;
+        }
+        return Ok(result);
+    };
     let dir = provider_models_store_dir(savfox_home);
     std::fs::create_dir_all(&dir)?;
     let path = provider_store_path(savfox_home, account_id);
-    let data = serde_json::to_string_pretty(file).map_err(std::io::Error::other)?;
+    let data = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
     // Credentials (API keys / OAuth tokens) live in this file — write atomically
     // with 0600 so they are never world-readable, matching `auth/storage.rs`.
-    savfox_utils::fs::write_atomically(&path, data.as_bytes(), Some(0o600))
+    savfox_utils::fs::write_atomically(&path, data.as_bytes(), Some(0o600))?;
+    Ok(result)
+}
+
+/// Return the removed account so runtime credentials can be invalidated after commit.
+pub fn remove_provider_account(
+    savfox_home: &Path,
+    account_id: &str,
+) -> io::Result<Option<ProviderStoreFile>> {
+    modify_provider_store_file(savfox_home, account_id, |account| Ok(account.take()))
 }
 
 #[must_use]
 pub fn read_provider_store_api_key(savfox_home: &Path, provider_id: &str) -> Option<String> {
     load_provider_store_file(savfox_home, provider_id)
+        .ok()??
         .auth
         .and_then(|auth| auth.api_key)
         .and_then(|api_key| trim_nonempty(&api_key))
@@ -290,31 +332,21 @@ pub fn has_provider_store_configuration(savfox_home: &Path) -> bool {
             return false;
         }
 
-        let provider_id = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("")
-            .trim();
-        if provider_id.is_empty() {
-            return false;
-        }
-
-        let file = load_provider_store_file(savfox_home, provider_id);
-        let has_models = !file.models.is_empty();
-        let has_api_key = file
-            .auth
-            .as_ref()
-            .and_then(|auth| auth.api_key.as_deref())
-            .is_some_and(|value| !value.trim().is_empty());
-        let has_auth_object = std::fs::read_to_string(&path)
+        // Onboarding only needs to detect existing setup, including an
+        // expired or incomplete credential that the user may need to repair.
+        let Some(json) = std::fs::read_to_string(&path)
             .ok()
             .and_then(|data| serde_json::from_str::<Value>(&data).ok())
-            .and_then(|json| json.get("auth").cloned())
-            .is_some_and(|auth| {
-                !auth.is_null() && !auth.as_object().is_some_and(|obj| obj.is_empty())
-            });
-
-        has_models || has_api_key || has_auth_object
+        else {
+            return false;
+        };
+        json.get("models")
+            .and_then(Value::as_array)
+            .is_some_and(|models| !models.is_empty())
+            || json
+                .get("auth")
+                .and_then(Value::as_object)
+                .is_some_and(|auth| !auth.is_empty())
     })
 }
 
@@ -359,22 +391,16 @@ pub fn update_provider_store_models(
     account_id: &str,
     models: &[Value],
 ) -> std::io::Result<()> {
-    let lock = provider_store_lock(account_id);
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let source = match std::fs::File::open(provider_store_path(savfox_home, account_id)) {
-        Ok(source) => source,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err),
-    };
-    let mut file: ProviderStoreFile = serde_json::from_reader(source)?;
-    if !file.account_id().eq_ignore_ascii_case(account_id) {
-        return Ok(());
-    }
-    file.models = models.to_vec();
-    file.models_fetched_at = Some(Utc::now());
-    save_provider_store_file(savfox_home, account_id, &file)
+    modify_provider_store_file(savfox_home, account_id, |account| {
+        if let Some(file) = account {
+            file.models = models.to_vec();
+            file.models_fetched_at = Some(Utc::now());
+        }
+        Ok(())
+    })
 }
 
+/// Replace one account's snapshot. Returns whether an existing account was replaced.
 pub fn persist_provider_connection(
     savfox_home: &Path,
     account_id: &str,
@@ -383,34 +409,40 @@ pub fn persist_provider_connection(
     models: &[Value],
     env_key: Option<&str>,
     api_key: Option<&str>,
-) -> std::io::Result<()> {
-    let lock = provider_store_lock(account_id);
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+) -> io::Result<bool> {
+    modify_provider_store_file(savfox_home, account_id, |account| {
+        let overwriting = account.is_some();
+        let file = account.get_or_insert_with(|| ProviderStoreFile::empty(provider_id));
+        if !file.provider_id.is_empty() && !file.provider_id.eq_ignore_ascii_case(provider_id) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "account belongs to another provider",
+            ));
+        }
+        file.version = PROVIDER_STORE_FILE_VERSION;
+        file.id = account_id.to_owned();
+        file.provider_id = provider_id.to_owned();
+        file.name = if account_name.trim().is_empty() {
+            provider_id.to_owned()
+        } else {
+            account_name.trim().to_owned()
+        };
+        // slug = normalized(name), always derived from the effective name
+        file.slug = normalize_slug(&file.name).unwrap_or_default();
+        file.models = models.to_vec();
+        file.models_fetched_at = (!models.is_empty()).then(Utc::now);
 
-    let mut file = load_provider_store_file(savfox_home, account_id);
-    file.version = PROVIDER_STORE_FILE_VERSION;
-    file.id = account_id.to_owned();
-    file.provider_id = provider_id.to_owned();
-    file.name = if account_name.trim().is_empty() {
-        provider_id.to_owned()
-    } else {
-        account_name.trim().to_owned()
-    };
-    // slug = normalized(name), always derived from the effective name
-    file.slug = normalize_slug(&file.name).unwrap_or_default();
-    file.models = models.to_vec();
-    file.models_fetched_at = (!models.is_empty()).then(Utc::now);
+        if let Some(api_key) = api_key.and_then(trim_nonempty) {
+            file.auth = Some(ProviderStoreAuth {
+                auth_type: "api_key".to_owned(),
+                env_key: env_key.and_then(trim_nonempty),
+                api_key: Some(api_key),
+                ..ProviderStoreAuth::default()
+            });
+        }
 
-    if let Some(api_key) = api_key.and_then(trim_nonempty) {
-        file.auth = Some(ProviderStoreAuth {
-            auth_type: "api_key".to_owned(),
-            env_key: env_key.and_then(trim_nonempty),
-            api_key: Some(api_key),
-            ..ProviderStoreAuth::default()
-        });
-    }
-
-    save_provider_store_file(savfox_home, account_id, &file)
+        Ok(overwriting)
+    })
 }
 
 /// When `removed_account_id` was the active default provider, pick another
@@ -558,6 +590,83 @@ mod tests {
     }
 
     #[test]
+    fn only_missing_accounts_can_be_created() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = provider_store_path(home.path(), "openai");
+        assert!(load_provider_store_file(home.path(), "openai")?.is_none());
+        update_provider_store_models(home.path(), "openai", &[json!({"id":"test"})])?;
+        assert!(!path.exists());
+
+        let import = || {
+            persist_provider_connection(home.path(), "openai", "openai", "OpenAI", &[], None, None)
+        };
+        std::fs::create_dir_all(&path)?;
+        assert!(import().is_err());
+        assert!(path.is_dir());
+        std::fs::remove_dir(&path)?;
+        for damaged in [
+            "{",
+            "[]",
+            "{}",
+            r#"{"version":99,"id":"openai"}"#,
+            r#"{"id":"different-account","provider_id":"openai"}"#,
+            r#"{"id":"openai","provider_id":"openai","auth":{"api_key":123}}"#,
+        ] {
+            std::fs::write(&path, damaged)?;
+            assert_eq!(import().unwrap_err().kind(), ErrorKind::InvalidData);
+            assert!(update_provider_store_models(home.path(), "openai", &[]).is_err());
+            assert!(remove_provider_account(home.path(), "openai").is_err());
+            assert_eq!(std::fs::read_to_string(&path)?, damaged);
+            assert!(list_provider_store_files(home.path()).is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn replacing_and_refreshing_models_keeps_account_credentials_and_disabled_slugs()
+    -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let account = "openai-work";
+        let initial = [json!({"id":"a"}), json!({"id":"b"})];
+        assert!(!persist_provider_connection(
+            home.path(),
+            account,
+            "openai",
+            "Work",
+            &initial,
+            Some("TEST_KEY"),
+            Some("secret")
+        )?);
+        modify_provider_store_file(home.path(), account, |account| {
+            account.as_mut().unwrap().disabled_models =
+                vec!["openai-work/b".into(), "vendor/model".into()];
+            Ok(())
+        })?;
+        let before = load_provider_store_file(home.path(), account)?.unwrap();
+        assert_eq!(before.disabled_models, ["b", "vendor/model"]);
+        assert!(persist_provider_connection(
+            home.path(),
+            account,
+            "openai",
+            "Work",
+            &initial[..1],
+            None,
+            None
+        )?);
+        let saved = load_provider_store_file(home.path(), account)?.unwrap();
+        assert_eq!(saved.models, initial[..1]);
+        assert_eq!(saved.auth, before.auth);
+        assert_eq!(saved.disabled_models, before.disabled_models);
+        update_provider_store_models(home.path(), account, &initial)?;
+        let refreshed = load_provider_store_file(home.path(), account)?.unwrap();
+        assert_eq!(refreshed.models, initial);
+        assert_eq!(refreshed.auth, before.auth);
+        assert_eq!(refreshed.disabled_models, before.disabled_models);
+        assert!(refreshed.models_fetched_at.is_some());
+        Ok(())
+    }
+
+    #[test]
     fn persist_provider_connection_marks_imported_models_fresh() {
         let tmp = tempfile::tempdir().expect("temp dir");
         let models = vec![json!({
@@ -576,7 +685,9 @@ mod tests {
         )
         .expect("persist provider connection");
 
-        let stored = load_provider_store_file(tmp.path(), "anthropic");
+        let stored = load_provider_store_file(tmp.path(), "anthropic")
+            .unwrap()
+            .unwrap();
         assert_eq!(stored.models, models);
         assert!(
             stored.models_fetched_at.is_some(),

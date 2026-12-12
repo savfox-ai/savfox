@@ -423,11 +423,7 @@ pub(crate) async fn dispatch_rpc(
         // ── Models ──────────────────────────────────────────────────────
         "models.list" => Box::pin(handle_models_list(&params, channel)),
         "models.test" => Box::pin(handle_models_test(&params, channel)),
-        "models.add" => Box::pin(handle_models_add(&params, channel)),
-        "models.update" => Box::pin(handle_models_update(&params, channel)),
-        "models.delete" => Box::pin(handle_models_delete(&params, channel)),
         "models.deleteAccount" => Box::pin(handle_models_account_delete(&params, channel)),
-        "models.setdefault" => Box::pin(handle_models_setdefault(&params, channel)),
         "models.import" => Box::pin(handle_models_import(&params, channel)),
 
         // ── Tools ───────────────────────────────────────────────────────

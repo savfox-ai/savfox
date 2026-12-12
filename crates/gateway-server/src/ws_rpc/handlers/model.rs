@@ -1,10 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use savfox_core::config::provider_store::{
-    PROVIDER_STORE_FILE_VERSION, ProviderStoreFile as ProviderFile,
-};
-use savfox_utils::home_dir::MODELS_SUBDIR;
+use savfox_core::config::provider_store;
 use serde_json::{Value, json};
 
 use super::super::gateway_auth_manager;
@@ -15,15 +12,8 @@ use crate::channel::GatewayChannel;
 
 // ── Models (per-provider store) ─────────────────────────────────────────
 
-fn models_dir(channel: &GatewayChannel) -> std::path::PathBuf {
-    channel.config().savfox_home.join(MODELS_SUBDIR)
-}
-
 /// Account IDs are filenames, never paths (on either Unix or Windows).
-fn provider_file_path(
-    models_dir: &std::path::Path,
-    account_id: &str,
-) -> Result<std::path::PathBuf, String> {
+fn validate_account_id(account_id: &str) -> Result<(), String> {
     if account_id.is_empty()
         || !account_id
             .bytes()
@@ -40,193 +30,18 @@ fn provider_file_path(
     {
         return Err("invalid account id: reserved device name".to_owned());
     }
-    Ok(models_dir.join(format!("{account_id}.json")))
+    Ok(())
 }
 
-// ── Provider file types ─────────────────────────────────────────────────
-// Re-uses `ProviderFile` and `ProviderAuth` from `savfox-core`. Gateway
-// keeps `models` runtime-only, populating it from builtin defaults on read
-// and clearing it before each write.
-
-fn provider_models_from_slugs(provider_id: &str, slugs: &[String]) -> Vec<Value> {
-    let canonical_provider = savfox_core::canonical_provider_id(provider_id);
-    let default_slug = savfox_core::provider_default_model_slug(provider_id);
-    let normalized: Vec<String> = slugs
-        .iter()
-        .filter_map(|slug| {
-            let trimmed = slug.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            Some(
-                savfox_core::parse_provider_prefixed_model(trimmed)
-                    .map(|(_, model_slug)| model_slug.to_owned())
-                    .unwrap_or_else(|| trimmed.to_owned()),
-            )
-        })
-        .collect();
-
-    savfox_core::provider_models_from_slugs(provider_id, &normalized)
-        .into_iter()
-        .map(|model| {
-            let model_slug = model.slug;
-            json!({
-                "id": format!("{canonical_provider}/{model_slug}"),
-                "name": model.name,
-                "provider": canonical_provider.as_str(),
-                "model_slug": model_slug,
-                "is_default": default_slug == Some(model_slug.as_str()),
-                "builtin": true,
-            })
-        })
-        .collect()
-}
-
-fn hydrate_provider_file_models(file: &mut ProviderFile, provider_id_hint: &str) {
-    if !file.models.is_empty() {
-        return;
-    }
-
-    let provider_id = if file.provider_id.trim().is_empty() {
-        provider_id_hint.trim().to_owned()
-    } else {
-        file.provider_id.trim().to_owned()
-    };
-    if provider_id.is_empty() {
-        return;
-    }
-
-    if file.provider_id.trim().is_empty() {
-        file.provider_id = provider_id.clone();
-    }
-
-    // Build models from all provider defaults, excluding disabled ones.
-    let disabled: HashSet<&str> = file.disabled_models.iter().map(String::as_str).collect();
-    let all_slugs: Vec<String> = savfox_model::provider_default_models(&provider_id)
-        .iter()
-        .filter(|m| !disabled.contains(m.slug.as_str()))
-        .map(|m| m.slug.clone())
-        .collect();
-    file.models = provider_models_from_slugs(&provider_id, &all_slugs);
-}
-
-/// Load a provider file, auto-detecting v1 (bare array) vs v2 (object).
-/// The `account_id` is the filename stem (may be a bare provider_id for
-/// legacy files, or a full account id like `"openai-work"`).
-async fn load_provider_file(
-    channel: &GatewayChannel,
-    account_id: &str,
-) -> Result<ProviderFile, String> {
-    let path = provider_file_path(&models_dir(channel), account_id)?;
-    let bare = || ProviderFile {
-        version: PROVIDER_STORE_FILE_VERSION,
-        id: account_id.to_owned(),
-        provider_id: account_id.to_owned(),
-        ..ProviderFile::default()
-    };
-
-    let Ok(data) = tokio::fs::read_to_string(&path).await else {
-        return Ok(bare());
-    };
-
-    if let Ok(mut file) = serde_json::from_str::<ProviderFile>(&data) {
-        file.normalize_disabled_models();
-        hydrate_provider_file_models(&mut file, account_id);
-        return Ok(file);
-    }
-
-    Ok(bare())
-}
-
-/// Save a v2 provider file. Creates the `models/` dir on first write.
-/// File is stored as `models/{account_id}.json`.
-async fn save_provider_file(
-    channel: &GatewayChannel,
-    account_id: &str,
-    file: &ProviderFile,
-) -> Result<(), String> {
-    let path = provider_file_path(&models_dir(channel), account_id)?;
-    let mut file_to_write = file.clone();
-    file_to_write.normalize_disabled_models();
-    let dir = models_dir(channel);
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .map_err(|e| format!("create models dir: {e}"))?;
-    if file_to_write.models.is_empty()
-        && file_to_write.disabled_models.is_empty()
-        && file_to_write.auth.is_none()
-    {
-        let _ = tokio::fs::remove_file(&path).await;
-        // If the removed provider was the default, fall back to another one.
-        let savfox_home = channel.config().savfox_home.clone();
-        let account = account_id.to_owned();
-        tokio::task::spawn_blocking(move || {
-            savfox_core::config::provider_store::fallback_default_provider_if_removed(
-                &savfox_home,
-                &account,
-            );
-        });
-        return Ok(());
-    }
-    // `models` is hydrated at runtime from builtin defaults and never
-    // persisted; clear it before serializing so the on-disk file stays
-    // small and re-derivable.
-    file_to_write.models.clear();
-    let data = serde_json::to_string_pretty(&file_to_write)
-        .map_err(|e| format!("serialize error: {e}"))?;
-    tokio::fs::write(&path, data)
-        .await
-        .map_err(|e| format!("write error: {e}"))
-}
-
-/// Inject a single provider's auth into the runtime override maps.
-///
-/// Sets both the env-variable override (for providers with `env_key`) and
-/// the bearer-token override (keyed by account id, for providers like
-/// OpenAI whose built-in config has `env_key: None`).
-fn inject_provider_auth(file: &ProviderFile) {
-    if let Some(auth) = &file.auth
-        && let Some(api_key) = &auth.api_key
-        && !api_key.is_empty()
-    {
-        // Set env-variable override (for providers that use env_key).
-        if let Some(env_key) = &auth.env_key
-            && !env_key.is_empty()
-        {
-            savfox_core::set_env_override(env_key, api_key);
-        }
-        // Set bearer-token override keyed by account id.
-        let account_id = file.account_id();
-        if !account_id.is_empty() {
-            savfox_core::set_bearer_token_override(account_id, api_key);
-        }
-    }
-}
-
-/// Read all `models/*.json` files and inject their auth into the runtime
-/// env-override map. Called once at gateway startup.
+/// Load the same credentials at startup and after importing an account.
 pub(crate) async fn inject_all_provider_auth(channel: &GatewayChannel) {
-    let dir = models_dir(channel);
-    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
-        return;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        let account_id = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_owned();
-        if account_id.is_empty() {
-            continue;
-        }
-        let Ok(file) = load_provider_file(channel, &account_id).await else {
-            continue;
-        };
-        inject_provider_auth(&file);
+    let home = channel.config().savfox_home.clone();
+    if let Err(err) = tokio::task::spawn_blocking(move || {
+        savfox_core::inject_provider_auth_overrides_from_store(&home);
+    })
+    .await
+    {
+        tracing::warn!("failed to load provider credentials: {err}");
     }
 }
 
@@ -764,57 +579,6 @@ pub(crate) async fn handle_models_test(params: &Value, channel: &Arc<GatewayChan
     }))
 }
 
-/// Load models for a single account (thin wrapper over `load_provider_file`).
-async fn load_provider_models(
-    channel: &GatewayChannel,
-    account_id: &str,
-) -> Result<Vec<Value>, String> {
-    Ok(load_provider_file(channel, account_id).await?.models)
-}
-
-/// Load all models from all `models/*.json` files, merged into a flat HashMap keyed by model ID.
-async fn load_all_provider_models(channel: &GatewayChannel) -> HashMap<String, Value> {
-    let mut out = HashMap::new();
-    let dir = models_dir(channel);
-    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
-        return out;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        let account_id = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_owned();
-        if account_id.is_empty() {
-            continue;
-        }
-        let Ok(file) = load_provider_file(channel, &account_id).await else {
-            continue;
-        };
-        for model in file.models {
-            if let Some(id) = model.get("id").and_then(|v| v.as_str()) {
-                out.insert(id.to_owned(), model);
-            }
-        }
-    }
-    out
-}
-
-/// Save models array to `models/{account_id}.json`. Preserves existing auth.
-async fn save_provider_models(
-    channel: &GatewayChannel,
-    account_id: &str,
-    models: &[Value],
-) -> Result<(), String> {
-    let mut file = load_provider_file(channel, account_id).await?;
-    file.models = models.to_vec();
-    save_provider_file(channel, account_id, &file).await
-}
-
 pub(crate) async fn handle_models_list(params: &Value, channel: &Arc<GatewayChannel>) -> RpcResult {
     if let Some(mut request) = model_test_resolve_remote_request(params)? {
         model_test_apply_openai_auth_fallback(&mut request, channel).await;
@@ -840,239 +604,107 @@ pub(crate) async fn handle_models_list(params: &Value, channel: &Arc<GatewayChan
         return Ok(json!({ "models": models }));
     }
 
-    // Per-provider store is the source of truth for the models page / selector.
-    // Built-in engine presets are intentionally omitted: they lack a provider prefix
-    // in their IDs and would display as one-model "provider" groups.  The wizard
-    // writes every selected model into the per-provider store, so anything the user
-    // has configured will appear here.
-    let mut models: Vec<Value> = Vec::new();
-    let mut seen_ids: HashSet<String> = HashSet::new();
-    let dir = models_dir(channel);
-    if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let account_id = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_owned();
-            if account_id.is_empty() {
-                continue;
-            }
-            let Ok(file) = load_provider_file(channel, &account_id).await else {
+    let home = channel.config().savfox_home.clone();
+    let accounts =
+        tokio::task::spawn_blocking(move || provider_store::list_provider_store_files(&home))
+            .await
+            .map_err(|err| {
+                (
+                    INTERNAL_ERROR,
+                    format!("failed to load model accounts: {err}"),
+                )
+            })?;
+    // User selection belongs to config.toml. Snapshots can contain a provider's
+    // own default, which need not be the user's current selection.
+    let config = super::config::load_config_value_or_empty(channel).await;
+    let selected = &config["model"];
+    let mut models = Vec::new();
+    let mut seen_ids = HashSet::new();
+    for file in accounts {
+        let account_id = file.account_id().to_owned();
+        if validate_account_id(&account_id).is_err() {
+            continue;
+        }
+        let file_slug = file.slug.trim().to_owned();
+        let file_provider_id = file.provider_id.trim().to_owned();
+        let file_name = file.name.trim().to_owned();
+        let file_provider_name = if file_provider_id.is_empty() {
+            String::new()
+        } else {
+            models_provider_display_name(&file_provider_id)
+        };
+        let has_distinct_account = account_id != file_provider_id;
+        for mut model in file.models {
+            let Some(map) = model.as_object_mut() else {
                 continue;
             };
-            let file_slug = file.slug.trim().to_owned();
-            let file_provider_id = file.provider_id.trim().to_owned();
-            let file_name = file.name.trim().to_owned();
-            let file_provider_name = if file_provider_id.is_empty() {
-                String::new()
-            } else {
-                models_provider_display_name(&file_provider_id)
+            let Some(slug) = model_slug(map, &file_provider_id, &account_id).map(str::to_owned)
+            else {
+                continue;
             };
-            let has_distinct_account = account_id != file_provider_id;
-            for mut model in file.models {
-                // Ensure every model has an `id` field.  ChatGPT OAuth files
-                // store "slug" without "id", so synthesize it from account_id.
-                if model.get("id").and_then(Value::as_str).is_none() {
-                    let slug = model
-                        .get("slug")
-                        .or_else(|| model.get("model_slug"))
-                        .and_then(Value::as_str)
-                        .map(String::from);
-                    if let Some(slug) = slug
-                        && let Value::Object(ref mut map) = model
-                    {
-                        map.insert("id".to_owned(), json!(format!("{account_id}/{slug}")));
-                    }
-                }
-
-                // Normalise the id prefix and provider to the account_id
-                // (the file-level "id" from models/*.json) so that the
-                // frontend writes the correct provider value to config.toml.
-                if let Value::Object(ref mut map) = model {
-                    if let Some(current_id) =
-                        map.get("id").and_then(|v| v.as_str()).map(String::from)
-                        && let Some((_, model_slug)) = current_id.split_once('/')
-                        && !current_id.starts_with(&format!("{account_id}/"))
-                    {
-                        map.insert("id".to_owned(), json!(format!("{account_id}/{model_slug}")));
-                    }
-                    map.insert("provider".to_owned(), json!(account_id.as_str()));
-                }
-
-                let Some(id) = model.get("id").and_then(Value::as_str) else {
-                    continue;
+            let id = format!("{account_id}/{slug}");
+            if !seen_ids.insert(id.clone()) {
+                continue;
+            }
+            let is_default = selected["provider"] == account_id && selected["slug"] == slug;
+            map.insert("id".to_owned(), json!(id));
+            map.insert("provider".to_owned(), json!(account_id));
+            map.insert("model_slug".to_owned(), json!(slug));
+            map.insert("is_default".to_owned(), json!(is_default));
+            map.entry("builtin".to_owned()).or_insert(json!(false));
+            map.remove("api_key");
+            if has_distinct_account {
+                let slug = if file_slug.is_empty() {
+                    account_id
+                        .strip_prefix(&file_provider_id)
+                        .and_then(|rest| rest.strip_prefix('-'))
+                        .unwrap_or(&account_id)
+                        .to_owned()
+                } else {
+                    file_slug.clone()
                 };
-                if !seen_ids.insert(id.to_owned()) {
-                    continue;
-                }
-                let mut entry = model;
-                if let Value::Object(ref mut map) = entry {
-                    map.entry("builtin".to_owned()).or_insert(json!(false));
-                    map.remove("api_key");
-                    if has_distinct_account {
-                        let slug = if file_slug.is_empty() {
-                            account_id
-                                .strip_prefix(&file_provider_id)
-                                .and_then(|rest| rest.strip_prefix('-'))
-                                .unwrap_or(&account_id)
-                                .to_owned()
-                        } else {
-                            file_slug.clone()
-                        };
-                        map.entry("account_slug".to_owned())
-                            .or_insert_with(|| json!(slug));
-                    }
-                    if !file_provider_name.is_empty() {
-                        map.entry("provider_name".to_owned())
-                            .or_insert_with(|| json!(file_provider_name.clone()));
-                    }
-                    if !file_name.is_empty() {
-                        map.entry("account_name".to_owned())
-                            .or_insert_with(|| json!(file_name));
-                    }
-                }
-                enrich_model_reasoning_metadata(&mut entry);
-                models.push(entry);
+                map.entry("account_slug".to_owned())
+                    .or_insert_with(|| json!(slug));
             }
+            if !file_provider_name.is_empty() {
+                map.entry("provider_name".to_owned())
+                    .or_insert_with(|| json!(file_provider_name.clone()));
+            }
+            if !file_name.is_empty() {
+                map.entry("account_name".to_owned())
+                    .or_insert_with(|| json!(file_name));
+            }
+            enrich_model_reasoning_metadata(&mut model);
+            models.push(model);
         }
     }
 
     Ok(json!({ "models": models }))
 }
 
-pub(crate) async fn handle_models_add(params: &Value, channel: &Arc<GatewayChannel>) -> RpcResult {
-    let provider = require_str(params, "provider")?;
-    let model_slug = require_str(params, "model_slug")?;
-
-    let id = params
-        .get("id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_owned())
-        .unwrap_or_else(|| format!("{provider}/{model_slug}"));
-
-    let mut entry = json!({
-        "id": id,
-        "provider": provider,
-        "model_slug": model_slug,
-        "is_default": false,
-        "is_disabled": false,
-        "builtin": false,
-    });
-
-    // Copy optional fields
-    for field in &[
-        "api_key",
-        "base_url",
-        "max_tokens",
-        "temperature",
-        "name",
-        "is_disabled",
-        "cost_input_per_m",
-        "cost_output_per_m",
-        "cost_cache_read_per_m",
-        "cost_cache_write_per_m",
-        "context_window",
-        "max_output_tokens",
-        "auth_type",
-        "custom_headers",
-    ] {
-        if let Some(v) = params.get(*field) {
-            entry[*field] = v.clone();
+/// Provider-native slugs can themselves contain slashes. Only remove a
+/// matching account or provider prefix from a qualified ID.
+fn model_slug<'a>(
+    model: &'a serde_json::Map<String, Value>,
+    provider_id: &str,
+    account_id: &str,
+) -> Option<&'a str> {
+    for key in ["model_slug", "slug"] {
+        if let Some(slug) = model
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|slug| !slug.is_empty())
+        {
+            return Some(slug);
         }
     }
-
-    // The provider field doubles as account_id for file routing.
-    let mut models = load_provider_models(channel, provider)
-        .await
-        .map_err(|error| (INVALID_PARAMS, error))?;
-    // Remove existing entry with same id if present
-    models.retain(|m| m.get("id").and_then(|v| v.as_str()) != Some(&id));
-    models.push(entry);
-    save_provider_models(channel, provider, &models)
-        .await
-        .map_err(|e| (INTERNAL_ERROR, e))?;
-
-    Ok(json!({ "id": id, "status": "added" }))
-}
-
-pub(crate) async fn handle_models_update(
-    params: &Value,
-    channel: &Arc<GatewayChannel>,
-) -> RpcResult {
-    let id = require_str(params, "id")?;
-
-    // The prefix before '/' is the account id (which is also the file stem).
-    let account_id = id.split_once('/').map(|(p, _)| p).unwrap_or("unknown");
-
-    let mut models = load_provider_models(channel, account_id)
-        .await
-        .map_err(|error| (INVALID_PARAMS, error))?;
-    // Find existing entry or create new one
-    let entry = if let Some(pos) = models
-        .iter()
-        .position(|m| m.get("id").and_then(|v| v.as_str()) == Some(id))
-    {
-        &mut models[pos]
-    } else {
-        models.push(json!({"id": id}));
-        models
-            .last_mut()
-            .expect("just-pushed model entry should be present")
+    let id = model.get("id")?.as_str()?.trim();
+    let slug = match id.split_once('/') {
+        Some((prefix, slug)) if prefix == account_id || prefix == provider_id => slug.trim(),
+        _ => id,
     };
-
-    // Merge updatable fields
-    for field in &[
-        "provider",
-        "model_slug",
-        "api_key",
-        "base_url",
-        "name",
-        "is_disabled",
-        "max_tokens",
-        "temperature",
-        "cost_input_per_m",
-        "cost_output_per_m",
-        "cost_cache_read_per_m",
-        "cost_cache_write_per_m",
-        "context_window",
-        "max_output_tokens",
-        "auth_type",
-        "custom_headers",
-    ] {
-        if let Some(v) = params.get(*field) {
-            entry[*field] = v.clone();
-        }
-    }
-
-    save_provider_models(channel, account_id, &models)
-        .await
-        .map_err(|e| (INTERNAL_ERROR, e))?;
-
-    Ok(json!({ "id": id, "status": "updated" }))
-}
-
-pub(crate) async fn handle_models_delete(
-    params: &Value,
-    channel: &Arc<GatewayChannel>,
-) -> RpcResult {
-    let id = require_str(params, "id")?;
-
-    let account_id = id.split_once('/').map(|(p, _)| p).unwrap_or("unknown");
-
-    let mut models = load_provider_models(channel, account_id)
-        .await
-        .map_err(|error| (INVALID_PARAMS, error))?;
-    models.retain(|m| m.get("id").and_then(|v| v.as_str()) != Some(id));
-    save_provider_models(channel, account_id, &models)
-        .await
-        .map_err(|e| (INTERNAL_ERROR, e))?;
-
-    Ok(json!({ "id": id, "status": "deleted" }))
+    (!slug.is_empty()).then_some(slug)
 }
 
 /// Delete an entire provider account: remove its `models/{account_id}.json`
@@ -1091,79 +723,32 @@ pub(crate) async fn handle_models_account_delete(
         .ok_or((INVALID_PARAMS, "missing 'account_id' parameter".to_owned()))?
         .to_owned();
 
-    // Load the file first so we can clear the auth overrides it injected.
-    let path = provider_file_path(&models_dir(channel), &account_id)
-        .map_err(|error| (INVALID_PARAMS, error))?;
-    let file = load_provider_file(channel, &account_id)
-        .await
-        .map_err(|error| (INVALID_PARAMS, error))?;
-    if let Some(auth) = &file.auth
-        && let Some(env_key) = auth.env_key.as_deref().filter(|k| !k.is_empty())
-    {
-        savfox_core::remove_env_override(env_key);
-    }
-    savfox_core::remove_bearer_token_override(&account_id);
-
-    // Remove the on-disk store file.
-    match tokio::fs::remove_file(&path).await {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err((
-                INTERNAL_ERROR,
-                format!("failed to delete account file: {e}"),
-            ));
-        }
-    }
-
-    // If the removed account was the configured default, pick a replacement.
-    let savfox_home = channel.config().savfox_home.clone();
+    validate_account_id(&account_id).map_err(|error| (INVALID_PARAMS, error))?;
+    let home = channel.config().savfox_home.clone();
     let account = account_id.clone();
-    let _ = tokio::task::spawn_blocking(move || {
-        savfox_core::config::provider_store::fallback_default_provider_if_removed(
-            &savfox_home,
-            &account,
-        );
+    tokio::task::spawn_blocking(move || {
+        let removed = provider_store::remove_provider_account(&home, &account)?;
+        if let Some(file) = removed {
+            if let Some(env_key) = file.auth.and_then(|auth| auth.env_key) {
+                savfox_core::remove_env_override(&env_key);
+            }
+            savfox_core::remove_bearer_token_override(&account);
+            savfox_core::remove_bearer_token_override(&file.provider_id);
+            savfox_core::inject_provider_auth_overrides_from_store(&home);
+        }
+        provider_store::fallback_default_provider_if_removed(&home, &account);
+        Ok::<_, std::io::Error>(())
     })
-    .await;
+    .await
+    .map_err(|err| (INTERNAL_ERROR, format!("failed to delete account: {err}")))?
+    .map_err(|err| {
+        (
+            INTERNAL_ERROR,
+            format!("failed to delete account file: {err}"),
+        )
+    })?;
 
     Ok(json!({ "account_id": account_id, "status": "deleted" }))
-}
-
-pub(crate) async fn handle_models_setdefault(
-    params: &Value,
-    channel: &Arc<GatewayChannel>,
-) -> RpcResult {
-    let id = require_str(params, "id")?;
-
-    let account_id = id.split_once('/').map(|(p, _)| p).unwrap_or("unknown");
-
-    let mut models = load_provider_models(channel, account_id)
-        .await
-        .map_err(|error| (INVALID_PARAMS, error))?;
-
-    // Clear default on all entries in this provider
-    for m in models.iter_mut() {
-        if let Value::Object(map) = m {
-            map.insert("is_default".to_owned(), json!(false));
-        }
-    }
-
-    // Set default on target (create entry if it doesn't exist yet)
-    if let Some(entry) = models
-        .iter_mut()
-        .find(|m| m.get("id").and_then(|v| v.as_str()) == Some(id))
-    {
-        entry["is_default"] = json!(true);
-    } else {
-        models.push(json!({"id": id, "is_default": true}));
-    }
-
-    save_provider_models(channel, account_id, &models)
-        .await
-        .map_err(|e| (INTERNAL_ERROR, e))?;
-
-    Ok(json!({ "id": id, "status": "default_set" }))
 }
 
 pub(crate) async fn handle_models_import(
@@ -1171,8 +756,7 @@ pub(crate) async fn handle_models_import(
     channel: &Arc<GatewayChannel>,
 ) -> RpcResult {
     let provider_id = require_str(params, "provider_id")?;
-    provider_file_path(&models_dir(channel), provider_id)
-        .map_err(|error| (INVALID_PARAMS, error))?;
+    validate_account_id(provider_id).map_err(|error| (INVALID_PARAMS, error))?;
 
     let models_arr = params.get("models").and_then(|v| v.as_array()).ok_or((
         INVALID_REQUEST,
@@ -1187,45 +771,60 @@ pub(crate) async fn handle_models_import(
     let env_key_val = opt_str(params, "env_key", "");
     let display_name_val = opt_str(params, "name", provider_id);
 
-    // Generate account id from provider_id and display name.
-    let account_id =
-        savfox_core::config::provider_store::slugify_account_id(provider_id, display_name_val);
+    let account_id = provider_store::slugify_account_id(provider_id, display_name_val);
+    validate_account_id(&account_id).map_err(|error| (INVALID_PARAMS, error))?;
 
-    // Check for existing file that would be overwritten.
-    let overwriting = {
-        let path = provider_file_path(&models_dir(channel), &account_id)
-            .map_err(|error| (INVALID_PARAMS, error))?;
-        path.exists()
-    };
-
-    // Build model entries, prefixing model IDs with account id.
-    let mut entries: Vec<Value> = Vec::with_capacity(models_arr.len());
-    for m in models_arr {
-        let mut entry = m.clone();
-        if let Value::Object(ref mut map) = entry {
-            // Re-prefix model id with account_id if it currently uses provider_id.
-            if let Some(id_val) = map.get("id").and_then(Value::as_str)
-                && let Some((prefix, slug)) = savfox_core::parse_provider_prefixed_model(id_val)
-                && prefix != account_id
-            {
-                map.insert("id".to_owned(), json!(format!("{account_id}/{slug}")));
-            }
-            map.entry("provider".to_owned())
-                .or_insert_with(|| json!(account_id));
-            map.entry("builtin".to_owned()).or_insert(json!(false));
+    // Validate the whole replacement before touching either file.
+    let mut entries = Vec::with_capacity(models_arr.len());
+    let mut seen = HashSet::new();
+    let mut selected = None;
+    for model in models_arr {
+        let invalid = || {
+            (
+                INVALID_PARAMS,
+                "each model needs a nonempty id or slug".to_owned(),
+            )
+        };
+        let mut entry = model.as_object().ok_or_else(invalid)?.clone();
+        let slug = model_slug(&entry, provider_id, &account_id)
+            .ok_or_else(invalid)?
+            .to_owned();
+        if !seen.insert(slug.clone()) {
+            return Err((INVALID_PARAMS, "duplicate model slug".to_owned()));
         }
-        entries.push(entry);
+        if entry.remove("is_default") == Some(Value::Bool(true)) || selected.is_none() {
+            selected = Some(slug.clone());
+        }
+        entry.remove("api_key");
+        entry.insert("id".to_owned(), json!(format!("{account_id}/{slug}")));
+        entry.insert("model_slug".to_owned(), json!(slug));
+        entry.insert("provider".to_owned(), json!(account_id));
+        entry.entry("builtin").or_insert(json!(false));
+        entries.push(Value::Object(entry));
     }
 
-    savfox_core::config::provider_store::persist_provider_connection(
-        channel.config().savfox_home.as_path(),
-        &account_id,
-        provider_id,
-        display_name_val,
-        &entries,
-        (!env_key_val.is_empty()).then_some(env_key_val),
-        (!api_key_val.is_empty()).then_some(api_key_val),
-    )
+    let home = channel.config().savfox_home.clone();
+    let account = account_id.clone();
+    let provider = provider_id.to_owned();
+    let display_name = display_name_val.to_owned();
+    let api_key = api_key_val.to_owned();
+    let env_key = env_key_val.to_owned();
+    let model_count = entries.len();
+    let overwriting = tokio::task::spawn_blocking(move || {
+        let overwriting = provider_store::persist_provider_connection(
+            &home,
+            &account,
+            &provider,
+            &display_name,
+            &entries,
+            Some(&env_key),
+            Some(&api_key),
+        )?;
+        savfox_core::inject_provider_auth_overrides_from_store(&home);
+        Ok::<_, std::io::Error>(overwriting)
+    })
+    .await
+    .map_err(|err| (INTERNAL_ERROR, format!("failed to import account: {err}")))?
     .map_err(|err| {
         (
             INTERNAL_ERROR,
@@ -1233,21 +832,7 @@ pub(crate) async fn handle_models_import(
         )
     })?;
 
-    // Reload runtime auth overrides after the provider file has been written or migrated.
-    savfox_core::inject_provider_auth_overrides_from_store(channel.config().savfox_home.as_path());
-
     let base_url = opt_str(params, "base_url", "");
-
-    // Find the first default model (or first model)
-    let default_entry = entries
-        .iter()
-        .find(|e| {
-            e.get("is_default")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-        })
-        .or_else(|| entries.first());
-
     let mut config_edits = Vec::new();
     if !base_url.is_empty() {
         config_edits.push(savfox_core::config::edit::ConfigEdit::SetPath {
@@ -1260,43 +845,17 @@ pub(crate) async fn handle_models_import(
         });
     }
 
-    let model_to_persist = default_entry.and_then(|default| {
-        let normalized_model = default
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .and_then(|id| {
-                savfox_core::parse_provider_prefixed_model(id)
-                    .map(|(_, model_slug)| model_slug.to_owned())
-                    .or_else(|| Some(id.to_owned()))
-            })
-            .or_else(|| {
-                default
-                    .get("model_slug")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|slug| !slug.is_empty())
-                    .map(str::to_owned)
-            })?;
-        if normalized_model.trim().is_empty() {
-            return None;
-        }
-        Some(format!("{account_id}/{}", normalized_model.trim()))
+    config_edits.push(savfox_core::config::edit::ConfigEdit::SetModel {
+        slug: selected,
+        provider: Some(account_id.clone()),
+        effort: None,
     });
-
-    let mut config_builder =
-        savfox_core::config::edit::ConfigEditsBuilder::new(channel.config().savfox_home.as_path())
-            .with_edits(config_edits);
-    if let Some(model_to_persist) = model_to_persist.as_deref() {
-        config_builder = config_builder.set_model(Some(model_to_persist), None);
-    }
-    config_builder
+    savfox_core::config::edit::ConfigEditsBuilder::new(channel.config().savfox_home.as_path())
+        .with_edits(config_edits)
         .apply()
         .await
-        .map_err(|err| (INTERNAL_ERROR, format!("failed to update config: {err}")))?;
+        .map_err(|_| (INTERNAL_ERROR, format!("account '{account_id}' was saved but config.toml was not updated. Fix the configuration and retry models.import.")))?;
 
-    let model_count = entries.len();
     let mut result = json!({
         "status": "imported",
         "provider_id": provider_id,
@@ -1458,11 +1017,176 @@ mod security_tests {
         assert_eq!(explicit.api_key.as_deref(), Some("explicit-test-key"));
     }
 
+    async fn rpc(channel: &Arc<GatewayChannel>, method: &str, params: Value) -> Value {
+        use crate::auth::{GatewayAuth, TokenInfo, TokenScope};
+        use crate::cron_service::CronService;
+
+        let request = json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params});
+        let reply = crate::ws_rpc::dispatch_rpc(
+            &request.to_string(),
+            "account-test",
+            &Arc::new(GatewayAuth::new(Default::default())),
+            &Arc::new(channel.websocket_manager().clone()),
+            channel,
+            channel.session_store(),
+            &Arc::new(CronService::from_home(&channel.config().savfox_home)),
+            &TokenInfo {
+                label: "account-test".to_owned(),
+                scopes: vec![TokenScope::Operator],
+            },
+        )
+        .await;
+        serde_json::from_str(&reply).unwrap()
+    }
+
+    #[tokio::test]
+    async fn model_rpc_rejects_removed_mutations_and_bad_replacements() {
+        let home = tempfile::tempdir().unwrap();
+        let channel = test_channel(home.path()).await;
+        let path = provider_store::provider_store_path(home.path(), "openai-work");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original =
+            r#"{"id":"openai-work","provider_id":"openai","models":[{"id":"a"},{"id":"b"}]}"#;
+        std::fs::write(&path, original).unwrap();
+
+        for method in [
+            "models.add",
+            "models.update",
+            "models.delete",
+            "models.setdefault",
+        ] {
+            let reply = rpc(&channel, method, json!({})).await;
+            assert_eq!(
+                reply["error"]["code"],
+                savfox_gateway_shared::METHOD_NOT_FOUND
+            );
+        }
+        for models in [
+            json!([{"id":"valid"},null]),
+            json!([{}]),
+            json!([{"id":"a"},{"id":"openai/a"}]),
+        ] {
+            let reply = rpc(
+                &channel,
+                "models.import",
+                json!({"provider_id":"openai","name":"Work","models":models}),
+            )
+            .await;
+            assert_eq!(reply["error"]["code"], INVALID_PARAMS);
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        let damaged = r#"{"provider_id":"openai","auth":{"api_key":"private"},"models":["#;
+        std::fs::write(&path, damaged).unwrap();
+        let reply = rpc(
+            &channel,
+            "models.import",
+            json!({"provider_id":"openai","name":"Work","models":[{"id":"new"}]}),
+        )
+        .await;
+        assert_eq!(reply["error"]["code"], INTERNAL_ERROR);
+        assert!(!reply.to_string().contains("private"));
+        let reply = rpc(
+            &channel,
+            "models.deleteAccount",
+            json!({"account_id":"openai-work"}),
+        )
+        .await;
+        assert_eq!(reply["error"]["code"], INTERNAL_ERROR);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), damaged);
+    }
+
+    #[tokio::test]
+    async fn model_account_replacements_and_selection_survive_reopen() {
+        let home = tempfile::tempdir().unwrap();
+        let channel = test_channel(home.path()).await;
+        for name in ["Work", "Personal"] {
+            let reply = rpc(
+                &channel,
+                "models.import",
+                json!({
+                    "provider_id":"openai", "name":name, "models":[
+                        {"id":"openai/a", "name":"A"}, {"id":"b", "name":"B", "is_default":true}
+                    ]
+                }),
+            )
+            .await;
+            assert_eq!(reply["result"]["model_count"], 2);
+        }
+        let personal = provider_store::provider_store_path(home.path(), "openai-personal");
+        let untouched = std::fs::read(&personal).unwrap();
+        let list = rpc(&channel, "models.list", json!({})).await;
+        let models = list["result"]["models"].as_array().unwrap();
+        assert_eq!(models.len(), 4);
+        let selected = models
+            .iter()
+            .filter(|m| m["is_default"] == true)
+            .collect::<Vec<_>>();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0]["id"], "openai-personal/b");
+
+        let reply = rpc(
+            &channel,
+            "models.import",
+            json!({
+                "provider_id":"openai", "name":"Work",
+                "models":[{"id":"openai-work/a", "name":"Renamed"}]
+            }),
+        )
+        .await;
+        assert_eq!(reply["result"]["model_count"], 1);
+        assert_eq!(std::fs::read(&personal).unwrap(), untouched);
+        let channel = test_channel(home.path()).await;
+        let list = rpc(&channel, "models.list", json!({})).await;
+        let models = list["result"]["models"].as_array().unwrap();
+        assert_eq!(models.len(), 3);
+        let selected = models.iter().find(|m| m["is_default"] == true).unwrap();
+        assert_eq!(selected["id"], "openai-work/a");
+        assert_eq!(selected["name"], "Renamed");
+        let reply = rpc(
+            &channel,
+            "models.deleteAccount",
+            json!({"account_id":"openai-work"}),
+        )
+        .await;
+        assert_eq!(reply["result"]["status"], "deleted");
+        assert_eq!(std::fs::read(&personal).unwrap(), untouched);
+        let list = rpc(&channel, "models.list", json!({})).await;
+        assert_eq!(list["result"]["models"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn model_import_reports_saved_account_and_can_retry_config_failure() {
+        let home = tempfile::tempdir().unwrap();
+        let channel = test_channel(home.path()).await;
+        let config = home.path().join("config.toml");
+        std::fs::write(&config, "[invalid").unwrap();
+        let params = json!({"provider_id":"openai","name":"Work","models":[{"id":"vendor/model"}]});
+        let reply = rpc(&channel, "models.import", params.clone()).await;
+        assert_eq!(reply["error"]["code"], INTERNAL_ERROR);
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("account 'openai-work' was saved")
+        );
+        let saved = provider_store::load_provider_store_file(home.path(), "openai-work")
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.models[0]["id"], "openai-work/vendor/model");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "[invalid");
+        std::fs::write(&config, "").unwrap();
+        let reply = rpc(&channel, "models.import", params).await;
+        assert_eq!(reply["result"]["model_count"], 1);
+        let list = rpc(&channel, "models.list", json!({})).await;
+        assert_eq!(list["result"]["models"][0]["is_default"], true);
+    }
+
     #[tokio::test]
     async fn account_operations_reject_paths_before_touching_outside_files() {
         let home = tempfile::tempdir().unwrap();
         let channel = test_channel(home.path()).await;
-        tokio::fs::create_dir_all(models_dir(&channel))
+        tokio::fs::create_dir_all(provider_store::provider_models_store_dir(home.path()))
             .await
             .unwrap();
         let sentinel = home.path().join("sentinel.json");
@@ -1483,21 +1207,8 @@ mod security_tests {
             "a:b",
             "a.",
         ] {
-            assert!(load_provider_file(&channel, account).await.is_err());
-            assert!(
-                save_provider_file(&channel, account, &ProviderFile::default())
-                    .await
-                    .is_err()
-            );
             assert_eq!(
                 handle_models_account_delete(&json!({"account_id":account}), &channel)
-                    .await
-                    .unwrap_err()
-                    .0,
-                INVALID_PARAMS
-            );
-            assert_eq!(
-                handle_models_add(&json!({"provider":account,"model_slug":"test"}), &channel)
                     .await
                     .unwrap_err()
                     .0,
@@ -1518,17 +1229,24 @@ mod security_tests {
             tokio::fs::read_to_string(&sentinel).await.unwrap(),
             "outside sentinel"
         );
-        let file = ProviderFile {
-            auth: Some(Default::default()),
-            ..ProviderFile::default()
-        };
-        save_provider_file(&channel, "openai-work_1", &file)
-            .await
-            .unwrap();
+        provider_store::persist_provider_connection(
+            home.path(),
+            "openai-work_1",
+            "openai",
+            "Work",
+            &[],
+            None,
+            None,
+        )
+        .unwrap();
         handle_models_account_delete(&json!({"account_id":"openai-work_1"}), &channel)
             .await
             .unwrap();
-        assert!(!models_dir(&channel).join("openai-work_1.json").exists());
+        assert!(
+            !provider_store::provider_models_store_dir(home.path())
+                .join("openai-work_1.json")
+                .exists()
+        );
         assert_eq!(
             tokio::fs::read_to_string(&sentinel).await.unwrap(),
             "outside sentinel"

@@ -17,10 +17,7 @@ pub use savfox_utils::provider_id::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Provider {
     pub base_url: Option<&'static str>,
-    pub models: &'static [ModelInfo],
 }
-
-const EMPTY_PROVIDER_MODELS: &[ModelInfo] = &[];
 
 /// Build a `ModelInfo` using model-registry defaults, while requiring only the
 /// fields needed for provider model lists.
@@ -33,29 +30,12 @@ pub fn model_info_with_defaults(slug: &str, name: &str) -> ModelInfo {
 }
 
 #[must_use]
-pub fn provider_default_models(_provider_id: &str) -> &'static [ModelInfo] {
-    EMPTY_PROVIDER_MODELS
-}
-
-#[must_use]
-pub fn provider_default_model_slug(_provider_id: &str) -> Option<&'static str> {
-    None
-}
-
-#[must_use]
 pub fn provider_registry(provider_id: &str) -> Option<Provider> {
     let base_url = provider_default_base_url_entry(provider_id)?;
-    Some(Provider {
-        base_url,
-        models: provider_default_models(provider_id),
-    })
+    Some(Provider { base_url })
 }
 
-/// Resolve detailed model metadata from a `(provider_id, model_slug)` pair.
-///
-/// Returns `None` when the provider is unknown. For known providers that do not
-/// expose an explicit default model list yet, this falls back to generic model
-/// metadata derived from `model_slug`.
+/// Resolve metadata from a model slug for a known provider.
 #[must_use]
 pub fn provider_model_info(provider_id: &str, model_slug: &str) -> Option<ModelInfo> {
     let slug = model_slug.trim();
@@ -65,13 +45,6 @@ pub fn provider_model_info(provider_id: &str, model_slug: &str) -> Option<ModelI
 
     let canonical = canonical_provider_id(provider_id);
     provider_default_base_url_entry(&canonical)?;
-
-    if let Some(model) = provider_default_models(&canonical)
-        .iter()
-        .find(|model| model.slug == slug)
-    {
-        return Some(model.clone());
-    }
 
     Some(model_info_with_defaults(slug, slug))
 }
