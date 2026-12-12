@@ -22,6 +22,8 @@ co-development, see the overrides in [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 ### Release installer
 
+Run `bash install.sh` from the repository root to install the CLI and gateway. Start the gateway with `savfox gateway --port 18881`.
+
 Set `SAVFOX_DIR` to choose the installation directory. For Bash, Zsh and Fish, the installer quotes this path in the shell startup file and prints the same command for use in the current shell.
 
 The release installer selects the same target triple used by the native release

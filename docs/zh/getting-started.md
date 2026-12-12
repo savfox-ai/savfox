@@ -22,6 +22,8 @@ Cargo 会自行获取固定提交的 Arkret SDK、Garth 和桥接 Git 依赖；
 
 ### 发布安装器
 
+在仓库根目录运行 `bash install.sh` 安装 CLI 和网关。安装后用 `savfox gateway --port 18881` 启动网关。
+
 可用 `SAVFOX_DIR` 指定安装目录。安装器会按 Bash、Zsh 或 Fish 的语法将路径写入启动文件，并打印同一条命令，方便在当前 shell 中立即启用。
 
 发布安装脚本使用与原生 release 工作流相同的 target triple。
