@@ -211,6 +211,8 @@ Channel configuration RPCs use immutable instance IDs such as `matrix-support`. 
 
 `channels.status` returns platform summaries in `channels` and per-ID health in `instances`. Dashboard totals count only saved instances. The error field is `last_error`. Missing, null and blank errors do not count. Metric keys use snake case. `last_message_time` and `last_event_time` are Unix milliseconds and `connection_uptime_ms` is a duration in milliseconds.
 
+`channels.list` reports every platform with independent `configurable`, `receive`, `send`, `probe` and `listener` flags. Use a non-null `endpoint` to discover inbound HTTP routes. A configured webhook does not imply a running listener. Without a probe, `channels.test` only checks configuration. For `channels.login` and `channels.logout`, pass the saved instance `id` and use only instances with `runtime_capability` equal to `persistent`. Saving a configuration already reconciles that instance. Stopping a listener does not clear platform credentials.
+
 ### Nodes
 
 Manage connected nodes in a multi-node setup:

@@ -88,19 +88,22 @@ function fixture(method, params) {
     case 'channels.config.list': return [channel];
     case 'channels.config.get': return { config: params.channel === channel.id ? channel : null };
     case 'channels.status': {
-      const discord = { platform: 'discord', configured: true, connected: channelRunning, running: channelRunning };
+      const discord = { platform: 'discord', configured: true, connected: channelRunning, running: channelRunning, runtime_capability: 'persistent' };
       if (params.channel) {
         assert(!params.channel.includes('-'), 'Channel status must pass canonical platform separately from instance id');
         if (params.id) assert.equal(params.id, channel.id);
         return params.channel === 'discord' ? discord : { platform: params.channel, configured: false, running: false, connected: false };
       }
-      return { channels: { discord }, instances: { [channel.id]: { ...discord, id: channel.id } } };
+      return {
+        channels: { discord, whatsapp: { configured: true, running: false, last_error: 'platform only' } },
+        instances: { [channel.id]: { ...discord, id: channel.id, last_error: 'fixture instance error' } },
+      };
     }
     case 'channels.config.save': {
       assert(params.id, 'Channel save requires an instance id');
       channel.id = params.id;
       if (params.name) channel.name = params.name;
-      if (typeof params.config?.enabled === 'boolean') channel.enabled = params.config.enabled;
+      if (typeof params.config?.enabled === 'boolean') channelRunning = channel.enabled = params.config.enabled;
       channel.config = { ...channel.config, ...params.config };
       return { ok: true, config: { ...channel, config: { ...channel.config, bot_token: redactedChannelSecret } } };
     }
@@ -894,6 +897,16 @@ const server = http.createServer((request, response) => {
     await page.getByRole('button', { name: 'Refresh', exact: true }).click();
     await page.getByText(agentName, { exact: true }).waitFor();
     report.checks.push('same-id record refresh updates rendered content');
+    await page.goto(base + '/channels');
+    await page.getByText('fixture instance error', { exact: true }).waitFor();
+    assert.equal(await page.locator('.channels-health__card--errors .channels-health__value').innerText(), '1');
+    assert.equal(await page.getByText('platform only', { exact: true }).count(), 0);
+    const toggleStart = calls.length;
+    await page.locator('.channels-action-btn--enabled').click();
+    await waitForCall(call => calls.slice(toggleStart).includes(call) && call.method === 'channels.status');
+    assert.equal(channel.enabled, false);
+    assert(!calls.slice(toggleStart).some(call => ['channels.login', 'channels.logout'].includes(call.method)));
+    report.checks.push('per-instance errors exclude platform summaries and enabling changes reconcile once');
     await page.goto(base + '/channels/edit/discord-test');
     const botToken = page.getByLabel('Bot Token', { exact: true });
     await page.waitForFunction(expected => document.querySelector('input[aria-label="Bot Token"]')?.value === expected, redactedChannelSecret);

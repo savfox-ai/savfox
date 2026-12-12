@@ -43,17 +43,86 @@ pub fn channel_config_key_is_sensitive(key: &str) -> bool {
         )
 }
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct ChannelEntry {
-    pub platform: String,
-    pub name: String,
-    pub status: Option<String>,
-    pub connected_at: Option<String>,
+/// Independent gateway capabilities. A form does not imply a running listener,
+/// and a webhook does not imply support for outbound delivery.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub struct ChannelCapabilities {
+    pub platform: &'static str,
+    pub configurable: bool,
+    pub receive: bool,
+    pub send: bool,
+    pub probe: bool,
+    pub listener: bool,
+    pub endpoint: Option<&'static str>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct ChannelsResponse {
-    pub channels: Vec<ChannelEntry>,
+impl ChannelCapabilities {
+    pub const fn new(platform: &'static str) -> Self {
+        Self {
+            platform,
+            configurable: false,
+            receive: false,
+            send: false,
+            probe: false,
+            listener: false,
+            endpoint: None,
+        }
+    }
+
+    pub fn in_build(mut self, arkret: bool) -> Self {
+        if !arkret && self.platform == "arkret" {
+            self = Self {
+                configurable: true,
+                ..Self::new("arkret")
+            };
+        }
+        self
+    }
+}
+
+macro_rules! platform {
+    ($id:literal, webhook $(, $flag:ident)*) => {
+        ChannelCapabilities { endpoint: Some(concat!("/webhooks/", $id)), receive:true, $($flag:true,)* ..ChannelCapabilities::new($id) }
+    };
+    ($id:literal $(, $flag:ident)*) => {
+        ChannelCapabilities { $($flag:true,)* ..ChannelCapabilities::new($id) }
+    };
+}
+
+pub const CHANNEL_CATALOG: &[ChannelCapabilities] = &[
+    platform!("discord", webhook, configurable, send, listener),
+    platform!("dingtalk", webhook, configurable, send, listener),
+    platform!("telegram", webhook, configurable, send, listener),
+    platform!("slack", webhook, configurable, send),
+    platform!("msteams", webhook, send),
+    platform!("webhook", webhook, configurable),
+    platform!("matrix", webhook, configurable, send, listener, probe),
+    ChannelCapabilities {
+        endpoint: Some("/_arkret/edge/applet/transactions"),
+        ..platform!("arkret", configurable, receive, send, listener, probe)
+    },
+    platform!("mattermost", webhook, configurable, send),
+    platform!("googlechat", webhook, configurable, send),
+    platform!("line", webhook, configurable, send),
+    platform!("qq", webhook, configurable, send),
+    platform!("wechat", webhook, configurable, send),
+    platform!("feishu", webhook, configurable, send, listener),
+    platform!("irc", webhook, configurable, send),
+    platform!("whatsapp", webhook, configurable, send),
+    platform!("signal", webhook, configurable),
+    platform!("zalo", webhook, configurable, send),
+    platform!("nostr", configurable),
+    platform!("imessage", configurable),
+    platform!("nextcloud", configurable),
+    platform!("twitch", configurable),
+    platform!("tlon", configurable),
+];
+
+pub fn channel_capabilities(platform: &str) -> Option<ChannelCapabilities> {
+    CHANNEL_CATALOG
+        .iter()
+        .find(|entry| entry.platform == platform)
+        .copied()
 }
 
 /// The unfiltered status response. The two maps have different keys and denominators.
@@ -74,6 +143,7 @@ pub struct ChannelStatusSnapshot {
     pub running: bool,
     pub connected: bool,
     pub last_error: Option<String>,
+    pub runtime_capability: Option<String>,
     pub recovery_phase: Option<String>,
     pub health_state: Option<String>,
     pub last_message_time: Option<u64>,
@@ -133,6 +203,22 @@ mod tests {
     use serde_json::json;
 
     use super::{ChannelsStatusSnapshot, channel_config_key_is_sensitive};
+
+    #[test]
+    fn catalog_has_unique_ids_and_explicit_ingress() {
+        let mut ids = std::collections::HashSet::new();
+        for spec in super::CHANNEL_CATALOG {
+            assert!(ids.insert(spec.platform));
+            assert!(spec.endpoint.is_none() || spec.receive);
+        }
+        let whatsapp = super::channel_capabilities("whatsapp").unwrap();
+        assert_eq!(whatsapp.endpoint, Some("/webhooks/whatsapp"));
+        assert!(whatsapp.configurable && whatsapp.send && !whatsapp.listener && !whatsapp.probe);
+        let disabled = super::channel_capabilities("arkret")
+            .unwrap()
+            .in_build(false);
+        assert!(disabled.endpoint.is_none() && !disabled.receive && !disabled.send);
+    }
 
     #[test]
     fn channel_secret_schema_covers_conventional_and_explicit_keys() {
