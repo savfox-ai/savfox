@@ -1097,7 +1097,40 @@ impl ArkretHttpClient {
         if let Some(realm) = stream.realm_id() {
             return Ok(realm.clone());
         }
-        Ok(self.sidecar_creation(stream).await?.1.source_realm_id)
+        // A service grant can list project locators, but cannot read a
+        // private history snapshot. Verify creation under a scoped grant.
+        if let Some(realm) = self
+            .session_provider
+            .as_ref()
+            .and_then(|provider| provider.factory().content_realm.as_ref())
+        {
+            let content = self.for_realm(realm).await?;
+            let source = content.sidecar_creation(stream).await?.1.source_realm_id;
+            anyhow::ensure!(&source == realm, "private stream has another project");
+            return Ok(source);
+        }
+        let cached = self.cached_content_realms()?;
+        for realm in &cached {
+            if self.matches_private_project(stream, realm).await {
+                return Ok(realm.clone());
+            }
+        }
+        for realm in self.joined_realm_locators().await? {
+            if !cached.contains(&realm) && self.matches_private_project(stream, &realm).await {
+                return Ok(realm);
+            }
+        }
+        anyhow::bail!("no authorized project found for the installed private stream")
+    }
+
+    async fn matches_private_project(&self, stream: &arkret::StreamRef, realm: &RealmId) -> bool {
+        let Ok(content) = self.for_realm(realm).await else {
+            return false;
+        };
+        content
+            .sidecar_creation(stream)
+            .await
+            .is_ok_and(|(_, creation)| &creation.source_realm_id == realm)
     }
 
     pub async fn sidecar_creation(
@@ -1106,6 +1139,19 @@ impl ArkretHttpClient {
     ) -> anyhow::Result<(
         arkret::AccountId,
         arkret_models_collaboration::events_payloads::SidecarCreatePayload,
+    )> {
+        let (owner, payload, _) = self.sidecar_protection(stream, None).await?;
+        Ok((owner, payload))
+    }
+
+    async fn sidecar_protection(
+        &self,
+        stream: &arkret::StreamRef,
+        request: Option<&arkret::CommittedEventRef>,
+    ) -> anyhow::Result<(
+        arkret::AccountId,
+        arkret_models_collaboration::events_payloads::SidecarCreatePayload,
+        bool,
     )> {
         let own = self.own_station()?;
         let snapshot = own.snapshot_head(stream).await?;
@@ -1124,7 +1170,74 @@ impl ArkretHttpClient {
             .actor_id
             .as_account_id()
             .context("Sidecar creation must name its owner")?;
-        Ok((owner.clone(), payload))
+        let cut = snapshot.value()?;
+        if let Some(reference) = request {
+            anyhow::ensure!(
+                &reference.stream_ref == stream
+                    && cut
+                        .retention_and_history_floor
+                        .stream_floors
+                        .iter()
+                        .any(|floor| &floor.stream_ref == stream
+                            && floor.oldest_position <= reference.stream_position)
+                    && cut
+                        .visible_stream_heads
+                        .iter()
+                        .any(|head| &head.stream_ref == stream
+                            && (head.stream_position > reference.stream_position
+                                || (head.stream_position == reference.stream_position
+                                    && head.commit_id == reference.commit_id))),
+                "private request is outside current authorized history"
+            );
+        }
+        let plaintext = payload.encryption_mode
+            == arkret_models_collaboration::sidecar::SidecarEncryptionMode::PlaintextAllowed
+            && !cut.current_state_entries.iter().any(|row| {
+                matches!(
+                    row,
+                    arkret::CurrentState::Value {
+                        selector: arkret::CurrentSelector::MlsGroup { .. },
+                        ..
+                    }
+                )
+            });
+        Ok((owner.clone(), payload, plaintext))
+    }
+
+    /// Only previously admitted endpoints have a durable stream checkpoint.
+    /// A cursor selects a candidate, H still has to authorize this exact grant.
+    pub async fn require_plaintext_sidecar(
+        &self,
+        stream: &arkret::StreamRef,
+        controller: &arkret::AccountId,
+        request: Option<&arkret::CommittedEventRef>,
+    ) -> anyhow::Result<()> {
+        let (owner, _, plaintext) = self.sidecar_protection(stream, request).await?;
+        anyhow::ensure!(
+            &owner == controller && plaintext,
+            "private plaintext authority is not current"
+        );
+        Ok(())
+    }
+
+    pub async fn private_reply_is_plaintext(&self, event: &arkret::Event) -> anyhow::Result<bool> {
+        let (route, request, plaintext, controller) = self
+            .private_exchanges
+            .as_ref()
+            .context("private exchange evidence unavailable")?
+            .response_source(event)?
+            .context("private request is no longer open")?;
+        let reader = self.for_realm(&route.realm_id).await?;
+        let (owner, creation, current) = reader
+            .sidecar_protection(&event.stream_ref()?, Some(&request))
+            .await?;
+        anyhow::ensure!(
+            owner.canonical_key()? == controller
+                && creation.source_realm_id == route.realm_id
+                && current == plaintext,
+            "private reply authority or protection changed"
+        );
+        Ok(plaintext)
     }
 
     pub async fn for_stream(&self, stream: &arkret::StreamRef) -> anyhow::Result<Self> {
@@ -1142,6 +1255,8 @@ impl ArkretHttpClient {
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(
             &self
+                .for_realm(realm)
+                .await?
                 .project_for_stream(&arkret::StreamRef::from_scope(scope, None)?)
                 .await?
                 == realm,
@@ -1233,9 +1348,15 @@ impl ArkretHttpClient {
             && matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
         {
             let route = self.private_response_route(event)?;
-            return self
+            let scoped = self
                 .for_message_route(&event.scope_ref, &route.realm_id, &route.strand_id)
-                .await;
+                .await?;
+            anyhow::ensure!(
+                scoped.private_reply_is_plaintext(event).await?
+                    == event.payload.contains_key("content"),
+                "private submission changed protection"
+            );
+            return Ok(scoped);
         }
         self.for_stream(&event.stream_ref()?).await
     }

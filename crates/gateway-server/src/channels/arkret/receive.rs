@@ -1795,13 +1795,33 @@ async fn scan_installed_scopes(
     // the current cache can legitimately be empty at the first receive tick.
     let service_id = account_subscription_service_id(channel, account)?;
     let endpoint = account_mls_endpoint(account)?;
-    let scopes = installed_scan_scopes(
+    let cursors = account_store.cursor_scopes()?;
+    let installed = installed_scan_scopes(
         &state,
-        account_store.cursor_scopes()?,
+        cursors.clone(),
         &actor,
         service_id.as_ref(),
         &endpoint,
     )?;
+    let mut scopes = installed.clone();
+    for cursor in cursors {
+        if let garth::CursorScope::CommitStream {
+            service_id: station,
+            stream_ref: stream @ arkret::StreamRef::Sidecar { .. },
+        } = cursor
+            && station == service_id
+            && let arkret::StreamRef::Sidecar { sidecar_id } = &stream
+            && !state.mls_group_states.contains_key(
+                (arkret::ScopeRef::Sidecar {
+                    sidecar_id: sidecar_id.clone(),
+                })
+                .canonical_mls_group_id()?
+                .as_str(),
+            )
+        {
+            scopes.insert(stream);
+        }
+    }
     for stream_ref in scopes {
         let scope = garth::CursorScope::CommitStream {
             service_id: service_id.clone(),
@@ -1818,6 +1838,15 @@ async fn scan_installed_scopes(
                     .map_err(receive_storage_error)?;
                 let content = client.for_stream(&stream_ref).await?;
                 let client = &content;
+                if !installed.contains(&stream_ref) {
+                    client
+                        .require_plaintext_sidecar(
+                            &stream_ref,
+                            &account.controller_account_id,
+                            None,
+                        )
+                        .await?;
+                }
                 let own = client.own_station()?;
                 let mut replica =
                     garth::own_station_results::OwnStationReplica::for_stream(stream_ref.clone());

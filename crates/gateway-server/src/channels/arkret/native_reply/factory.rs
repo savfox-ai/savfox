@@ -633,13 +633,7 @@ impl NativeReceiver {
                 sidecar_exchange: None,
             };
             let mut event = build_message_create_event(&request)?;
-            apply_account_outbound_encryption(
-                crypto,
-                source.accepted.event.scope_ref.effective_scope_key()?,
-                &mut event,
-                None,
-                None,
-            )?;
+            apply_account_outbound_encryption(crypto, false, &mut event, None, None)?;
             let authored = savfox_channels::arkret::finalize_outbound_event(event)?;
             let key = account
                 .key_ref

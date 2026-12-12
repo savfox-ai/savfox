@@ -84,6 +84,7 @@ pub enum ArkretInboundSkipReason {
     KindNotMessageCreate,
     MissingRequiredField(&'static str),
     EncryptedContent,
+    PlaintextSidecar,
     UnsupportedContentKind(String),
     UnsupportedNotificationKind(String),
     LoopbackFromAccount,
@@ -93,11 +94,7 @@ pub enum ArkretInboundSkipReason {
     /// does not contain this account's principal: the request is treated as
     /// nonexistent — no execution, no error (`zh/models/sidecar.md` §7.2.2).
     SidecarNotAddressed,
-    /// `ak.sidecar.exchange.control` delivered on a private Strand this
-    /// runtime is an MLS member of. It is never dispatched to the agent, but
-    /// it is the only source of terminal exchange state (§7.2.3), so the
-    /// gateway decrypts and folds it instead of discarding it as a non-message
-    /// kind.
+    /// Owner controls fold into exchange state without triggering the Agent.
     SidecarExchangeControl,
 }
 
@@ -155,7 +152,7 @@ pub fn classify_message_event(event: &Value, account_id: &str) -> ArkretInboundE
             )
         }
         Err(_) if message_content_has_encrypted_carrier(&event_envelope.payload) => {
-            skip_encrypted_sdk_event(&event_envelope, account_id)
+            defer_message(&event_envelope, account_id)
         }
         Err(_) => skip_sdk_event(
             &event_envelope,
@@ -176,14 +173,10 @@ fn classify_sdk_message_create(
 ) -> ArkretInboundEventOutcome {
     if payload.encrypted_content.is_some() || message_content_has_encrypted_carrier(&event.payload)
     {
-        return skip_encrypted_sdk_event(event, account_id);
+        return defer_message(event, account_id);
     }
     if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
-        return skip_sdk_event(
-            event,
-            account_id,
-            ArkretInboundSkipReason::MissingRequiredField("encrypted_content"),
-        );
+        return defer_message(event, account_id);
     }
     let Some(content) = payload.content.as_ref() else {
         return skip_sdk_event(
@@ -597,9 +590,7 @@ fn skip_event(
     }))
 }
 
-/// `ak.sidecar.exchange.control` carries only private-Strand routing and
-/// ciphertext on the wire (§7.2.3). Surface both so the gateway can decrypt and
-/// fold it; the plaintext never reaches the agent pipeline.
+/// Controls fold into exchange state only after verified private delivery.
 fn classify_sidecar_exchange_control(
     event: &arkret::Event,
     account_id: &str,
@@ -705,7 +696,7 @@ fn skip_notification(
     }))
 }
 
-fn skip_encrypted_sdk_event(event: &arkret::Event, account_id: &str) -> ArkretInboundEventOutcome {
+fn defer_message(event: &arkret::Event, account_id: &str) -> ArkretInboundEventOutcome {
     let message = event.as_message_create().ok();
     ArkretInboundEventOutcome::Skip(Box::new(ArkretInboundSkippedEvent {
         account_id: account_id.to_owned(),
@@ -733,7 +724,16 @@ fn skip_encrypted_sdk_event(event: &arkret::Event, account_id: &str) -> ArkretIn
             .as_ref()
             .and_then(|payload| payload.track_name.clone()),
         causal_after_event_ids: Vec::new(),
-        reason: ArkretInboundSkipReason::EncryptedContent,
+        reason: if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+            && message.as_ref().is_some_and(|m| {
+                m.content.is_some()
+                    && m.encrypted_content.is_none()
+                    && m.encrypted_metadata.is_none()
+            }) {
+            ArkretInboundSkipReason::PlaintextSidecar
+        } else {
+            ArkretInboundSkipReason::EncryptedContent
+        },
     }))
 }
 

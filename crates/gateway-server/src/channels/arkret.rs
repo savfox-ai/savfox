@@ -1299,8 +1299,8 @@ fn queued_message_matches_runtime(
         return Ok(false);
     }
     if event.kind == "ak.message.create"
-        && (matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
-            || crypto_store.realm_requires_e2ee(event.scope_ref.effective_scope_key()?)?)
+        && !matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+        && crypto_store.realm_requires_e2ee(event.scope_ref.effective_scope_key()?)?
         && !event.payload.contains_key("encrypted_content")
     {
         return Ok(false);
@@ -1410,7 +1410,7 @@ async fn check_message_route(
     }
     if matches!(scope, arkret::ScopeRef::Sidecar { .. }) {
         // Fresh replies come from a verified, addressed exchange. Queued originals
-        // were signed by this runtime and retain both native encrypted carriers.
+        // retain the verified request's protection and signed carriers.
         // Coland checks current participation and effective membership on submit.
         client.require_reply_strand(strand)?;
         return Ok(());
@@ -1471,7 +1471,15 @@ async fn check_queued_publication(
         };
         if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
             anyhow::ensure!(
-                event.payload.contains_key("encrypted_metadata"),
+                (event.payload.contains_key("encrypted_metadata")
+                    && event.payload.contains_key("encrypted_content"))
+                    || (event.payload.contains_key("content")
+                        && event
+                            .payload
+                            .get("metadata")
+                            .and_then(sidecar_binding_from_metadata_plaintext)
+                            .is_some_and(|binding| binding.role
+                                == arkret::SidecarExchangeRole::UserFacingResponse)),
                 "signed Sidecar reply lacks private exchange metadata"
             );
         }
@@ -1481,6 +1489,13 @@ async fn check_queued_publication(
             .await?;
         stage = "route_authority";
         check_message_route(&client, store, account, &event.scope_ref, &realm, &strand).await?;
+        if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
+            anyhow::ensure!(
+                client.private_reply_is_plaintext(event).await?
+                    == event.payload.contains_key("content"),
+                "queued private reply protection changed"
+            );
+        }
         anyhow::Ok(verified)
     }
     .await;
@@ -1799,6 +1814,20 @@ async fn handle_account_client_event(
             // A missing historical dependency must retry this durable delivery.
             apply_account_accepted_mls_commit(client, crypto_store, &accepted_view, account)
                 .await?;
+            if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+                && matches!(
+                    event.kind,
+                    arkret::EventKind::SidecarAudienceConfirm | arkret::EventKind::MlsGenesis
+                )
+                && event.actor_id.as_account_id() == Some(&account.controller_account_id)
+            {
+                SidecarExchangeStore::for_account(
+                    &gateway_channel.config().savfox_home,
+                    &channel.id,
+                    &account.id,
+                )
+                .supersede_requests_before(&account.controller_account_id, &accepted_ref)?;
+            }
             let causal_after_event_ids = event
                 .semantic_refs
                 .iter()
@@ -1812,6 +1841,11 @@ async fn handle_account_client_event(
             for skipped in &mut parsed.skipped {
                 if skipped.encrypted_payload.is_none()
                     && skipped.encrypted_metadata_payload.is_none()
+                    && !matches!(
+                        skipped.reason,
+                        ArkretInboundSkipReason::PlaintextSidecar
+                            | ArkretInboundSkipReason::SidecarExchangeControl
+                    )
                 {
                     continue;
                 }
@@ -3181,7 +3215,16 @@ async fn handle_parsed_account_events(
         });
         match skipped.reason {
             ArkretInboundSkipReason::EncryptedContent
+            | ArkretInboundSkipReason::PlaintextSidecar
             | ArkretInboundSkipReason::SidecarExchangeControl => {
+                if matches!(
+                    skipped.reason,
+                    ArkretInboundSkipReason::PlaintextSidecar
+                        | ArkretInboundSkipReason::SidecarExchangeControl
+                ) && skipped.accepted_view.is_none()
+                {
+                    continue;
+                }
                 if skipped
                     .encrypted_payload
                     .as_ref()
@@ -3200,7 +3243,7 @@ async fn handle_parsed_account_events(
                     crypto_store.clear_unable_to_decrypt(event_id)?;
                     continue;
                 }
-                let decrypted = try_handle_encrypted_account_skip(
+                let decrypted = try_handle_protected_account_event(
                     provider,
                     client,
                     &skipped,
@@ -3701,7 +3744,7 @@ async fn dispatch_authorized_agent_event(
     Ok(())
 }
 
-async fn try_handle_encrypted_account_skip(
+async fn try_handle_protected_account_event(
     provider: &ArkretAgentSessionProvider,
     client: &ArkretHttpClient,
     skipped: &ArkretInboundSkippedEvent,
@@ -3713,34 +3756,38 @@ async fn try_handle_encrypted_account_skip(
     gateway_channel: &Arc<GatewayChannel>,
     session_store: &Arc<SessionStore>,
 ) -> anyhow::Result<bool> {
-    let native_sidecar = skipped
-        .encrypted_payload
+    let accepted_private = skipped
+        .accepted_view
         .as_ref()
-        .or(skipped.encrypted_metadata_payload.as_ref())
-        .is_some_and(|payload| {
-            matches!(payload.original.scope_ref, arkret::ScopeRef::Sidecar { .. })
-        });
-    if native_sidecar && skipped.accepted_ref.is_none() {
-        // A shape-only query cannot execute a request or consume its MLS ratchet
-        // ahead of the verified stream delivery.
-        return Ok(false);
-    }
-    if native_sidecar {
+        .map(|view| &view.event)
+        .filter(|event| matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }));
+    let native_sidecar = accepted_private.is_some();
+    if let Some(event) = accepted_private {
         let reference = skipped
             .accepted_ref
             .as_ref()
-            .expect("native accepted reference checked");
-        let payload = skipped
-            .encrypted_payload
-            .as_ref()
-            .or(skipped.encrypted_metadata_payload.as_ref())
-            .expect("native payload checked");
+            .context("private delivery has no verified Commit")?;
         anyhow::ensure!(
             skipped.event_id.as_deref() == Some(reference.event_id.as_str())
-                && reference.stream_ref
-                    == arkret::StreamRef::from_scope(&payload.original.scope_ref, None)?,
+                && event.event_id == reference.event_id
+                && event.stream_ref()? == reference.stream_ref
+                && skipped
+                    .encrypted_payload
+                    .iter()
+                    .chain(skipped.encrypted_metadata_payload.iter())
+                    .all(|payload| &payload.original == event),
             "Sidecar content differs from its verified accepted stream identity"
         );
+    } else if matches!(
+        skipped.reason,
+        ArkretInboundSkipReason::PlaintextSidecar | ArkretInboundSkipReason::SidecarExchangeControl
+    ) || skipped
+        .encrypted_payload
+        .iter()
+        .chain(skipped.encrypted_metadata_payload.iter())
+        .any(|payload| matches!(payload.original.scope_ref, arkret::ScopeRef::Sidecar { .. }))
+    {
+        return Ok(false);
     }
     if arkret_sender_is_account_principal(skipped.sender_did.as_deref(), account)
         && inbound_mode != AccountInboundMode::Hydrate
@@ -3767,6 +3814,38 @@ async fn try_handle_encrypted_account_skip(
         fold_sidecar_exchange_control(skipped, crypto_store, channel, account, gateway_channel)
             .await?;
         return Ok(true);
+    }
+    if skipped.reason == ArkretInboundSkipReason::PlaintextSidecar {
+        let event = accepted_private.context("missing private message")?;
+        if !account_allows_event_read(account) || inbound_mode != AccountInboundMode::Trigger {
+            return Ok(true);
+        }
+        client
+            .require_plaintext_sidecar(
+                &event.stream_ref()?,
+                &account.controller_account_id,
+                skipped.accepted_ref.as_ref(),
+            )
+            .await?;
+        let content = event
+            .payload
+            .get("content")
+            .context("missing private content")?;
+        return handle_account_content(
+            provider,
+            client,
+            skipped,
+            inbound_mode,
+            crypto_store,
+            channel,
+            account,
+            account_store,
+            gateway_channel,
+            session_store,
+            event,
+            content,
+        )
+        .await;
     }
     let Some(payload) = skipped.encrypted_payload.as_ref() else {
         return Ok(false);
@@ -3903,133 +3982,21 @@ async fn try_handle_encrypted_account_skip(
                 );
                 return Ok(true);
             }
-            let Some(body) = decrypted_text_body(&content) else {
-                warn!(
-                    account_id = %account.id,
-                    event_id = skipped.event_id.as_deref().unwrap_or("<unknown>"),
-                    "arkret: decrypted encrypted account event but content is not displayable text"
-                );
-                return Ok(false);
-            };
-            let Some(event_id) = skipped.event_id.clone() else {
-                return Ok(false);
-            };
-            let Some(realm_id) = skipped.realm_id.clone() else {
-                return Ok(false);
-            };
-            let Some(sender_did) = skipped.sender_did.clone() else {
-                return Ok(false);
-            };
-            if inbound_mode == AccountInboundMode::Hydrate {
-                if let Some(strand_id) = skipped.strand_id.as_ref() {
-                    crate::arkret_delivery::ArkretExecutionBindingStore::new(
-                        &gateway_channel.config().savfox_home,
-                    )
-                    .hydrate_event(
-                        crate::arkret_delivery::RemoteConversationKey {
-                            channel_config_id: channel.id.clone(),
-                            account_id: account.id.clone(),
-                            realm_id: realm_id.clone(),
-                            strand_id: strand_id.clone(),
-                            stream_ref: arkret::StreamRef::from_scope(
-                                &payload.original.scope_ref,
-                                None,
-                            )?,
-                        },
-                        crate::arkret_delivery::RemoteContextEvent {
-                            event_id: event_id.clone(),
-                            sender_did: sender_did.clone(),
-                            sender_kind: if sender_did.eq_ignore_ascii_case(&account.principal_id) {
-                                "agent".to_owned()
-                            } else {
-                                "human".to_owned()
-                            },
-                            body,
-                            received_at: Utc::now(),
-                        },
-                    )
-                    .await?;
-                }
-                return Ok(true);
-            }
-            let (sidecar_exchange, realm_id, strand_id) = match consume_sidecar_exchange_binding(
+            handle_account_content(
                 provider,
+                client,
                 skipped,
+                inbound_mode,
                 crypto_store,
                 channel,
                 account,
+                account_store,
                 gateway_channel,
-                &event_id,
+                session_store,
+                &payload.original,
+                &content,
             )
-            .await?
-            {
-                SidecarConsumeOutcome::NoBinding => (None, realm_id, skipped.strand_id.clone()),
-                SidecarConsumeOutcome::DropSilently => return Ok(true),
-                SidecarConsumeOutcome::Execute(context, route) => (
-                    Some(context),
-                    route.realm_id.to_string(),
-                    Some(route.strand_id.to_string()),
-                ),
-            };
-            let event = ArkretInboundEvent {
-                account_id: skipped.account_id.clone(),
-                event_id,
-                realm_id: realm_id.clone(),
-                scope_ref: payload.original.scope_ref.clone(),
-                chat_type: if crypto_store
-                    .direct_conversation_binding_event_ref(&realm_id)?
-                    .is_some()
-                    || crypto_store.realm_is_direct_conversation(&realm_id)?
-                {
-                    Some("dm".to_owned())
-                } else {
-                    skipped.chat_type.clone()
-                },
-                participant_count: skipped.participant_count,
-                strand_id,
-                sender_did,
-                sender_actor_id: skipped.sender_actor_id.clone(),
-                body,
-                thread_root_id: skipped.reply_to.clone(),
-                mentioned_account_ids: structured_mention_account_ids(&content),
-                sidecar_exchange,
-            };
-            if inbound_mode == AccountInboundMode::Trigger && !native_sidecar {
-                hydrate_conversation_before_trigger(
-                    provider,
-                    client,
-                    &event,
-                    channel,
-                    account,
-                    account_store,
-                    crypto_store,
-                    gateway_channel,
-                    session_store,
-                )
-                .await?;
-            }
-            if native_sidecar {
-                dispatch_to_agent(
-                    provider,
-                    crypto_store,
-                    event,
-                    channel,
-                    account,
-                    Arc::clone(gateway_channel),
-                    Arc::clone(session_store),
-                )
-                .await?;
-            } else {
-                dispatch_authorized_agent_event(
-                    event,
-                    channel,
-                    account,
-                    Arc::clone(gateway_channel),
-                    Arc::clone(session_store),
-                )
-                .await?;
-            }
-            Ok(true)
+            .await
         }
         Ok(ArkretDecryptDetailedOutcome::MissingGroupState) => {
             record_account_unable_to_decrypt(
@@ -4070,6 +4037,147 @@ async fn try_handle_encrypted_account_skip(
             Err(err)
         }
     }
+}
+
+async fn handle_account_content(
+    provider: &ArkretAgentSessionProvider,
+    client: &ArkretHttpClient,
+    skipped: &ArkretInboundSkippedEvent,
+    inbound_mode: AccountInboundMode,
+    crypto_store: &FileArkretCryptoStore,
+    channel: &ArkretChannelConfig,
+    account: &ArkretAccountConfig,
+    account_store: &garth::FileStore,
+    gateway_channel: &Arc<GatewayChannel>,
+    session_store: &Arc<SessionStore>,
+    original: &arkret::Event,
+    content: &serde_json::Value,
+) -> anyhow::Result<bool> {
+    let native_sidecar = matches!(original.scope_ref, arkret::ScopeRef::Sidecar { .. });
+    let Some(body) = decrypted_text_body(content) else {
+        warn!(
+            account_id = %account.id,
+            event_id = skipped.event_id.as_deref().unwrap_or("<unknown>"),
+            "arkret: account event but content is not displayable text"
+        );
+        return Ok(native_sidecar);
+    };
+    let Some(event_id) = skipped.event_id.clone() else {
+        return Ok(native_sidecar);
+    };
+    let Some(realm_id) = skipped.realm_id.clone() else {
+        return Ok(native_sidecar);
+    };
+    let Some(sender_did) = skipped.sender_did.clone() else {
+        return Ok(native_sidecar);
+    };
+    if inbound_mode == AccountInboundMode::Hydrate {
+        if let Some(strand_id) = skipped.strand_id.as_ref() {
+            crate::arkret_delivery::ArkretExecutionBindingStore::new(
+                &gateway_channel.config().savfox_home,
+            )
+            .hydrate_event(
+                crate::arkret_delivery::RemoteConversationKey {
+                    channel_config_id: channel.id.clone(),
+                    account_id: account.id.clone(),
+                    realm_id: realm_id.clone(),
+                    strand_id: strand_id.clone(),
+                    stream_ref: arkret::StreamRef::from_scope(&original.scope_ref, None)?,
+                },
+                crate::arkret_delivery::RemoteContextEvent {
+                    event_id: event_id.clone(),
+                    sender_did: sender_did.clone(),
+                    sender_kind: if sender_did.eq_ignore_ascii_case(&account.principal_id) {
+                        "agent".to_owned()
+                    } else {
+                        "human".to_owned()
+                    },
+                    body,
+                    received_at: Utc::now(),
+                },
+            )
+            .await?;
+        }
+        return Ok(true);
+    }
+    let (sidecar_exchange, realm_id, strand_id) = match consume_sidecar_exchange_binding(
+        provider,
+        skipped,
+        crypto_store,
+        channel,
+        account,
+        gateway_channel,
+        &event_id,
+    )
+    .await?
+    {
+        SidecarConsumeOutcome::NoBinding => (None, realm_id, skipped.strand_id.clone()),
+        SidecarConsumeOutcome::DropSilently => return Ok(true),
+        SidecarConsumeOutcome::Execute(context, route) => (
+            Some(context),
+            route.realm_id.to_string(),
+            Some(route.strand_id.to_string()),
+        ),
+    };
+    let event = ArkretInboundEvent {
+        account_id: skipped.account_id.clone(),
+        event_id,
+        realm_id: realm_id.clone(),
+        scope_ref: original.scope_ref.clone(),
+        chat_type: if crypto_store
+            .direct_conversation_binding_event_ref(&realm_id)?
+            .is_some()
+            || crypto_store.realm_is_direct_conversation(&realm_id)?
+        {
+            Some("dm".to_owned())
+        } else {
+            skipped.chat_type.clone()
+        },
+        participant_count: skipped.participant_count,
+        strand_id,
+        sender_did,
+        sender_actor_id: skipped.sender_actor_id.clone(),
+        body,
+        thread_root_id: skipped.reply_to.clone(),
+        mentioned_account_ids: structured_mention_account_ids(content),
+        sidecar_exchange,
+    };
+    if inbound_mode == AccountInboundMode::Trigger && !native_sidecar {
+        hydrate_conversation_before_trigger(
+            provider,
+            client,
+            &event,
+            channel,
+            account,
+            account_store,
+            crypto_store,
+            gateway_channel,
+            session_store,
+        )
+        .await?;
+    }
+    if native_sidecar {
+        dispatch_to_agent(
+            provider,
+            crypto_store,
+            event,
+            channel,
+            account,
+            Arc::clone(gateway_channel),
+            Arc::clone(session_store),
+        )
+        .await?;
+    } else {
+        dispatch_authorized_agent_event(
+            event,
+            channel,
+            account,
+            Arc::clone(gateway_channel),
+            Arc::clone(session_store),
+        )
+        .await?;
+    }
+    Ok(true)
 }
 
 /// Disposition of one decrypted inbound Event with respect to the Agent
@@ -4170,25 +4278,28 @@ async fn fold_sidecar_exchange_control(
     if !account_allows_event_read(account) {
         return Ok(());
     }
-    let (Some(actor_id), Some(strand_id), Some(payload), Some(event_id), Some(accepted_ref)) = (
+    let (Some(actor_id), Some(strand_id), Some(event_id), Some(accepted_ref), Some(view)) = (
         skipped.sender_actor_id.as_ref(),
         skipped.strand_id.as_deref(),
-        skipped.encrypted_payload.as_ref(),
         skipped.event_id.as_deref(),
         skipped.accepted_ref.as_ref(),
+        skipped.accepted_view.as_ref(),
     ) else {
         return Ok(());
     };
-    let ArkretDecryptDetailedOutcome::Decrypted {
-        content: plaintext, ..
-    } = crypto_store.try_decrypt_accepted_event_content_detailed(accepted_ref, payload)?
-    else {
-        debug!(
-            account_id = %account.id,
-            event_id,
-            "arkret: Sidecar exchange control could not be decrypted; leaving exchange state unchanged"
-        );
-        anyhow::bail!("Sidecar exchange control is waiting for verified MLS decryption");
+    let plaintext = if let Some(payload) = skipped.encrypted_payload.as_ref() {
+        let ArkretDecryptDetailedOutcome::Decrypted { content, .. } =
+            crypto_store.try_decrypt_accepted_event_content_detailed(accepted_ref, payload)?
+        else {
+            anyhow::bail!("Sidecar exchange control is waiting for verified MLS decryption");
+        };
+        content
+    } else {
+        view.event
+            .payload
+            .get("plaintext_control")
+            .context("private control representation unavailable")?
+            .clone()
     };
     // The outer payload strand and the delivery strand are the same value here
     // because the delivery strand is read from that payload; passing both keeps
@@ -4288,9 +4399,11 @@ async fn consume_sidecar_exchange_binding(
     gateway_channel: &Arc<GatewayChannel>,
     event_id: &str,
 ) -> anyhow::Result<SidecarConsumeOutcome> {
-    let native_sidecar = skipped.encrypted_payload.as_ref().is_some_and(|payload| {
-        matches!(payload.original.scope_ref, arkret::ScopeRef::Sidecar { .. })
-    });
+    let native_sidecar = skipped
+        .accepted_view
+        .as_ref()
+        .is_some_and(|view| matches!(view.event.scope_ref, arkret::ScopeRef::Sidecar { .. }));
+    let plaintext = skipped.reason == ArkretInboundSkipReason::PlaintextSidecar;
     let non_request = || {
         if native_sidecar {
             SidecarConsumeOutcome::DropSilently
@@ -4298,36 +4411,43 @@ async fn consume_sidecar_exchange_binding(
             SidecarConsumeOutcome::NoBinding
         }
     };
-    let Some(metadata_payload) = skipped.encrypted_metadata_payload.as_ref() else {
-        return Ok(non_request());
-    };
-    let decrypted_metadata = match skipped.accepted_ref.as_ref().filter(|_| native_sidecar) {
-        Some(reference) => {
-            crypto_store.try_decrypt_accepted_event_content_detailed(reference, metadata_payload)
-        }
-        None => crypto_store.try_decrypt_event_content_detailed(metadata_payload),
-    };
-    let Ok(ArkretDecryptDetailedOutcome::Decrypted {
-        content: metadata_plaintext,
-        ..
-    }) = (match decrypted_metadata {
-        Err(error) if native_sidecar => {
-            return Err(error.context("decrypt verified Sidecar metadata"));
-        }
-        other => other,
-    })
-    else {
+    let metadata_plaintext = if plaintext {
+        let Some(value) = skipped
+            .accepted_view
+            .as_ref()
+            .and_then(|v| v.event.payload.get("metadata"))
+        else {
+            return Ok(non_request());
+        };
+        value.clone()
+    } else {
+        let Some(metadata_payload) = skipped.encrypted_metadata_payload.as_ref() else {
+            return Ok(non_request());
+        };
         if native_sidecar {
-            anyhow::bail!("verified Sidecar metadata is waiting for MLS decryption");
+            anyhow::ensure!(
+                skipped
+                    .encrypted_payload
+                    .as_ref()
+                    .is_some_and(|payload| payload.original == metadata_payload.original),
+                "private metadata and content differ"
+            );
         }
-        // Fail closed to "no binding": the message is handled as an
-        // ordinary private message and never as an exchange participant.
-        debug!(
-            account_id = %account.id,
-            event_id,
-            "arkret: encrypted_metadata carrier could not be decrypted; treating event as non-exchange"
-        );
-        return Ok(non_request());
+        let result = match skipped.accepted_ref.as_ref().filter(|_| native_sidecar) {
+            Some(reference) => crypto_store
+                .try_decrypt_accepted_event_content_detailed(reference, metadata_payload),
+            None => crypto_store.try_decrypt_event_content_detailed(metadata_payload),
+        };
+        match result {
+            Ok(ArkretDecryptDetailedOutcome::Decrypted { content, .. }) => content,
+            Err(error) if native_sidecar => {
+                return Err(error.context("decrypt verified Sidecar metadata"));
+            }
+            _ if native_sidecar => {
+                anyhow::bail!("verified Sidecar metadata is waiting for MLS decryption")
+            }
+            _ => return Ok(non_request()),
+        }
     };
     let Some(binding) = sidecar_binding_from_metadata_plaintext(&metadata_plaintext) else {
         return Ok(non_request());
@@ -4339,12 +4459,6 @@ async fn consume_sidecar_exchange_binding(
         let Some(accepted) = skipped.accepted_view.as_ref() else {
             return Ok(SidecarConsumeOutcome::DropSilently);
         };
-        anyhow::ensure!(
-            skipped.encrypted_payload.as_ref().is_some_and(
-                |payload| payload.original.scope_ref == metadata_payload.original.scope_ref
-            ),
-            "Sidecar response content and metadata use different scopes"
-        );
         let context = SidecarExchangeContext {
             exchange_id: binding.exchange_id.clone(),
             request_event_id: binding
@@ -4362,7 +4476,10 @@ async fn consume_sidecar_exchange_binding(
             &channel.id,
             &account.id,
         );
-        let route = store.accepted_response_route(&accepted.event)?;
+        let Some(route) = store.open_response_route(&accepted.event)? else {
+            // A late response cannot reopen a superseded or unknown request.
+            return Ok(SidecarConsumeOutcome::DropSilently);
+        };
         if store
             .response_context(
                 &account.controller_account_id,
@@ -4427,17 +4544,7 @@ async fn consume_sidecar_exchange_binding(
                 .as_ref()
                 .expect("shape-checked request");
             let private_strand_id = request_context.source_track_ref.strand_id.as_str();
-            anyhow::ensure!(
-                native_sidecar
-                    && metadata_payload.original.scope_ref
-                        == skipped
-                            .encrypted_payload
-                            .as_ref()
-                            .expect("native content checked")
-                            .original
-                            .scope_ref,
-                "Sidecar request metadata differs from its native content or source Track"
-            );
+            anyhow::ensure!(native_sidecar, "request requires verified private delivery");
             ensure_fresh_runtime_authorization(
                 provider,
                 account,
@@ -4455,6 +4562,7 @@ async fn consume_sidecar_exchange_binding(
                 &context.exchange_id,
                 &context.request_event_id,
                 accepted_ref,
+                plaintext,
                 request_context,
             )? {
                 SidecarExchangeAdmission::Recorded => {}
@@ -4852,14 +4960,16 @@ pub(crate) async fn send_to_arkret_account(
         };
         let mut event = build_message_create_event(&request)?;
         apply_direct_reply_authority(&crypto_store, realm_id, &mut event)?;
-        if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
+        let plaintext = matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+            && client.private_reply_is_plaintext(&event).await?;
+        if !plaintext && matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
             crypto_store
                 .ensure_sidecar_content_root(&event, &account, client.own_station()?)
                 .await?;
         }
         apply_account_outbound_encryption(
             &crypto_store,
-            realm_id,
+            plaintext,
             &mut event,
             sidecar_exchange,
             delivery,
@@ -5042,11 +5152,32 @@ fn apply_direct_reply_authority(
 
 fn apply_account_outbound_encryption(
     crypto_store: &FileArkretCryptoStore,
-    realm_id: &str,
+    plaintext_sidecar: bool,
     event: &mut arkret::Event,
     sidecar_exchange: Option<&SidecarExchangeContext>,
     delivery: Option<&crate::arkret_delivery::DeliveryCorrelation>,
 ) -> anyhow::Result<()> {
+    if plaintext_sidecar {
+        anyhow::ensure!(
+            matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+                && event.payload.contains_key("content"),
+            "expected private message"
+        );
+        let group = event.scope_ref.canonical_mls_group_id()?;
+        let state = crypto_store.load()?;
+        anyhow::ensure!(
+            !state.mls_group_states.contains_key(group.as_str())
+                && !state.mls_station_currents.contains_key(group.as_str()),
+            "local private MLS activation conflicts with plaintext"
+        );
+        let metadata = build_user_facing_response_metadata(
+            sidecar_exchange.context("missing private response")?,
+        )?;
+        event
+            .payload
+            .insert("metadata".into(), serde_json::to_value(metadata)?);
+        return Ok(());
+    }
     if let Some(content_block) = event.payload.get("content").cloned() {
         match crypto_store.encrypt_content_block_for_scope(
             &event.scope_ref,
@@ -5092,12 +5223,7 @@ fn apply_account_outbound_encryption(
     {
         return Ok(());
     }
-    // The `role=user_facing_response` exchange binding lives only in
-    // `encrypted_metadata` plaintext, encrypted with the same MLS group as
-    // `encrypted_content`; carrying it in plaintext `metadata` is a
-    // `schema_violation` (zh/models/sidecar.md §8, forbidden-wire-fields
-    // `sidecar_exchange_binding`). Native Sidecar encryption is independent
-    // of the parent Realm policy.
+    // An MLS exchange always protects both carriers with the same native group.
     match crypto_store.encrypt_message_metadata_for_scope(
         &event.scope_ref,
         &metadata_plaintext,
@@ -5114,9 +5240,7 @@ fn apply_account_outbound_encryption(
             Ok(())
         }
         ArkretEncryptOutcome::PlaintextAllowed if sidecar_exchange.is_some() => {
-            anyhow::bail!(
-                "Arkret realm '{realm_id}' does not require E2EE; refusing to send a Sidecar exchange binding outside encrypted_metadata"
-            );
+            anyhow::bail!("private reply cannot use Realm plaintext policy");
         }
         ArkretEncryptOutcome::PlaintextAllowed => {
             event.payload.insert(
@@ -6352,16 +6476,45 @@ mod tests {
     /// fails closed instead of emitting the binding in plaintext
     /// (zh/models/sidecar.md §8, forbidden-wire-fields).
     #[test]
-    fn sidecar_reply_fails_closed_without_exact_native_group() {
-        let home = std::env::temp_dir().join(format!(
-            "savfox-arkret-sidecar-plaintext-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&home);
-        let crypto_store = FileArkretCryptoStore::for_account(&home, "c1", "support")
+    fn plaintext_private_reply_round_trips_via_accepted_delivery_path() {
+        let home = tempfile::tempdir().unwrap();
+        let crypto_store = FileArkretCryptoStore::for_account(home.path(), "c1", "support")
             .with_keyring_store(Arc::new(
                 savfox_keyring_store::tests::MockKeyringStore::default(),
             ));
+        let (context, mut request) = private_response_fixture();
+        let (account, _) = queued_message_fixture();
+        request.actor_account_id = account.actor_account_id;
+        let mut event = build_message_create_event(&request).unwrap();
+        apply_account_outbound_encryption(&crypto_store, true, &mut event, Some(&context), None)
+            .unwrap();
+        let mut authored = savfox_channels::arkret::finalize_outbound_event(event).unwrap();
+        let signer = arkret::signatures::Ed25519DetachedJwsSigner::new(
+            ed25519_dalek::SigningKey::from_bytes(&[73; 32]),
+            "did:web:agent.example#runtime-1",
+        );
+        savfox_channels::arkret::sign_outbound_event(&mut authored, &signer).unwrap();
+        let event = authored.into_event();
+        garth::InboundDecoder::new()
+            .try_decode_event(event.clone())
+            .unwrap();
+        let binding = sidecar_binding_from_metadata_plaintext(&event.payload["metadata"]).unwrap();
+        assert_eq!(
+            binding.request_event_id.unwrap().as_str(),
+            context.request_event_id
+        );
+        let savfox_channels::arkret::ArkretInboundEventOutcome::Skip(pending) =
+            savfox_channels::arkret::classify_message_event(
+                &serde_json::to_value(&event).unwrap(),
+                "support",
+            )
+        else {
+            panic!("private delivery expected");
+        };
+        assert_eq!(pending.reason, ArkretInboundSkipReason::PlaintextSidecar);
+    }
+
+    fn private_response_fixture() -> (SidecarExchangeContext, MessageCreateRequest) {
         let context = SidecarExchangeContext {
             exchange_id: "01904100-0000-7000-8000-0000000000aa".to_owned(),
             request_event_id: arkret::EventId::from_digest(
@@ -6392,12 +6545,27 @@ mod tests {
             thread_root_id: None,
             sidecar_exchange: Some(context.clone()),
         };
+        (context, request)
+    }
+
+    #[test]
+    fn sidecar_reply_fails_closed_without_exact_native_group() {
+        let home = std::env::temp_dir().join(format!(
+            "savfox-arkret-sidecar-plaintext-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let crypto_store = FileArkretCryptoStore::for_account(&home, "c1", "support")
+            .with_keyring_store(Arc::new(
+                savfox_keyring_store::tests::MockKeyringStore::default(),
+            ));
+        let (context, request) = private_response_fixture();
         let mut event = build_message_create_event(&request).expect("build");
 
         // The parent Realm policy cannot downgrade an independent private scope.
         let err = apply_account_outbound_encryption(
             &crypto_store,
-            realm_id().as_str(),
+            false,
             &mut event,
             Some(&context),
             None,
