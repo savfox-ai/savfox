@@ -2,28 +2,6 @@
 
 use super::*;
 
-/// Returns `true` for incremental "delta" events that arrive thousands of
-/// times per turn from a streaming model response. These are intentionally
-/// **not** persisted into the rollout: the final aggregated `ItemCompleted`
-/// (or `Message` etc.) carries the full content, and writing every token
-/// fragment to the rollout would dominate IO + allocation cost without
-/// adding any replay value.
-///
-/// Closes M11 in the security/quality review.
-fn is_streaming_delta_event(msg: &EventMsg) -> bool {
-    matches!(
-        msg,
-        EventMsg::AgentMessageDelta(_)
-            | EventMsg::AgentMessageContentDelta(_)
-            | EventMsg::AgentReasoningDelta(_)
-            | EventMsg::AgentReasoningRawContentDelta(_)
-            | EventMsg::ReasoningContentDelta(_)
-            | EventMsg::ReasoningRawContentDelta(_)
-            | EventMsg::PlanDelta(_)
-            | EventMsg::ExecCommandOutputDelta(_)
-    )
-}
-
 impl Session {
     /// Persist the event to rollout and send it to clients.
     pub(crate) async fn send_event(&self, turn_context: &TurnContext, msg: EventMsg) {
@@ -57,7 +35,7 @@ impl Session {
         // The final aggregated message / item already lands in rollout via
         // the ItemCompleted path, so persisting every fragment is pure IO
         // and allocation overhead with no replay benefit.
-        if !is_streaming_delta_event(&event.msg) {
+        if crate::event_queue::delta_bytes(&event.msg).is_none() {
             let rollout_items = [RolloutItem::EventMsg(event.msg.clone())];
             self.persist_rollout_items(&rollout_items).await;
         }
@@ -81,7 +59,7 @@ impl Session {
         // invoke it for streaming deltas. We guard anyway to keep the M11
         // invariant in one place and avoid surprise IO if a delta caller
         // is added in the future.
-        if !is_streaming_delta_event(&event.msg) {
+        if crate::event_queue::delta_bytes(&event.msg).is_none() {
             self.persist_rollout_items(&[RolloutItem::EventMsg(event.msg.clone())])
                 .await;
             self.flush_rollout().await;

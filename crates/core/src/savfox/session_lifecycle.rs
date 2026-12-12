@@ -16,7 +16,7 @@ impl SessionHandle {
         dynamic_tools: Vec<DynamicToolSpec>,
     ) -> SavfoxResult<SessionSpawnResult> {
         let (tx_sub, rx_sub) = async_channel::bounded(SUBMISSION_CHANNEL_CAPACITY);
-        let (tx_event, rx_event) = async_channel::unbounded();
+        let (tx_event, rx_event) = crate::event_queue::channel();
 
         let loaded_skills = skills_manager.skills_for_config(&config);
 
@@ -263,7 +263,7 @@ impl Session {
         auth_manager: Arc<AuthManager>,
         models_manager: Arc<ModelsManager>,
         exec_policy: ExecPolicyManager,
-        tx_event: Sender<Event>,
+        tx_event: crate::event_queue::EventSender,
         agent_status: watch::Sender<AgentStatus>,
         initial_history: InitialHistory,
         session_source: SessionSource,
