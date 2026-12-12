@@ -1008,19 +1008,19 @@ mod native_lifetime_tests {
         let home_path = home.path().to_path_buf();
         let disabled: savfox_core::config::channel_store::ChannelConfig =
             serde_json::from_value(serde_json::json!({
-                "id":"arkret", "name":"Arkret", "kind":"arkret", "enabled":false,
+                "id":"arkret-main", "name":"Arkret", "kind":"arkret", "enabled":false,
                 "config":{"mode":"agent", "keyRef":null, "inksonBootstrap":null}
             }))
             .unwrap();
         savfox_core::config::channel_store::save_channel_config(&home_path, &disabled)
             .await
             .unwrap();
-        let crypto = FileArkretCryptoStore::for_account(&home_path, "arkret", "old-account");
+        let crypto = FileArkretCryptoStore::for_account(&home_path, &disabled.id, "old-account");
         let owner = crypto.try_acquire_native_owner().unwrap();
         assert!(
             native_require_current_account_config(
                 &home_path,
-                "arkret",
+                &disabled.id,
                 "old-account",
                 "previous-captured-config"
             )
