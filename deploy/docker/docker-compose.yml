@@ -1,16 +1,15 @@
-﻿version: "3.9"
-
-services:
+﻿services:
   gateway:
     build:
       context: ../..
-      dockerfile: deploy/docker/Dockerfile
+      dockerfile: Dockerfile
     container_name: savfox-gateway
     restart: unless-stopped
     ports:
       - "${SAVFOX_PORT:-18881}:18881"
     environment:
       - SAVFOX_HOME=/data/savfox
+      - SAVFOX_GATEWAY_TOKEN=${SAVFOX_TOKEN:?SAVFOX_TOKEN is required}
       - RUST_LOG=${RUST_LOG:-info}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
@@ -24,7 +23,6 @@ services:
       - MINIMAX_API_KEY=${MINIMAX_API_KEY:-}
     volumes:
       - savfox-data:/data/savfox
-    command: ["gateway", "--port", "18881", "--host", "0.0.0.0", "--token", "${SAVFOX_TOKEN:-}"]
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:18881/health"]
       interval: 30s

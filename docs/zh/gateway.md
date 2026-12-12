@@ -59,11 +59,11 @@ savfox gateway --host 0.0.0.0 --port 443 --tls-cert cert.pem --tls-key key.pem
 |------|--------|------|
 | `--host <ADDR>` | `127.0.0.1` | 绑定地址 |
 | `--port <PORT>` | `18881` | 监听端口 |
-| `--token <TOKEN>` | 自动生成 | 认证用 Bearer 令牌 |
+| `--token <TOKEN>` | `SAVFOX_GATEWAY_TOKEN` | 命令行优先于环境变量，之后读取网关配置。两份 Compose 文件均要求提供非空的 `SAVFOX_TOKEN` 并将其映射到容器内的 `SAVFOX_GATEWAY_TOKEN`。 |
 | `--tls-cert <PATH>` | — | HTTPS/WSS 所需的 TLS 证书 |
 | `--tls-key <PATH>` | — | TLS 私钥 |
 
-如果省略 `--token`，网关会复用 `<savfox-home>/gateway/token` 中格式有效的令牌。
+如果命令行、环境变量和配置均未提供令牌，网关会复用 `<savfox-home>/gateway/token` 中格式有效的令牌。
 首次启动或该文件无效时才会生成并持久化新令牌。启动输出只显示令牌指纹和令牌文件路径。
 
 ## 认证
