@@ -1,73 +1,63 @@
-use ansi_to_tui::{Error, IntoText};
-use ratatui::text::Line;
+use ansi_to_tui::IntoText;
+use ratatui::text::{Line, Text};
 
-// Expand tabs in a best-effort way for transcript rendering.
-// Tabs can interact poorly with left-gutter prefixes in our TUI and CLI
-// transcript views (e.g., `nl` separates line numbers from content with a tab).
-// Replacing tabs with spaces avoids odd visual artifacts without changing
-// semantics for our use cases.
-fn expand_tabs(s: &str) -> std::borrow::Cow<'_, str> {
-    if s.contains('\t') {
-        // Keep it simple: replace each tab with 4 spaces.
-        // We do not try to align to tab stops since most usages (like `nl`)
-        // look acceptable with a fixed substitution and this avoids stateful math
-        // across spans.
-        std::borrow::Cow::Owned(s.replace('\t', "    "))
-    } else {
-        std::borrow::Cow::Borrowed(s)
-    }
-}
-
-/// This function should be used when the contents of `s` are expected to match
-/// a single line. If multiple lines are found, a warning is logged and only the
-/// first line is returned.
+/// Render a single transcript line. Use four spaces for each tab so gutter
+/// prefixes do not change column alignment.
 pub fn ansi_escape_line(s: &str) -> Line<'static> {
-    // Normalize tabs to spaces to avoid odd gutter collisions in transcript mode.
-    let s = expand_tabs(s);
-    let text = ansi_escape(&s);
-    match text.lines.as_slice() {
-        [] => "".into(),
-        [only] => only.clone(),
-        [first, rest @ ..] => {
-            tracing::warn!("ansi_escape_line: expected a single line, got {first:?} and {rest:?}");
-            first.clone()
-        }
+    let text = if s.contains('\t') {
+        ansi_escape(&s.replace('\t', "    "))
+    } else {
+        ansi_escape(s)
+    };
+    if text.lines.len() > 1 {
+        tracing::warn!(
+            lines = text.lines.len(),
+            "expected a single transcript line"
+        );
     }
+    text.lines.into_iter().next().unwrap_or_default()
 }
 
-pub fn ansi_escape(s: &str) -> ratatui::text::Text<'static> {
-    // to_text() claims to be faster, but introduces complex lifetime issues
-    // such that it's not worth it.
-    match s.into_text() {
-        Ok(text) => {
-            // Since the Text from into_text() has a non-static lifetime, we need
-            // to convert it. For now, we'll clone the content without preserving
-            // complex styling to avoid type compatibility issues between ratatui versions.
-            let lines: Vec<ratatui::text::Line<'static>> = text
-                .lines
-                .into_iter()
-                .map(|line| {
-                    let spans: Vec<ratatui::text::Span> = line
-                        .spans
-                        .into_iter()
-                        .map(|span| ratatui::text::Span::raw(span.content.to_string()))
-                        .collect();
-                    ratatui::text::Line::from(spans)
-                })
-                .collect();
-            ratatui::text::Text::from(lines)
+/// Keep the parser's owned spans, including their styles. Malformed output
+/// must not abort transcript rendering or pass raw terminal controls through.
+pub fn ansi_escape(s: &str) -> Text<'static> {
+    s.into_text().unwrap_or_else(|_| {
+        tracing::warn!("could not parse ANSI output");
+        Text::raw(s.escape_debug().to_string())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::style::{Color, Modifier};
+
+    use super::*;
+
+    #[test]
+    fn styled_text_survives_tab_expansion_and_reset() {
+        let line = ansi_escape_line("\x1b[1;32mok\t42\x1b[0m done");
+        assert_eq!(line.to_string(), "ok    42 done");
+        assert_eq!(line.spans[0].style.fg, Some(Color::Green));
+        assert!(line.spans[0].style.add_modifier.contains(Modifier::BOLD));
+        assert_ne!(line.spans.last().unwrap().style.fg, Some(Color::Green));
+    }
+
+    #[test]
+    fn multiline_text_and_empty_lines_keep_their_contract() {
+        assert_eq!(ansi_escape("one\ntwo").lines.len(), 2);
+        assert_eq!(ansi_escape_line("one\ntwo").to_string(), "one");
+        assert_eq!(ansi_escape_line("").to_string(), "");
+    }
+
+    #[test]
+    fn truncated_control_sequences_do_not_abort_rendering() {
+        for input in [
+            "ok\x1b",
+            "ok\x1b[31",
+            "ok\x1b]8;;",
+            "ok\x1b[999999999999999999m",
+        ] {
+            assert!(ansi_escape_line(input).to_string().contains("ok"));
         }
-        Err(err) => match err {
-            Error::NomError(message) => {
-                tracing::error!(
-                    "ansi_to_tui NomError docs claim should never happen when parsing `{s}`: {message}"
-                );
-                panic!();
-            }
-            Error::Utf8Error(utf8error) => {
-                tracing::error!("Utf8Error: {utf8error}");
-                panic!();
-            }
-        },
     }
 }
