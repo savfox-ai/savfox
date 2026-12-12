@@ -59,7 +59,7 @@ pub(super) fn extract_entry<R: Read + Seek>(
 }
 
 const JOURNAL: &str = ".savfox-archive-transaction.json";
-const STAGE_PREFIX: &str = ".savfox-install-";
+pub(super) const STAGE_PREFIX: &str = ".savfox-install-";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Replacement {
@@ -71,7 +71,9 @@ struct Replacement {
 /// Archive administration files share the root with package directories.
 pub(super) fn check_skill_root_name(name: &str) -> Result<()> {
     anyhow::ensure!(
-        !name.eq_ignore_ascii_case(JOURNAL) && !name.eq_ignore_ascii_case(".savfox-archive.lock"),
+        !name.eq_ignore_ascii_case(JOURNAL)
+            && !name.eq_ignore_ascii_case(".savfox-archive.lock")
+            && !name.to_ascii_lowercase().starts_with(STAGE_PREFIX),
         "skill name conflicts with an archive administration file: {name}"
     );
     Ok(())
@@ -87,7 +89,7 @@ impl Replacement {
     }
 }
 
-fn lock_and_recover(root: &Path) -> Result<fs::File> {
+pub(super) fn lock_and_recover(root: &Path) -> Result<fs::File> {
     let lock = fs::File::options()
         .read(true)
         .write(true)
@@ -102,7 +104,7 @@ fn lock_and_recover(root: &Path) -> Result<fs::File> {
         Err(err) => return Err(err.into()),
     };
     let transaction: Replacement =
-        serde_json::from_reader(file).context("invalid ZIP replacement journal")?;
+        serde_json::from_reader(file).context("invalid skill replacement journal")?;
     anyhow::ensure!(
         transaction
             .target
@@ -114,7 +116,7 @@ fn lock_and_recover(root: &Path) -> Result<fs::File> {
                 .and_then(|name| name.to_str())
                 == Some(&transaction.stage_name)
             && transaction.stage_name.starts_with(STAGE_PREFIX),
-        "invalid ZIP replacement paths"
+        "invalid skill replacement paths"
     );
     let target = root.join(&transaction.target);
     let parent = target
@@ -128,7 +130,7 @@ fn lock_and_recover(root: &Path) -> Result<fs::File> {
     let stage = parent.join(&transaction.stage_name);
     match stage.symlink_metadata() {
         Ok(metadata) => {
-            anyhow::ensure!(metadata.is_dir(), "invalid ZIP staging directory");
+            anyhow::ensure!(metadata.is_dir(), "invalid skill staging directory");
             match target.symlink_metadata() {
                 Ok(installed) => {
                     anyhow::ensure!(
@@ -144,11 +146,11 @@ fn lock_and_recover(root: &Path) -> Result<fs::File> {
                 }
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
                     fs::rename(stage.join("previous"), &target)
-                        .context("cannot restore interrupted ZIP replacement")?;
+                        .context("cannot restore interrupted skill replacement")?;
                 }
                 Err(err) => return Err(err.into()),
             }
-            fs::remove_dir_all(&stage).context("cannot clean up interrupted ZIP replacement")?;
+            fs::remove_dir_all(&stage).context("cannot clean up interrupted skill replacement")?;
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             anyhow::ensure!(
@@ -169,7 +171,7 @@ pub(super) fn recover_before_inspection(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn prepare_skill_parent(skills_dir: &Path, target: &Path) -> Result<PathBuf> {
+fn prepare_skill_parent(skills_dir: &Path, target: &Path) -> Result<PathBuf> {
     fs::create_dir_all(skills_dir)?;
     // A missing ancestor may itself be the target of an interrupted replacement.
     let _lock = lock_and_recover(skills_dir)?;
@@ -183,9 +185,9 @@ pub(super) fn prepare_skill_parent(skills_dir: &Path, target: &Path) -> Result<P
     Ok(parent)
 }
 
-/// Prepare the complete tree before publishing. Concurrent ZIP installers recheck skip/overwrite
+/// Prepare the complete tree before publishing. Concurrent installers recheck skip/overwrite
 /// under the same filesystem lock. A failed replacement restores the previous directory.
-pub(super) fn replace_from_archive(
+pub(super) fn publish_skill(
     skills_dir: &Path,
     target: &Path,
     skip_existing: bool,
@@ -216,7 +218,7 @@ pub(super) fn replace_from_archive(
                     .path()
                     .file_name()
                     .and_then(|name| name.to_str())
-                    .context("invalid ZIP staging directory name")?
+                    .context("invalid skill staging directory name")?
                     .to_owned(),
             }
             .persist(skills_dir)?;
@@ -277,9 +279,7 @@ mod tests {
                 fs::create_dir(&target).unwrap();
                 fs::write(target.join("SKILL.md"), "new").unwrap();
             }
-            assert!(
-                !replace_from_archive(root, &target, true, |_| panic!("existing skill")).unwrap()
-            );
+            assert!(!publish_skill(root, &target, true, |_| panic!("existing skill")).unwrap());
             assert_eq!(
                 fs::read_to_string(target.join("SKILL.md")).unwrap(),
                 if published { "new" } else { "old" }
@@ -305,7 +305,7 @@ mod tests {
         .persist(root)
         .unwrap();
         let child = root.join("org/child");
-        replace_from_archive(root, &child, true, |new| {
+        publish_skill(root, &child, true, |new| {
             fs::write(new.join("SKILL.md"), "child")?;
             Ok(())
         })
@@ -324,7 +324,7 @@ mod tests {
         let target = root.join("shared");
         let prepared = std::sync::Barrier::new(2);
         let install = |value: &str| {
-            replace_from_archive(root, &target, true, |stage| {
+            publish_skill(root, &target, true, |stage| {
                 fs::write(stage.join("SKILL.md"), value)?;
                 prepared.wait();
                 Ok(())

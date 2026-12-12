@@ -1,3 +1,4 @@
+use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -6,7 +7,7 @@ use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 use zip::ZipArchive;
 
-use crate::archive::{extract_entry, normalized_entry_name, replace_from_archive};
+use crate::archive::{extract_entry, normalized_entry_name, publish_skill};
 use crate::package::{SkillManifest, SkillPackage, SkillSourceType};
 
 #[derive(Debug, Clone)]
@@ -93,11 +94,6 @@ impl SkillInstaller {
         let version = package.manifest.version.to_string();
         let install_path = self.install_path_for(package)?;
 
-        let root = self.skills_dir.clone();
-        let target = install_path.clone();
-        tokio::task::spawn_blocking(move || crate::archive::prepare_skill_parent(&root, &target))
-            .await??;
-
         info!(name = %name, version = %version, "installing skill");
 
         self.send_progress(
@@ -111,9 +107,53 @@ impl SkillInstaller {
                 self.install_from_url(package, &install_path, progress_tx)
                     .await
             }
-            SkillSourceType::Git => self.install_from_git(package, &install_path).await,
-            SkillSourceType::Local => self.install_from_local(package, &install_path).await,
-            SkillSourceType::Embedded => self.install_embedded(package, &install_path).await,
+            SkillSourceType::Git => {
+                let url = package
+                    .source
+                    .url
+                    .clone()
+                    .ok_or_else(|| anyhow::anyhow!("package has no git URL"))?;
+                let subdir = package.source.subdir.clone();
+                self.publish(package, &install_path, progress_tx, move |stage| {
+                    let path = subdir
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !matches!(*s, "" | "." | "./"));
+                    match path {
+                        Some(path) => git_sparse_clone(&url, stage, path),
+                        None => git_shallow_clone(&url, stage),
+                    }
+                    .map_err(anyhow::Error::msg)
+                })
+                .await
+            }
+            SkillSourceType::Local => {
+                let source = package
+                    .source
+                    .path
+                    .clone()
+                    .ok_or_else(|| anyhow::anyhow!("package has no local path"))?;
+                self.publish(package, &install_path, progress_tx, move |stage| {
+                    let source = source.canonicalize()?;
+                    anyhow::ensure!(
+                        !stage.starts_with(&source),
+                        "source contains the staging directory"
+                    );
+                    let mut options = fs_extra::dir::CopyOptions::new();
+                    options.content_only = true;
+                    fs_extra::dir::copy(source, stage, &options)?;
+                    Ok(())
+                })
+                .await
+            }
+            SkillSourceType::Embedded => {
+                let content = package.manifest.to_skill_md();
+                self.publish(package, &install_path, progress_tx, move |stage| {
+                    fs::write(stage.join("SKILL.md"), content)?;
+                    Ok(())
+                })
+                .await
+            }
         }
     }
 
@@ -181,26 +221,45 @@ impl SkillInstaller {
         install_path: &Path,
         progress_tx: Option<tokio::sync::mpsc::Sender<InstallProgress>>,
     ) -> anyhow::Result<InstallResult> {
+        self.publish(package, install_path, progress_tx, move |stage| {
+            let mut archive = ZipArchive::new(Cursor::new(&zip_bytes))?;
+            anyhow::ensure!(!archive.is_empty(), "empty skill archive");
+            for index in 0..archive.len() {
+                let name = archive
+                    .name_for_index(index)
+                    .ok_or_else(|| anyhow::anyhow!("missing ZIP entry {index}"))??;
+                let relative = normalized_entry_name(name.as_ref())?;
+                extract_entry(&mut archive, index, stage, &relative)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn publish(
+        &self,
+        package: &SkillPackage,
+        install_path: &Path,
+        progress_tx: Option<tokio::sync::mpsc::Sender<InstallProgress>>,
+        prepare: impl FnOnce(&Path) -> anyhow::Result<()> + Send + 'static,
+    ) -> anyhow::Result<InstallResult> {
         let install_path = install_path.to_path_buf();
         let package_name = package.manifest.name.clone();
         let package_version = package.manifest.version.to_string();
         let skills_dir = self.skills_dir.clone();
         let manifest = package.manifest.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let outcome = replace_from_archive(&skills_dir, &install_path, false, |stage| {
-                let mut archive = ZipArchive::new(Cursor::new(&zip_bytes))?;
-                anyhow::ensure!(!archive.is_empty(), "empty skill archive");
-                for index in 0..archive.len() {
-                    let name = archive
-                        .name_for_index(index)
-                        .ok_or_else(|| anyhow::anyhow!("missing ZIP entry {index}"))??;
-                    let relative = normalized_entry_name(name.as_ref())?;
-                    extract_entry(&mut archive, index, stage, &relative)?;
+            let outcome = publish_skill(&skills_dir, &install_path, false, |stage| {
+                prepare(stage)?;
+                anyhow::ensure!(contains_skill(stage)?, "missing SKILL.md in skill package");
+                // Never follow a manifest link supplied by the source.
+                let path = stage.join(".savfox-manifest.json");
+                match fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.into()),
                 }
-                std::fs::write(
-                    stage.join(".savfox-manifest.json"),
-                    serde_json::to_vec_pretty(&manifest)?,
-                )?;
+                fs::write(path, serde_json::to_vec_pretty(&manifest)?)?;
                 Ok(())
             });
             InstallResult {
@@ -226,226 +285,42 @@ impl SkillInstaller {
         Ok(result)
     }
 
-    async fn install_from_git(
-        &self,
-        package: &SkillPackage,
-        install_path: &Path,
-    ) -> anyhow::Result<InstallResult> {
-        let url = package
-            .source
-            .url
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("package has no git URL"))?
-            .clone();
-        let install_path = install_path.to_path_buf();
-        let package_name = package.manifest.name.clone();
-        let package_version = package.manifest.version.to_string();
-        let manifest = package.manifest.clone();
-
-        // Determine if we need a sparse checkout (subdir is set and meaningful).
-        let subdir = package
-            .source
-            .subdir
-            .as_deref()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty() && *s != "." && *s != "./");
-        let subdir_owned = subdir.map(|s| s.to_owned());
-
-        let result = tokio::task::spawn_blocking(move || {
-            if install_path.exists()
-                && let Err(err) = std::fs::remove_dir_all(&install_path)
-            {
-                return InstallResult {
-                    success: false,
-                    name: package_name,
-                    version: package_version,
-                    install_path,
-                    error: Some(format!("failed to remove existing dir: {err}")),
-                };
-            }
-
-            let clone_result = if let Some(ref subdir) = subdir_owned {
-                // Sparse checkout: only materialise the target sub-directory.
-                git_sparse_clone(&url, &install_path, subdir)
-            } else {
-                // Full shallow clone.
-                git_shallow_clone(&url, &install_path)
-            };
-
-            match clone_result {
-                Ok(()) => {
-                    let manifest_path = install_path.join(".savfox-manifest.json");
-                    if let Ok(json) = serde_json::to_string_pretty(&manifest) {
-                        let _ = std::fs::write(&manifest_path, json);
-                    }
-                    InstallResult {
-                        success: true,
-                        name: package_name,
-                        version: package_version,
-                        install_path,
-                        error: None,
-                    }
-                }
-                Err(err) => InstallResult {
-                    success: false,
-                    name: package_name,
-                    version: package_version,
-                    install_path,
-                    error: Some(err),
-                },
-            }
-        })
-        .await?;
-
-        Ok(result)
-    }
-
-    async fn install_from_local(
-        &self,
-        package: &SkillPackage,
-        install_path: &Path,
-    ) -> anyhow::Result<InstallResult> {
-        let source_path = package
-            .source
-            .path
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("package has no local path"))?
-            .clone();
-        let install_path = install_path.to_path_buf();
-        let package_name = package.manifest.name.clone();
-        let package_version = package.manifest.version.to_string();
-        let manifest = package.manifest.clone();
-
-        let result = tokio::task::spawn_blocking(move || {
-            if install_path.exists()
-                && let Err(err) = std::fs::remove_dir_all(&install_path)
-            {
-                return InstallResult {
-                    success: false,
-                    name: package_name,
-                    version: package_version,
-                    install_path,
-                    error: Some(format!("failed to remove existing dir: {err}")),
-                };
-            }
-
-            if let Err(err) = fs_extra::dir::copy(
-                &source_path,
-                &install_path,
-                &fs_extra::dir::CopyOptions::new(),
-            ) {
-                return InstallResult {
-                    success: false,
-                    name: package_name,
-                    version: package_version,
-                    install_path,
-                    error: Some(format!("failed to copy directory: {err}")),
-                };
-            }
-
-            let manifest_path = install_path.join(".savfox-manifest.json");
-            if let Ok(json) = serde_json::to_string_pretty(&manifest) {
-                let _ = std::fs::write(&manifest_path, json);
-            }
-
-            InstallResult {
-                success: true,
-                name: package_name,
-                version: package_version,
-                install_path,
-                error: None,
-            }
-        })
-        .await?;
-
-        Ok(result)
-    }
-
-    async fn install_embedded(
-        &self,
-        package: &SkillPackage,
-        install_path: &Path,
-    ) -> anyhow::Result<InstallResult> {
-        let skill_md = package.manifest.to_skill_md();
-        let install_path = install_path.to_path_buf();
-        let package_name = package.manifest.name.clone();
-        let package_version = package.manifest.version.to_string();
-        let manifest = package.manifest.clone();
-
-        let result = tokio::task::spawn_blocking(move || {
-            if install_path.exists()
-                && let Err(err) = std::fs::remove_dir_all(&install_path)
-            {
-                return InstallResult {
-                    success: false,
-                    name: package_name,
-                    version: package_version,
-                    install_path,
-                    error: Some(format!("failed to remove existing dir: {err}")),
-                };
-            }
-            if let Err(err) = std::fs::create_dir_all(&install_path) {
-                return InstallResult {
-                    success: false,
-                    name: package_name,
-                    version: package_version,
-                    install_path,
-                    error: Some(format!("failed to create dir: {err}")),
-                };
-            }
-
-            let skill_file = install_path.join("SKILL.md");
-            if let Err(err) = std::fs::write(&skill_file, &skill_md) {
-                return InstallResult {
-                    success: false,
-                    name: package_name,
-                    version: package_version,
-                    install_path,
-                    error: Some(format!("failed to write SKILL.md: {err}")),
-                };
-            }
-
-            let manifest_path = install_path.join(".savfox-manifest.json");
-            if let Ok(json) = serde_json::to_string_pretty(&manifest) {
-                let _ = std::fs::write(&manifest_path, json);
-            }
-
-            InstallResult {
-                success: true,
-                name: package_name,
-                version: package_version,
-                install_path,
-                error: None,
-            }
-        })
-        .await?;
-
-        Ok(result)
-    }
-
     pub async fn uninstall(&self, name: &str) -> anyhow::Result<bool> {
-        let install_path = self.skills_dir.join(name);
+        validate_skill_name(name)?;
+        let root = self.skills_dir.clone();
+        let install_path = root.join(name);
         let name = name.to_owned();
-        let result = tokio::task::spawn_blocking(move || {
-            if install_path.exists() {
-                match std::fs::remove_dir_all(&install_path) {
-                    Ok(()) => {
-                        info!(name = %name, "skill uninstalled");
-                        true
-                    }
-                    Err(_) => false,
+        tokio::task::spawn_blocking(move || {
+            if !root.exists() {
+                return Ok(false);
+            }
+            let _lock = crate::archive::lock_and_recover(&root)?;
+            match fs::remove_dir_all(&install_path) {
+                Ok(()) => {
+                    info!(name = %name, "skill uninstalled");
+                    Ok(true)
                 }
-            } else {
-                false
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(err) => Err(err.into()),
             }
         })
-        .await?;
-        Ok(result)
+        .await?
     }
 
     pub async fn is_installed(&self, name: &str) -> bool {
-        let path = self.skills_dir.join(name);
-        path.join("SKILL.md").exists() || path.join(".savfox-manifest.json").exists()
+        if validate_skill_name(name).is_err() {
+            return false;
+        }
+        let root = self.skills_dir.clone();
+        let path = root.join(name);
+        tokio::task::spawn_blocking(move || {
+            let Ok(_lock) = crate::archive::lock_and_recover(&root) else {
+                return false;
+            };
+            path.join("SKILL.md").is_file() || path.join(".savfox-manifest.json").is_file()
+        })
+        .await
+        .unwrap_or(false)
     }
 
     pub async fn list_installed(&self) -> anyhow::Result<Vec<(String, String)>> {
@@ -456,12 +331,16 @@ impl SkillInstaller {
                 return Ok(installed);
             }
 
-            let entries = match std::fs::read_dir(&skills_dir) {
-                Ok(e) => e,
-                Err(_) => return Ok(installed),
-            };
-
-            for entry in entries.flatten() {
+            let _lock = crate::archive::lock_and_recover(&skills_dir)?;
+            for entry in fs::read_dir(&skills_dir)? {
+                let entry = entry?;
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(crate::archive::STAGE_PREFIX)
+                {
+                    continue;
+                }
                 let path = entry.path();
                 if path.is_dir() {
                     let manifest_path = path.join(".savfox-manifest.json");
@@ -498,6 +377,24 @@ impl SkillInstaller {
 }
 
 // ── Git clone helpers ────────────────────────────────────────────────────────
+
+/// A repository may contain several skills below the checkout root.
+fn contains_skill(root: &Path) -> std::io::Result<bool> {
+    let mut dirs = vec![root.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_file() && entry.file_name() == "SKILL.md" {
+                return Ok(true);
+            }
+            if kind.is_dir() && entry.file_name() != ".git" {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    Ok(false)
+}
 
 /// Validate a skill name (from an untrusted registry manifest) used to build
 /// the on-disk install path. Forward slash is the only legitimate logical
@@ -669,6 +566,113 @@ mod validation_tests {
             serde_json::from_slice(&std::fs::read(target.join(".savfox-manifest.json")).unwrap())
                 .unwrap();
         assert_eq!(manifest["description"], "example skill");
+    }
+
+    fn package(source: serde_json::Value) -> super::SkillPackage {
+        serde_json::from_value(serde_json::json!({
+            "manifest": {"name":"demo", "version":"1.2.0", "description":"example skill"},
+            "source": source, "installed": false
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn failed_sources_leave_the_previous_skill_and_manifest_intact() {
+        let home = tempfile::tempdir().unwrap();
+        let installer = super::SkillInstaller::new(home.path().join("skills"));
+        let initial = installer
+            .install(&package(serde_json::json!({"type":"embedded"})), None)
+            .await
+            .unwrap();
+        assert!(initial.success);
+        let target = initial.install_path;
+        let entry = target.join("SKILL.md");
+        let manifest = target.join(".savfox-manifest.json");
+        let old = (
+            std::fs::read(&entry).unwrap(),
+            std::fs::read(&manifest).unwrap(),
+        );
+        let invalid = home.path().join("invalid");
+        std::fs::create_dir(&invalid).unwrap();
+        for source in [
+            serde_json::json!({"type":"git", "url":"invalid"}),
+            serde_json::json!({"type":"local", "path":home.path().join("missing")}),
+            serde_json::json!({"type":"local", "path":invalid}),
+        ] {
+            let result = installer.install(&package(source), None).await.unwrap();
+            assert!(!result.success);
+            assert_eq!(std::fs::read(&entry).unwrap(), old.0);
+            assert_eq!(std::fs::read(&manifest).unwrap(), old.1);
+        }
+
+        std::fs::write(invalid.join("SKILL.md"), "candidate").unwrap();
+        std::fs::create_dir(invalid.join(".savfox-manifest.json")).unwrap();
+        let result = installer
+            .install(
+                &package(serde_json::json!({"type":"local","path":invalid})),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!result.success);
+        assert_eq!(std::fs::read(&entry).unwrap(), old.0);
+        assert_eq!(std::fs::read(&manifest).unwrap(), old.1);
+    }
+
+    #[tokio::test]
+    async fn local_and_embedded_replacements_publish_only_complete_trees() {
+        let home = tempfile::tempdir().unwrap();
+        let installer = super::SkillInstaller::new(home.path().join("skills"));
+        let local = home.path().join("source");
+        std::fs::create_dir_all(local.join("nested")).unwrap();
+        std::fs::write(local.join("nested/SKILL.md"), "nested skill").unwrap();
+        std::fs::write(local.join(".savfox-manifest.json"), "stale manifest").unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let result = installer
+            .install(
+                &package(serde_json::json!({"type":"local", "path":local})),
+                Some(tx),
+            )
+            .await
+            .unwrap();
+        assert!(result.success, "{:?}", result.error);
+        let target = result.install_path;
+        assert_eq!(
+            std::fs::read_to_string(target.join("nested/SKILL.md")).unwrap(),
+            "nested skill"
+        );
+        assert!(matches!(
+            rx.recv().await,
+            Some(super::InstallProgress::Installing { .. })
+        ));
+        assert!(matches!(
+            rx.recv().await,
+            Some(super::InstallProgress::Completed { .. })
+        ));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(target.join(".savfox-manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(manifest["name"], "demo");
+        let result = installer
+            .install(&package(serde_json::json!({"type":"embedded"})), None)
+            .await
+            .unwrap();
+        assert!(result.success);
+        assert!(target.join("SKILL.md").is_file());
+        assert!(!target.join("nested").exists());
+    }
+
+    #[tokio::test]
+    async fn active_staging_trees_are_not_installed_skills() {
+        let home = tempfile::tempdir().unwrap();
+        let installer = super::SkillInstaller::new(home.path().to_owned());
+        let stage = format!("{}candidate", crate::archive::STAGE_PREFIX);
+        std::fs::create_dir_all(home.path().join(&stage)).unwrap();
+        std::fs::write(home.path().join(&stage).join("SKILL.md"), "partial").unwrap();
+        assert!(installer.list_installed().await.unwrap().is_empty());
+        assert!(!installer.is_installed(&stage).await);
+        assert!(installer.uninstall(&stage).await.is_err());
+        assert!(home.path().join(&stage).exists());
     }
 
     #[test]
