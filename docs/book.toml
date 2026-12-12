@@ -1,0 +1,17 @@
+[book]
+title = "Savfox Documentation"
+authors = ["Savfox Contributors"]
+language = "en"
+src = "en"
+
+[build]
+create-missing = false
+
+[output.html]
+default-theme = "navy"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/savfox-ai/savfox"
+edit-url-template = "https://github.com/savfox-ai/savfox/edit/main/docs/{path}"
+
+[output.html.search]
+enable = true

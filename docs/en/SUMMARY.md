@@ -1,7 +1,5 @@
 # Summary
 
-[Introduction](getting-started.md)
-
 # User Guide
 
 - [Getting Started](getting-started.md)

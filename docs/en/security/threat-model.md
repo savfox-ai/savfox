@@ -83,4 +83,4 @@ Chat bridges connect to external platforms (Discord, Slack, Telegram, etc.).
 
 ## Reporting Vulnerabilities
 
-See [SECURITY.md](../../SECURITY.md) for the responsible disclosure process.
+See [SECURITY.md](https://github.com/savfox-ai/savfox/blob/main/SECURITY.md) for the responsible disclosure process.
