@@ -50,7 +50,16 @@ pub(crate) async fn init_if_enabled(
             return None;
         }
     };
-    if !existed {
+    if existed {
+        match runtime.pending_replays().await {
+            Ok(paths) => {
+                for path in paths {
+                    retry_projection(&runtime, &path, &config.model_provider_id).await;
+                }
+            }
+            Err(err) => warn!("failed to list pending rollout projections: {err}"),
+        }
+    } else {
         let runtime_for_backfill = Arc::clone(&runtime);
         let config_for_backfill = config.clone();
         let otel_for_backfill = otel.cloned();
@@ -207,18 +216,9 @@ pub async fn get_dynamic_tools(
     }
 }
 
-/// Persist dynamic tools for a session id using SQLite, if none exist yet.
-pub async fn persist_dynamic_tools(
-    context: Option<&savfox_state::StateRuntime>,
-    session_id: SessionId,
-    tools: Option<&[DynamicToolSpec]>,
-    stage: &str,
-) {
-    let Some(ctx) = context else {
-        return;
-    };
-    if let Err(err) = ctx.persist_dynamic_tools(session_id, tools).await {
-        warn!("state db persist_dynamic_tools failed during {stage}: {err}");
+async fn retry_projection(ctx: &savfox_state::StateRuntime, path: &Path, provider: &str) {
+    if let Err(err) = metadata::replay_rollout(ctx, path, provider, None).await {
+        warn!("state db replay failed for {}: {err}", path.display());
     }
 }
 
@@ -245,45 +245,14 @@ pub async fn reconcile_rollout(
         .await;
         return;
     }
-    let outcome =
-        match metadata::extract_metadata_from_rollout(rollout_path, default_provider, None).await {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                warn!(
-                    "state db reconcile_rollout extraction failed {}: {err}",
-                    rollout_path.display()
-                );
-                return;
-            }
-        };
-    if let Err(err) = ctx.upsert_session(&outcome.metadata).await {
-        warn!(
-            "state db reconcile_rollout upsert failed {}: {err}",
-            rollout_path.display()
-        );
-        return;
-    }
-    if let Ok(meta_line) = crate::rollout::list::read_session_meta_line(rollout_path).await {
-        persist_dynamic_tools(
-            Some(ctx),
-            meta_line.meta.id,
-            meta_line.meta.dynamic_tools.as_deref(),
-            "reconcile_rollout",
-        )
-        .await;
-    } else {
-        warn!(
-            "state db reconcile_rollout missing session meta {}",
-            rollout_path.display()
-        );
-    }
+    retry_projection(ctx, rollout_path, default_provider).await;
 }
 
 /// Apply rollout items incrementally to SQLite.
 pub async fn apply_rollout_items(
     context: Option<&savfox_state::StateRuntime>,
     rollout_path: &Path,
-    _default_provider: &str,
+    default_provider: &str,
     builder: Option<&SessionMetadataBuilder>,
     items: &[RolloutItem],
     stage: &str,
@@ -302,6 +271,7 @@ pub async fn apply_rollout_items(
                     rollout_path.display()
                 );
                 record_discrepancy(stage, "missing_builder");
+                retry_projection(ctx, rollout_path, default_provider).await;
                 return;
             }
         }
@@ -312,6 +282,7 @@ pub async fn apply_rollout_items(
             "state db apply_rollout_items failed during {stage} for {}: {err}",
             rollout_path.display()
         );
+        retry_projection(ctx, rollout_path, default_provider).await;
     }
 }
 
