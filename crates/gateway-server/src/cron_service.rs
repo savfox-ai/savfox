@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::FutureExt;
@@ -15,7 +15,7 @@ use savfox_core::cron::{
     CronDelivery, CronJob, CronJobState, CronPayload, CronRunEntry, CronSchedule,
     CronServiceStatus, CronSessionTarget,
 };
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::{OnceCell, RwLock, mpsc};
 use tracing::{info, warn};
 
 use crate::channel::GatewayChannel;
@@ -67,18 +67,58 @@ async fn isolate_payload(
 
 // ─── Cron Service ──────────────────────────────────────────────────────────
 
+type Jobs = HashMap<String, CronJob>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum CronError {
+    #[error("job '{0}' not found")]
+    NotFound(String),
+    #[error("job '{0}' already running")]
+    AlreadyRunning(String),
+    #[error("cron storage error: {0}")]
+    Storage(String),
+}
+
+#[derive(Debug)]
+struct JobSnapshot {
+    jobs: Jobs,
+    // Compare the original bytes before replacing the file. Initialization
+    // recomputes next_run_at_ms, so serializing jobs cannot recover this value.
+    persisted: Option<Vec<u8>>,
+}
+
+fn read_jobs(path: &Path) -> Result<Option<Vec<u8>>, CronError> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(CronError::Storage(format!("cannot read jobs.json: {err}"))),
+    }
+}
+
+/// Release the claim on early errors and when an RPC future gets cancelled.
+struct RunClaim<'a> {
+    running: &'a Mutex<HashSet<String>>,
+    id: &'a str,
+}
+
+impl Drop for RunClaim<'_> {
+    fn drop(&mut self) {
+        self.running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(self.id);
+    }
+}
+
 /// Background cron service that manages and executes scheduled jobs.
 #[derive(Debug)]
 pub struct CronService {
     /// Directory for cron data files.
     data_dir: PathBuf,
-    /// All jobs keyed by ID.
-    jobs: Arc<RwLock<HashMap<String, CronJob>>>,
+    jobs: OnceCell<Arc<RwLock<JobSnapshot>>>,
     /// Currently running job IDs — used for status reporting and
     /// preventing concurrent execution of the same job.
-    running_jobs: Arc<RwLock<HashSet<String>>>,
-    /// Shutdown signal.
-    shutdown_tx: Option<mpsc::Sender<()>>,
+    running_jobs: Mutex<HashSet<String>>,
 }
 
 impl CronService {
@@ -87,9 +127,8 @@ impl CronService {
     pub fn new(data_dir: PathBuf) -> Self {
         Self {
             data_dir,
-            jobs: Arc::new(RwLock::new(HashMap::new())),
-            running_jobs: Arc::new(RwLock::new(HashSet::new())),
-            shutdown_tx: None,
+            jobs: OnceCell::new(),
+            running_jobs: Mutex::new(HashSet::new()),
         }
     }
 
@@ -114,35 +153,77 @@ impl CronService {
         Ok(())
     }
 
-    /// Load jobs from disk.
-    async fn load_jobs(&self) -> HashMap<String, CronJob> {
-        match crate::json_store::load_json(&self.jobs_path(), "cron jobs").await {
-            Ok(jobs) => jobs,
-            Err(err) => {
-                warn!("{err}");
-                HashMap::new()
+    /// A failed read never installs an empty snapshot. A repaired store can
+    /// be loaded on the next request without restarting the gateway.
+    async fn jobs(&self) -> Result<&Arc<RwLock<JobSnapshot>>, CronError> {
+        self.jobs
+            .get_or_try_init(|| async {
+                let path = self.jobs_path();
+                tokio::task::spawn_blocking(move || {
+                    let persisted = read_jobs(&path)?;
+                    let mut jobs: Jobs = match &persisted {
+                        None => Jobs::new(),
+                        Some(bytes) => serde_json::from_slice(bytes).map_err(|err| {
+                            CronError::Storage(format!(
+                                "invalid jobs.json at line {}, column {}",
+                                err.line(),
+                                err.column()
+                            ))
+                        })?,
+                    };
+                    let now = crate::json_store::now_ms();
+                    for (id, job) in &mut jobs {
+                        if id != &job.id {
+                            return Err(CronError::Storage(
+                                "mismatched job ID in jobs.json".to_owned(),
+                            ));
+                        }
+                        if job.state.enabled {
+                            job.state.next_run_at_ms = job.schedule.next_run_ms(now);
+                        }
+                    }
+                    Ok(Arc::new(RwLock::new(JobSnapshot { jobs, persisted })))
+                })
+                .await
+                .map_err(|err| CronError::Storage(err.to_string()))?
+            })
+            .await
+    }
+
+    /// Move the write guard into the blocking task. Even if an RPC is cancelled,
+    /// a successful file replacement and publication stay in the same critical section.
+    async fn commit<T>(
+        &self,
+        edit: impl FnOnce(&mut Jobs) -> Result<T, CronError>,
+    ) -> Result<T, CronError> {
+        let mut current = Arc::clone(self.jobs().await?).write_owned().await;
+        let mut next = current.jobs.clone();
+        let result = edit(&mut next)?;
+        let path = self.jobs_path();
+        tokio::task::spawn_blocking(move || {
+            if read_jobs(&path)? != current.persisted {
+                return Err(CronError::Storage(
+                    "jobs.json changed outside the scheduler. Check the file and restart the gateway".to_owned(),
+                ));
             }
-        }
+            if next == current.jobs {
+                return Ok(());
+            }
+            let bytes = serde_json::to_vec_pretty(&next)
+                .map_err(|err| CronError::Storage(err.to_string()))?;
+            savfox_utils::fs::write_atomically(&path, &bytes, Some(0o600))
+                .map_err(|err| CronError::Storage(format!("cannot save jobs.json: {err}")))?;
+            *current = JobSnapshot { jobs: next, persisted: Some(bytes) };
+            Ok(())
+        })
+        .await
+        .map_err(|err| CronError::Storage(err.to_string()))??;
+        Ok(result)
     }
 
-    /// Save jobs to disk.
-    async fn save_jobs(&self) -> Result<(), String> {
-        crate::json_store::save_json(&self.jobs_path(), &*self.jobs.read().await, "cron jobs").await
-    }
-
-    /// Initialize the service  - load jobs from disk and recompute next runs.
     pub async fn init(&self) {
-        let loaded = self.load_jobs().await;
-        let now = crate::json_store::now_ms();
-
-        let mut jobs = self.jobs.write().await;
-        *jobs = loaded;
-
-        // Recompute next_run for all enabled jobs.
-        for job in jobs.values_mut() {
-            if job.state.enabled {
-                job.state.next_run_at_ms = job.schedule.next_run_ms(now);
-            }
+        if let Err(err) = self.jobs().await {
+            warn!("cron scheduling unavailable: {err}");
         }
     }
 
@@ -174,12 +255,15 @@ impl CronService {
 
     /// Compute how long to sleep before the next due job (in ms).
     async fn compute_sleep_ms(&self) -> u64 {
-        let jobs = self.jobs.read().await;
+        let Ok(store) = self.jobs().await else {
+            return 60_000;
+        };
+        let snapshot = store.read().await;
         let now = crate::json_store::now_ms();
 
         let mut min_ms = 60_000u64; // Default: check every 60s
 
-        for job in jobs.values() {
+        for job in snapshot.jobs.values() {
             if !job.state.enabled {
                 continue;
             }
@@ -198,40 +282,60 @@ impl CronService {
     /// Timer callback  - find and execute due jobs.
     async fn on_timer(&self, channel: &Arc<GatewayChannel>) {
         let now = crate::json_store::now_ms();
-        let due_jobs: Vec<CronJob>;
-
-        {
-            let jobs = self.jobs.read().await;
-            due_jobs = jobs
-                .values()
-                .filter(|j| {
-                    j.state.enabled && j.state.next_run_at_ms.map(|t| t <= now).unwrap_or(false)
-                })
-                .cloned()
-                .collect();
-        }
-
-        for job in due_jobs {
-            self.execute_job(&job, channel).await;
+        let Ok(store) = self.jobs().await else {
+            return;
+        };
+        let due: Vec<String> = store
+            .read()
+            .await
+            .jobs
+            .values()
+            .filter(|job| job.state.enabled && job.state.next_run_at_ms.is_some_and(|t| t <= now))
+            .map(|job| job.id.clone())
+            .collect();
+        for id in due {
+            if let Err(err) = self.execute_job(&id, channel, true).await {
+                warn!(job_id = %id, "cron job failed: {err}");
+            }
         }
     }
 
-    /// Execute a single job.
-    async fn execute_job(&self, job: &CronJob, channel: &Arc<GatewayChannel>) {
-        // Prevent concurrent execution of the same job.
+    fn claim<'a>(&'a self, id: &'a str) -> Result<RunClaim<'a>, CronError> {
+        if !self
+            .running_jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_owned())
         {
-            let mut running = self.running_jobs.write().await;
-            if running.contains(&job.id) {
-                warn!(job_id = %job.id, "skipping cron job: already running");
-                return;
-            }
-            running.insert(job.id.clone());
+            return Err(CronError::AlreadyRunning(id.to_owned()));
         }
+        Ok(RunClaim {
+            running: &self.running_jobs,
+            id,
+        })
+    }
 
+    async fn execute_job(
+        &self,
+        id: &str,
+        channel: &Arc<GatewayChannel>,
+        scheduled: bool,
+    ) -> Result<(), CronError> {
+        let _claim = self.claim(id)?;
+        let job = &self.get_job(id).await?;
+        if scheduled
+            && (!job.state.enabled
+                || job
+                    .state
+                    .next_run_at_ms
+                    .is_none_or(|t| t > crate::json_store::now_ms()))
+        {
+            return Ok(());
+        }
         let start_ms = crate::json_store::now_ms();
         info!(job_id = %job.id, job_name = %job.name, "executing cron job");
         let timeout_secs = payload_timeout_secs(&job.payload);
-        let session_id = self.session_id_for_job(job).await;
+        let session_id = self.session_id_for_job(job).await?;
 
         let result = tokio::time::timeout(
             Duration::from_secs(timeout_secs),
@@ -251,9 +355,6 @@ impl CronService {
             ),
         };
 
-        // Remove from running set.
-        self.running_jobs.write().await.remove(&job.id);
-
         // Log the run.
         let run_entry = CronRunEntry {
             job_id: job.id.clone(),
@@ -266,14 +367,9 @@ impl CronService {
         };
         self.log_run(&run_entry).await;
 
-        // Update job state with rollback on persist failure.
         let now = crate::json_store::now_ms();
-        {
-            let mut jobs = self.jobs.write().await;
+        self.commit(|jobs| {
             if let Some(job) = jobs.get_mut(&run_entry.job_id) {
-                // Snapshot state before modification so we can rollback on persist failure.
-                let prev_state = job.state.clone();
-
                 job.state.last_run_at_ms = Some(finish_ms);
                 job.state.last_status = Some(status.clone());
 
@@ -303,22 +399,13 @@ impl CronService {
                         warn!(job_id = %job.id, "one-shot job disabled after 5 consecutive errors");
                     }
                 }
-
-                // Persist — rollback in-memory state on failure to avoid
-                // divergence between memory and disk (e.g. lost backoff
-                // counters or re-executing disabled one-shot jobs on restart).
-                drop(jobs);
-                if let Err(err) = self.save_jobs().await {
-                    warn!("failed to persist cron jobs after execution, rolling back state: {err}");
-                    let mut jobs = self.jobs.write().await;
-                    if let Some(job) = jobs.get_mut(&run_entry.job_id) {
-                        job.state = prev_state;
-                    }
-                }
-            } else {
-                drop(jobs);
             }
-        }
+            Ok(())
+        })
+        .await
+        .map_err(|err| {
+            CronError::Storage(format!("job ran but its result could not be saved: {err}"))
+        })?;
 
         // Deliver results if configured.
         if job.delivery.mode == "announce" {
@@ -344,35 +431,27 @@ impl CronService {
                 warn!(job_id = %job.id, "failed to deliver cron result: {err}");
             }
         }
+        Ok(())
     }
 
-    /// Execute the payload for a job.
-    async fn session_id_for_job(&self, job: &CronJob) -> Option<String> {
+    async fn session_id_for_job(&self, job: &CronJob) -> Result<Option<String>, CronError> {
         if !matches!(job.session_target, CronSessionTarget::Main) {
-            return None;
+            return Ok(None);
         }
-
         if let Some(session_id) = job.state.main_session_id.clone() {
-            return Some(session_id);
+            return Ok(Some(session_id));
         }
-
-        let session_id = {
-            let mut jobs = self.jobs.write().await;
-            let stored = jobs.get_mut(&job.id)?;
-            if let Some(session_id) = stored.state.main_session_id.clone() {
-                session_id
-            } else {
-                let session_id = uuid::Uuid::now_v7().to_string();
-                stored.state.main_session_id = Some(session_id.clone());
-                session_id
-            }
-        };
-
-        if let Err(err) = self.save_jobs().await {
-            warn!(job_id = %job.id, "failed to persist cron main session id: {err}");
-        }
-
-        Some(session_id)
+        self.commit(|jobs| {
+            let stored = jobs
+                .get_mut(&job.id)
+                .ok_or_else(|| CronError::NotFound(job.id.clone()))?;
+            let session = stored
+                .state
+                .main_session_id
+                .get_or_insert_with(|| uuid::Uuid::now_v7().to_string());
+            Ok(Some(session.clone()))
+        })
+        .await
     }
 
     /// Execute the payload for a job.
@@ -439,28 +518,43 @@ impl CronService {
     // ─── Public API ────────────────────────────────────────────────────────
 
     /// List all jobs.
-    pub async fn list_jobs(&self) -> Vec<CronJob> {
-        let jobs = self.jobs.read().await;
-        jobs.values().cloned().collect()
+    pub async fn list_jobs(&self) -> Result<Vec<CronJob>, CronError> {
+        Ok(self
+            .jobs()
+            .await?
+            .read()
+            .await
+            .jobs
+            .values()
+            .cloned()
+            .collect())
     }
 
     /// Get a job by ID.
-    pub async fn get_job(&self, id: &str) -> Option<CronJob> {
-        let jobs = self.jobs.read().await;
-        jobs.get(id).cloned()
+    pub async fn get_job(&self, id: &str) -> Result<CronJob, CronError> {
+        self.jobs()
+            .await?
+            .read()
+            .await
+            .jobs
+            .get(id)
+            .cloned()
+            .ok_or_else(|| CronError::NotFound(id.to_owned()))
     }
 
     /// Get service status.
-    pub async fn status(&self) -> CronServiceStatus {
-        let jobs = self.jobs.read().await;
-        let total = jobs.len();
-        let enabled = jobs.values().filter(|j| j.state.enabled).count();
-        CronServiceStatus {
+    pub async fn status(&self) -> Result<CronServiceStatus, CronError> {
+        let snapshot = self.jobs().await?.read().await;
+        Ok(CronServiceStatus {
             enabled: true,
-            total_jobs: total,
-            enabled_jobs: enabled,
-            running_jobs: self.running_jobs.read().await.len(),
-        }
+            total_jobs: snapshot.jobs.len(),
+            enabled_jobs: snapshot.jobs.values().filter(|j| j.state.enabled).count(),
+            running_jobs: self
+                .running_jobs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len(),
+        })
     }
 
     /// Add a new job. Returns the job ID.
@@ -472,7 +566,7 @@ impl CronService {
         delivery: CronDelivery,
         session_target: CronSessionTarget,
         agent_id: Option<String>,
-    ) -> String {
+    ) -> Result<String, CronError> {
         let now = crate::json_store::now_ms();
         let id = uuid::Uuid::now_v7().to_string();
         let next_run = schedule.next_run_ms(now);
@@ -493,17 +587,13 @@ impl CronService {
             created_at_ms: now,
         };
 
-        {
-            let mut jobs = self.jobs.write().await;
+        self.commit(|jobs| {
             jobs.insert(id.clone(), job);
-        }
-
-        if let Err(err) = self.save_jobs().await {
-            warn!("failed to persist cron job: {err}");
-        }
-
+            Ok(())
+        })
+        .await?;
         info!(job_id = %id, "cron job added");
-        id
+        Ok(id)
     }
 
     /// Update an existing job.
@@ -517,70 +607,60 @@ impl CronService {
         session_target: Option<CronSessionTarget>,
         agent_id: Option<Option<String>>,
         enabled: Option<bool>,
-    ) -> Result<CronJob, String> {
-        let now = crate::json_store::now_ms();
-        let mut jobs = self.jobs.write().await;
-        let job = jobs
-            .get_mut(id)
-            .ok_or_else(|| format!("job '{id}' not found"))?;
+    ) -> Result<CronJob, CronError> {
+        self.commit(|jobs| {
+            let now = crate::json_store::now_ms();
+            let job = jobs
+                .get_mut(id)
+                .ok_or_else(|| CronError::NotFound(id.to_owned()))?;
 
-        if let Some(name) = name {
-            job.name = name;
-        }
-        if let Some(schedule) = schedule {
-            job.schedule = schedule;
-            job.state.next_run_at_ms = if job.state.enabled {
-                job.schedule.next_run_ms(now)
-            } else {
-                None
-            };
-        }
-        if let Some(payload) = payload {
-            job.payload = payload;
-        }
-        if let Some(delivery) = delivery {
-            job.delivery = delivery;
-        }
-        if let Some(session_target) = session_target {
-            job.session_target = session_target;
-        }
-        if let Some(agent_id) = agent_id {
-            job.agent_id = agent_id;
-        }
-        if let Some(enabled) = enabled {
-            job.state.enabled = enabled;
-            job.state.next_run_at_ms = if enabled {
-                job.schedule.next_run_ms(now)
-            } else {
-                None
-            };
-        }
+            if let Some(name) = name {
+                job.name = name;
+            }
+            if let Some(schedule) = schedule {
+                job.schedule = schedule;
+                job.state.next_run_at_ms = if job.state.enabled {
+                    job.schedule.next_run_ms(now)
+                } else {
+                    None
+                };
+            }
+            if let Some(payload) = payload {
+                job.payload = payload;
+            }
+            if let Some(delivery) = delivery {
+                job.delivery = delivery;
+            }
+            if let Some(session_target) = session_target {
+                job.session_target = session_target;
+            }
+            if let Some(agent_id) = agent_id {
+                job.agent_id = agent_id;
+            }
+            if let Some(enabled) = enabled {
+                job.state.enabled = enabled;
+                job.state.next_run_at_ms = if enabled {
+                    job.schedule.next_run_ms(now)
+                } else {
+                    None
+                };
+            }
 
-        let updated = job.clone();
-        drop(jobs);
-
-        if let Err(err) = self.save_jobs().await {
-            warn!("failed to persist cron job update: {err}");
-        }
-
-        Ok(updated)
+            Ok(job.clone())
+        })
+        .await
     }
 
     /// Remove a job by ID.
-    pub async fn remove_job(&self, id: &str) -> bool {
-        let removed = {
-            let mut jobs = self.jobs.write().await;
-            jobs.remove(id).is_some()
-        };
-
-        if removed {
-            if let Err(err) = self.save_jobs().await {
-                warn!("failed to persist cron job removal: {err}");
-            }
-            info!(job_id = %id, "cron job removed");
-        }
-
-        removed
+    pub async fn remove_job(&self, id: &str) -> Result<(), CronError> {
+        self.commit(|jobs| {
+            jobs.remove(id)
+                .ok_or_else(|| CronError::NotFound(id.to_owned()))?;
+            Ok(())
+        })
+        .await?;
+        info!(job_id = %id, "cron job removed");
+        Ok(())
     }
 
     /// Manually trigger a job (run immediately).
@@ -588,15 +668,8 @@ impl CronService {
         &self,
         id: &str,
         channel: &Arc<GatewayChannel>,
-    ) -> Result<(), String> {
-        let job = {
-            let jobs = self.jobs.read().await;
-            jobs.get(id).cloned()
-        };
-
-        let job = job.ok_or_else(|| format!("job '{id}' not found"))?;
-        self.execute_job(&job, channel).await;
-        Ok(())
+    ) -> Result<(), CronError> {
+        self.execute_job(id, channel, false).await
     }
 
     /// Get run history for a job.
@@ -634,6 +707,19 @@ pub fn create_cron_service() -> Arc<CronService> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_claims_fail_until_the_first_runner_exits() {
+        let service = CronService::new(PathBuf::new());
+        let first = service.claim("first").unwrap();
+        assert!(matches!(
+            service.claim("first"),
+            Err(CronError::AlreadyRunning(_))
+        ));
+        assert!(service.claim("other").is_ok());
+        drop(first);
+        assert!(service.claim("first").is_ok());
+    }
 
     #[test]
     fn reply_preview_preserves_unicode_boundaries() {
