@@ -18,17 +18,12 @@ use crate::cron_service::CronService;
 use crate::home_paths::heartbeat_config_path as gateway_heartbeat_config_path;
 use crate::session::{GatewaySessionManager, SessionStore};
 
+pub(crate) mod channel_methods;
 mod handlers;
 pub(crate) use handlers::config::{handle_config_get, save_config};
 mod types;
 mod utils;
-use self::handlers::channel_management::{
-    handle_channels_arkret_unbind, handle_channels_config_delete, handle_channels_config_get,
-    handle_channels_config_list, handle_channels_config_save, handle_channels_nostr_profile_export,
-    handle_channels_nostr_profile_get, handle_channels_nostr_profile_import,
-    handle_channels_nostr_profile_set, handle_channels_nostr_relays_get,
-    handle_channels_nostr_relays_set, handle_web_login_start, handle_web_login_wait,
-};
+use self::handlers::channel_management::{handle_web_login_start, handle_web_login_wait};
 use self::types::{
     INTERNAL_ERROR, INVALID_REQUEST, JsonRpcRequest, METHOD_NOT_FOUND, PARSE_ERROR,
     PERMISSION_DENIED, RpcResult,
@@ -262,51 +257,15 @@ pub(crate) async fn dispatch_rpc(
         "send" => Box::pin(handle_send(&params, channel)),
         "send.metrics" => Box::pin(handle_send_metrics()),
         "wake" => Box::pin(handle_wake(&params, channel)),
-        "channels.list" => Box::pin(handle_channels_list(channel)),
-        "channels.status" => Box::pin(handle_channels_status(&params, channel)),
-        "channels.login" => Box::pin(handle_channels_login(&params, channel, session_store)),
-        "channels.logout" => Box::pin(handle_channels_logout(&params, channel)),
-        "channels.test" => Box::pin(handle_channels_test(&params, channel)),
-        "channels.arkret.inspect" => Box::pin(handle_channels_arkret_inspect(&params, channel)),
-        "channels.arkret.runtime_key_claim" => {
-            Box::pin(handle_channels_arkret_runtime_key_claim(&params, channel))
+        name if name.starts_with("channels.") => {
+            let Some(handler) = channel_methods::dispatch(name, &params, channel, session_store)
+            else {
+                return rpc_error(id, METHOD_NOT_FOUND, format!("method not found: {method}"));
+            };
+            handler
         }
-        "channels.arkret.verify_runtime_self" => Box::pin(
-            handle_channels_arkret_verify_runtime_self(&params, channel),
-        ),
-        "channels.arkret.generate_runtime_key_ref" => Box::pin(
-            handle_channels_arkret_generate_runtime_key_ref(&params, channel),
-        ),
-        "channels.arkret.unbind" => Box::pin(handle_channels_arkret_unbind(&params, channel)),
-        "channels.matrix.invites" => Box::pin(handle_channels_matrix_invites(&params, channel)),
-        "channels.matrix.invite.accept" => {
-            Box::pin(handle_channels_matrix_invite_accept(&params, channel))
-        }
-        "channels.matrix.invite.reject" => {
-            Box::pin(handle_channels_matrix_invite_reject(&params, channel))
-        }
-        "channels.matrix.invite.dismiss" => {
-            Box::pin(handle_channels_matrix_invite_dismiss(&params, channel))
-        }
-        "channels.account.update" => Box::pin(handle_channels_account_update(&params, channel)),
         "web.login.start" => Box::pin(handle_web_login_start(&params, channel, session_store)),
         "web.login.wait" => Box::pin(handle_web_login_wait(&params, channel)),
-        "channels.nostr.profile.get" => Box::pin(handle_channels_nostr_profile_get(channel)),
-        "channels.nostr.profile.set" => {
-            Box::pin(handle_channels_nostr_profile_set(&params, channel))
-        }
-        "channels.nostr.profile.import" => {
-            Box::pin(handle_channels_nostr_profile_import(&params, channel))
-        }
-        "channels.nostr.profile.export" => Box::pin(handle_channels_nostr_profile_export(channel)),
-        "channels.nostr.relays.get" => Box::pin(handle_channels_nostr_relays_get(channel)),
-        "channels.nostr.relays.set" => Box::pin(handle_channels_nostr_relays_set(&params, channel)),
-        "channels.config.list" => Box::pin(handle_channels_config_list(channel)),
-        "channels.config.get" => Box::pin(handle_channels_config_get(&params, channel)),
-        "channels.config.save" => {
-            Box::pin(handle_channels_config_save(&params, channel, session_store))
-        }
-        "channels.config.delete" => Box::pin(handle_channels_config_delete(&params, channel)),
 
         // ── Directory service ────────────────────────────────────────
         "directory.self" => Box::pin(handle_directory_self(&params, channel, session_store)),
