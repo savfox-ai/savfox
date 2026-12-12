@@ -70,43 +70,31 @@ impl PatchPlan {
                 }
             }
         }
-        let mut existing = HashSet::new();
-        for file in &plan.files {
-            // Two spellings of an existing file (e.g. a case-only move on
-            // Windows) must never turn a write into a deletion of that file.
-            if file.before.is_some() && !existing.insert(file.path.canonicalize()?) {
+        // Preserve each spelling for approval and diagnostics, but compare
+        // actual destinations, including aliases of not-yet-created files.
+        let mut targets = HashSet::new();
+        for (path, &index) in &plan.indices {
+            let target =
+                target_identity(path, plan.files[index].before.is_some()).map_err(|source| {
+                    IoError {
+                        context: format!("Failed to prepare target {}", path.display()),
+                        source,
+                    }
+                })?;
+            if !targets.insert(target) {
                 return Err(ApplyPatchError::ComputeReplacements(format!(
                     "Multiple paths refer to the same file: {}",
-                    file.path.display()
+                    path.display()
                 )));
             }
         }
-        // Inspect the nearest existing parent and all missing components.
-        // A new file cannot double as another target's parent in either order.
-        for path in plan.indices.keys() {
-            for parent in path.ancestors().skip(1) {
-                if plan.indices.contains_key(parent) {
-                    return Err(ApplyPatchError::ComputeReplacements(format!(
-                        "Patch target {} is also a parent of {}",
-                        parent.display(),
-                        path.display()
-                    )));
-                }
-                match fs::metadata(parent) {
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                    Ok(meta) if meta.is_dir() && !(cfg!(unix) && meta.permissions().readonly()) => {
-                        break;
-                    }
-                    result => {
-                        return Err(IoError {
-                            context: format!("Failed to prepare parent {}", parent.display()),
-                            source: result
-                                .err()
-                                .unwrap_or_else(|| io::Error::other("expected writable directory")),
-                        }
-                        .into());
-                    }
-                }
+        for path in &targets {
+            if let Some(parent) = path.ancestors().skip(1).find(|p| targets.contains(*p)) {
+                return Err(ApplyPatchError::ComputeReplacements(format!(
+                    "Patch target {} is also a parent of {}",
+                    parent.display(),
+                    path.display()
+                )));
             }
         }
         Ok(plan)
@@ -246,6 +234,35 @@ impl PatchPlan {
         }
         Ok(self.affected)
     }
+}
+
+/// Resolve symlinks and parent references in the existing prefix before
+/// appending missing directories. Never collapse a parent reference through
+/// a missing directory: creating it could change how the path resolves.
+fn target_identity(path: &Path, exists: bool) -> io::Result<PathBuf> {
+    for parent in path.ancestors().skip(1) {
+        let meta = match fs::metadata(parent) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        if !meta.is_dir() || (cfg!(unix) && meta.permissions().readonly()) {
+            return Err(io::Error::other("expected writable directory"));
+        }
+        if exists {
+            return path.canonicalize();
+        }
+        let suffix = path.strip_prefix(parent).map_err(io::Error::other)?;
+        if suffix
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        {
+            return Err(io::Error::other("unresolved parent reference"));
+        }
+        #[cfg(windows)]
+        let suffix = suffix.to_string_lossy().to_lowercase();
+        return Ok(parent.canonicalize()?.join(suffix));
+    }
+    Err(io::Error::other("no existing parent directory"))
 }
 
 fn snapshot(path: &Path, allow_new: bool) -> io::Result<Option<String>> {
@@ -437,6 +454,29 @@ mod tests {
             ));
         }
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn new_targets_cannot_conflict_with_an_aliased_parent() {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        let patch = "*** Add File: missing/parent\n+file\n*** Add File: sub/../missing/parent/child\n+child";
+        assert!(plan(dir.path(), patch).is_err());
+        assert!(!dir.path().join("missing").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_and_symlink_parents_cannot_alias_new_files() {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        std::os::unix::fs::symlink(dir.path(), dir.path().join("link")).unwrap();
+        for name in ["sub/../file", "link/file", "missing/../file"] {
+            let body = format!("*** Add File: file\n+first\n*** Add File: {name}\n+second");
+            assert!(plan(dir.path(), &body).is_err(), "{name}");
+        }
+        assert!(!dir.path().join("file").exists());
+        assert!(!dir.path().join("missing").exists());
     }
 
     #[cfg(unix)]
