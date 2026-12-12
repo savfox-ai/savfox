@@ -257,6 +257,8 @@ type Message = JsonRpcMessage<CustomRequest, serde_json::Value, CustomNotificati
 
 // An outer timeout can cancel a wait mid-frame. Lines keeps that partial frame
 // and the queue retains every complete message owned by another waiter.
+const MAX_PENDING_MESSAGES: usize = 1024;
+
 struct Inbox<R> {
     lines: Lines<R>,
     pending: VecDeque<Message>,
@@ -289,6 +291,10 @@ impl<R: AsyncBufRead + Unpin> Inbox<R> {
             if matches(&msg) {
                 return Ok(msg);
             }
+            anyhow::ensure!(
+                self.pending.len() < MAX_PENDING_MESSAGES,
+                "MCP test inbox exceeded {MAX_PENDING_MESSAGES} unmatched messages"
+            );
             self.pending.push_back(msg);
         }
     }
@@ -350,4 +356,38 @@ async fn responses_preserve_interleaved_requests_notifications_and_errors() {
         JsonRpcMessage::Request(_)
     ));
     assert!(inbox.pending.is_empty());
+}
+
+#[tokio::test]
+async fn cancellation_preserves_partial_frames() -> anyhow::Result<()> {
+    let (mut writer, reader) = tokio::io::duplex(256);
+    let mut inbox = Inbox::new(BufReader::new(reader));
+    writer.write_all(br#"{"jsonrpc":"2.0","id":1,"res"#).await?;
+    tokio::select! {
+        biased;
+        result = inbox.response(RequestId::Number(1)) => anyhow::bail!("incomplete frame returned {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    writer.write_all(b"ult\":true}\n").await?;
+    drop(writer);
+    assert_eq!(
+        inbox.response(RequestId::Number(1)).await?.result,
+        json!(true)
+    );
+    let eof = inbox.response(RequestId::Number(2)).await.expect_err("EOF");
+    assert!(eof.to_string().contains("stdout closed"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn unmatched_traffic_is_bounded() {
+    let line = b"{\"jsonrpc\":\"2.0\",\"method\":\"progress\"}\n";
+    let input = line.repeat(MAX_PENDING_MESSAGES + 1);
+    let mut inbox = Inbox::new(&input[..]);
+    let error = inbox
+        .response(RequestId::Number(1))
+        .await
+        .expect_err("queue must stop growing");
+    assert!(error.to_string().contains("unmatched messages"));
+    assert_eq!(inbox.pending.len(), MAX_PENDING_MESSAGES);
 }
