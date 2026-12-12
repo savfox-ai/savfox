@@ -10,7 +10,8 @@ use savfox_channels::arkret::{
     get_or_generate_ed25519_key_ref_in_keyring,
 };
 use savfox_core::config::channel_store::{
-    ChannelConfig, delete_channel_config, get_channel_config, save_channel_config,
+    ChannelConfig, ChannelInstanceId, delete_channel_config, get_channel_config,
+    save_channel_config,
 };
 use serde_json::json;
 
@@ -57,6 +58,7 @@ async fn run() -> Result<()> {
         "worker requires its owned vault namespace"
     );
     let channel_id = "arkret-binding-worker";
+    let id = ChannelInstanceId::parse(channel_id)?;
     let account = format!("{}-{}", agent_id.as_str(), service_id.as_str());
     let existing = get_channel_config(&home, channel_id).await?;
     if operation == "cleanup" {
@@ -64,7 +66,7 @@ async fn run() -> Result<()> {
             service: service.clone(),
             account,
         })?;
-        delete_channel_config(&home, channel_id).await?;
+        delete_channel_config(&home, &id).await?;
         std::fs::write(output, b"{\"cleaned\":true}")?;
         return Ok(());
     }
@@ -109,7 +111,7 @@ async fn run() -> Result<()> {
             if operation == "recreate" {
                 ensure!(existing.is_some(), "recreate requires a saved channel");
                 ensure!(
-                    delete_channel_config(&home, channel_id).await?,
+                    delete_channel_config(&home, &id).await?,
                     "actual channel deletion failed"
                 );
                 ensure!(

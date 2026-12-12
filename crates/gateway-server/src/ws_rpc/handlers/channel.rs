@@ -213,7 +213,7 @@ fn arkret_namespace_count(map: &serde_json::Map<String, Value>) -> Option<u32> {
     (count > 0).then_some(count)
 }
 
-#[cfg(feature = "arkret")]
+#[cfg(any(test, feature = "arkret"))]
 fn arkret_diagnostics_for_account(account_id: Option<&str>, diagnostics: Vec<Value>) -> Vec<Value> {
     diagnostics
         .into_iter()
@@ -236,7 +236,7 @@ fn saved_arkret_agent_diagnostics(
     )
 }
 
-#[cfg(feature = "arkret")]
+#[cfg(any(test, feature = "arkret"))]
 fn insert_arkret_listener_summary(
     info: &mut serde_json::Map<String, Value>,
     diagnostics: Vec<Value>,
@@ -288,7 +288,6 @@ fn insert_arkret_listener_summary(
         .iter()
         .find_map(|diagnostic| diagnostic.get("last_reason_code").and_then(Value::as_str));
     info.insert("last_reason_code".to_owned(), json!(reason));
-    info.insert("lastError".to_owned(), json!(last_error));
     info.insert("last_error".to_owned(), json!(last_error));
     info.insert("listener_diagnostics".to_owned(), json!(diagnostics));
 }
@@ -937,6 +936,28 @@ fn insert_saved_channel_metadata(
     }
 }
 
+fn instance_status(
+    platform: &str,
+    configured: bool,
+    running: bool,
+    connected: bool,
+    last_error: Option<&str>,
+) -> serde_json::Map<String, Value> {
+    let snapshot = savfox_gateway_shared::ChannelStatusSnapshot {
+        configured,
+        running,
+        connected,
+        last_error: last_error.map(str::to_owned),
+        ..Default::default()
+    };
+    let Value::Object(mut fields) = json!(snapshot) else {
+        unreachable!()
+    };
+    fields.retain(|_, value| !value.is_null());
+    fields.insert("platform".into(), json!(platform));
+    fields
+}
+
 pub(crate) async fn handle_channels_status(
     parameters: &Value,
     channel: &Arc<GatewayChannel>,
@@ -1288,13 +1309,6 @@ pub(crate) async fn handle_channels_status(
     }
 
     let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-    let to_rfc3339 = |timestamp_ms: Option<u64>| -> Value {
-        timestamp_ms
-            .and_then(|ts| chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ts as i64))
-            .map(|dt| Value::String(dt.to_rfc3339()))
-            .unwrap_or(Value::Null)
-    };
-
     if let Some(map) = channels.as_object_mut() {
         for (platform, info) in map.iter_mut() {
             let metrics = health_metrics.get(platform).cloned().unwrap_or_default();
@@ -1374,27 +1388,6 @@ pub(crate) async fn handle_channels_status(
                         "status": probe_status,
                     }),
                 );
-
-                obj.insert(
-                    "lastMessageTime".to_owned(),
-                    to_rfc3339(metrics.last_message_time_ms),
-                );
-                obj.insert(
-                    "lastEventTime".to_owned(),
-                    to_rfc3339(metrics.last_event_time_ms),
-                );
-                obj.insert(
-                    "reconnectAttemptCount".to_owned(),
-                    json!(metrics.reconnect_attempt_count),
-                );
-                obj.insert("probeStatus".to_owned(), json!(probe_status));
-                obj.insert("uptimeMs".to_owned(), json!(connection_uptime_ms));
-                obj.insert("errorRate".to_owned(), json!(error_rate));
-                obj.insert(
-                    "lastProbeAt".to_owned(),
-                    to_rfc3339(metrics.last_probe_time_ms),
-                );
-                obj.insert("lastActivity".to_owned(), to_rfc3339(last_activity_ms));
             }
         }
     }
@@ -1453,11 +1446,16 @@ pub(crate) async fn handle_channels_status(
             }
             _ => (false, false),
         };
-        let mut info = serde_json::Map::new();
-        info.insert("platform".to_owned(), json!(&platform));
-        info.insert("configured".to_owned(), json!(ready));
-        info.insert("running".to_owned(), json!(running));
-        info.insert("connected".to_owned(), json!(connected));
+        let last_error = match platform.as_str() {
+            "discord" => discord_runtime_states
+                .get(&saved.id)
+                .and_then(|state| state.last_error.as_deref()),
+            "matrix" => matrix_runtime_states
+                .get(&saved.id)
+                .and_then(|state| state.last_error.as_deref()),
+            _ => None,
+        };
+        let mut info = instance_status(&platform, ready, running, connected, last_error);
         if let Some(report) = recovery_reports.get(&saved.id)
             && let Ok(Value::Object(report_value)) = serde_json::to_value(report)
         {
@@ -1469,7 +1467,7 @@ pub(crate) async fn handle_channels_status(
                     "updated_at" => "startup_updated_at",
                     other => other,
                 };
-                info.insert(response_key.to_owned(), value);
+                info.entry(response_key.to_owned()).or_insert(value);
             }
         }
         if let Some(state) = dingtalk_runtime_states.get(&saved.id) {
@@ -1481,7 +1479,6 @@ pub(crate) async fn handle_channels_status(
             );
             if let Some(error) = state.last_error.as_deref() {
                 info.insert("last_error".to_owned(), json!(error));
-                info.insert("lastError".to_owned(), json!(error));
                 info.insert("recovery_phase".to_owned(), json!("failed"));
                 info.insert("health_state".to_owned(), json!("degraded"));
             }
@@ -1499,14 +1496,6 @@ pub(crate) async fn handle_channels_status(
                 "last_activity",
                 "last_probe_at",
                 "probe",
-                "lastMessageTime",
-                "lastEventTime",
-                "reconnectAttemptCount",
-                "probeStatus",
-                "uptimeMs",
-                "errorRate",
-                "lastProbeAt",
-                "lastActivity",
             ] {
                 if let Some(value) = platform_info.get(key) {
                     info.insert(key.to_owned(), value.clone());
@@ -1675,7 +1664,6 @@ pub(crate) async fn handle_channels_status(
             }),
         );
         arkret.remove("last_error");
-        arkret.remove("lastError");
     }
 
     let requested_channel = parameters
@@ -3974,6 +3962,34 @@ mod tests {
     #[cfg(feature = "arkret")]
     use super::{insert_arkret_listener_summary, sanitize_arkret_runtime_key_label};
 
+    #[test]
+    fn server_instance_payloads_feed_dashboard_health() {
+        let discord = super::instance_status("discord", true, true, true, None);
+        let matrix = super::instance_status("matrix", true, false, false, Some("sync failed"));
+        let mut arkret = super::instance_status("arkret", true, true, false, None);
+        arkret.insert("account_id".into(), json!("current"));
+        super::insert_arkret_listener_summary(
+            &mut arkret,
+            vec![json!({
+                "account_id":"current","phase":"retry_wait","last_error":"session failed"
+            })],
+        );
+        let payload =
+            json!({"instances":{"discord-main":discord,"matrix-main":matrix,"arkret-main":arkret}});
+        assert!(!payload.to_string().contains("lastError"));
+        let received: savfox_gateway_shared::ChannelsStatusSnapshot =
+            serde_json::from_value(payload).unwrap();
+        assert_eq!(
+            received.instance_health(),
+            savfox_gateway_shared::ChannelHealthCounts {
+                connected: 1,
+                running: 1,
+                disconnected: 1,
+                errors: 2
+            }
+        );
+    }
+
     fn channel_config(
         kind: &str,
         config: serde_json::Value,
@@ -4284,7 +4300,7 @@ mod tests {
 
         assert_eq!(info["runtime_ready"], false);
         assert_eq!(info["runtime_phase"], "retry_wait");
-        assert_eq!(info["lastError"], "session authentication failed");
+        assert_eq!(info["last_error"], "session authentication failed");
     }
 
     #[cfg(feature = "arkret")]
@@ -4293,7 +4309,6 @@ mod tests {
         let mut info = serde_json::Map::new();
         info.insert("account_id".to_owned(), json!("new-account"));
         info.insert("last_error".to_owned(), json!("stale aggregate error"));
-        info.insert("lastError".to_owned(), json!("stale aggregate error"));
         info.insert("last_reason_code".to_owned(), json!("proof_invalid"));
         insert_arkret_listener_summary(
             &mut info,
@@ -4307,7 +4322,6 @@ mod tests {
         assert_eq!(info["runtime_ready"], true);
         assert_eq!(info["runtime_phase"], "subscribing");
         assert!(info["last_error"].is_null());
-        assert!(info["lastError"].is_null());
         assert!(info["last_reason_code"].is_null());
         assert_eq!(info["listener_diagnostics"].as_array().unwrap().len(), 1);
     }
@@ -4341,7 +4355,7 @@ mod tests {
         );
         assert_eq!(info["runtime_ready"], false);
         assert_eq!(info["runtime_phase"], "retry_wait");
-        assert_eq!(info["lastError"], "current session refused");
+        assert_eq!(info["last_error"], "current session refused");
         assert_eq!(info["last_reason_code"], "proof_invalid");
     }
 
