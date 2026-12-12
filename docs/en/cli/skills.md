@@ -2,6 +2,10 @@
 
 Skills teach Savfox agents how to use external tools and APIs.
 
+## Updating an installed skill
+
+The registry installer prepares Git, local, embedded and downloaded packages in a staging directory. A package must contain a `SKILL.md` file at the root or in a subdirectory. Preparation or manifest errors leave the previous installation in place. Completion is reported after the prepared directory is published.
+
 ## List Skills
 
 ```bash
