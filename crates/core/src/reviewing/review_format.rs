@@ -80,3 +80,32 @@ pub fn render_review_output_text(output: &ReviewOutputEvent) -> String {
         sections.join("\n\n")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{ReviewCodeLocation, ReviewLineRange};
+
+    #[test]
+    fn empty_explanation_and_multiple_findings_share_one_renderer() {
+        let mut output = ReviewOutputEvent::default();
+        assert_eq!(render_review_output_text(&output), REVIEW_FALLBACK_MESSAGE);
+        output.overall_explanation = "  summary  ".into();
+        assert_eq!(render_review_output_text(&output), "summary");
+        output.findings = ["first", "second"]
+            .map(|title| ReviewFinding {
+                title: title.into(),
+                body: "details".into(),
+                confidence_score: 1.0,
+                priority: 1,
+                code_location: ReviewCodeLocation {
+                    absolute_file_path: "file.rs".into(),
+                    line_range: ReviewLineRange { start: 1, end: 2 },
+                },
+            })
+            .to_vec();
+        let rendered = render_review_output_text(&output);
+        assert!(rendered.starts_with("summary\n\nFull review comments:"));
+        assert!(rendered.contains("first") && rendered.contains("second"));
+    }
+}

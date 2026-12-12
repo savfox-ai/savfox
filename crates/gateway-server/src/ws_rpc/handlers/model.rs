@@ -43,76 +43,8 @@ fn provider_file_path(
     Ok(models_dir.join(format!("{account_id}.json")))
 }
 
-// ── Provider file types ─────────────────────────────────────────────────
-// Re-uses `ProviderFile` and `ProviderAuth` from `savfox-core`. Gateway
-// keeps `models` runtime-only, populating it from builtin defaults on read
-// and clearing it before each write.
-
-fn provider_models_from_slugs(provider_id: &str, slugs: &[String]) -> Vec<Value> {
-    let canonical_provider = savfox_core::canonical_provider_id(provider_id);
-    let default_slug = savfox_core::provider_default_model_slug(provider_id);
-    let normalized: Vec<String> = slugs
-        .iter()
-        .filter_map(|slug| {
-            let trimmed = slug.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            Some(
-                savfox_core::parse_provider_prefixed_model(trimmed)
-                    .map(|(_, model_slug)| model_slug.to_owned())
-                    .unwrap_or_else(|| trimmed.to_owned()),
-            )
-        })
-        .collect();
-
-    savfox_core::provider_models_from_slugs(provider_id, &normalized)
-        .into_iter()
-        .map(|model| {
-            let model_slug = model.slug;
-            json!({
-                "id": format!("{canonical_provider}/{model_slug}"),
-                "name": model.name,
-                "provider": canonical_provider.as_str(),
-                "model_slug": model_slug,
-                "is_default": default_slug == Some(model_slug.as_str()),
-                "builtin": true,
-            })
-        })
-        .collect()
-}
-
-fn hydrate_provider_file_models(file: &mut ProviderFile, provider_id_hint: &str) {
-    if !file.models.is_empty() {
-        return;
-    }
-
-    let provider_id = if file.provider_id.trim().is_empty() {
-        provider_id_hint.trim().to_owned()
-    } else {
-        file.provider_id.trim().to_owned()
-    };
-    if provider_id.is_empty() {
-        return;
-    }
-
-    if file.provider_id.trim().is_empty() {
-        file.provider_id = provider_id.clone();
-    }
-
-    // Build models from all provider defaults, excluding disabled ones.
-    let disabled: HashSet<&str> = file.disabled_models.iter().map(String::as_str).collect();
-    let all_slugs: Vec<String> = savfox_model::provider_default_models(&provider_id)
-        .iter()
-        .filter(|m| !disabled.contains(m.slug.as_str()))
-        .map(|m| m.slug.clone())
-        .collect();
-    file.models = provider_models_from_slugs(&provider_id, &all_slugs);
-}
-
-/// Load a provider file, auto-detecting v1 (bare array) vs v2 (object).
-/// The `account_id` is the filename stem (may be a bare provider_id for
-/// legacy files, or a full account id like `"openai-work"`).
+/// The account filename supplies a missing provider ID. Model entries come
+/// only from explicit configuration or the last saved discovery result.
 async fn load_provider_file(
     channel: &GatewayChannel,
     account_id: &str,
@@ -131,7 +63,9 @@ async fn load_provider_file(
 
     if let Ok(mut file) = serde_json::from_str::<ProviderFile>(&data) {
         file.normalize_disabled_models();
-        hydrate_provider_file_models(&mut file, account_id);
+        if file.provider_id.trim().is_empty() {
+            file.provider_id = account_id.to_owned();
+        }
         return Ok(file);
     }
 
@@ -168,10 +102,6 @@ async fn save_provider_file(
         });
         return Ok(());
     }
-    // `models` is hydrated at runtime from builtin defaults and never
-    // persisted; clear it before serializing so the on-disk file stays
-    // small and re-derivable.
-    file_to_write.models.clear();
     let data = serde_json::to_string_pretty(&file_to_write)
         .map_err(|e| format!("serialize error: {e}"))?;
     tokio::fs::write(&path, data)
@@ -1363,6 +1293,32 @@ mod security_tests {
     use super::*;
     use crate::channel::GatewayBridgeArgs;
     use crate::session::{GatewaySessionManager, SessionStore};
+
+    #[tokio::test]
+    async fn explicit_default_survives_reload_without_builtin_models() {
+        let home = tempfile::tempdir().unwrap();
+        let channel = test_channel(home.path()).await;
+        assert!(
+            load_provider_models(&channel, "custom")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        for id in ["custom/one", "custom/two"] {
+            handle_models_setdefault(&json!({"id": id}), &channel)
+                .await
+                .unwrap();
+        }
+        let file = load_provider_file(&channel, "custom").await.unwrap();
+        assert_eq!(file.provider_id, "custom");
+        assert_eq!(
+            file.models,
+            vec![
+                json!({"id":"custom/one","is_default":false}),
+                json!({"id":"custom/two","is_default":true})
+            ]
+        );
+    }
 
     #[test]
     fn remote_model_failure_includes_the_request_id_only_when_available() {
