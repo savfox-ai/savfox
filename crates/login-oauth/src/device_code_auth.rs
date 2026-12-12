@@ -260,7 +260,7 @@ mod deadline_tests {
             std::future::ready(Ok(None))
         })
         .await;
-        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::TimedOut);
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::TimedOut));
         assert_eq!(times, [Duration::ZERO, Duration::from_secs(1)]);
         assert_eq!(Instant::now(), deadline);
     }
@@ -276,7 +276,7 @@ mod deadline_tests {
                 Ok(None)
             })
             .await;
-            assert_eq!(result.err().unwrap().kind(), io::ErrorKind::TimedOut);
+            assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::TimedOut));
             assert_eq!(Instant::now(), deadline);
         }
     }
