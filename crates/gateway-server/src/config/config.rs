@@ -351,7 +351,12 @@ pub struct GatewayCommand {
     pub port: Option<u16>,
 
     /// Bearer token for authentication. Reused from disk or generated if omitted.
-    #[arg(long)]
+    #[arg(
+        long,
+        env = "SAVFOX_GATEWAY_TOKEN",
+        hide_env_values = true,
+        value_parser = clap::builder::NonEmptyStringValueParser::new()
+    )]
     pub token: Option<String>,
 
     /// Path to TLS certificate (PEM).
@@ -551,6 +556,24 @@ impl GatewayCommand {
 #[cfg(test)]
 mod runtime_settings_tests {
     use super::*;
+
+    #[test]
+    fn gateway_token_uses_the_compose_environment_and_rejects_empty_values() {
+        use clap::CommandFactory;
+
+        let command = GatewayCommand::command();
+        let token = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "token")
+            .unwrap();
+        assert_eq!(
+            token.get_env(),
+            Some(std::ffi::OsStr::new("SAVFOX_GATEWAY_TOKEN"))
+        );
+        assert!(GatewayCommand::try_parse_from(["gateway", "--token", ""]).is_err());
+        let explicit = GatewayCommand::parse_from(["gateway", "--token", "explicit"]);
+        assert_eq!(explicit.into_config().token.as_deref(), Some("explicit"));
+    }
 
     #[test]
     fn configured_runtime_settings_preserve_listener_and_credentials() {

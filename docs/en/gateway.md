@@ -65,11 +65,11 @@ savfox gateway --host 0.0.0.0 --port 443 --tls-cert cert.pem --tls-key key.pem
 |------|---------|-------------|
 | `--host <ADDR>` | `127.0.0.1` | Bind address |
 | `--port <PORT>` | `18881` | Listen port |
-| `--token <TOKEN>` | Auto-generated | Bearer token for authentication |
+| `--token <TOKEN>` | `SAVFOX_GATEWAY_TOKEN` | The flag overrides the environment, then gateway settings and stored or generated credentials. Both Compose files require a nonempty `SAVFOX_TOKEN` and pass it as `SAVFOX_GATEWAY_TOKEN`. |
 | `--tls-cert <PATH>` | — | TLS certificate for HTTPS/WSS |
 | `--tls-key <PATH>` | — | TLS private key |
 
-If `--token` is omitted, the gateway reuses the valid token stored at
+If the flag, environment and configured token are all absent, the gateway reuses the valid token stored at
 `<savfox-home>/gateway/token`. On the first run, or if that file is invalid, it
 generates and persists a new token. Startup output shows only its fingerprint
 and the token file path.
