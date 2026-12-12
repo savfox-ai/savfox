@@ -2,15 +2,15 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rmcp::model::{ErrorData, RequestId};
+use rmcp::model::RequestId;
 use savfox_core::SavfoxSession;
-use savfox_core::protocol::{FileChange, Op, ReviewDecision};
+use savfox_core::protocol::{FileChange, Op};
 use savfox_protocol::SessionId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::error;
 
-use crate::outgoing_message::OutgoingMessageSender;
+use crate::outgoing_message::{APPROVAL_TIMEOUT, OutgoingMessageSender};
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct PatchApprovalElicitRequestParams {
@@ -30,13 +30,10 @@ pub struct PatchApprovalElicitRequestParams {
     pub savfox_changes: HashMap<PathBuf, FileChange>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-pub struct PatchApprovalResponse {
-    pub decision: ReviewDecision,
-}
+pub use crate::exec_approval::ExecApprovalResponse as PatchApprovalResponse;
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn handle_patch_approval_request(
+pub(crate) fn handle_patch_approval_request(
     call_id: String,
     reason: Option<String>,
     grant_root: Option<PathBuf>,
@@ -59,78 +56,24 @@ pub(crate) async fn handle_patch_approval_request(
         requested_schema: json!({"type":"object","properties":{}}),
         session_id,
         savfox_elicitation: "patch-approval".to_owned(),
-        savfox_mcp_tool_call_id: tool_call_id.clone(),
+        savfox_mcp_tool_call_id: tool_call_id,
         savfox_event_id: event_id.clone(),
         savfox_call_id: call_id,
         savfox_reason: reason,
         savfox_grant_root: grant_root,
         savfox_changes: changes,
     };
-    let params_json = match serde_json::to_value(&params) {
-        Ok(value) => value,
-        Err(err) => {
-            let message = format!("Failed to serialize PatchApprovalElicitRequestParams: {err}");
-            error!("{message}");
-
-            outgoing
-                .send_error(request_id.clone(), ErrorData::invalid_params(message, None))
-                .await;
-
-            return;
-        }
-    };
-
-    let on_response = outgoing
-        .send_request("elicitation/create", Some(params_json))
-        .await;
-
-    // Listen for the response on a separate task so we don't block the main agent loop.
-    {
-        let savfox = savfox.clone();
-        let event_id = event_id.clone();
-        tokio::spawn(async move {
-            on_patch_approval_response(event_id, on_response, savfox).await;
-        });
-    }
-}
-
-pub(crate) async fn on_patch_approval_response(
-    event_id: String,
-    receiver: tokio::sync::oneshot::Receiver<serde_json::Value>,
-    savfox: Arc<SavfoxSession>,
-) {
-    let response = receiver.await;
-    let value = match response {
-        Ok(value) => value,
-        Err(err) => {
-            error!("request failed: {err:?}");
-            if let Err(submit_err) = savfox
-                .submit(Op::PatchApproval {
-                    id: event_id.clone(),
-                    decision: ReviewDecision::Denied,
-                })
-                .await
-            {
-                error!("failed to submit denied PatchApproval after request failure: {submit_err}");
-            }
-            return;
-        }
-    };
-
-    let response = serde_json::from_value::<PatchApprovalResponse>(value).unwrap_or_else(|err| {
-        error!("failed to deserialize PatchApprovalResponse: {err}");
-        PatchApprovalResponse {
-            decision: ReviewDecision::Denied,
+    let approval = outgoing.request_approval(request_id, serde_json::to_value(&params));
+    tokio::spawn(async move {
+        let decision = approval.wait(APPROVAL_TIMEOUT).await;
+        if let Err(err) = savfox
+            .submit(Op::PatchApproval {
+                id: event_id,
+                decision,
+            })
+            .await
+        {
+            error!("failed to submit PatchApproval: {err}");
         }
     });
-
-    if let Err(err) = savfox
-        .submit(Op::PatchApproval {
-            id: event_id,
-            decision: response.decision,
-        })
-        .await
-    {
-        error!("failed to submit PatchApproval: {err}");
-    }
 }

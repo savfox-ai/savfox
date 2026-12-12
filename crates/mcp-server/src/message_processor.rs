@@ -34,6 +34,13 @@ pub(crate) struct MessageProcessor {
     running_requests_id_to_savfox_uuid: Arc<Mutex<HashMap<RequestId, SessionId>>>,
 }
 
+impl Drop for MessageProcessor {
+    fn drop(&mut self) {
+        // Session tasks can outlive stdin and still own the outgoing sender.
+        self.outgoing.close_approvals();
+    }
+}
+
 impl MessageProcessor {
     /// Create a new `MessageProcessor`, retaining a handle to the outgoing
     /// `Sender` so handlers can enqueue messages to be written to stdout.
@@ -143,10 +150,10 @@ impl MessageProcessor {
         }
     }
 
-    pub(crate) async fn process_response(&mut self, response: JsonRpcResponse<serde_json::Value>) {
+    pub(crate) fn process_response(&mut self, response: JsonRpcResponse<serde_json::Value>) {
         tracing::info!("<- response: {:?}", response);
         let JsonRpcResponse { id, result, .. } = response;
-        self.outgoing.notify_client_response(id, result).await
+        self.outgoing.resolve(id, Ok(result));
     }
 
     pub(crate) async fn process_notification(
@@ -173,8 +180,8 @@ impl MessageProcessor {
         }
     }
 
-    pub(crate) fn process_error(&mut self, err: JsonRpcError) {
-        tracing::error!("<- error: {:?}", err);
+    pub(crate) fn process_error(&self, err: JsonRpcError) {
+        self.outgoing.resolve_error(err);
     }
 
     async fn handle_initialize(
@@ -483,6 +490,7 @@ impl MessageProcessor {
             tracing::debug!("Ignoring MCP cancellation without a request id");
             return;
         };
+        self.outgoing.cancel_approvals(&request_id);
         // Create a stable string form early for logging and submission id.
         let request_id_string = request_id.to_string();
 
