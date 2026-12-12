@@ -44,7 +44,7 @@ nodejs/
 **Cross-Platform Support**: Supports 6 platform combinations:
 - Linux x64 and ARM64
 - macOS x64 and ARM64 (Intel and Apple Silicon)
-- Windows x64 and ARM64
+- Windows x64
 
 **Flexible Distribution**:
 - Main package with platform detection
@@ -197,10 +197,9 @@ Consider adding:
 
 ### Adding New Platforms
 
-1. Add target to build scripts
-2. Update platform detection in `bin/savfox.js`
-3. Update GitHub Actions workflow
-4. Test on new platform
+1. Add the OS, CPU, package suffix and Rust target to [platforms.json](platforms.json).
+2. Ensure the release workflow builds the target.
+3. Test the packaged launcher on the new platform.
 
 ## Troubleshooting
 

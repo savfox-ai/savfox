@@ -25,6 +25,7 @@ function packageNpm(inputVersion, root = path.resolve(__dirname, '..')) {
   main.optionalDependencies = Object.fromEntries(platforms.map(entry => [`@savfox/savfox-${entry.platform}`, version]));
   fs.writeFileSync(path.join(mainDir, 'package.json'), JSON.stringify(main, null, 2) + '\n');
   fs.copyFileSync(path.join(root, 'bin/savfox.js'), path.join(mainDir, 'bin/savfox.js'));
+  fs.copyFileSync(path.join(root, 'bin/platform.cjs'), path.join(mainDir, 'bin/platform.cjs'));
   fs.chmodSync(path.join(mainDir, 'bin/savfox.js'), 0o755);
   fs.copyFileSync(path.join(root, 'platforms.json'), path.join(mainDir, 'platforms.json'));
   for (const entry of platforms) {

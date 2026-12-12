@@ -91,7 +91,6 @@ The npm package follows a two-tier architecture:
    - `@savfox/savfox-darwin-x64`
    - `@savfox/savfox-darwin-arm64`
    - `@savfox/savfox-win32-x64`
-   - `@savfox/savfox-win32-arm64`
 
 ## 🔧 How It Works
 
@@ -156,7 +155,7 @@ Trigger it by:
 
 ## 🎯 Key Features
 
-- ✅ **Cross-Platform**: Supports Linux, macOS, Windows (x64 & ARM64)
+- ✅ **Cross-Platform**: Supports Linux and macOS (x64 and ARM64), Windows (x64)
 - ✅ **Auto-Detection**: Automatically selects correct binary
 - ✅ **Offline Support**: Can bundle binaries in main package
 - ✅ **CI/CD Ready**: GitHub Actions workflow included

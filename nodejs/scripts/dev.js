@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
-import { execSync } from "child_process";
-import { existsSync, mkdirSync, copyFileSync, writeFileSync } from "fs";
+import resolvePlatform from "../bin/platform.cjs";
+import { execFileSync, execSync } from "child_process";
+import { existsSync, mkdirSync, copyFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 
@@ -21,33 +22,9 @@ function run(command, cwd = projectRoot) {
   }
 }
 
-function getTarget() {
-  const platform = process.platform;
-  const arch = process.arch;
-
-  const targets = {
-    "linux-x64": "x86_64-unknown-linux-musl",
-    "linux-arm64": "aarch64-unknown-linux-musl",
-    "darwin-x64": "x86_64-apple-darwin",
-    "darwin-arm64": "aarch64-apple-darwin",
-    "win32-x64": "x86_64-pc-windows-msvc",
-    "win32-arm64": "aarch64-pc-windows-msvc",
-  };
-
-  const key = `${platform}-${arch}`;
-  const target = targets[key];
-
-  if (!target) {
-    console.error(`Unsupported platform: ${platform} (${arch})`);
-    process.exit(1);
-  }
-
-  return target;
-}
-
 function main() {
   const command = process.argv[2] || "build";
-  const target = getTarget();
+  const { target } = resolvePlatform();
 
   console.log(`\n🎯 Target platform: ${target}`);
   console.log(`📦 Command: ${command}\n`);
@@ -90,9 +67,13 @@ function vendorBinary(target) {
   mkdirSync(vendorDir, { recursive: true });
   
   const binaryName = process.platform === "win32" ? "savfox.exe" : "savfox";
+  const metadata = execFileSync(
+    "cargo",
+    ["metadata", "--format-version", "1", "--no-deps"],
+    { cwd: projectRoot, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }
+  );
   const sourcePath = join(
-    projectRoot,
-    "target",
+    JSON.parse(metadata).target_directory,
     target,
     "release",
     binaryName
