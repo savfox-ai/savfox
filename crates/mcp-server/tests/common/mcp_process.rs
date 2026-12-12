@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -11,7 +12,7 @@ use rmcp::model::{
 };
 use savfox_mcp_server::SavfoxToolCallParam;
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 pub struct McpProcess {
@@ -22,7 +23,7 @@ pub struct McpProcess {
     #[allow(dead_code)]
     process: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    inbox: Inbox<BufReader<ChildStdout>>,
 }
 
 impl McpProcess {
@@ -88,7 +89,7 @@ impl McpProcess {
             next_request_id: AtomicI64::new(0),
             process,
             stdin,
-            stdout,
+            inbox: Inbox::new(stdout),
         })
     }
 
@@ -110,7 +111,9 @@ impl McpProcess {
         }))
         .await?;
 
-        let initialized = self.read_jsonrpc_message().await?;
+        let initialized = self
+            .read_stream_until_response_message(RequestId::Number(request_id))
+            .await?;
         let os_info = os_info::get();
         let build_version = env!("CARGO_PKG_VERSION");
         let originator = savfox_core::default_client::originator().value;
@@ -121,14 +124,11 @@ impl McpProcess {
             os_info.architecture().unwrap_or("unknown"),
             savfox_core::terminal::user_agent()
         );
-        let JsonRpcMessage::Response(JsonRpcResponse {
+        let JsonRpcResponse {
             jsonrpc,
             id,
             result,
-        }) = initialized
-        else {
-            anyhow::bail!("expected initialize response message, got: {initialized:?}")
-        };
+        } = initialized;
         assert_eq!(jsonrpc, JsonRpcVersion2_0);
         assert_eq!(id, RequestId::Number(request_id));
         assert_eq!(
@@ -142,7 +142,7 @@ impl McpProcess {
                 "serverInfo": {
                     "name": "savfox-mcp-server",
                     "title": "Savfox",
-                    "version": "0.0.0",
+                    "version": build_version,
                     "user_agent": user_agent
                 },
                 "protocolVersion": ProtocolVersion::V_2025_03_26
@@ -176,6 +176,12 @@ impl McpProcess {
             Some(serde_json::to_value(savfox_tool_call_params)?),
         )
         .await
+    }
+
+    pub async fn send_ping(&mut self) -> anyhow::Result<RequestId> {
+        self.send_request("ping", Some(json!({})))
+            .await
+            .map(RequestId::Number)
     }
 
     async fn send_request(
@@ -219,111 +225,175 @@ impl McpProcess {
         Ok(())
     }
 
-    async fn read_jsonrpc_message(
-        &mut self,
-    ) -> anyhow::Result<JsonRpcMessage<CustomRequest, serde_json::Value, CustomNotification>> {
-        let mut line = String::new();
-        self.stdout.read_line(&mut line).await?;
-        let message = serde_json::from_str::<
-            JsonRpcMessage<CustomRequest, serde_json::Value, CustomNotification>,
-        >(&line)?;
-        eprintln!("read message from stdout: {message:?}");
-        Ok(message)
-    }
-
     pub async fn read_stream_until_request_message(
         &mut self,
     ) -> anyhow::Result<JsonRpcRequest<CustomRequest>> {
-        eprintln!("in read_stream_until_request_message()");
-
-        loop {
-            let message = self.read_jsonrpc_message().await?;
-
-            match message {
-                JsonRpcMessage::Notification(_) => {
-                    eprintln!("notification: {message:?}");
-                }
-                JsonRpcMessage::Request(jsonrpc_request) => {
-                    return Ok(jsonrpc_request);
-                }
-                JsonRpcMessage::Error(_) => {
-                    anyhow::bail!("unexpected JsonRpcMessage::Error: {message:?}");
-                }
-                JsonRpcMessage::Response(_) => {
-                    anyhow::bail!("unexpected JsonRpcMessage::Response: {message:?}");
-                }
-            }
-        }
+        let JsonRpcMessage::Request(request) = self
+            .inbox
+            .take(|msg| matches!(msg, JsonRpcMessage::Request(_)))
+            .await?
+        else {
+            unreachable!()
+        };
+        Ok(request)
     }
 
     pub async fn read_stream_until_response_message(
         &mut self,
         request_id: RequestId,
     ) -> anyhow::Result<JsonRpcResponse<serde_json::Value>> {
-        eprintln!("in read_stream_until_response_message({request_id:?})");
-
-        loop {
-            let message = self.read_jsonrpc_message().await?;
-            match message {
-                JsonRpcMessage::Notification(_) => {
-                    eprintln!("notification: {message:?}");
-                }
-                JsonRpcMessage::Request(_) => {
-                    anyhow::bail!("unexpected JsonRpcMessage::Request: {message:?}");
-                }
-                JsonRpcMessage::Error(_) => {
-                    anyhow::bail!("unexpected JsonRpcMessage::Error: {message:?}");
-                }
-                JsonRpcMessage::Response(jsonrpc_response) => {
-                    if jsonrpc_response.id == request_id {
-                        return Ok(jsonrpc_response);
-                    }
-                }
-            }
-        }
+        self.inbox.response(request_id).await
     }
 
-    /// Reads notifications until a legacy TurnComplete event is observed:
-    /// Method "savfox/event" with params.msg.type == "task_complete".
     pub async fn read_stream_until_legacy_task_complete_notification(
         &mut self,
     ) -> anyhow::Result<JsonRpcNotification<CustomNotification>> {
-        eprintln!("in read_stream_until_legacy_task_complete_notification()");
+        let msg = self.inbox.take(|msg| matches!(msg,
+            JsonRpcMessage::Notification(n) if n.notification.method == "savfox/event"
+                && n.notification.params.as_ref().and_then(|p| p.pointer("/msg/type")).and_then(|v| v.as_str()) == Some("task_complete")
+        )).await?;
+        let JsonRpcMessage::Notification(notification) = msg else {
+            unreachable!()
+        };
+        Ok(notification)
+    }
+}
 
-        loop {
-            let message = self.read_jsonrpc_message().await?;
-            match message {
-                JsonRpcMessage::Notification(notification) => {
-                    let is_match = if notification.notification.method == "savfox/event" {
-                        if let Some(params) = &notification.notification.params {
-                            params
-                                .get("msg")
-                                .and_then(|m| m.get("type"))
-                                .and_then(|t| t.as_str())
-                                == Some("task_complete")
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    };
+type Message = JsonRpcMessage<CustomRequest, serde_json::Value, CustomNotification>;
 
-                    if is_match {
-                        return Ok(notification);
-                    } else {
-                        eprintln!("ignoring notification: {notification:?}");
-                    }
-                }
-                JsonRpcMessage::Request(_) => {
-                    anyhow::bail!("unexpected JsonRpcMessage::Request: {message:?}");
-                }
-                JsonRpcMessage::Error(_) => {
-                    anyhow::bail!("unexpected JsonRpcMessage::Error: {message:?}");
-                }
-                JsonRpcMessage::Response(_) => {
-                    anyhow::bail!("unexpected JsonRpcMessage::Response: {message:?}");
-                }
-            }
+// An outer timeout can cancel a wait mid-frame. Lines keeps that partial frame
+// and the queue retains every complete message owned by another waiter.
+const MAX_PENDING_MESSAGES: usize = 1024;
+
+struct Inbox<R> {
+    lines: Lines<R>,
+    pending: VecDeque<Message>,
+}
+
+impl<R: AsyncBufRead + Unpin> Inbox<R> {
+    fn new(input: R) -> Self {
+        Self {
+            lines: input.lines(),
+            pending: VecDeque::new(),
         }
     }
+
+    async fn take(&mut self, matches: impl Fn(&Message) -> bool) -> anyhow::Result<Message> {
+        if let Some(i) = self.pending.iter().position(&matches) {
+            return self.pending.remove(i).context("missing buffered message");
+        }
+        loop {
+            let line = self
+                .lines
+                .next_line()
+                .await?
+                .context("MCP stdout closed while awaiting message")?;
+            let msg: Message = serde_json::from_str(&line)?;
+            if let JsonRpcMessage::Error(error) = &msg
+                && error.id.is_none()
+            {
+                anyhow::bail!("uncorrelated MCP error: {:?}", error.error);
+            }
+            if matches(&msg) {
+                return Ok(msg);
+            }
+            anyhow::ensure!(
+                self.pending.len() < MAX_PENDING_MESSAGES,
+                "MCP test inbox exceeded {MAX_PENDING_MESSAGES} unmatched messages"
+            );
+            self.pending.push_back(msg);
+        }
+    }
+
+    async fn response(
+        &mut self,
+        id: RequestId,
+    ) -> anyhow::Result<JsonRpcResponse<serde_json::Value>> {
+        let message = self
+            .take(|msg| match msg {
+                JsonRpcMessage::Response(r) => r.id == id,
+                JsonRpcMessage::Error(e) => e.id.as_ref() == Some(&id),
+                _ => false,
+            })
+            .await?;
+        match message {
+            JsonRpcMessage::Response(response) => Ok(response),
+            JsonRpcMessage::Error(error) => {
+                anyhow::bail!("MCP request {id:?} failed: {:?}", error.error)
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn responses_preserve_interleaved_requests_notifications_and_errors() {
+    let input =
+        br#"{"jsonrpc":"2.0","method":"savfox/event","params":{"msg":{"type":"task_complete"}}}
+{"jsonrpc":"2.0","id":7,"method":"elicitation/create","params":{}}
+{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"bad input"}}
+{"jsonrpc":"2.0","id":3,"result":{"queued":true}}
+{"jsonrpc":"2.0","id":1,"result":{}}
+"#;
+    let mut inbox = Inbox::new(&input[..]);
+    inbox
+        .response(RequestId::Number(1))
+        .await
+        .expect("first response");
+    let error = inbox
+        .response(RequestId::Number(2))
+        .await
+        .expect_err("matching error must fail");
+    assert!(error.to_string().contains("bad input"));
+    assert_eq!(
+        inbox
+            .response(RequestId::Number(3))
+            .await
+            .expect("buffered response")
+            .result,
+        json!({"queued":true})
+    );
+    assert!(matches!(
+        inbox.take(|_| true).await.expect("buffered notification"),
+        JsonRpcMessage::Notification(_)
+    ));
+    assert!(matches!(
+        inbox.take(|_| true).await.expect("buffered request"),
+        JsonRpcMessage::Request(_)
+    ));
+    assert!(inbox.pending.is_empty());
+}
+
+#[tokio::test]
+async fn cancellation_preserves_partial_frames() -> anyhow::Result<()> {
+    let (mut writer, reader) = tokio::io::duplex(256);
+    let mut inbox = Inbox::new(BufReader::new(reader));
+    writer.write_all(br#"{"jsonrpc":"2.0","id":1,"res"#).await?;
+    tokio::select! {
+        biased;
+        result = inbox.response(RequestId::Number(1)) => anyhow::bail!("incomplete frame returned {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    writer.write_all(b"ult\":true}\n").await?;
+    drop(writer);
+    assert_eq!(
+        inbox.response(RequestId::Number(1)).await?.result,
+        json!(true)
+    );
+    let eof = inbox.response(RequestId::Number(2)).await.expect_err("EOF");
+    assert!(eof.to_string().contains("stdout closed"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn unmatched_traffic_is_bounded() {
+    let line = b"{\"jsonrpc\":\"2.0\",\"method\":\"progress\"}\n";
+    let input = line.repeat(MAX_PENDING_MESSAGES + 1);
+    let mut inbox = Inbox::new(&input[..]);
+    let error = inbox
+        .response(RequestId::Number(1))
+        .await
+        .expect_err("queue must stop growing");
+    assert!(error.to_string().contains("unmatched messages"));
+    assert_eq!(inbox.pending.len(), MAX_PENDING_MESSAGES);
 }
