@@ -73,3 +73,7 @@ blocked_domains = ["*.internal.company.com"]
 - Some sites block automated browsers
 - CAPTCHAs cannot be solved automatically
 - WebSocket-heavy SPAs may not render fully in headless mode
+
+## Browser connection lifecycle
+
+A browser command fails when the DevTools connection closes or the command exceeds 60 seconds, including time waiting to send. Cancellation stops waiting for the reply. A command already sent may still run in the browser.
