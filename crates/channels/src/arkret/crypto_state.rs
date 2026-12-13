@@ -1513,6 +1513,10 @@ impl FileArkretCryptoStore {
                 );
                 let genesis: arkret::RealmGenesis = serde_json::from_value(value.clone())?;
                 genesis.validate()?;
+                anyhow::ensure!(
+                    genesis.purpose != arkret::RealmPurpose::Sidecar,
+                    "private Realm requires its own verified audience and MLS binding"
+                );
                 direct = genesis.purpose == arkret::RealmPurpose::DirectConversation;
             }
             let CurrentState::Value {
@@ -5036,7 +5040,7 @@ mod tests {
             1,
             0,
             arkret::sidecar_participant_authority_digest(
-                sidecar_id,
+                &arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
                 &FIXTURE_REALM,
                 &alice_account,
                 &FIXTURE_EVENT_1,
@@ -5395,7 +5399,7 @@ mod tests {
                     epoch,
                     0,
                     arkret::sidecar_participant_authority_digest(
-                        sidecar_id,
+                        &arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
                         &FIXTURE_REALM,
                         &alice_account,
                         &FIXTURE_EVENT_1,
@@ -5543,7 +5547,7 @@ mod tests {
             next_epoch,
             0,
             arkret::sidecar_participant_authority_digest(
-                sidecar_id,
+                &arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
                 &FIXTURE_REALM,
                 &alice_account,
                 &FIXTURE_EVENT_1,
@@ -6057,7 +6061,7 @@ mod tests {
             1,
             0,
             arkret::sidecar_participant_authority_digest(
-                sidecar_id,
+                &arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
                 &FIXTURE_REALM,
                 &test_account("ak:did_core:web:alice.example"),
                 &FIXTURE_EVENT_1,
@@ -6267,7 +6271,7 @@ mod tests {
             2,
             0,
             arkret::sidecar_participant_authority_digest(
-                sidecar_id,
+                &arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
                 &FIXTURE_REALM,
                 &test_account("ak:did_core:web:alice.example"),
                 &FIXTURE_EVENT_1,
@@ -6669,6 +6673,40 @@ mod tests {
             .canonical_mls_group_id()
             .unwrap()
             .to_string()
+        );
+    }
+
+    #[test]
+    fn private_genesis_cannot_seed_ordinary_mls_current() {
+        let home = temp_home("private-current-purpose");
+        let store = FileArkretCryptoStore::for_account(&home, "c1", "agent");
+        let genesis = arkret::RealmGenesis::sidecar(
+            arkret::GenesisSalt::generate().unwrap(),
+            arkret::TrustDomainId::new("ak:trust_domain:station.example").unwrap(),
+            arkret::SecurityClass::Standard,
+            &arkret::AccountId::new(
+                DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
+                DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+            ),
+            FIXTURE_REALM_B.clone(),
+            arkret::SidecarEncryptionMode::MlsRequired,
+        )
+        .unwrap();
+        let entry = CurrentState::Value {
+            selector: arkret::CurrentSelector::RealmGenesis,
+            source_stream_ref: arkret::StreamRef::Realm {
+                realm_id: FIXTURE_REALM.clone(),
+            },
+            revision: arkret::CurrentRevision {
+                commit_id: arkret::StreamCommitId::from_digest([3; 32]),
+                stream_position: 0,
+            },
+            value: serde_json::to_value(genesis).unwrap(),
+        };
+        assert!(
+            store
+                .record_verified_mls_current_entries(&FIXTURE_REALM, &[entry])
+                .is_err()
         );
     }
 
