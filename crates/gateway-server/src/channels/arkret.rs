@@ -3045,10 +3045,9 @@ fn event_declares_direct_conversation_realm(event: &arkret::Event) -> bool {
     }
     let object = event.payload.get("object");
     object
-        .and_then(|value| value.get("fields"))
-        .and_then(|value| value.get("collaboration_role"))
+        .and_then(|value| value.get("purpose"))
         .and_then(Value::as_str)
-        .is_some_and(|role| role.eq_ignore_ascii_case("direct_conversation"))
+        .is_some_and(|purpose| purpose.eq_ignore_ascii_case("direct_conversation"))
         || object
             .and_then(|value| value.get("schema_refs"))
             .and_then(Value::as_array)

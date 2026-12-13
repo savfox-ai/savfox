@@ -3462,9 +3462,9 @@ fn extract_realm_crypto_policy(
     realm_value: &Value,
 ) -> Option<ArkretRealmCryptoPolicy> {
     if realm_value
-        .pointer("/state_at_window_start/realm_metadata/collaboration_role")
+        .pointer("/state_at_window_start/realm_metadata/purpose")
         .and_then(Value::as_str)
-        .is_some_and(|role| role.eq_ignore_ascii_case("direct_conversation"))
+        .is_some_and(|purpose| purpose.eq_ignore_ascii_case("direct_conversation"))
     {
         return Some(ArkretRealmCryptoPolicy {
             realm_id: realm_id.to_owned(),
@@ -6622,7 +6622,7 @@ mod tests {
                     "actor_profiles": {},
                     "realm_metadata": {
                         "title": "Direct conversation",
-                        "collaboration_role": "direct_conversation"
+                        "purpose": "direct_conversation"
                     },
                     "e2ee_epoch": null
                 }
