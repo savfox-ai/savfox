@@ -21,3 +21,5 @@ Expects the binary containing `savfox-core` to run the equivalent of `savfox san
 ### All Platforms
 
 Expects the binary containing `savfox-core` to simulate the virtual `apply_patch` CLI when `arg1` is `--savfox-run-as-apply-patch`. See the `savfox-arg0` crate for details.
+
+The skill registry checkout lives under `$SAVFOX_HOME/registry/<host>/<repository>` on first launch and during embedded skill refresh. Older checkouts under `skills/registry` are left untouched to preserve local edits.
