@@ -465,16 +465,18 @@ pub fn required_scope(method: &str) -> Scope {
         return Scope::Chat;
     }
 
-    // Channel configuration and Nostr profile methods can read or replace
-    // long-lived bot tokens, signing secrets, passwords, and private keys.
-    // Keep credential material behind the same Admin boundary as config.*.
-    if method.starts_with("channels.config.") || method.starts_with("channels.nostr.profile.") {
-        return Scope::Admin;
-    }
-
-    // ── Channels (ordinary operations require Write) ─────────────────
     if method.starts_with("channels.") {
-        return Scope::Write;
+        // Unregistered methods cannot be dispatched. Keep unknown credential
+        // namespaces restricted even for callers that only inspect permissions.
+        return crate::ws_rpc::channel_methods::scope(method).unwrap_or_else(|| {
+            if method.starts_with("channels.config.")
+                || method.starts_with("channels.nostr.profile.")
+            {
+                Scope::Admin
+            } else {
+                Scope::Write
+            }
+        });
     }
 
     // ── Pairing (must be checked before generic node.*) ──────────────

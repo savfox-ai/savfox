@@ -2,8 +2,8 @@
 //!
 //! An Arkret channel saved with `mode = "applet"` declares an Applet Service.
 //! Its HTTPS management origin supplies discovery and signed completion.
-//! Managed Bots and Ghosts retain complete Realm identities and independent
-//! Device custody. The Service identity never becomes a group member.
+//! Managed Bots use independent Realm identities and Device custody. The
+//! Applet Service signs lightweight Ghost mappings and does not join the group.
 
 use std::path::PathBuf;
 

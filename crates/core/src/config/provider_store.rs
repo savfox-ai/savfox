@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::{DateTime, Utc};
-use savfox_app_server_protocol::AuthMode;
+use savfox_protocol::account::AuthMode;
 use savfox_utils::string::normalize_slug;
 pub use savfox_utils::string::slugify_account_id;
 use serde::{Deserialize, Serialize};

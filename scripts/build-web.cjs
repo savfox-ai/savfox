@@ -6,6 +6,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { resolvedUiSources } = require('./ui-sources.cjs');
+const { publishBundle } = require('./publish-bundle.cjs');
 const { cargoTargetDirectory } = require('./cargo-target.cjs');
 const root = path.resolve(__dirname, '..');
 const args = process.argv.slice(2);
@@ -55,7 +56,7 @@ try {
   const localTool = path.join(env.CARGO_HOME || path.join(os.homedir(), '.cargo'), 'bin', process.platform === 'win32' ? 'wasm-bindgen.exe' : 'wasm-bindgen');
   const bindgen = (bindgenIndex >= 0 ? args[bindgenIndex + 1] : undefined) || env.WASM_BINDGEN || (fs.existsSync(localTool) ? localTool : 'wasm-bindgen');
   const version = run(bindgen, ['--version'], true).trim();
-  const inputs = [__filename, path.join(__dirname, 'cargo-target.cjs'), path.join(__dirname, 'ui-sources.cjs'), path.join(__dirname, 'build-web.ps1'), path.join(root, 'Cargo.toml'), path.join(root, 'Cargo.lock'), path.join(root, '.cargo/config.toml'),
+  const inputs = [__filename, path.join(__dirname, 'publish-bundle.cjs'), path.join(__dirname, 'cargo-target.cjs'), path.join(__dirname, 'ui-sources.cjs'), path.join(__dirname, 'build-web.ps1'), path.join(root, 'Cargo.toml'), path.join(root, 'Cargo.lock'), path.join(root, '.cargo/config.toml'),
     path.join(web, 'Cargo.toml'), path.join(web, 'src'), path.join(web, 'assets'), path.join(web, 'locales'), path.join(web, 'index.html'),
     path.join(root, 'crates/gateway-shared'), path.join(root, 'crates/utils/src'), path.join(root, 'crates/utils/Cargo.toml'),
     path.join(glory, 'Cargo.toml'), path.join(glory, 'src'), path.join(sapid, 'Cargo.toml'), path.join(sapid, 'README.md'), path.join(sapid, 'src'), path.join(sapid, 'styles')];
@@ -74,16 +75,7 @@ try {
     fs.cpSync(path.join(web, 'assets'), path.join(staging, 'assets'), { recursive: true });
     fs.copyFileSync(path.join(web, 'index.html'), path.join(staging, 'index.html'));
     fs.copyFileSync(path.join(sapid, 'styles/sapid.css'), path.join(staging, 'assets/sapid.css'));
-    if (!ready(staging)) throw new Error('Incomplete WASM bundle');
-    const backup = output + '-previous';
-    for (const directory of [output, backup]) {
-      if (!path.resolve(directory).startsWith(path.resolve(buildRoot) + path.sep)) throw new Error('Generated bundle must stay inside Cargo build output');
-    }
-    fs.rmSync(backup, { recursive: true, force: true });
-    if (fs.existsSync(output)) fs.renameSync(output, backup);
-    try { fs.renameSync(staging, output); }
-    catch (error) { if (fs.existsSync(backup)) fs.renameSync(backup, output); throw error; }
-    fs.rmSync(backup, { recursive: true, force: true });
+    publishBundle(output, ready, stage => fs.renameSync(staging, stage));
     // Stamp the inputs observed before compilation. Concurrent edits trigger the next build.
     fs.writeFileSync(stamp, before);
     console.log(`==> Glory + Sapid frontend built: ${output}`);
@@ -92,9 +84,10 @@ try {
     const syncStamp = path.join(buildRoot, 'static.stamp');
     if (force || !ready(destination) || !matches(syncStamp, before)) {
       if (path.resolve(destination) !== path.join(root, 'crates/gateway-server/static')) throw new Error('Unexpected static destination');
-      fs.rmSync(destination, { recursive: true, force: true });
-      fs.cpSync(output, destination, { recursive: true });
-      fs.writeFileSync(path.join(destination, '.gitkeep'), '');
+      publishBundle(destination, ready, stage => {
+        fs.cpSync(output, stage, { recursive: true });
+        fs.writeFileSync(path.join(stage, '.gitkeep'), '');
+      });
       fs.writeFileSync(syncStamp, before);
     }
     console.log(`==> Gateway static bundle: ${destination}`);

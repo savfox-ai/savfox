@@ -109,12 +109,14 @@ impl EmbeddingProvider for VoyageEmbeddingProvider {
             .await
             .map_err(|e| EmbeddingError::InvalidResponse(e.to_string()))?;
 
-        let mut embeddings = vec![Vec::new(); texts.len()];
-        for item in result.data {
-            if item.index < texts.len() {
-                embeddings[item.index] = item.embedding;
-            }
-        }
+        let embeddings = super::ordered_embeddings(
+            texts.len(),
+            self.vector_dims(),
+            result
+                .data
+                .into_iter()
+                .map(|item| (item.index, item.embedding)),
+        )?;
 
         Ok(EmbeddingResult {
             embeddings,

@@ -19,7 +19,6 @@
 //! - [`request_user_input`] - User input request types
 //! - [`user_input`] - User input types
 //! - [`account`] - Account-related types
-//! - [`num_format`] - Number formatting utilities
 //! - [`parse_command`] - Command parsing utilities
 //! - [`plan_tool`] - Planning tool types
 
@@ -42,7 +41,6 @@ pub mod items;
 pub mod mcp;
 pub mod message_history;
 pub mod models;
-pub mod num_format;
 pub mod openai_models;
 pub mod parse_command;
 pub mod plan_tool;
@@ -50,3 +48,33 @@ pub mod protocol;
 pub mod request_user_input;
 pub mod tool_names;
 pub mod user_input;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema, TS)]
+#[ts(type = "string")]
+pub struct GitSha(pub String);
+
+impl GitSha {
+    #[must_use]
+    pub fn new(sha: &str) -> Self {
+        Self(sha.to_owned())
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v1/")]
+pub struct AppInfo {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub logo_url: Option<String>,
+    pub logo_url_dark: Option<String>,
+    pub distribution_channel: Option<String>,
+    pub install_url: Option<String>,
+    #[serde(default)]
+    pub is_accessible: bool,
+}

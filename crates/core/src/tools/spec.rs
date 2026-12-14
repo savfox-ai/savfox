@@ -172,50 +172,19 @@ impl From<JsonSchema> for AdditionalProperties {
 }
 
 fn create_cron_tool() -> ToolSpec {
-    let properties = BTreeMap::from([
-        (
-            "action".to_owned(),
-            JsonSchema::String {
-                description: Some(
-                    "Action to perform: \"list\" (show all jobs), \"add\" (create a job), \
-                     \"remove\" (delete a job), \"next\" (show next run times)."
-                        .to_owned(),
-                ),
-            },
-        ),
-        (
-            "name".to_owned(),
-            JsonSchema::String {
-                description: Some(
-                    "Name/identifier for the cron job (required for add, remove, next).".to_owned(),
-                ),
-            },
-        ),
-        (
+    function_tool(FunctionToolDecl {
+        name: "cron",
+        description: "Preview the next five UTC occurrences of a cron expression. This does not register or run a job.",
+        properties: BTreeMap::from([(
             "schedule".to_owned(),
             JsonSchema::String {
                 description: Some(
-                    "Cron schedule expression, e.g. \"0 0 * * * *\" (required for add). \
-                     Uses 6-field format: sec min hour day month weekday."
+                    "Cron expression with seconds, minutes, hours, day, month and weekday."
                         .to_owned(),
                 ),
             },
-        ),
-        (
-            "command".to_owned(),
-            JsonSchema::String {
-                description: Some(
-                    "Shell command to execute when the job triggers (required for add).".to_owned(),
-                ),
-            },
-        ),
-    ]);
-
-    function_tool(FunctionToolDecl {
-        name: "cron",
-        description: "Register/list/remove cron job definitions and compute next run times. NOTE: jobs are stored in memory for the current session only and are NOT executed by any scheduler yet, so the `command` never actually runs.",
-        properties,
-        required: &["action"],
+        )]),
+        required: &["schedule"],
     })
 }
 
@@ -981,7 +950,7 @@ pub(crate) fn build_specs(
         ImageAnalyzeHandler,
         create_image_analyze_tool()
     );
-    register_experimental!("cron", CronHandler::new(), create_cron_tool());
+    register_experimental!("cron", CronHandler, create_cron_tool());
     register_experimental!("tts", TtsHandler, create_tts_tool());
     register_experimental!("process", ProcessHandler, create_process_tool());
     register_experimental!(

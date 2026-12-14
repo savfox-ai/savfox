@@ -249,7 +249,7 @@ pub async fn run_main(gateway_config: GatewayConfig) -> IoResult<()> {
 
     // Initialize and start the cron background service.
     let cron_service = Arc::new(CronService::from_home(&config.savfox_home));
-    cron_service.init().await;
+    cron_service.init().await.map_err(std::io::Error::other)?;
     let _cron_shutdown = cron_service.start(Arc::clone(&channel));
     info!("cron service started");
 

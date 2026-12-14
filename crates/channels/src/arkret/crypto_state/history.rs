@@ -156,10 +156,7 @@ impl FileArkretCryptoStore {
             .map(|(_, v)| v.clone())
             .context("history current group missing")?;
         anyhow::ensure!(current.epoch >= epoch, "history epoch exceeds current");
-        let strategy = *state
-            .realm_content_strategies
-            .get(scope.realm_id())
-            .context("history Realm strategy missing")?;
+        let (strategy, backup_strategy_ref) = super::content_strategy(&state, scope)?;
         let context = arkret_models_crypto::ContentRootContext {
             effective_scope: scope.clone(),
             genesis_event_ref: current.genesis_event_ref.clone(),
@@ -167,7 +164,7 @@ impl FileArkretCryptoStore {
             group_state_ref: group_state.clone(),
             cipher_suite: current.cipher_suite.as_str().into(),
             encryption_backup_strategy: strategy,
-            backup_strategy_ref: scope.realm_id().event_id(),
+            backup_strategy_ref,
         };
         context.validate()?;
         Ok((current, context))
@@ -198,7 +195,7 @@ impl FileArkretCryptoStore {
             arkret::MlsEndpointIdentity::AgentRuntime {
                 verification_method,
                 ..
-            } => arkret::MlsWelcomeRecipientEndpoint::AgentRuntime {
+            } => arkret::EndpointId::AgentRuntime {
                 verification_method: verification_method.clone(),
             },
             _ => return Ok(None),
@@ -297,7 +294,7 @@ mod tests {
             DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         ));
         let method = arkret::DidUrl::new("did:web:agent.example#runtime").unwrap();
-        let endpoint = arkret::MlsWelcomeRecipientEndpoint::AgentRuntime {
+        let endpoint = arkret::EndpointId::AgentRuntime {
             verification_method: method.clone(),
         };
         let signing = ed25519_dalek::SigningKey::from_bytes(&[81; 32]);
@@ -315,8 +312,8 @@ mod tests {
             recipient_hpke_key_base64url: arkret::canonical::base64url_encode(hpke.public_key()),
             history_cut: CommittedEventRef {
                 event_id: id(12),
-                commit_id: arkret::RealmCommitId::from_digest([7; 32]),
-                stream_ref: arkret::CommitStreamRef::from_scope(&scope, None).unwrap(),
+                commit_id: arkret::StreamCommitId::from_digest([7; 32]),
+                stream_ref: arkret::StreamRef::from_scope(&scope, None).unwrap(),
                 stream_position: 0,
             },
             expires_at: at + chrono::Duration::seconds(600),

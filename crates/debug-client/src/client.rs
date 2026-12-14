@@ -1,31 +1,32 @@
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::io::{BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use savfox_app_server_protocol::{
     AskForApproval, ClientInfo, ClientNotification, ClientRequest,
     CommandExecutionApprovalDecision, FileChangeApprovalDecision, InitializeCapabilities,
-    JSONRPCRequest, JSONRPCResponse, JsonRpcMessage, RequestId, SessionListParams,
-    SessionResumeParams, SessionResumeResponse, SessionStartParams, SessionStartResponse,
-    TurnStartParams, UserInput,
+    JSONRPCResponse, RequestId, SessionListParams, SessionResumeParams, SessionResumeResponse,
+    SessionStartParams, SessionStartResponse, TurnStartParams, UserInput,
 };
 use serde::Serialize;
 
 use crate::output::Output;
-use crate::reader::start_reader;
+use crate::reader::{
+    Messages, handle_server_request, read_messages, start_reader, wait_for_response,
+};
 use crate::state::{PendingRequest, ReaderEvent, State};
 
 pub struct AppServerClient {
     child: Child,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
-    stdout: Option<BufReader<ChildStdout>>,
+    messages: Option<Messages>,
     next_request_id: AtomicI64,
     state: Arc<Mutex<State>>,
     output: Output,
-    filtered_output: bool,
 }
 
 impl AppServerClient {
@@ -60,11 +61,14 @@ impl AppServerClient {
         Ok(Self {
             child,
             stdin: Arc::new(Mutex::new(Some(stdin))),
-            stdout: Some(BufReader::new(stdout)),
+            messages: Some(read_messages(
+                BufReader::new(stdout),
+                output.clone(),
+                filtered_output,
+            )),
             next_request_id: AtomicI64::new(1),
             state: Arc::new(Mutex::new(State::default())),
             output,
-            filtered_output,
         })
     }
 
@@ -187,9 +191,9 @@ impl AppServerClient {
         auto_approve: bool,
         filtered_output: bool,
     ) -> Result<()> {
-        let stdout = self.stdout.take().context("reader already started")?;
+        let messages = self.messages.take().context("reader already started")?;
         start_reader(
-            stdout,
+            messages,
             Arc::clone(&self.stdin),
             Arc::clone(&self.state),
             events,
@@ -258,98 +262,31 @@ impl AppServerClient {
     }
 
     fn read_until_response(&mut self, request_id: &RequestId) -> Result<JSONRPCResponse> {
-        let stdin = Arc::clone(&self.stdin);
-        let output = self.output.clone();
-        let reader = self.stdout.as_mut().context("stdout missing")?;
-        let mut buffer = String::new();
-
-        loop {
-            buffer.clear();
-            let bytes = reader
-                .read_line(&mut buffer)
-                .context("read server output")?;
-            if bytes == 0 {
-                anyhow::bail!("server closed stdout while awaiting response {request_id:?}");
-            }
-
-            let line = buffer.trim_end_matches(['\n', '\r']);
-            if !line.is_empty() && !self.filtered_output {
-                let _ = output.server_line(line);
-            }
-
-            let message = match serde_json::from_str::<JsonRpcMessage>(line) {
-                Ok(message) => message,
-                Err(_) => continue,
-            };
-
-            match message {
-                JsonRpcMessage::Response(response) if &response.id == request_id => {
-                    return Ok(response);
-                }
-                JsonRpcMessage::Response(_) => {}
-                JsonRpcMessage::Request(request) => {
-                    let _ = handle_server_request(request, &stdin);
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-fn handle_server_request(
-    request: JSONRPCRequest,
-    stdin: &Arc<Mutex<Option<ChildStdin>>>,
-) -> Result<()> {
-    let Ok(server_request) = savfox_app_server_protocol::ServerRequest::try_from(request) else {
-        return Ok(());
-    };
-
-    match server_request {
-        savfox_app_server_protocol::ServerRequest::CommandExecutionRequestApproval {
+        wait_for_response(
+            self.messages.as_ref().context("reader already started")?,
             request_id,
-            ..
-        } => {
-            let response = savfox_app_server_protocol::CommandExecutionRequestApprovalResponse {
-                decision: CommandExecutionApprovalDecision::Decline,
-            };
-            send_jsonrpc_response(stdin, request_id, response)
-        }
-        savfox_app_server_protocol::ServerRequest::FileChangeRequestApproval {
-            request_id, ..
-        } => {
-            let response = savfox_app_server_protocol::FileChangeRequestApprovalResponse {
-                decision: FileChangeApprovalDecision::Decline,
-            };
-            send_jsonrpc_response(stdin, request_id, response)
-        }
-        _ => Ok(()),
+            Instant::now() + Duration::from_secs(30),
+            |request| {
+                handle_server_request(
+                    request,
+                    &CommandExecutionApprovalDecision::Decline,
+                    &FileChangeApprovalDecision::Decline,
+                    &self.stdin,
+                    &self.output,
+                )
+            },
+        )
     }
 }
 
-fn send_jsonrpc_response<T: Serialize>(
-    stdin: &Arc<Mutex<Option<ChildStdin>>>,
-    request_id: RequestId,
-    response: T,
-) -> Result<()> {
-    let result = serde_json::to_value(response).context("serialize response")?;
-    let message = JsonRpcMessage::Response(JSONRPCResponse {
-        id: request_id,
-        result,
-    });
-    send_with_stdin(stdin, &message)
-}
-
-fn send_with_stdin<T: Serialize>(stdin: &Arc<Mutex<Option<ChildStdin>>>, value: &T) -> Result<()> {
-    let json = serde_json::to_string(value).context("serialize message")?;
-    let mut line = json;
-    line.push('\n');
-    let mut stdin = stdin.lock().expect("stdin lock poisoned");
-    let Some(stdin) = stdin.as_mut() else {
-        anyhow::bail!("stdin already closed");
-    };
-    stdin.write_all(line.as_bytes()).context("write message")?;
-    stdin.flush().context("flush message")?;
-    Ok(())
+// Startup can fail before the normal shutdown path closes the pipe.
+impl Drop for AppServerClient {
+    fn drop(&mut self) {
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
 }
 
 pub fn build_session_start_params(

@@ -64,3 +64,11 @@ cargo run -p savfox-exec-policy -- check --rules path/to/policy.rules git status
 - The effective `decision` is the strictest severity across all matches (`forbidden` > `prompt` > `allow`).
 
 Note: `execpolicy` commands are still in preview. The API may have breaking changes in the future.
+
+## Editing rules
+
+Append and remove operations share a persistent sibling lock (for example,
+`default.rules.lock`). Keep it in place while writers are active. An edit
+validates the entire candidate policy and syncs a temporary file in the same
+directory before replacing the target. Only regular files are supported.
+External writers must use the same lock to avoid lost updates.

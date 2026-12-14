@@ -1,10 +1,9 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use savfox_app_server_protocol::{
-    Config as ApiConfig, ConfigBatchWriteParams, ConfigLayerMetadata, ConfigLayerSource,
-    ConfigReadParams, ConfigReadResponse, ConfigValueWriteParams, ConfigWriteErrorCode,
-    ConfigWriteResponse, MergeStrategy, OverriddenMetadata, WriteStatus,
+use savfox_config::layers::{
+    ConfigLayer, ConfigLayerMetadata, ConfigLayerSource, ConfigWriteErrorCode, ConfigWriteOutcome,
+    MergeStrategy, OverriddenMetadata, WriteStatus,
 };
 use savfox_utils::absolute_path::AbsolutePathBuf;
 use serde_json::Value as JsonValue;
@@ -92,6 +91,12 @@ impl ConfigServiceError {
     }
 }
 
+pub struct ConfigSnapshot {
+    pub config: JsonValue,
+    pub origins: std::collections::HashMap<String, ConfigLayerMetadata>,
+    pub layers: Option<Vec<ConfigLayer>>,
+}
+
 #[derive(Clone)]
 pub struct ConfigService {
     savfox_home: PathBuf,
@@ -128,9 +133,10 @@ impl ConfigService {
 
     pub async fn read(
         &self,
-        params: ConfigReadParams,
-    ) -> Result<ConfigReadResponse, ConfigServiceError> {
-        let layers = match params.cwd.as_deref() {
+        cwd: Option<&str>,
+        include_layers: bool,
+    ) -> Result<ConfigSnapshot, ConfigServiceError> {
+        let layers = match cwd {
             Some(cwd) => {
                 let cwd = AbsolutePathBuf::try_from(PathBuf::from(cwd)).map_err(|err| {
                     ConfigServiceError::io("failed to resolve config cwd to an absolute path", err)
@@ -157,15 +163,12 @@ impl ConfigService {
         validate_config(&effective)
             .map_err(|err| ConfigServiceError::toml("invalid configuration", err))?;
 
-        let json_value = serde_json::to_value(&effective)
+        let config = serde_json::to_value(&effective)
             .map_err(|err| ConfigServiceError::json("failed to serialize configuration", err))?;
-        let config: ApiConfig = serde_json::from_value(json_value)
-            .map_err(|err| ConfigServiceError::json("failed to deserialize configuration", err))?;
-
-        Ok(ConfigReadResponse {
+        Ok(ConfigSnapshot {
             config,
             origins: layers.origins(),
-            layers: params.include_layers.then(|| {
+            layers: include_layers.then(|| {
                 layers
                     .get_layers(ConfigLayerStackOrdering::HighestPrecedenceFirst, true)
                     .iter()
@@ -191,50 +194,12 @@ impl ConfigService {
         }
     }
 
-    pub async fn write_value(
-        &self,
-        params: ConfigValueWriteParams,
-    ) -> Result<ConfigWriteResponse, ConfigServiceError> {
-        let edits = vec![(params.key_path, params.value, params.merge_strategy)];
-        self.apply_edits(params.file_path, params.expected_version, edits)
-            .await
-    }
-
-    pub async fn batch_write(
-        &self,
-        params: ConfigBatchWriteParams,
-    ) -> Result<ConfigWriteResponse, ConfigServiceError> {
-        let edits = params
-            .edits
-            .into_iter()
-            .map(|edit| (edit.key_path, edit.value, edit.merge_strategy))
-            .collect();
-
-        self.apply_edits(params.file_path, params.expected_version, edits)
-            .await
-    }
-
-    pub async fn load_user_saved_config(
-        &self,
-    ) -> Result<savfox_app_server_protocol::UserSavedConfig, ConfigServiceError> {
-        let layers = self
-            .load_session_agnostic_config()
-            .await
-            .map_err(|err| ConfigServiceError::io("failed to load configuration", err))?;
-
-        let toml_value = layers.effective_config();
-        let cfg: ConfigToml = toml_value
-            .try_into()
-            .map_err(|err| ConfigServiceError::toml("failed to parse config.toml", err))?;
-        Ok(cfg.into())
-    }
-
-    async fn apply_edits(
+    pub async fn apply_edits(
         &self,
         file_path: Option<String>,
         expected_version: Option<String>,
         edits: Vec<(String, JsonValue, MergeStrategy)>,
-    ) -> Result<ConfigWriteResponse, ConfigServiceError> {
+    ) -> Result<ConfigWriteOutcome, ConfigServiceError> {
         let allowed_path =
             AbsolutePathBuf::resolve_path_against_base(CONFIG_TOML_FILE, &self.savfox_home)
                 .map_err(|err| ConfigServiceError::io("failed to resolve user config path", err))?;
@@ -344,7 +309,7 @@ impl ConfigService {
             .map(|_| WriteStatus::OkOverridden)
             .unwrap_or(WriteStatus::Ok);
 
-        Ok(ConfigWriteResponse {
+        Ok(ConfigWriteOutcome {
             status,
             version: updated_layers
                 .get_user_layer()
@@ -742,13 +707,15 @@ unified_exec = true
 
         let service = ConfigService::new_with_defaults(tmp.path().to_path_buf());
         service
-            .write_value(ConfigValueWriteParams {
-                file_path: Some(tmp.path().join(CONFIG_TOML_FILE).display().to_string()),
-                key_path: "features.remote_compaction".to_owned(),
-                value: serde_json::json!(true),
-                merge_strategy: MergeStrategy::Replace,
-                expected_version: None,
-            })
+            .apply_edits(
+                Some(tmp.path().join(CONFIG_TOML_FILE).display().to_string()),
+                None,
+                vec![(
+                    "features.remote_compaction".to_owned(),
+                    serde_json::json!(true),
+                    MergeStrategy::Replace,
+                )],
+            )
             .await
             .expect("write succeeds");
 
@@ -778,13 +745,15 @@ remote_compaction = true
 
         let service = ConfigService::new_with_defaults(tmp.path().to_path_buf());
         let error = service
-            .write_value(ConfigValueWriteParams {
-                file_path: Some(tmp.path().join(CONFIG_TOML_FILE).display().to_string()),
-                key_path: "model".to_owned(),
-                value: serde_json::json!("gpt-5"),
-                merge_strategy: MergeStrategy::Replace,
-                expected_version: Some("sha256:bogus".to_owned()),
-            })
+            .apply_edits(
+                Some(tmp.path().join(CONFIG_TOML_FILE).display().to_string()),
+                Some("sha256:bogus".to_owned()),
+                vec![(
+                    "model".to_owned(),
+                    serde_json::json!("gpt-5"),
+                    MergeStrategy::Replace,
+                )],
+            )
             .await
             .expect_err("should fail");
 
@@ -801,16 +770,18 @@ remote_compaction = true
 
         let service = ConfigService::new_with_defaults(tmp.path().to_path_buf());
         service
-            .write_value(ConfigValueWriteParams {
-                file_path: None,
-                key_path: "model".to_owned(),
-                value: serde_json::json!({
-                    "provider": "openai",
-                    "slug": "gpt-new"
-                }),
-                merge_strategy: MergeStrategy::Replace,
-                expected_version: None,
-            })
+            .apply_edits(
+                None,
+                None,
+                vec![(
+                    "model".to_owned(),
+                    serde_json::json!({
+                        "provider": "openai",
+                        "slug": "gpt-new"
+                    }),
+                    MergeStrategy::Replace,
+                )],
+            )
             .await
             .expect("write succeeds");
 
@@ -843,13 +814,15 @@ remote_compaction = true
         );
 
         let error = service
-            .write_value(ConfigValueWriteParams {
-                file_path: Some(tmp.path().join(CONFIG_TOML_FILE).display().to_string()),
-                key_path: "approval_policy".to_owned(),
-                value: serde_json::json!("bogus"),
-                merge_strategy: MergeStrategy::Replace,
-                expected_version: None,
-            })
+            .apply_edits(
+                Some(tmp.path().join(CONFIG_TOML_FILE).display().to_string()),
+                None,
+                vec![(
+                    "approval_policy".to_owned(),
+                    serde_json::json!("bogus"),
+                    MergeStrategy::Replace,
+                )],
+            )
             .await
             .expect_err("should fail validation");
 
@@ -893,13 +866,15 @@ alpha = "a"
 
         let service = ConfigService::new_with_defaults(tmp.path().to_path_buf());
         service
-            .write_value(ConfigValueWriteParams {
-                file_path: Some(path.display().to_string()),
-                key_path: "mcp_servers.linear".to_owned(),
-                value: overlay.clone(),
-                merge_strategy: MergeStrategy::Upsert,
-                expected_version: None,
-            })
+            .apply_edits(
+                Some(path.display().to_string()),
+                None,
+                vec![(
+                    "mcp_servers.linear".to_owned(),
+                    overlay.clone(),
+                    MergeStrategy::Upsert,
+                )],
+            )
             .await
             .expect("upsert succeeds");
 
@@ -923,13 +898,15 @@ beta = "b"
         std::fs::write(&path, base)?;
 
         service
-            .write_value(ConfigValueWriteParams {
-                file_path: Some(path.display().to_string()),
-                key_path: "mcp_servers.linear".to_owned(),
-                value: overlay,
-                merge_strategy: MergeStrategy::Replace,
-                expected_version: None,
-            })
+            .apply_edits(
+                Some(path.display().to_string()),
+                None,
+                vec![(
+                    "mcp_servers.linear".to_owned(),
+                    overlay,
+                    MergeStrategy::Replace,
+                )],
+            )
             .await
             .expect("replace succeeds");
 

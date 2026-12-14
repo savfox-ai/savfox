@@ -37,7 +37,7 @@ impl HybridSearch {
             .map_err(|e| SearchError::StorageError(e.to_string()))?;
 
         let keyword_results = storage
-            .search_keyword(query, candidates)
+            .search_fts(query, candidates)
             .await
             .map_err(|e| SearchError::StorageError(e.to_string()))?;
 
@@ -74,7 +74,7 @@ impl HybridSearch {
         limit: usize,
     ) -> Result<Vec<MemorySearchResult>, SearchError> {
         let results = storage
-            .search_keyword(query, limit)
+            .search_fts(query, limit)
             .await
             .map_err(|e| SearchError::StorageError(e.to_string()))?;
 
@@ -108,8 +108,7 @@ impl HybridSearch {
         let max_keyword_score = keyword_results
             .iter()
             .map(|(_, s)| *s)
-            .fold(0.0_f32, f32::max)
-            .max(0.001);
+            .fold(f32::EPSILON, f32::max);
 
         for (chunk, score) in vector_results {
             let normalized = score / max_vector_score;

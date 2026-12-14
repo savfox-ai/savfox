@@ -102,38 +102,18 @@ fn contains_redacted_channel_secret(value: &Value) -> bool {
     }
 }
 
-async fn restore_saved_channel_secrets(
-    savfox_home: &PathBuf,
-    channel_kind: &str,
-    channel_name: &str,
+fn instance_id(
+    parameters: &Value,
+    field: &str,
+) -> Result<savfox_core::config::channel_store::ChannelInstanceId, (i64, String)> {
+    savfox_core::config::channel_store::ChannelInstanceId::parse(require_str(parameters, field)?)
+        .map_err(|error| (INVALID_REQUEST, error.to_string()))
+}
+
+fn restore_saved_channel_secrets(
+    existing: Option<&savfox_core::config::channel_store::ChannelConfig>,
     patch: &mut Value,
 ) -> Result<(), String> {
-    use savfox_core::config::channel_store;
-
-    if !contains_redacted_channel_secret(patch) {
-        return Ok(());
-    }
-
-    let existing = if let Some(id) = patch
-        .get("id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-    {
-        channel_store::get_channel_config(savfox_home, id)
-            .await
-            .map_err(|error| format!("failed to load channel config '{id}': {error}"))?
-    } else {
-        channel_store::list_channel_configs(savfox_home)
-            .await
-            .map_err(|error| format!("failed to list channel configs: {error}"))?
-            .into_iter()
-            .find(|config| {
-                config.kind.eq_ignore_ascii_case(channel_kind)
-                    && config.name.trim().eq_ignore_ascii_case(channel_name.trim())
-            })
-    };
-
     if let Some(existing) = existing {
         restore_redacted_channel_secrets(patch, &existing.config);
     }
@@ -484,8 +464,8 @@ pub(in crate::ws_rpc) async fn handle_channels_config_get(
 ) -> RpcResult {
     use savfox_core::config::channel_store;
 
-    let channel_id = require_str(parameters, "channel")?;
-    match channel_store::get_channel_config(&channel.config().savfox_home, channel_id).await {
+    let id = instance_id(parameters, "channel")?;
+    match channel_store::load_instance(&channel.config().savfox_home, &id).await {
         Ok(Some(config)) => Ok(json!({ "config": redacted_channel_config_json(&config) })),
         Ok(None) => Ok(json!({ "config": serde_json::Value::Null })),
         Err(e) => Err((INTERNAL_ERROR, format!("failed to get channel config: {e}"))),
@@ -515,20 +495,20 @@ pub(in crate::ws_rpc) async fn handle_channels_config_save(
     } else {
         json!({})
     };
-    let nested_enabled = patch
-        .as_object_mut()
-        .and_then(|obj| obj.remove("enabled"))
-        .and_then(|value| value.as_bool());
-    if let Some(enabled) = nested_enabled {
-        patch["enabled"] = json!(enabled);
-    }
-    if let Some(id) = parameters
-        .get("id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-    {
-        patch["id"] = json!(id);
+    let id = instance_id(parameters, "id")?;
+    id.check_kind(channel_kind)
+        .map_err(|e| (INVALID_REQUEST, e.to_string()))?;
+    let existing = channel_store::load_instance(&channel.config().savfox_home, &id)
+        .await
+        .map_err(|e| {
+            (
+                INTERNAL_ERROR,
+                format!("failed to load channel config: {e}"),
+            )
+        })?;
+    patch["id"] = json!(id.as_str());
+    if let Some(name) = parameters.get("name").and_then(Value::as_str) {
+        patch["name"] = json!(name);
     }
     if let Some(router) = parameters.get("router") {
         patch["router"] = router.clone();
@@ -540,14 +520,8 @@ pub(in crate::ws_rpc) async fn handle_channels_config_save(
         patch["group_policy"] = group_policy.clone();
     }
 
-    restore_saved_channel_secrets(
-        &channel.config().savfox_home,
-        channel_kind,
-        channel_name,
-        &mut patch,
-    )
-    .await
-    .map_err(|error| (INVALID_REQUEST, error))?;
+    restore_saved_channel_secrets(existing.as_ref(), &mut patch)
+        .map_err(|error| (INVALID_REQUEST, error))?;
 
     // Validate uniqueness for Matrix appservice channels: no two appservice
     // channels may share the same server_name AND user_prefix.
@@ -568,7 +542,7 @@ pub(in crate::ws_rpc) async fn handle_channels_config_save(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("_savfox_");
-            let this_id = patch.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let this_id = id.as_str();
 
             if !new_server_name.is_empty() {
                 let existing = channel_store::list_channel_configs(&channel.config().savfox_home)
@@ -629,23 +603,10 @@ pub(in crate::ws_rpc) async fn handle_channels_config_save(
     if channel_kind.eq_ignore_ascii_case("arkret")
         && let Some(incoming_agent) = arkret_patch_agent_id(&patch)
     {
-        let target_id = patch
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let existing = channel_store::list_channel_configs(&channel.config().savfox_home)
-            .await
-            .unwrap_or_default();
-        for cfg in &existing {
-            if !arkret_save_targets_config(cfg, target_id, channel_name) {
-                continue;
-            }
-            let Ok(parsed) =
+        if let Some(cfg) = existing.as_ref()
+            && let Ok(parsed) =
                 savfox_channels::arkret::ArkretChannelConfig::from_strict_agent_config(cfg)
-            else {
-                continue;
-            };
+        {
             for account in &parsed.accounts {
                 let bound = account
                     .authorized_event_ref
@@ -702,18 +663,10 @@ pub(in crate::ws_rpc) async fn handle_channels_config_save(
                     "native Arkret owner home mismatch".to_owned(),
                 ));
             }
-            let previous = channel_store::get_channel_config(home, &candidate.id)
-                .await
-                .map_err(|_| {
-                    (
-                        INVALID_REQUEST,
-                        "native previous configuration unavailable".to_owned(),
-                    )
-                })?;
             crate::channels::arkret::native_reply::native_save_onboarding(
                 home,
                 &candidate,
-                previous.as_ref(),
+                existing.as_ref(),
             )
             .await
             .map_err(|_| {
@@ -758,8 +711,8 @@ pub(in crate::ws_rpc) async fn handle_channels_config_delete(
 ) -> RpcResult {
     use savfox_core::config::channel_store;
 
-    let selector = require_str(parameters, "channel")?;
-    let Some(config) = channel_store::get_channel_config(&channel.config().savfox_home, selector)
+    let id = instance_id(parameters, "channel")?;
+    let Some(config) = channel_store::load_instance(&channel.config().savfox_home, &id)
         .await
         .map_err(|e| {
             (
@@ -768,7 +721,7 @@ pub(in crate::ws_rpc) async fn handle_channels_config_delete(
             )
         })?
     else {
-        return Ok(json!({ "deleted": false, "channel": selector, "stopped": 0 }));
+        return Ok(json!({ "deleted": false, "channel": id.as_str(), "stopped": 0 }));
     };
 
     // Runtime instances are keyed by the persisted config ID. Stop that exact
@@ -785,7 +738,7 @@ pub(in crate::ws_rpc) async fn handle_channels_config_delete(
             })?,
     );
 
-    match channel_store::delete_channel_config(&channel.config().savfox_home, &config.id).await {
+    match channel_store::delete_channel_config(&channel.config().savfox_home, &id).await {
         Ok(deleted) => {
             if deleted {
                 crate::channels::recovery::remove_channel_report(
@@ -827,19 +780,6 @@ fn arkret_patch_agent_id(patch: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-#[cfg(feature = "arkret")]
-fn arkret_save_targets_config(
-    config: &savfox_core::config::channel_store::ChannelConfig,
-    target_id: Option<&str>,
-    target_name: &str,
-) -> bool {
-    config.kind.eq_ignore_ascii_case("arkret")
-        && target_id.map_or_else(
-            || config.name.trim().eq_ignore_ascii_case(target_name.trim()),
-            |id| config.id.eq_ignore_ascii_case(id),
-        )
-}
-
 /// Explicitly unbind the Agent runtime currently bound to the Arkret channel.
 ///
 /// Single-Agent-per-runtime is intentional; switching Agents is an explicit
@@ -864,13 +804,10 @@ pub(in crate::ws_rpc) async fn handle_channels_arkret_unbind(
         use savfox_core::config::channel_store;
 
         let home = channel.config().savfox_home.clone();
-        let selector = parameters
-            .get("channel")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("arkret");
-        let Some(config) = channel_store::get_channel_config(&home, selector)
+        let id = instance_id(parameters, "channel")?;
+        id.check_kind("arkret")
+            .map_err(|e| (INVALID_REQUEST, e.to_string()))?;
+        let Some(config) = channel_store::load_instance(&home, &id)
             .await
             .map_err(|e| {
                 (
@@ -1027,7 +964,7 @@ pub(in crate::ws_rpc) async fn handle_channels_arkret_unbind(
 
 #[cfg(test)]
 mod credential_redaction_tests {
-    use savfox_core::config::channel_store::{self, ChannelConfig};
+    use savfox_core::config::channel_store::ChannelConfig;
 
     use super::*;
 
@@ -1150,77 +1087,31 @@ mod credential_redaction_tests {
         assert!(!contains_redacted_channel_secret(&patch));
     }
 
-    #[tokio::test]
-    async fn save_placeholder_must_match_an_existing_config() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let home = temp.path().to_path_buf();
-        let config = sample_channel_config();
-        channel_store::save_channel_config(&home, &config)
-            .await
-            .expect("save config");
-
-        let mut existing_patch = json!({
-            "id": "matrix-support",
-            "bot_token": CHANNEL_SECRET_REDACTION_PLACEHOLDER,
-        });
-        restore_saved_channel_secrets(&home, "matrix", "Support", &mut existing_patch)
-            .await
-            .expect("restore existing credential");
-        assert_eq!(existing_patch["bot_token"], "bot-secret-value");
-
-        let mut new_patch = json!({ "bot_token": CHANNEL_SECRET_REDACTION_PLACEHOLDER });
-        let error = restore_saved_channel_secrets(&home, "discord", "New", &mut new_patch)
-            .await
-            .expect_err("unmatched placeholder must fail closed");
-        assert!(error.contains("does not match an existing saved value"));
-    }
-}
-
-#[cfg(all(test, feature = "arkret"))]
-mod tests {
-    use savfox_core::config::channel_store::ChannelConfig;
-
-    use super::*;
-
-    fn arkret_config(id: &str, name: &str) -> ChannelConfig {
-        ChannelConfig {
-            id: id.to_owned(),
-            kind: "arkret".to_owned(),
-            slug: name.to_ascii_lowercase().replace(' ', "-"),
-            name: name.to_owned(),
-            enabled: true,
-            config: json!({}),
-            router: None,
-            dm_policy: None,
-            group_policy: None,
-            created_at: Some(1),
-            updated_at: Some(1),
+    #[test]
+    fn rejects_platform_selectors_before_runtime_side_effects() {
+        for field in ["id", "channel"] {
+            assert!(instance_id(&json!({(field):"matrix"}), field).is_err());
+            assert!(instance_id(&json!({}), field).is_err());
+            let id = instance_id(&json!({(field):"arkret-sales"}), field).unwrap();
+            assert!(id.check_kind("arkret").is_ok());
+            assert!(id.check_kind("matrix").is_err());
         }
     }
 
     #[test]
-    fn arkret_rebind_guard_targets_only_the_exact_instance_id() {
-        let support = arkret_config("arkret-support", "Support");
-        let sales = arkret_config("arkret-sales", "Sales");
+    fn save_placeholder_must_match_an_existing_config() {
+        let config = sample_channel_config();
+        let mut existing_patch = json!({
+            "id": "matrix-support",
+            "bot_token": CHANNEL_SECRET_REDACTION_PLACEHOLDER,
+        });
+        restore_saved_channel_secrets(Some(&config), &mut existing_patch)
+            .expect("restore existing credential");
+        assert_eq!(existing_patch["bot_token"], "bot-secret-value");
 
-        assert!(arkret_save_targets_config(
-            &support,
-            Some("arkret-support"),
-            "Renamed support"
-        ));
-        assert!(!arkret_save_targets_config(
-            &sales,
-            Some("arkret-support"),
-            "Renamed support"
-        ));
-    }
-
-    #[test]
-    fn arkret_new_save_falls_back_to_exact_name_without_an_id() {
-        let support = arkret_config("arkret-support", "Support");
-        let sales = arkret_config("arkret-sales", "Sales");
-
-        assert!(arkret_save_targets_config(&support, None, "Support"));
-        assert!(!arkret_save_targets_config(&sales, None, "Support"));
+        let mut new_patch = json!({ "bot_token": CHANNEL_SECRET_REDACTION_PLACEHOLDER });
+        let error = restore_saved_channel_secrets(None, &mut new_patch)
+            .expect_err("unmatched placeholder must fail closed");
+        assert!(error.contains("does not match an existing saved value"));
     }
 }

@@ -28,10 +28,11 @@ use std::io::{ErrorKind, Result as IoResult};
 use std::path::PathBuf;
 
 use savfox_app_server_protocol::{
-    ConfigLayerSource, ConfigWarningNotification, JsonRpcMessage, TextPosition as AppTextPosition,
+    ConfigWarningNotification, JsonRpcMessage, TextPosition as AppTextPosition,
     TextRange as AppTextRange,
 };
 use savfox_common::service_runtime::{DEFAULT_CHANNEL_CAPACITY, spawn_stdin_json_reader};
+use savfox_core::config::layers::ConfigLayerSource;
 use savfox_core::config::{Config, ConfigBuilder};
 use savfox_core::config_loader::{
     CloudRequirementsLoader, ConfigLayerStackOrdering, ConfigLoadError, LoaderOverrides,

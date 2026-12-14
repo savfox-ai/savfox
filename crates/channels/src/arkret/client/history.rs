@@ -30,7 +30,7 @@ impl ArkretHttpClient {
         cut: &CommittedEventRef,
         rows: &[arkret::Event],
     ) -> anyhow::Result<()> {
-        let scope = ScopeRef::realm(cut.stream_ref.realm_id().clone());
+        let scope = ScopeRef::realm(cut.stream_ref.require_realm_id()?.clone());
         let mut missing = std::collections::BTreeSet::new();
         let state = store.load()?;
         let Some(current) = state
@@ -49,7 +49,7 @@ impl ArkretHttpClient {
         )
         .map_err(anyhow::Error::msg)?;
         let actor = ActorId::account(account.actor_account_id.clone());
-        let endpoint = arkret::MlsWelcomeRecipientEndpoint::AgentRuntime {
+        let endpoint = arkret::EndpointId::AgentRuntime {
             verification_method: method.clone(),
         };
         let vault = HistoryExchangeVault::new(store, &actor, &endpoint);
@@ -111,7 +111,10 @@ impl ArkretHttpClient {
                 current_list_space_ids: None,
             },
         )?
-        .author_with_digest_suite(at, scope.realm_id().digest_suite_code().digest_suite())?;
+        .author_with_digest_suite(
+            at,
+            scope.require_realm_id()?.digest_suite_code().digest_suite(),
+        )?;
         crate::arkret::outbound::sign_outbound_event_with_key(
             &mut authored,
             key_ref,
@@ -126,7 +129,7 @@ impl ArkretHttpClient {
         let request_cut = pending.event().as_mls_history_request()?.history_cut;
         let authored = AuthoredEvent::from_verified_with_digest_suite(
             pending.event().clone(),
-            scope.realm_id().digest_suite_code().digest_suite(),
+            scope.require_realm_id()?.digest_suite_code().digest_suite(),
         )?;
         let verification = arkret::ProducerVerificationContext {
             actor: actor.clone(),
@@ -134,7 +137,7 @@ impl ArkretHttpClient {
             public_key: arkret::signatures::PublicKeyMaterial::Ed25519Raw {
                 bytes: key.verifying_key().as_bytes().to_vec(),
             },
-            digest_suite: scope.realm_id().digest_suite_code().digest_suite(),
+            digest_suite: scope.require_realm_id()?.digest_suite_code().digest_suite(),
         };
         let outcome = self.submit_event(&authored, &verification).await?;
         if let AuthoritySubmitResponseBody::Rejected { reason_code, .. } = outcome {
@@ -145,12 +148,7 @@ impl ArkretHttpClient {
         loop {
             let page = self
                 .inner()
-                .scan_commit_stream_tail(
-                    scope.realm_id().clone(),
-                    cut.stream_ref.clone(),
-                    after,
-                    200,
-                )
+                .scan_commit_stream_tail(cut.stream_ref.clone(), after, 200)
                 .await?;
             for row in page.committed_events {
                 after = Some(after.unwrap_or(0).max(row.commit().stream_position));

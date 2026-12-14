@@ -5,7 +5,22 @@ use savfox_core::cron::{CronDelivery, CronPayload, CronSchedule, CronSessionTarg
 use serde_json::json;
 
 use crate::channel::GatewayChannel;
-use crate::cron_service::CronService;
+use crate::cron_service::{CronError, CronService};
+
+fn render_cron_error(res: &mut Response, err: CronError) {
+    let message = match err {
+        CronError::NotFound(_) => {
+            res.status_code(StatusCode::NOT_FOUND);
+            err.to_string()
+        }
+        CronError::Storage(_) => {
+            tracing::error!("{err}");
+            res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+            "cron storage failed".to_owned()
+        }
+    };
+    res.render(Text::Json(json!({ "error": message }).to_string()));
+}
 
 fn parse_cron_field<T>(body: &serde_json::Value, field: &str) -> Result<Option<T>, String>
 where
@@ -210,7 +225,7 @@ pub async fn cron_add_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
         return;
     };
 
-    let job_id = cron_service
+    let job_id = match cron_service
         .add_job(
             name.to_owned(),
             schedule,
@@ -219,7 +234,11 @@ pub async fn cron_add_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
             session_target,
             agent_id,
         )
-        .await;
+        .await
+    {
+        Ok(id) => id,
+        Err(err) => return render_cron_error(res, err),
+    };
 
     res.render(Text::Json(
         json!({
@@ -335,10 +354,7 @@ pub async fn cron_update_handler(req: &mut Request, depot: &mut Depot, res: &mut
         Ok(job) => res.render(Text::Json(
             json!({ "status": "ok", "job": job }).to_string(),
         )),
-        Err(e) => {
-            res.status_code(StatusCode::NOT_FOUND);
-            res.render(Text::Json(json!({ "error": e }).to_string()));
-        }
+        Err(err) => render_cron_error(res, err),
     }
 }
 
@@ -358,7 +374,10 @@ pub async fn cron_delete_handler(req: &mut Request, depot: &mut Depot, res: &mut
         return;
     };
 
-    let removed = cron_service.remove_job(&job_id).await;
+    let removed = match cron_service.remove_job(&job_id).await {
+        Ok(removed) => removed,
+        Err(err) => return render_cron_error(res, err),
+    };
 
     res.render(Text::Json(
         json!({
@@ -402,14 +421,7 @@ pub async fn cron_run_handler(req: &mut Request, depot: &mut Depot, res: &mut Re
             })
             .to_string(),
         )),
-        Err(err) => {
-            res.status_code(if err.contains("not found") {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            });
-            res.render(Text::Json(json!({ "error": err }).to_string()));
-        }
+        Err(err) => render_cron_error(res, err),
     }
 }
 
