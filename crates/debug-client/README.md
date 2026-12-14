@@ -59,3 +59,5 @@ unless `--final-only` is set.
 - Approvals for `item/commandExecution/requestApproval` and
   `item/fileChange/requestApproval` are auto-responded to with decline unless
   `--auto-approve` is set.
+
+On shutdown the client closes the server input pipe and allows up to two seconds for exit, including any wait for a busy writer. If the server stays alive, the client terminates it and collects its exit status. Startup failures skip the grace period.

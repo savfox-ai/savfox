@@ -138,8 +138,7 @@ fn main() -> Result<()> {
         }
     }
 
-    client.shutdown();
-    Ok(())
+    client.shutdown()
 }
 
 fn handle_command(

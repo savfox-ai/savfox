@@ -223,11 +223,8 @@ impl AppServerClient {
         known
     }
 
-    pub fn shutdown(&mut self) {
-        if let Ok(mut stdin) = self.stdin.lock() {
-            let _ = stdin.take();
-        }
-        let _ = self.child.wait();
+    pub fn shutdown(&mut self) -> Result<()> {
+        stop_server(&mut self.child, &self.stdin, Duration::from_secs(2)).context("stop app server")
     }
 
     fn track_pending(&self, request_id: RequestId, kind: PendingRequest) {
@@ -279,13 +276,49 @@ impl AppServerClient {
     }
 }
 
+// A reader answering a server request may be holding the pipe lock while
+// blocked in write_all. The grace period includes waiting for that writer.
+fn stop_server(
+    child: &mut Child,
+    stdin: &Mutex<Option<ChildStdin>>,
+    grace: Duration,
+) -> std::io::Result<()> {
+    let deadline = Instant::now() + grace;
+    let mut closed = false;
+    while child.try_wait()?.is_none() {
+        if !closed {
+            match stdin.try_lock() {
+                Ok(mut pipe) => {
+                    pipe.take();
+                    closed = true;
+                }
+                Err(std::sync::TryLockError::Poisoned(err)) => {
+                    err.into_inner().take();
+                    closed = true;
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            // The server may have exited between try_wait and kill.
+            if let Err(err) = child.kill()
+                && child.try_wait()?.is_none()
+            {
+                return Err(err);
+            }
+            child.wait()?;
+            break;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+    Ok(())
+}
+
 // Startup can fail before the normal shutdown path closes the pipe.
 impl Drop for AppServerClient {
     fn drop(&mut self) {
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        let _ = stop_server(&mut self.child, &self.stdin, Duration::ZERO);
     }
 }
 
@@ -319,5 +352,64 @@ pub fn build_session_resume_params(
         cwd,
         approval_policy: Some(approval_policy),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[test]
+    fn child_fixture() {
+        match std::env::var("SAVFOX_SHUTDOWN_FIXTURE").as_deref() {
+            Ok("eof") => {
+                std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+            }
+            Ok("stall") => std::thread::sleep(Duration::from_secs(30)),
+            _ => {}
+        }
+    }
+
+    fn server(mode: &str) -> (Child, Mutex<Option<ChildStdin>>) {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "client::shutdown_tests::child_fixture"])
+            .env("SAVFOX_SHUTDOWN_FIXTURE", mode)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pipe = child.stdin.take();
+        (child, Mutex::new(pipe))
+    }
+
+    #[test]
+    fn cooperative_server_exits_on_eof() {
+        let (mut child, pipe) = server("eof");
+        stop_server(&mut child, &pipe, Duration::from_secs(5)).unwrap();
+        assert!(pipe.lock().unwrap().is_none());
+        assert!(child.try_wait().unwrap().unwrap().success());
+    }
+
+    #[test]
+    fn poisoned_pipe_still_delivers_eof() {
+        let (mut child, pipe) = server("eof");
+        let _ = std::panic::catch_unwind(|| {
+            let _writer = pipe.lock().unwrap();
+            panic!("simulate failed writer");
+        });
+        stop_server(&mut child, &pipe, Duration::from_secs(5)).unwrap();
+        assert!(child.try_wait().unwrap().unwrap().success());
+    }
+
+    #[test]
+    fn stalled_server_is_reaped_even_with_a_busy_writer() {
+        for busy in [false, true] {
+            let (mut child, pipe) = server("stall");
+            let _writer = busy.then(|| pipe.lock().unwrap());
+            let start = Instant::now();
+            stop_server(&mut child, &pipe, Duration::from_millis(100)).unwrap();
+            assert!(start.elapsed() < Duration::from_secs(5));
+            assert!(!child.try_wait().unwrap().unwrap().success());
+        }
     }
 }
