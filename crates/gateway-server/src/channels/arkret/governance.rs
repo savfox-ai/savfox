@@ -390,13 +390,11 @@ pub(super) async fn accepted_commit_roster(
         .self_mls_group_state_material(&material_request)
         .await?
         .into_value()?;
-    let sidecar_origin = if let arkret::ScopeRef::Sidecar { sidecar_id } = &accepted.event.scope_ref
-    {
-        let (owner, creation) = http
-            .sidecar_creation(&arkret::StreamRef::Sidecar {
-                sidecar_id: sidecar_id.clone(),
-            })
-            .await?;
+    let stream = accepted.event.stream_ref()?;
+    let project = http.project_for_stream(&stream).await?;
+    let sidecar_origin = if stream.realm_id() != Some(&project) {
+        let (owner, creation) = http.sidecar_creation(&stream).await?;
+        anyhow::ensure!(creation.source_realm_id == project, "foreign private genesis");
         Some((owner, creation.encryption_mode))
     } else {
         None

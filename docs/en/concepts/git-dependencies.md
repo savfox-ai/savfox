@@ -62,16 +62,16 @@ transitive dependency is on its newest published release or major version.
 ## Salvo dependency alignment
 
 The Arkret SDK and bridges revisions pin their Salvo dependencies exactly.
-Savfox pins their Salvo 1.2.1 upgrade commits and uses the same SDK revision in
+Savfox pins their Salvo 2.0.0-rc.2 upgrade commits and uses the same SDK revision in
 all Git patches, keeping one Salvo/OpenAPI type graph without importing unrelated
 upstream protocol changes.
 
 ## Matrix appservice security fork
 
 `matrix-bot-sdk` 0.2.4 still depends on Salvo 0.89, which retains vulnerable
-zstd 0.13 packages. Savfox uses Salvo 1.2.1 and pins the maintenance fork
+zstd 0.13 packages. Savfox uses Salvo 2.0.0-rc.2 and pins the maintenance fork
 `https://github.com/arkret-org/matrix-bot-sdk` at
-`d079403dd100af26d2fe7c5ea83dffa7c547cc5a` (`arkret/salvo1-security`).
+`c513ef0622d8d36951cca697189372e343e8e090` (`arkret/salvo2-rc2`).
 The fork imports only the public crates.io 0.2.4 source archive and preserves
 the Apache-2.0 license; it contains no private upstream Git history.
 All appservice/client functionality remains enabled.

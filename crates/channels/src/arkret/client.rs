@@ -1093,21 +1093,30 @@ impl ArkretHttpClient {
 
     /// Content grants retain their exact project selector. A private stream
     /// derives it from the admitted creation, never from caller routing hints.
+    pub fn content_project(&self) -> anyhow::Result<&RealmId> {
+        self.session_provider.as_ref().and_then(|provider| provider.factory().content_realm.as_ref()).context("missing project grant")
+    }
+
     pub async fn project_for_stream(&self, stream: &arkret::StreamRef) -> anyhow::Result<RealmId> {
-        if let Some(realm) = stream.realm_id() {
-            return Ok(realm.clone());
-        }
-        // A service grant can list project locators, but cannot read a
-        // private history snapshot. Verify creation under a scoped grant.
-        if let Some(realm) = self
-            .session_provider
-            .as_ref()
-            .and_then(|provider| provider.factory().content_realm.as_ref())
-        {
-            let content = self.for_realm(realm).await?;
-            let source = content.sidecar_creation(stream).await?.1.source_realm_id;
-            anyhow::ensure!(&source == realm, "private stream has another project");
+        let arkret::StreamRef::Realm { realm_id } = stream else {
+            return Ok(stream.require_realm_id()?.clone());
+        };
+        // A private Realm shares the Realm stream shape. Only joined project
+        // locators or verified home-Station genesis evidence can select P.
+        if let Ok(project) = self.content_project() {
+            if project == realm_id {
+                garth::own_station_results::read_collaboration_realm_genesis(self.own_station()?,project).await?;
+                return Ok(project.clone());
+            }
+            let source = self.sidecar_creation(stream).await?.1.source_realm_id;
+            anyhow::ensure!(&source == project, "private stream has another project");
             return Ok(source);
+        }
+        let joined = self.joined_realm_locators().await?;
+        if joined.contains(realm_id) {
+            let content = self.for_realm(realm_id).await?;
+            garth::own_station_results::read_collaboration_realm_genesis(content.own_station()?,realm_id).await?;
+            return Ok(realm_id.clone());
         }
         let cached = self.cached_content_realms()?;
         for realm in &cached {
@@ -1115,7 +1124,7 @@ impl ArkretHttpClient {
                 return Ok(realm.clone());
             }
         }
-        for realm in self.joined_realm_locators().await? {
+        for realm in joined {
             if !cached.contains(&realm) && self.matches_private_project(stream, &realm).await {
                 return Ok(realm);
             }
@@ -1138,7 +1147,7 @@ impl ArkretHttpClient {
         stream: &arkret::StreamRef,
     ) -> anyhow::Result<(
         arkret::AccountId,
-        arkret_models_collaboration::events_payloads::SidecarCreatePayload,
+        arkret_models_collaboration::sidecar::Sidecar,
     )> {
         let (owner, payload, _) = self.sidecar_protection(stream, None).await?;
         Ok((owner, payload))
@@ -1150,20 +1159,20 @@ impl ArkretHttpClient {
         request: Option<&arkret::CommittedEventRef>,
     ) -> anyhow::Result<(
         arkret::AccountId,
-        arkret_models_collaboration::events_payloads::SidecarCreatePayload,
+        arkret_models_collaboration::sidecar::Sidecar,
         bool,
     )> {
         let own = self.own_station()?;
         let snapshot = own.snapshot_head(stream).await?;
         garth::own_station_results::consume_bound_snapshot(&snapshot, stream)?;
-        let (reference, _) = snapshot.value()?.sidecar_history_definition()?;
+        let (reference, definition) = snapshot.value()?.sidecar_history_definition()?;
         let create =
             garth::own_station_results::read_sidecar_history_create(own, &snapshot, &reference)
                 .await?;
         let full = create.full()?;
-        let payload: arkret_models_collaboration::events_payloads::SidecarCreatePayload =
-            serde_json::from_value(serde_json::to_value(&full.event.payload)?)?;
-        payload.validate()?;
+        let payload: arkret_models_collaboration::sidecar::Sidecar =
+            serde_json::from_value(definition.clone())?;
+        payload.validate_shape()?;
         create.session()?;
         let owner = full
             .event
@@ -1262,7 +1271,7 @@ impl ArkretHttpClient {
                 == realm,
             "message scope has a different project"
         );
-        let reply_strand = matches!(scope, arkret::ScopeRef::Sidecar { .. }).then_some(strand);
+        let reply_strand = (scope.realm_id() != Some(realm)).then_some(strand);
         self.for_content(realm, reply_strand).await
     }
 
@@ -1333,6 +1342,10 @@ impl ArkretHttpClient {
         Ok(realms.keys().cloned().collect())
     }
 
+    pub fn open_response_route(&self, event: &arkret::Event) -> anyhow::Result<Option<arkret_models_collaboration::sidecar::SidecarSourceTrackRef>> {
+        self.private_exchanges.as_ref().map(|store| store.open_response_route(event)).transpose().map(Option::flatten)
+    }
+
     pub fn private_response_route(
         &self,
         event: &arkret::Event,
@@ -1345,7 +1358,7 @@ impl ArkretHttpClient {
 
     async fn for_event_submission(&self, event: &arkret::Event) -> anyhow::Result<Self> {
         if event.kind == "ak.message.create"
-            && matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+            && self.open_response_route(event)?.is_some()
         {
             let route = self.private_response_route(event)?;
             let scoped = self
@@ -1358,7 +1371,11 @@ impl ArkretHttpClient {
             );
             return Ok(scoped);
         }
-        self.for_stream(&event.stream_ref()?).await
+        let scoped = self.for_stream(&event.stream_ref()?).await?;
+        if event.kind == "ak.message.create" {
+            anyhow::ensure!(scoped.content_project()? == &event.require_realm_id()?, "private message requires an open verified request");
+        }
+        Ok(scoped)
     }
 
     /// Read only already-disclosed membership coordinates. Every candidate

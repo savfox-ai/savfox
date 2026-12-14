@@ -64,7 +64,7 @@ impl FileArkretCryptoStore {
         prepared.validate().map_err(anyhow::Error::msg)?;
         let (owner, ..) = state
             .sidecar_content_strategies
-            .get(&prepared.sidecar_id)
+            .get(&prepared.realm_id)
             .context("missing admitted Sidecar creation")?;
         anyhow::ensure!(
             owner == &account.controller_account_id,
@@ -147,16 +147,15 @@ impl FileArkretCryptoStore {
         account: &crate::arkret::ArkretAccountConfig,
         own: &arkret::http_client::own_station_results::OwnStationStateClient,
     ) -> anyhow::Result<()> {
-        let arkret::ScopeRef::Sidecar { sidecar_id, .. } = &original.scope_ref else {
-            return Ok(());
-        };
+        let realm_id = original.require_realm_id()?;
+        anyhow::ensure!(self.has_sidecar_strategy(&original.scope_ref)?, "missing verified private Realm origin");
         let (root, producer) = self.current_sidecar_root(original)?;
         anyhow::ensure!(
             own.session()?.account_id() == &account.actor_account_id,
             "Sidecar publisher session changed"
         );
         let query = arkret_models_crypto::SidecarBackupPrepareQuery {
-            sidecar_id: sidecar_id.clone(),
+            realm_id,
         };
         let mut refreshed = false;
         let (packet, receipt) = loop {

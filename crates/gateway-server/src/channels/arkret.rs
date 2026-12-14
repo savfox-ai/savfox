@@ -1299,7 +1299,7 @@ fn queued_message_matches_runtime(
         return Ok(false);
     }
     if event.kind == "ak.message.create"
-        && !matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+        && !crypto_store.has_sidecar_strategy(&event.scope_ref)?
         && crypto_store.realm_requires_e2ee(event.scope_ref.effective_scope_key()?)?
         && !event.payload.contains_key("encrypted_content")
     {
@@ -1358,7 +1358,7 @@ fn observed_message_selection(
     strand: &arkret::StrandId,
 ) -> Option<bool> {
     let now = Utc::now();
-    if scope.realm_id().is_some_and(|id| id != realm)
+    if scope.realm_id() != Some(realm)
         || observation.agent_account != account.actor_account_id
         || observation.controller_account != account.controller_account_id
         || observation.expires_at <= now
@@ -1401,14 +1401,19 @@ async fn check_message_route(
     strand: &arkret::StrandId,
 ) -> anyhow::Result<()> {
     client.require_message_session(realm, account)?;
+    if scope.realm_id() != Some(realm) {
+        client.require_reply_strand(strand)?;
+        let (owner, creation) = client.sidecar_creation(&arkret::StreamRef::from_scope(scope,None)?).await?;
+        anyhow::ensure!(owner == account.controller_account_id && creation.source_realm_id == *realm, "private route authority mismatch");
+    }
     if let Some(observation) = client.participation_observation()? {
         anyhow::ensure!(
-            observed_message_selection(account, &observation, realm, scope, strand) == Some(true),
+            observed_message_selection(account, &observation, realm, &arkret::ScopeRef::Realm { realm_id: realm.clone() }, strand) == Some(true),
             "Agent observation does not cover this reply"
         );
         return Ok(());
     }
-    if matches!(scope, arkret::ScopeRef::Sidecar { .. }) {
+    if scope.realm_id() != Some(realm) {
         // Fresh replies come from a verified, addressed exchange. Queued originals
         // retain the verified request's protection and signed carriers.
         // Coland checks current participation and effective membership on submit.
@@ -1463,13 +1468,12 @@ async fn check_queued_publication(
                 && queued_message_matches_runtime(event, account, store)?,
             "queued message differs from current runtime or encryption policy"
         );
-        let (realm, strand) = if matches!(&event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
-            let route = service.private_response_route(event)?;
+        let (realm, strand) = if let Some(route) = service.open_response_route(event)? {
             (route.realm_id, route.strand_id)
         } else {
             (event.require_realm_id()?, message_strand(event)?)
         };
-        if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
+        if event.scope_ref.realm_id() != Some(&realm) {
             anyhow::ensure!(
                 (event.payload.contains_key("encrypted_metadata")
                     && event.payload.contains_key("encrypted_content"))
@@ -1489,7 +1493,7 @@ async fn check_queued_publication(
             .await?;
         stage = "route_authority";
         check_message_route(&client, store, account, &event.scope_ref, &realm, &strand).await?;
-        if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
+        if event.scope_ref.realm_id() != Some(&realm) {
             anyhow::ensure!(
                 client.private_reply_is_plaintext(event).await?
                     == event.payload.contains_key("content"),
@@ -1814,7 +1818,7 @@ async fn handle_account_client_event(
             // A missing historical dependency must retry this durable delivery.
             apply_account_accepted_mls_commit(client, crypto_store, &accepted_view, account)
                 .await?;
-            if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+            if delta.stream_ref().realm_id() != Some(client.content_project()?)
                 && matches!(
                     event.kind,
                     arkret::EventKind::SidecarAudienceConfirm | arkret::EventKind::MlsGenesis
@@ -1835,6 +1839,10 @@ async fn handle_account_client_event(
                 .filter_map(|reference| arkret::EventId::new(reference.id.clone()).ok())
                 .collect::<Vec<_>>();
             let mut parsed = parse_committed_event_for_account(&delta, account);
+            if delta.stream_ref().realm_id() != Some(client.content_project()?) {
+                // Unbound private plaintext never enters shared dispatch.
+                parsed.events.clear();
+            }
             // This port receives Garth's verified continuous Commit delivery.
             // Retain its exact coordinates for both shared and private AEAD;
             // raw Event backfill never reaches this assignment.
@@ -3224,13 +3232,7 @@ async fn handle_parsed_account_events(
                 {
                     continue;
                 }
-                if skipped
-                    .encrypted_payload
-                    .as_ref()
-                    .or(skipped.encrypted_metadata_payload.as_ref())
-                    .is_some_and(|payload| {
-                        matches!(payload.original.scope_ref, arkret::ScopeRef::Sidecar { .. })
-                    })
+                if (skipped.encrypted_payload.is_some() || skipped.encrypted_metadata_payload.is_some())
                     && skipped.accepted_ref.is_none()
                 {
                     // Raw backfill is neither ratchet input nor durable delivery ACK.
@@ -3331,6 +3333,7 @@ async fn handle_parsed_account_events(
         let event_id = event.event_id.clone();
         let conversation = event.strand_id.as_ref().map(|strand_id| {
             crate::arkret_delivery::RemoteConversationKey {
+                private_exchange: false,
                 channel_config_id: channel.id.clone(),
                 account_id: account.id.clone(),
                 realm_id: event.realm_id.clone(),
@@ -3419,6 +3422,7 @@ async fn hydrate_conversation_before_trigger(
         return Ok(());
     };
     let conversation = crate::arkret_delivery::RemoteConversationKey {
+        private_exchange: false,
         channel_config_id: channel.id.clone(),
         account_id: account.id.clone(),
         realm_id: trigger.realm_id.clone(),
@@ -3534,7 +3538,7 @@ async fn agent_interaction_trigger_allowed(
 ) -> anyhow::Result<bool> {
     let owner = sender_actor_id.and_then(arkret::ActorId::as_account_id)
         == Some(&account.controller_account_id);
-    if matches!(scope, arkret::ScopeRef::Sidecar { .. }) {
+    if has_exchange && scope.realm_id().is_some_and(|id| id.as_str() != realm_id) {
         // Only a verified owner request or a verified exchange may dispatch;
         // sibling Agent content remains context unless the exchange authorizes it.
         return Ok(owner || has_exchange);
@@ -3755,12 +3759,16 @@ async fn try_handle_protected_account_event(
     gateway_channel: &Arc<GatewayChannel>,
     session_store: &Arc<SessionStore>,
 ) -> anyhow::Result<bool> {
-    let accepted_private = skipped
-        .accepted_view
-        .as_ref()
-        .map(|view| &view.event)
-        .filter(|event| matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }));
-    let native_sidecar = accepted_private.is_some();
+    let native_sidecar = if let Some(view) = &skipped.accepted_view {
+        let stream = view.event.stream_ref()?;
+        let project = client.project_for_stream(&stream).await?;
+        if stream.realm_id() == Some(&project) { false } else {
+            let (owner, creation) = client.for_realm(&project).await?.sidecar_creation(&stream).await?;
+            anyhow::ensure!(owner == account.controller_account_id && creation.source_realm_id == project, "private delivery authority mismatch");
+            true
+        }
+    } else { false };
+    let accepted_private = skipped.accepted_view.as_ref().filter(|_|native_sidecar).map(|view| &view.event);
     if let Some(event) = accepted_private {
         let reference = skipped
             .accepted_ref
@@ -3780,12 +3788,7 @@ async fn try_handle_protected_account_event(
     } else if matches!(
         skipped.reason,
         ArkretInboundSkipReason::PlaintextSidecar | ArkretInboundSkipReason::SidecarExchangeControl
-    ) || skipped
-        .encrypted_payload
-        .iter()
-        .chain(skipped.encrypted_metadata_payload.iter())
-        .any(|payload| matches!(payload.original.scope_ref, arkret::ScopeRef::Sidecar { .. }))
-    {
+    ) || (skipped.encrypted_payload.is_some() && skipped.accepted_ref.is_none()) {
         return Ok(false);
     }
     if arkret_sender_is_account_principal(skipped.sender_did.as_deref(), account)
@@ -3808,6 +3811,10 @@ async fn try_handle_protected_account_event(
         return Ok(true);
     }
     if skipped.reason == ArkretInboundSkipReason::SidecarExchangeControl {
+        if skipped.encrypted_payload.is_none() {
+            let event = accepted_private.context("missing private control")?;
+            client.require_plaintext_sidecar(&event.stream_ref()?, &account.controller_account_id, skipped.accepted_ref.as_ref()).await?;
+        }
         // Controller-authored exchange control never reaches the agent; it only
         // folds durable terminal state (§8).
         fold_sidecar_exchange_control(skipped, crypto_store, channel, account, gateway_channel)
@@ -3831,7 +3838,7 @@ async fn try_handle_protected_account_event(
             .get("content")
             .context("missing private content")?;
         return handle_account_content(
-            provider,
+            native_sidecar,provider,
             client,
             skipped,
             inbound_mode,
@@ -3918,7 +3925,7 @@ async fn try_handle_protected_account_event(
         ),
     }
 
-    if !matches!(payload.original.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
+    if !native_sidecar {
         ensure_realm_content_strategy(client, crypto_store, &payload.original.require_realm_id()?)
             .await?;
     }
@@ -3982,7 +3989,7 @@ async fn try_handle_protected_account_event(
                 return Ok(true);
             }
             handle_account_content(
-                provider,
+                native_sidecar,provider,
                 client,
                 skipped,
                 inbound_mode,
@@ -4039,6 +4046,7 @@ async fn try_handle_protected_account_event(
 }
 
 async fn handle_account_content(
+    native_sidecar: bool,
     provider: &ArkretAgentSessionProvider,
     client: &ArkretHttpClient,
     skipped: &ArkretInboundSkippedEvent,
@@ -4052,7 +4060,7 @@ async fn handle_account_content(
     original: &arkret::Event,
     content: &serde_json::Value,
 ) -> anyhow::Result<bool> {
-    let native_sidecar = matches!(original.scope_ref, arkret::ScopeRef::Sidecar { .. });
+
     let Some(body) = decrypted_text_body(content) else {
         warn!(
             account_id = %account.id,
@@ -4077,6 +4085,7 @@ async fn handle_account_content(
             )
             .hydrate_event(
                 crate::arkret_delivery::RemoteConversationKey {
+                    private_exchange: false,
                     channel_config_id: channel.id.clone(),
                     account_id: account.id.clone(),
                     realm_id: realm_id.clone(),
@@ -4100,6 +4109,7 @@ async fn handle_account_content(
         return Ok(true);
     }
     let (sidecar_exchange, realm_id, strand_id) = match consume_sidecar_exchange_binding(
+        native_sidecar,
         provider,
         skipped,
         crypto_store,
@@ -4390,6 +4400,7 @@ async fn fold_sidecar_exchange_control(
 /// key cannot open a newly delivered request, and a reply from a runtime that
 /// lost access cannot pass write admission.
 async fn consume_sidecar_exchange_binding(
+    native_sidecar: bool,
     provider: &ArkretAgentSessionProvider,
     skipped: &ArkretInboundSkippedEvent,
     crypto_store: &FileArkretCryptoStore,
@@ -4398,10 +4409,6 @@ async fn consume_sidecar_exchange_binding(
     gateway_channel: &Arc<GatewayChannel>,
     event_id: &str,
 ) -> anyhow::Result<SidecarConsumeOutcome> {
-    let native_sidecar = skipped
-        .accepted_view
-        .as_ref()
-        .is_some_and(|view| matches!(view.event.scope_ref, arkret::ScopeRef::Sidecar { .. }));
     let plaintext = skipped.reason == ArkretInboundSkipReason::PlaintextSidecar;
     let non_request = || {
         if native_sidecar {
@@ -4561,6 +4568,7 @@ async fn consume_sidecar_exchange_binding(
                 &context.exchange_id,
                 &context.request_event_id,
                 accepted_ref,
+                message_strand(&skipped.accepted_view.as_ref().context("missing private message")?.event)?,
                 plaintext,
                 request_context,
             )? {
@@ -4875,13 +4883,13 @@ pub(crate) async fn send_to_arkret_account(
     anyhow::ensure!(
         private_route.as_ref().map_or_else(
             || scope_ref.realm_id() == Some(&realm_id_typed),
-            |(_, track, _)| track.realm_id == realm_id_typed
+            |(_, track, _, _)| track.realm_id == realm_id_typed
                 && track.strand_id.as_str() == strand_id
         ),
         "Sidecar reply was routed to another Realm"
     );
     let mut reply_exchange = sidecar_exchange.cloned();
-    if let (Some(context), Some((_, _, assignment))) = (&mut reply_exchange, &private_route) {
+    if let (Some(context), Some((_, _, assignment, _))) = (&mut reply_exchange, &private_route) {
         context.coordinator_assignment_event_id = assignment.clone();
     }
     let sidecar_exchange = reply_exchange.as_ref();
@@ -4911,7 +4919,7 @@ pub(crate) async fn send_to_arkret_account(
         &account.id,
         ACCOUNT_EVENT_DEDUPE_MAX,
     )?;
-    if !matches!(scope_ref, arkret::ScopeRef::Sidecar { .. })
+    if private_route.is_none()
         && !crypto_store.realm_is_direct_conversation(realm_id)?
     {
         let current = garth::own_station_results::read_own_station_agent_interaction(
@@ -4927,6 +4935,7 @@ pub(crate) async fn send_to_arkret_account(
         }
     }
     let conversation = crate::arkret_delivery::RemoteConversationKey {
+        private_exchange: private_route.is_some(),
         channel_config_id: channel.id.clone(),
         account_id: account.id.clone(),
         realm_id: realm_id.to_owned(),
@@ -4946,12 +4955,10 @@ pub(crate) async fn send_to_arkret_account(
         retained
     } else {
         let request = MessageCreateRequest {
+            project_realm: realm_id_typed.clone(),
             scope_ref,
-            strand_id,
-            track_name: private_route
-                .as_ref()
-                .map(|(_, source, _)| source.track_name.clone())
-                .unwrap_or_else(|| "discussion".to_owned()),
+            strand_id: private_route.as_ref().map(|route| route.3.to_string()).unwrap_or(strand_id),
+            track_name: "discussion".to_owned(),
             body: body.to_owned(),
             actor_account_id: account.actor_account_id.clone(),
             thread_root_id: None,
@@ -4959,9 +4966,9 @@ pub(crate) async fn send_to_arkret_account(
         };
         let mut event = build_message_create_event(&request)?;
         apply_direct_reply_authority(&crypto_store, realm_id, &mut event)?;
-        let plaintext = matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+        let plaintext = private_route.is_some()
             && client.private_reply_is_plaintext(&event).await?;
-        if !plaintext && matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
+        if !plaintext && private_route.is_some() {
             crypto_store
                 .ensure_sidecar_content_root(&event, &account, client.own_station()?)
                 .await?;
@@ -5114,7 +5121,7 @@ fn apply_direct_reply_authority(
     realm_id: &str,
     event: &mut arkret::Event,
 ) -> anyhow::Result<()> {
-    if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+    if event.scope_ref.effective_scope_key()? != realm_id
         || !crypto_store.realm_is_direct_conversation(realm_id)?
     {
         return Ok(());
@@ -5158,7 +5165,7 @@ fn apply_account_outbound_encryption(
 ) -> anyhow::Result<()> {
     if plaintext_sidecar {
         anyhow::ensure!(
-            matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+            sidecar_exchange.is_some()
                 && event.payload.contains_key("content"),
             "expected private message"
         );
@@ -5384,6 +5391,7 @@ mod tests {
             authenticated_signer_evidence: root,
         });
         let request = MessageCreateRequest {
+            project_realm: realm_id(),
             scope_ref: arkret::ScopeRef::Realm {
                 realm_id: realm_id(),
             },
@@ -6425,8 +6433,8 @@ mod tests {
         event.producer_proof = None;
         let before = event.clone();
         let mut private = event.clone();
-        private.scope_ref = arkret::ScopeRef::Sidecar {
-            sidecar_id: arkret::SidecarId::from_event_id(&EventId::from_digest(
+        private.scope_ref = arkret::ScopeRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,
                 [55; 32],
             )),
@@ -6524,8 +6532,9 @@ mod tests {
             coordinator_assignment_event_id: None,
         };
         let request = MessageCreateRequest {
-            scope_ref: arkret::ScopeRef::Sidecar {
-                sidecar_id: arkret::SidecarId::from_event_id(&arkret::EventId::from_digest(
+            project_realm: realm_id(),
+            scope_ref: arkret::ScopeRef::Realm {
+                realm_id: arkret::RealmId::from_event_id(&arkret::EventId::from_digest(
                     arkret::canonical::DigestSuite::Sha256,
                     [0x51; 32],
                 )),

@@ -311,7 +311,7 @@ impl NativeReceiver {
         let original_private = match &event {
             ClientEvent::Committed(delta) => match delta.event() {
                 Some(event) => {
-                    matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+                    client.project_for_stream(delta.stream_ref()).await? != event.require_realm_id()?
                         || event_declares_direct_conversation_realm(event)
                         || event.kind == "ak.direct_conversation.bound"
                         || crypto
@@ -486,6 +486,7 @@ impl NativeReceiver {
         };
         let slot = NativeReplySlot {
             conversation: crate::arkret_delivery::RemoteConversationKey {
+                private_exchange: false,
                 channel_config_id: channel.id.clone(),
                 account_id: account.id.clone(),
                 realm_id: source.accepted.event.require_realm_id()?.to_string(),
@@ -617,6 +618,7 @@ impl NativeReceiver {
             value
         } else {
             let request = MessageCreateRequest {
+                project_realm: source.accepted.event.require_realm_id()?,
                 scope_ref: source.scope.clone(),
                 strand_id: source.strand.to_string(),
                 track_name: source

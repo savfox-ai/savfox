@@ -175,7 +175,7 @@ fn classify_sdk_message_create(
     {
         return defer_message(event, account_id);
     }
-    if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
+    if event.payload.get("metadata").is_some_and(|m| m.get("sidecar_exchange_binding").is_some()) {
         return defer_message(event, account_id);
     }
     let Some(content) = payload.content.as_ref() else {
@@ -601,14 +601,7 @@ fn classify_sidecar_exchange_control(
             .and_then(|value| serde_json::from_value(value).ok());
     let (strand_id, encrypted_payload) = match payload {
         Some(payload) => (
-            match payload.source_context_ref {
-                arkret_models_collaboration::sidecar_operations::SidecarContextRef::Strand {
-                    strand_id,
-                } => Some(strand_id.as_str().to_owned()),
-                arkret_models_collaboration::sidecar_operations::SidecarContextRef::Relation {
-                    ..
-                } => None,
-            },
+            Some(payload.strand_id.to_string()),
             payload.encrypted_payload.as_ref().and_then(|encrypted| {
                 super::crypto_state::encrypted_payload_for_event(event, encrypted)
             }),
@@ -724,7 +717,7 @@ fn defer_message(event: &arkret::Event, account_id: &str) -> ArkretInboundEventO
             .as_ref()
             .and_then(|payload| payload.track_name.clone()),
         causal_after_event_ids: Vec::new(),
-        reason: if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+        reason: if event.payload.get("metadata").is_some_and(|m| m.get("sidecar_exchange_binding").is_some())
             && message.as_ref().is_some_and(|m| {
                 m.content.is_some()
                     && m.encrypted_content.is_none()

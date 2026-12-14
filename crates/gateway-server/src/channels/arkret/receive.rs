@@ -711,7 +711,7 @@ async fn recover_pending_content(
                         own,
                         &stream_ref,
                         scope_service(&scope).as_ref(),
-                        read_budget,
+                        read_budget, stream_ref.realm_id() != Some(client.content_project()?),
                     )
                     .await?;
                     cut.install(&mut recovery.replica)?;
@@ -741,7 +741,7 @@ async fn recover_pending_content(
                         own,
                         &stream_ref,
                         scope_service(&scope).as_ref(),
-                        read_budget,
+                        read_budget, stream_ref.realm_id() != Some(client.content_project()?),
                     )
                     .await?;
                     cut.check_refresh(&after)?;
@@ -920,9 +920,6 @@ fn installed_scan_scopes(
         let scope = match &stream_ref {
             arkret::StreamRef::Realm { realm_id } => arkret::ScopeRef::Realm {
                 realm_id: realm_id.clone(),
-            },
-            arkret::StreamRef::Sidecar { sidecar_id } => arkret::ScopeRef::Sidecar {
-                sidecar_id: sidecar_id.clone(),
             },
             _ => anyhow::bail!("unsupported installed Agent stream scope"),
         };
@@ -1253,8 +1250,8 @@ mod installed_scope_tests {
             },
             garth::CursorScope::CommitStream {
                 service_id: None,
-                stream_ref: arkret::StreamRef::Sidecar {
-                    sidecar_id: arkret::SidecarId::from_event_id(&id(31)),
+                stream_ref: arkret::StreamRef::Realm {
+                    realm_id: arkret::RealmId::from_event_id(&id(31)),
                 },
             },
         )
@@ -1394,8 +1391,8 @@ mod installed_scope_tests {
         };
         let private = garth::CursorScope::CommitStream {
             service_id: None,
-            stream_ref: arkret::StreamRef::Sidecar {
-                sidecar_id: arkret::SidecarId::from_event_id(&id(21)),
+            stream_ref: arkret::StreamRef::Realm {
+                realm_id: arkret::RealmId::from_event_id(&id(21)),
             },
         };
         let pending = std::collections::BTreeSet::from([shared.clone()]);
@@ -1505,8 +1502,8 @@ mod installed_scope_tests {
         stale.stream_position = 1;
         assert!(require_own_station_scan_cut(&item, &[stale], 1).is_err());
         let mut foreign = head;
-        foreign.stream_ref = arkret::StreamRef::Sidecar {
-            sidecar_id: arkret::SidecarId::from_event_id(&arkret::EventId::from_digest(
+        foreign.stream_ref = arkret::StreamRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&arkret::EventId::from_digest(
                 arkret::DigestSuite::Sha256,
                 [4; 32],
             )),
@@ -1535,8 +1532,8 @@ mod installed_scope_tests {
             arkret::ScopeRef::Realm {
                 realm_id: realm.clone(),
             },
-            arkret::ScopeRef::Sidecar {
-                sidecar_id: arkret::SidecarId::from_event_id(&id(2)),
+            arkret::ScopeRef::Realm {
+                realm_id: arkret::RealmId::from_event_id(&id(2)),
             },
         ];
         let streams = scopes
@@ -1689,8 +1686,10 @@ async fn receive_cut(
     stream: &arkret::StreamRef,
     service: Option<&arkret::DidCoreId>,
     budget: &mut ScopeReadBudget,
+    private: bool,
 ) -> anyhow::Result<ReceiveCut> {
-    if let Some(realm) = stream.realm_id() {
+    if !private {
+        let realm = stream.require_realm_id()?;
         let snapshot = budget
             .run(
                 service,
@@ -1807,13 +1806,13 @@ async fn scan_installed_scopes(
     for cursor in cursors {
         if let garth::CursorScope::CommitStream {
             service_id: station,
-            stream_ref: stream @ arkret::StreamRef::Sidecar { .. },
+            stream_ref: stream @ arkret::StreamRef::Realm { .. },
         } = cursor
             && station == service_id
-            && let arkret::StreamRef::Sidecar { sidecar_id } = &stream
+            && let arkret::StreamRef::Realm { realm_id: sidecar_id } = &stream
             && !state.mls_group_states.contains_key(
-                (arkret::ScopeRef::Sidecar {
-                    sidecar_id: sidecar_id.clone(),
+                (arkret::ScopeRef::Realm {
+                    realm_id: sidecar_id.clone(),
                 })
                 .canonical_mls_group_id()?
                 .as_str(),
@@ -1839,6 +1838,7 @@ async fn scan_installed_scopes(
                 let content = client.for_stream(&stream_ref).await?;
                 let client = &content;
                 if !installed.contains(&stream_ref) {
+                    if stream_ref.realm_id() == Some(client.content_project()?) {return Ok(()); }
                     client
                         .require_plaintext_sidecar(
                             &stream_ref,
@@ -1857,7 +1857,7 @@ async fn scan_installed_scopes(
                     own,
                     &stream_ref,
                     scope_service(&scope).as_ref(),
-                    read_budget,
+                    read_budget, stream_ref.realm_id() != Some(client.content_project()?),
                 )
                 .await?;
                 let limit = restore_visible_checkpoint(
@@ -1911,7 +1911,7 @@ async fn scan_installed_scopes(
                     own,
                     &stream_ref,
                     scope_service(&scope).as_ref(),
-                    read_budget,
+                    read_budget, stream_ref.realm_id() != Some(client.content_project()?),
                 )
                 .await?;
                 cut.check_refresh(&after)?;
@@ -2296,8 +2296,8 @@ mod recovery_tests {
     #[tokio::test]
     async fn installed_personal_sidecar_resumes_above_floor_with_target_scans_only() {
         let (event, _) = target();
-        let stream = arkret::StreamRef::Sidecar {
-            sidecar_id: arkret::SidecarId::from_event_id(&event.event_id),
+        let stream = arkret::StreamRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&event.event_id),
         };
         let mut base = fixture_commit(
             &event,
@@ -2339,7 +2339,7 @@ mod recovery_tests {
         ]);
         let mut budget = ScopeReadBudget::default();
         let mut replica = garth::own_station_results::OwnStationReplica::for_stream(stream.clone());
-        let cut = receive_cut(&own, &stream, None, &mut budget).await.unwrap();
+        let cut = receive_cut(&own, &stream, None, &mut budget, true).await.unwrap();
         let limit =
             restore_visible_checkpoint(&own, &mut replica, &previous, &cut, None, &mut budget)
                 .await
@@ -2351,7 +2351,7 @@ mod recovery_tests {
             limit,
         };
         let response = own.scan_commit_stream(&request).await.unwrap();
-        let after = receive_cut(&own, &stream, None, &mut budget).await.unwrap();
+        let after = receive_cut(&own, &stream, None, &mut budget, true).await.unwrap();
         cut.check_page_floor(response.value().unwrap()).unwrap();
         after.check_page_floor(response.value().unwrap()).unwrap();
         let admitted = replica.apply_bound_scan(&own, response).await.unwrap();
@@ -2374,8 +2374,8 @@ mod recovery_tests {
         let (event, _) = target();
         let stream_commit = fixture_commit(&event, 0, None);
         let mut private = stream_commit.clone();
-        private.stream_ref = arkret::StreamRef::Sidecar {
-            sidecar_id: arkret::SidecarId::from_event_id(&event.event_id),
+        private.stream_ref = arkret::StreamRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&event.event_id),
         };
         seal_fixture_commit(&mut private);
         let previous = arkret::CommitStreamHead {
@@ -2400,14 +2400,14 @@ mod recovery_tests {
         let mut budget = ScopeReadBudget::default();
         let mut replica =
             garth::own_station_results::OwnStationReplica::for_stream(previous.stream_ref.clone());
-        let error = receive_cut(&own, &previous.stream_ref, None, &mut budget)
+        let error = receive_cut(&own, &previous.stream_ref, None, &mut budget, true)
             .await
             .err()
             .unwrap();
         assert!(error.is::<ScopeVisibilityPending>());
         assert!(replica.head(&previous.stream_ref).is_none());
         assert!(budget.attempts.is_empty());
-        let visible = receive_cut(&own, &previous.stream_ref, None, &mut budget)
+        let visible = receive_cut(&own, &previous.stream_ref, None, &mut budget, true)
             .await
             .unwrap();
         assert_eq!(

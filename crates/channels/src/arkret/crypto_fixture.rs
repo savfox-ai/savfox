@@ -90,10 +90,7 @@ pub(super) fn local_material(
         group_state_ref: reference.clone(),
         cipher_suite: group.group_ciphersuite_canonical_id()?.to_owned(),
         encryption_backup_strategy: arkret::EncryptionBackupStrategy::EpochContentRoots,
-        backup_strategy_ref: match group.scope() {
-            arkret::ScopeRef::Sidecar { sidecar_id } => sidecar_id.event_id(),
-            scope => scope.require_realm_id()?.event_id(),
-        },
+        backup_strategy_ref: group.scope().require_realm_id()?.event_id(),
     };
     let root = group.export_content_root(&context)?;
     let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;

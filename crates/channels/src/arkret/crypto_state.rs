@@ -321,7 +321,7 @@ pub struct ArkretCryptoStateFile {
     realm_content_strategies: BTreeMap<RealmId, arkret_wire::EncryptionBackupStrategy>,
     #[serde(default)]
     sidecar_content_strategies: BTreeMap<
-        arkret::SidecarId,
+        arkret::RealmId,
         (
             arkret::AccountId,
             arkret_wire::EncryptionBackupStrategy,
@@ -1570,6 +1570,11 @@ impl FileArkretCryptoStore {
         Ok(accepted.len())
     }
 
+    pub fn has_sidecar_strategy(&self, scope: &ScopeRef) -> anyhow::Result<bool> {
+        let state = self.load()?;
+        Ok(scope.realm_id().is_some_and(|id| state.sidecar_content_strategies.contains_key(id)))
+    }
+
     pub fn has_content_strategy(&self, realm: &RealmId) -> anyhow::Result<bool> {
         Ok(self.load()?.realm_content_strategies.contains_key(realm))
     }
@@ -1595,6 +1600,7 @@ impl FileArkretCryptoStore {
         );
         let object = event.as_realm_create()?.object;
         object.validate()?;
+        anyhow::ensure!(object.purpose != arkret::RealmPurpose::Sidecar, "private Realm needs verified Sidecar strategy");
         let strategy = object.initial_encryption_backup_strategy;
         let _guard = self.acquire_mutation()?;
         let mut state = self.load()?;
@@ -2518,10 +2524,7 @@ impl FileArkretCryptoStore {
         payload: &EncryptedPayload,
     ) -> anyhow::Result<ArkretDecryptDetailedOutcome> {
         anyhow::ensure!(
-            matches!(
-                payload.pre_encryption_header.effective_scope,
-                ScopeRef::Sidecar { .. }
-            ) && accepted_ref.stream_ref
+            self.has_sidecar_strategy(&payload.pre_encryption_header.effective_scope)? && accepted_ref.stream_ref
                 == arkret::StreamRef::from_scope(
                     &payload.pre_encryption_header.effective_scope,
                     None
@@ -2828,6 +2831,7 @@ impl FileArkretCryptoStore {
         let realm_id = scope.effective_scope_key()?;
         self.require_creator_ready(scope)?;
         match scope {
+            ScopeRef::Realm { realm_id: id } if state.sidecar_content_strategies.contains_key(id) => {}
             ScopeRef::Realm { .. } => {
                 let Some(policy) = state.realm_policies.get(realm_id) else {
                     return Ok(ArkretEncryptOutcome::PlaintextAllowed);
@@ -2837,7 +2841,6 @@ impl FileArkretCryptoStore {
                 }
                 policy.group_id_for_realm()?;
             }
-            ScopeRef::Sidecar { .. } => {}
             _ => {
                 anyhow::bail!("Arkret reply encryption requires its native Realm or Sidecar scope")
             }
@@ -3169,13 +3172,11 @@ fn retain_verified_sidecar_epoch(
     accepted: &arkret::CommittedEventFullView,
 ) -> anyhow::Result<()> {
     use arkret::EventPayloadExt as _;
-    if !matches!(group.scope(), arkret::ScopeRef::Sidecar { .. }) {
+    let Some(origin) = roster.sidecar_origin.as_ref() else {
+        anyhow::ensure!(!group.scope().realm_id().is_some_and(|id| state.sidecar_content_strategies.contains_key(id)),
+            "private activation needs the admitted Sidecar creation");
         return Ok(());
-    }
-    let origin = roster
-        .sidecar_origin
-        .as_ref()
-        .context("private activation needs the admitted Sidecar creation")?;
+    };
     let context = arkret::verified_sidecar_root_context(
         &roster.pages,
         &roster.request,
@@ -3203,7 +3204,7 @@ fn retain_verified_sidecar_epoch(
     };
     let sidecar = group
         .scope()
-        .sidecar_id()
+        .realm_id()
         .context("verified group lacks Sidecar scope")?
         .clone();
     let strategy = (
@@ -3230,18 +3231,15 @@ fn content_strategy(
     scope: &ScopeRef,
 ) -> anyhow::Result<(arkret_wire::EncryptionBackupStrategy, EventId)> {
     match scope {
-        ScopeRef::Realm { realm_id } => Ok((
-            *state
-                .realm_content_strategies
-                .get(realm_id)
-                .context("content is waiting for its accepted Realm Genesis")?,
-            realm_id.event_id(),
-        )),
-        ScopeRef::Sidecar { sidecar_id } => state
-            .sidecar_content_strategies
-            .get(sidecar_id)
-            .map(|(_, strategy, reference)| (*strategy, reference.clone()))
-            .context("content is waiting for the accepted Sidecar protection choice"),
+        ScopeRef::Realm { realm_id } => {
+            let private = state.sidecar_content_strategies.get(realm_id);
+            let shared = state.realm_content_strategies.get(realm_id);
+            match (private, shared) {
+                (Some((_, strategy, reference)), None) => Ok((*strategy, reference.clone())),
+                (None, Some(strategy)) => Ok((*strategy, realm_id.event_id())),
+                _ => anyhow::bail!("content requires one verified Realm protection choice"),
+            }
+        }
         _ => anyhow::bail!("content strategy needs an effective MLS scope"),
     }
 }
@@ -3303,7 +3301,7 @@ fn content_root_basis(
     );
     // An owned Agent has no independent cold backup repository. In a shared
     // or direct Realm it commits its own epoch root without owner backup IDs.
-    if matches!(original.scope_ref, ScopeRef::Realm { .. })
+    if original.scope_ref.realm_id().is_some_and(|id| !state.sidecar_content_strategies.contains_key(id))
         && matches!(
             group.local_content_endpoint()?.endpoint,
             arkret_wire::EndpointId::AgentRuntime { .. }
@@ -3314,7 +3312,7 @@ fn content_root_basis(
         let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
         return Ok((context, root_ref, vec![]));
     }
-    if matches!(original.scope_ref, ScopeRef::Sidecar { .. }) {
+    if original.scope_ref.realm_id().is_some_and(|id| state.sidecar_content_strategies.contains_key(id)) {
         let context = accepted_content_root_context(state, group, original, reference, epoch)?;
         let root = group.export_content_root(&context)?;
         let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
@@ -4943,8 +4941,8 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = FileArkretCryptoStore::for_account(home.path(), "accepted-roster", "alice");
         store.ensure_created().unwrap();
-        let scope = ScopeRef::Sidecar {
-            sidecar_id: arkret::SidecarId::from_event_id(&FIXTURE_EVENT_1),
+        let scope = ScopeRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&FIXTURE_EVENT_1),
         };
         let seed = [41u8; 32];
         let signer = ed25519_dalek::SigningKey::from_bytes(&seed);
@@ -5030,7 +5028,7 @@ mod tests {
                 .unwrap()
                 .to_string(),
         );
-        let ScopeRef::Sidecar { sidecar_id } = &scope else {
+        let ScopeRef::Realm { realm_id: sidecar_id } = &scope else {
             unreachable!()
         };
         let binding = MlsGovernanceBindingPayload::sidecar(
@@ -6013,8 +6011,8 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = FileArkretCryptoStore::for_account(home.path(), "retry", "bob");
         store.ensure_created().unwrap();
-        let scope = ScopeRef::Sidecar {
-            sidecar_id: arkret::SidecarId::from_event_id(&FIXTURE_EVENT_1),
+        let scope = ScopeRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&FIXTURE_EVENT_1),
         };
         let alice_actor = ActorId::account(test_account("ak:did_core:web:alice.example"));
         let bob_actor = ActorId::account(test_account("ak:did_core:web:bob.example"));
@@ -6051,7 +6049,7 @@ mod tests {
                 .unwrap()
                 .to_string(),
         );
-        let ScopeRef::Sidecar { sidecar_id } = &scope else {
+        let ScopeRef::Realm { realm_id: sidecar_id } = &scope else {
             unreachable!()
         };
         let binding = MlsGovernanceBindingPayload::sidecar(
@@ -6379,8 +6377,8 @@ mod tests {
             FIXTURE_EVENT_9.as_str(),
         )
         .unwrap();
-        let scope = ScopeRef::Sidecar {
-            sidecar_id: arkret::SidecarId::from_event_id(&FIXTURE_EVENT_1),
+        let scope = ScopeRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&FIXTURE_EVENT_1),
         };
         let actor = ActorId::account(account);
         let identity = new_mls_identity(actor.clone(), endpoint, Some([27; 32])).unwrap();
@@ -6414,7 +6412,7 @@ mod tests {
             material.protection.backup_refs[0].clone(),
         );
         state.sidecar_content_strategies.insert(
-            arkret::SidecarId::from_event_id(&FIXTURE_EVENT_1),
+            arkret::RealmId::from_event_id(&FIXTURE_EVENT_1),
             (
                 test_account("ak:did_core:web:alice.example"),
                 context.encryption_backup_strategy,
@@ -6544,8 +6542,8 @@ mod tests {
                     .contains(context.exchange_id.as_str())
             );
         }
-        let other_scope = ScopeRef::Sidecar {
-            sidecar_id: arkret::SidecarId::from_event_id(&FIXTURE_EVENT_2),
+        let other_scope = ScopeRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&FIXTURE_EVENT_2),
         };
         assert!(matches!(
             store
@@ -6853,8 +6851,8 @@ mod tests {
             arkret::StreamRef::Realm {
                 realm_id: other_realm,
             },
-            arkret::StreamRef::Sidecar {
-                sidecar_id: arkret::SidecarId::from_event_id(&event),
+            arkret::StreamRef::Realm {
+                realm_id: arkret::RealmId::from_event_id(&event),
             },
         ] {
             let head = arkret::CommitStreamHead {

@@ -255,6 +255,7 @@ impl Default for SidecarExchangeFile {
 struct SidecarExchangeRecord {
     /// The host verified this reference against the independent native stream.
     request_ref: CommittedEventRef,
+    private_strand: arkret::StrandId,
     /// Retain the accepted representation. Never re-sign across activation.
     #[serde(default)]
     plaintext: bool,
@@ -284,14 +285,10 @@ struct SidecarExchangeFact {
 fn native_scope(reference: &CommittedEventRef) -> anyhow::Result<ScopeRef> {
     EventId::new(reference.event_id.to_string())?;
     arkret::StreamCommitId::new(reference.commit_id.to_string())?;
-    let StreamRef::Sidecar { sidecar_id } = &reference.stream_ref else {
-        anyhow::bail!("Sidecar exchange requires an accepted native Sidecar stream");
+    let StreamRef::Realm { realm_id } = &reference.stream_ref else {
+        anyhow::bail!("Sidecar exchange requires an accepted Realm stream");
     };
-
-    arkret::SidecarId::new(sidecar_id.to_string())?;
-    Ok(ScopeRef::Sidecar {
-        sidecar_id: sidecar_id.clone(),
-    })
+    Ok(ScopeRef::realm(realm_id.clone()))
 }
 
 fn stream_key(reference: &CommittedEventRef) -> anyhow::Result<String> {
@@ -384,7 +381,7 @@ impl SidecarExchangeStore {
                 {
                     continue;
                 }
-                if record.terminal.is_some()
+                if event.payload.get("strand_id").and_then(|id| id.as_str()) != Some(record.private_strand.as_str()) || record.terminal.is_some()
                     || record.superseded_by.is_some()
                     || !record.conflicting_request_event_ids.is_empty()
                     || selected.is_some()
@@ -411,11 +408,13 @@ impl SidecarExchangeStore {
         exchange_id: &str,
         request_event_id: &str,
         accepted_ref: &CommittedEventRef,
+        private_strand: arkret::StrandId,
         plaintext: bool,
         request_context: &SidecarExchangeRequestContext,
     ) -> anyhow::Result<SidecarExchangeAdmission> {
         controller_account_id.validate()?;
-        native_scope(accepted_ref)?;
+        anyhow::ensure!(native_scope(accepted_ref)?.realm_id() != Some(&request_context.source_track_ref.realm_id)
+            && private_strand != request_context.source_track_ref.strand_id, "private placement must be distinct from its source");
         anyhow::ensure!(
             accepted_ref.event_id.as_str() == request_event_id,
             "Sidecar request does not match its accepted Event reference"
@@ -466,7 +465,7 @@ impl SidecarExchangeStore {
             }
             if existing.request_ref.event_id == accepted_ref.event_id {
                 anyhow::ensure!(
-                    existing.request_ref == *accepted_ref
+                    existing.request_ref == *accepted_ref && existing.private_strand == private_strand && existing.plaintext == plaintext
                         && existing.request_context == *request_context,
                     "Sidecar request replay changed its accepted reference or context"
                 );
@@ -485,6 +484,7 @@ impl SidecarExchangeStore {
             exchange_id.to_owned(),
             SidecarExchangeRecord {
                 request_ref: accepted_ref.clone(),
+                private_strand,
                 plaintext,
                 superseded_by: None,
                 request_context: request_context.clone(),
@@ -515,7 +515,7 @@ impl SidecarExchangeStore {
         exchange_id: &str,
         request_event_id: &str,
         principal_id: &str,
-    ) -> anyhow::Result<Option<(ScopeRef, SidecarSourceTrackRef, Option<String>)>> {
+    ) -> anyhow::Result<Option<(ScopeRef, SidecarSourceTrackRef, Option<String>, arkret::StrandId)>> {
         controller_account_id.validate()?;
         let state = self.load()?;
         let Some(scopes) = state
@@ -559,6 +559,7 @@ impl SidecarExchangeStore {
                 native_scope(&record.request_ref)?,
                 record.request_context.source_track_ref.clone(),
                 assignment,
+                record.private_strand.clone(),
             ));
         }
         Ok(found)
@@ -637,8 +638,8 @@ impl SidecarExchangeStore {
             .context("Sidecar response is not Account authored")?;
         anyhow::ensure!(
             record.request_ref.event_id.as_str() == context.request_event_id
-                && message.strand_id.is_none()
-                && message.track_name.is_none()
+                && message.strand_id.as_ref() == Some(&record.private_strand)
+                && message.track_name.as_deref() == Some("discussion")
                 && actor.station_id == controller_account_id.station_id
                 && record
                     .request_context
@@ -681,7 +682,7 @@ impl SidecarExchangeStore {
     pub fn record_terminal_control(
         &self,
         controller_account_id: &AccountId,
-        source_strand_id: &str,
+        private_strand_id: &str,
         control: &SidecarExchangeControl,
         accepted_ref: &CommittedEventRef,
         causal_after_event_ids: &[EventId],
@@ -703,7 +704,7 @@ impl SidecarExchangeStore {
             return Ok(SidecarTerminalAdmission::NotCanonicalRequest);
         };
         if record.request_ref.event_id != control.request_event_id
-            || record.request_context.source_track_ref.strand_id.as_str() != source_strand_id
+            || record.private_strand.as_str() != private_strand_id
             || !record.conflicting_request_event_ids.is_empty()
         {
             return Ok(SidecarTerminalAdmission::NotCanonicalRequest);
@@ -1220,8 +1221,8 @@ mod tests {
         CommittedEventRef {
             event_id: id.clone(),
             commit_id: arkret::StreamCommitId::from_digest([position as u8 + 80; 32]),
-            stream_ref: StreamRef::Sidecar {
-                sidecar_id: arkret::SidecarId::from_event_id(&fixture_event_id(33)),
+            stream_ref: StreamRef::Realm {
+                realm_id: arkret::RealmId::from_event_id(&fixture_event_id(33)),
             },
             stream_position: position,
         }
@@ -1238,6 +1239,7 @@ mod tests {
             EXCHANGE_ID,
             id.as_str(),
             &request_ref(id, position),
+            arkret::StrandId::from_event_id(&fixture_event_id(89)),
             false,
             &request_context(&[AGENT_DID]),
         )
@@ -1256,6 +1258,7 @@ mod tests {
                 EXCHANGE_ID,
                 REQUEST_EVENT_ID.as_str(),
                 &start,
+                arkret::StrandId::from_event_id(&fixture_event_id(89)),
                 true,
                 &request_context(&[AGENT_DID]),
             )
@@ -1371,6 +1374,7 @@ mod tests {
                     EXCHANGE_ID,
                     REQUEST_EVENT_ID.as_str(),
                     &reference,
+                    arkret::StrandId::from_event_id(&fixture_event_id(89)),
                     false,
                     &request_context(&[AGENT_DID])
                 )
@@ -1387,6 +1391,7 @@ mod tests {
                     EXCHANGE_ID,
                     REQUEST_EVENT_ID.as_str(),
                     &request_ref(&REQUEST_EVENT_ID, 7),
+                    arkret::StrandId::from_event_id(&fixture_event_id(89)),
                     false,
                     &context
                 )
@@ -1409,8 +1414,8 @@ mod tests {
                 .unwrap()
         );
         let mut independent = request_ref(&OTHER_EVENT_ID, 2);
-        if let StreamRef::Sidecar { sidecar_id, .. } = &mut independent.stream_ref {
-            *sidecar_id = arkret::SidecarId::from_event_id(&fixture_event_id(34));
+        if let StreamRef::Realm { realm_id: sidecar_id } = &mut independent.stream_ref {
+            *sidecar_id = arkret::RealmId::from_event_id(&fixture_event_id(34));
         }
         assert_eq!(
             store
@@ -1420,6 +1425,7 @@ mod tests {
                     EXCHANGE_ID,
                     OTHER_EVENT_ID.as_str(),
                     &independent,
+                    arkret::StrandId::from_event_id(&fixture_event_id(89)),
                     false,
                     &request_context(&[AGENT_DID])
                 )
@@ -1450,7 +1456,7 @@ mod tests {
             store
                 .record_terminal_control(
                     &controller_account(),
-                    STRAND_ID.as_str(),
+                    StrandId::from_event_id(&fixture_event_id(89)).as_str(),
                     &control,
                     &accepted,
                     &[]
@@ -1464,7 +1470,7 @@ mod tests {
             store
                 .record_terminal_control(
                     &controller_account(),
-                    STRAND_ID.as_str(),
+                    StrandId::from_event_id(&fixture_event_id(89)).as_str(),
                     &unknown,
                     &accepted,
                     &unknown.basis_event_ids
@@ -1476,7 +1482,7 @@ mod tests {
             store
                 .record_terminal_control(
                     &controller_account(),
-                    STRAND_ID.as_str(),
+                    StrandId::from_event_id(&fixture_event_id(89)).as_str(),
                     &control,
                     &accepted,
                     &control.basis_event_ids
@@ -1505,7 +1511,7 @@ mod tests {
             reopened
                 .record_terminal_control(
                     &controller_account(),
-                    STRAND_ID.as_str(),
+                    StrandId::from_event_id(&fixture_event_id(89)).as_str(),
                     &control,
                     &request_ref(&OTHER_CONTROL_EVENT_ID, 5),
                     &control.basis_event_ids
@@ -1528,6 +1534,7 @@ mod tests {
                 EXCHANGE_ID,
                 REQUEST_EVENT_ID.as_str(),
                 &request_ref(&REQUEST_EVENT_ID, 3),
+                arkret::StrandId::from_event_id(&fixture_event_id(89)),
                 false,
                 &request_context(&[AGENT_DID, OTHER_DID]),
             )
@@ -1543,7 +1550,7 @@ mod tests {
             store
                 .record_terminal_control(
                     &controller_account(),
-                    STRAND_ID.as_str(),
+                    StrandId::from_event_id(&fixture_event_id(89)).as_str(),
                     &control,
                     &accepted,
                     &control.basis_event_ids
@@ -1556,7 +1563,7 @@ mod tests {
             store
                 .record_terminal_control(
                     &controller_account(),
-                    STRAND_ID.as_str(),
+                    StrandId::from_event_id(&fixture_event_id(89)).as_str(),
                     &control,
                     &accepted,
                     &control.basis_event_ids
@@ -1599,7 +1606,7 @@ mod tests {
             store
                 .record_terminal_control(
                     &controller_account(),
-                    STRAND_ID.as_str(),
+                    StrandId::from_event_id(&fixture_event_id(89)).as_str(),
                     &close,
                     &request_ref(&OTHER_CONTROL_EVENT_ID, 5),
                     &close.basis_event_ids
