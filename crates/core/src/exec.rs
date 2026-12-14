@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
-use async_channel::Sender;
 use savfox_utils::pty::process_group::kill_child_process_group_async;
 use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
 use tokio::process::Child;
@@ -148,7 +147,7 @@ pub enum SandboxType {
 pub struct StdoutStream {
     pub sub_id: String,
     pub call_id: String,
-    pub tx_event: Sender<Event>,
+    pub(crate) tx_event: crate::event_queue::EventSender,
 }
 
 pub async fn process_exec_tool_call(

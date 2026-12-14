@@ -3,7 +3,6 @@ use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -26,7 +25,6 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::Mutex;
 use tokio::time;
 use tracing::{info, warn};
 
@@ -48,15 +46,8 @@ enum PendingTransport {
     },
 }
 
-enum ClientState {
-    Connecting {
-        transport: Option<PendingTransport>,
-    },
-    Ready {
-        service: Arc<RunningService<RoleClient, LoggingClientHandler>>,
-        oauth: Option<OAuthPersistor>,
-    },
-}
+/// One transport, consumed by the handshake. Reconnect by constructing a fresh one.
+pub struct PendingClient(PendingTransport);
 
 pub type Elicitation = ElicitRequestParams;
 pub type ElicitationResponse = ElicitResult;
@@ -80,7 +71,8 @@ pub struct ListToolsWithConnectorIdResult {
 /// MCP client implemented on top of the official `rmcp` SDK.
 /// https://github.com/modelcontextprotocol/rust-sdk
 pub struct RmcpClient {
-    state: Mutex<ClientState>,
+    service: RunningService<RoleClient, LoggingClientHandler>,
+    oauth: Option<OAuthPersistor>,
 }
 
 impl RmcpClient {
@@ -90,7 +82,7 @@ impl RmcpClient {
         env: Option<HashMap<String, String>>,
         env_vars: &[String],
         cwd: Option<PathBuf>,
-    ) -> io::Result<Self> {
+    ) -> io::Result<PendingClient> {
         let program_name = program.to_string_lossy().into_owned();
 
         // Build environment for program resolution and subprocess
@@ -133,11 +125,7 @@ impl RmcpClient {
             });
         }
 
-        Ok(Self {
-            state: Mutex::new(ClientState::Connecting {
-                transport: Some(PendingTransport::ChildProcess(transport)),
-            }),
-        })
+        Ok(PendingClient(PendingTransport::ChildProcess(transport)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -148,7 +136,7 @@ impl RmcpClient {
         http_headers: Option<HashMap<String, String>>,
         env_http_headers: Option<HashMap<String, String>>,
         store_mode: OAuthCredentialsStoreMode,
-    ) -> Result<Self> {
+    ) -> Result<PendingClient> {
         let default_headers = build_default_headers(http_headers, env_http_headers)?;
 
         let initial_oauth_tokens = match bearer_token {
@@ -187,21 +175,19 @@ impl RmcpClient {
             let transport = StreamableHttpClientTransport::with_client(http_client, http_config);
             PendingTransport::StreamableHttp { transport }
         };
-        Ok(Self {
-            state: Mutex::new(ClientState::Connecting {
-                transport: Some(transport),
-            }),
-        })
+        Ok(PendingClient(transport))
     }
+}
 
+impl PendingClient {
     /// Perform the initialization handshake with the MCP server.
     /// https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle#initialization
     pub async fn initialize(
-        &self,
+        self,
         mut params: InitializeRequestParams,
         timeout: Option<Duration>,
         send_elicitation: SendElicitation,
-    ) -> Result<InitializeResult> {
+    ) -> Result<(RmcpClient, InitializeResult)> {
         // This API deliberately uses the initialize lifecycle. The SDK's
         // default now names the newer, handshake-free protocol instead.
         if !params.protocol_version.has_initialize() {
@@ -209,29 +195,22 @@ impl RmcpClient {
         }
         let client_handler = LoggingClientHandler::new(params, send_elicitation);
 
-        let (transport, oauth_persistor) = {
-            let mut guard = self.state.lock().await;
-            match &mut *guard {
-                ClientState::Connecting { transport } => match transport.take() {
-                    Some(PendingTransport::ChildProcess(transport)) => (
-                        service::serve_client(client_handler.clone(), transport).boxed(),
-                        None,
-                    ),
-                    Some(PendingTransport::StreamableHttp { transport }) => (
-                        service::serve_client(client_handler.clone(), transport).boxed(),
-                        None,
-                    ),
-                    Some(PendingTransport::StreamableHttpWithOAuth {
-                        transport,
-                        oauth_persistor,
-                    }) => (
-                        service::serve_client(client_handler.clone(), transport).boxed(),
-                        Some(oauth_persistor),
-                    ),
-                    None => return Err(anyhow!("client already initializing")),
-                },
-                ClientState::Ready { .. } => return Err(anyhow!("client already initialized")),
-            }
+        let (transport, oauth_persistor) = match self.0 {
+            PendingTransport::ChildProcess(transport) => (
+                service::serve_client(client_handler, transport).boxed(),
+                None,
+            ),
+            PendingTransport::StreamableHttp { transport } => (
+                service::serve_client(client_handler, transport).boxed(),
+                None,
+            ),
+            PendingTransport::StreamableHttpWithOAuth {
+                transport,
+                oauth_persistor,
+            } => (
+                service::serve_client(client_handler, transport).boxed(),
+                Some(oauth_persistor),
+            ),
         };
 
         let service = match timeout {
@@ -258,30 +237,30 @@ impl RmcpClient {
         initialize_result.instructions = initialize_result_rmcp.instructions.clone();
         initialize_result.meta = initialize_result_rmcp.meta.clone();
 
-        {
-            let mut guard = self.state.lock().await;
-            *guard = ClientState::Ready {
-                service: Arc::new(service),
-                oauth: oauth_persistor.clone(),
-            };
-        }
-
-        if let Some(runtime) = oauth_persistor
+        if let Some(runtime) = &oauth_persistor
             && let Err(error) = runtime.persist_if_needed().await
         {
             warn!("failed to persist OAuth tokens after initialize: {error}");
         }
 
-        Ok(initialize_result)
+        Ok((
+            RmcpClient {
+                service,
+                oauth: oauth_persistor,
+            },
+            initialize_result,
+        ))
     }
+}
 
+impl RmcpClient {
     pub async fn list_tools(
         &self,
         params: Option<PaginatedRequestParams>,
         timeout: Option<Duration>,
     ) -> Result<ListToolsResult> {
         self.refresh_oauth_if_needed().await;
-        let service = self.service().await?;
+        let service = &self.service;
         let fut = service.list_tools(params);
         let result = run_with_timeout(fut, timeout, "tools/list").await?;
         self.persist_oauth_tokens().await;
@@ -294,7 +273,7 @@ impl RmcpClient {
         timeout: Option<Duration>,
     ) -> Result<ListToolsWithConnectorIdResult> {
         self.refresh_oauth_if_needed().await;
-        let service = self.service().await?;
+        let service = &self.service;
 
         let fut = service.list_tools(params);
         let result = run_with_timeout(fut, timeout, "tools/list").await?;
@@ -334,7 +313,7 @@ impl RmcpClient {
         timeout: Option<Duration>,
     ) -> Result<ListResourcesResult> {
         self.refresh_oauth_if_needed().await;
-        let service = self.service().await?;
+        let service = &self.service;
 
         let fut = service.list_resources(params);
         let result = run_with_timeout(fut, timeout, "resources/list").await?;
@@ -348,7 +327,7 @@ impl RmcpClient {
         timeout: Option<Duration>,
     ) -> Result<ListResourceTemplatesResult> {
         self.refresh_oauth_if_needed().await;
-        let service = self.service().await?;
+        let service = &self.service;
 
         let fut = service.list_resource_templates(params);
         let result = run_with_timeout(fut, timeout, "resources/templates/list").await?;
@@ -362,7 +341,7 @@ impl RmcpClient {
         timeout: Option<Duration>,
     ) -> Result<ReadResourceResult> {
         self.refresh_oauth_if_needed().await;
-        let service = self.service().await?;
+        let service = &self.service;
         let fut = service.read_resource(params);
         let result = run_with_timeout(fut, timeout, "resources/read").await?;
         self.persist_oauth_tokens().await;
@@ -376,7 +355,7 @@ impl RmcpClient {
         timeout: Option<Duration>,
     ) -> Result<CallToolResult> {
         self.refresh_oauth_if_needed().await;
-        let service = self.service().await?;
+        let service = &self.service;
         let arguments = match arguments {
             Some(Value::Object(map)) => Some(map),
             Some(other) => {
@@ -401,7 +380,7 @@ impl RmcpClient {
         method: &str,
         params: Option<serde_json::Value>,
     ) -> Result<()> {
-        let service: Arc<RunningService<RoleClient, LoggingClientHandler>> = self.service().await?;
+        let service = &self.service;
         service
             .send_notification(ClientNotification::CustomNotification(
                 CustomNotification::new(method, params),
@@ -415,7 +394,7 @@ impl RmcpClient {
         method: &str,
         params: Option<serde_json::Value>,
     ) -> Result<ServerResult> {
-        let service: Arc<RunningService<RoleClient, LoggingClientHandler>> = self.service().await?;
+        let service = &self.service;
         let response = service
             .send_request(ClientRequest::CustomRequest(CustomRequest::new(
                 method, params,
@@ -424,29 +403,10 @@ impl RmcpClient {
         Ok(response)
     }
 
-    async fn service(&self) -> Result<Arc<RunningService<RoleClient, LoggingClientHandler>>> {
-        let guard = self.state.lock().await;
-        match &*guard {
-            ClientState::Ready { service, .. } => Ok(Arc::clone(service)),
-            ClientState::Connecting { .. } => Err(anyhow!("MCP client not initialized")),
-        }
-    }
-
-    async fn oauth_persistor(&self) -> Option<OAuthPersistor> {
-        let guard = self.state.lock().await;
-        match &*guard {
-            ClientState::Ready {
-                oauth: Some(runtime),
-                service: _,
-            } => Some(runtime.clone()),
-            _ => None,
-        }
-    }
-
     /// This should be called after every tool call so that if a given tool call triggered
     /// a refresh of the OAuth tokens, they are persisted.
     async fn persist_oauth_tokens(&self) {
-        if let Some(runtime) = self.oauth_persistor().await
+        if let Some(runtime) = &self.oauth
             && let Err(error) = runtime.persist_if_needed().await
         {
             warn!("failed to persist OAuth tokens: {error}");
@@ -454,7 +414,7 @@ impl RmcpClient {
     }
 
     async fn refresh_oauth_if_needed(&self) {
-        if let Some(runtime) = self.oauth_persistor().await
+        if let Some(runtime) = &self.oauth
             && let Err(error) = runtime.refresh_if_needed().await
         {
             warn!("failed to refresh OAuth tokens: {error}");

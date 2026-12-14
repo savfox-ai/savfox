@@ -45,7 +45,7 @@ pub fn verified_welcome_leaf_authority(
     accepted_commit.validate_shape()?;
     anyhow::ensure!(
         delivery.effective_scope == accepted_commit.event.scope_ref
-            && delivery.realm_id == accepted_commit.event.realm_id,
+            && accepted_commit.commit.stream_ref == accepted_commit.event.stream_ref()?,
         "MLS Welcome and accepted Commit belong to different scopes"
     );
     anyhow::ensure!(
@@ -54,7 +54,7 @@ pub fn verified_welcome_leaf_authority(
     );
     let endpoint = match local_endpoint {
         MlsEndpointIdentity::HumanDevice { device_id, .. } => garth::LocalMlsEndpoint::device(
-            delivery.realm_id.clone(),
+            delivery.effective_scope.clone(),
             delivery.recipient_actor_id.clone(),
             device_id.clone(),
         ),
@@ -68,7 +68,7 @@ pub fn verified_welcome_leaf_authority(
                 "MLS Welcome Agent endpoint authorization differs from the current binding"
             );
             garth::LocalMlsEndpoint::agent_runtime(
-                delivery.realm_id.clone(),
+                delivery.effective_scope.clone(),
                 delivery.recipient_actor_id.clone(),
                 verification_method.clone(),
             )

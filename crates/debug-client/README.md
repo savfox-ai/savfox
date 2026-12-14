@@ -5,6 +5,10 @@
 A tiny interactive client for `savfox app-server` (protocol v2 only). It prints
 all JSON-RPC lines from the server and lets you send new turns as you type.
 
+Initialization and the initial session start or resume each wait up to 30 seconds
+for a reply. A matching JSON-RPC error ends the wait immediately and reports the
+server code and message. Unrelated traffic does not extend the wait.
+
 ## Usage
 
 Start the app-server client (it will spawn `savfox app-server` itself):

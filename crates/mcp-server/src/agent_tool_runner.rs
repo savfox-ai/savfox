@@ -223,8 +223,7 @@ async fn run_savfox_tool_session_inner(
                             call_id,
                             parsed_cmd,
                             session_id,
-                        )
-                        .await;
+                        );
                         continue;
                     }
                     EventMsg::PlanDelta(_) => {
@@ -266,8 +265,7 @@ async fn run_savfox_tool_session_inner(
                             request_id_str.clone(),
                             event.id.clone(),
                             session_id,
-                        )
-                        .await;
+                        );
                         continue;
                     }
                     EventMsg::TurnComplete(TurnCompleteEvent { last_agent_message }) => {
@@ -278,11 +276,15 @@ async fn run_savfox_tool_session_inner(
                         let result =
                             create_call_tool_result_with_session_id(session_id, text, None);
                         outgoing.send_response(request_id.clone(), result).await;
-                        // unregister the id so we don't keep it in the map
-                        running_requests_id_to_savfox_uuid
-                            .lock()
-                            .await
-                            .remove(&request_id);
+                        break;
+                    }
+                    EventMsg::TurnAborted(_) | EventMsg::ShutdownComplete => {
+                        let result = create_call_tool_result_with_session_id(
+                            session_id,
+                            "Savfox turn interrupted".to_owned(),
+                            Some(true),
+                        );
+                        outgoing.send_response(request_id.clone(), result).await;
                         break;
                     }
                     EventMsg::SessionConfigured(_) => {
@@ -327,9 +329,7 @@ async fn run_savfox_tool_session_inner(
                     | EventMsg::WebSearchEnd(_)
                     | EventMsg::GetHistoryEntryResponse(_)
                     | EventMsg::PlanUpdate(_)
-                    | EventMsg::TurnAborted(_)
                     | EventMsg::UserMessage(_)
-                    | EventMsg::ShutdownComplete
                     | EventMsg::ViewImageToolCall(_)
                     | EventMsg::RawResponseItem(_)
                     | EventMsg::EnteredReviewMode(_)
@@ -374,6 +374,11 @@ async fn run_savfox_tool_session_inner(
             }
         }
     }
+    outgoing.cancel_approvals(&request_id);
+    running_requests_id_to_savfox_uuid
+        .lock()
+        .await
+        .remove(&request_id);
 }
 
 #[cfg(test)]

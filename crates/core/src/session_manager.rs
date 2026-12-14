@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, Weak};
 
 use savfox_protocol::SessionId;
 use savfox_protocol::config_types::CollaborationModeMask;
@@ -30,6 +31,40 @@ use crate::skills::SkillsManager;
 
 const THREAD_CREATED_CHANNEL_CAPACITY: usize = 1024;
 
+type PendingAgents = Mutex<HashMap<SessionId, Arc<SavfoxSession>>>;
+
+/// An exec or TUI manager owns one event drain per agent. Retain the unread queue
+/// even if a short-lived agent leaves the live registry before its listener starts.
+pub struct AgentSessions {
+    wake: broadcast::Receiver<SessionId>,
+    pending: Arc<PendingAgents>,
+    ready: Vec<(SessionId, Arc<SavfoxSession>)>,
+}
+
+impl AgentSessions {
+    pub async fn recv(&mut self) -> Option<(SessionId, Arc<SavfoxSession>)> {
+        loop {
+            if let Some(agent) = self.ready.pop() {
+                return Some(agent);
+            }
+            // The inbox is the unclaimed difference, including the initial snapshot.
+            // Notifications can overlap that snapshot or be lost without losing handles.
+            self.ready.extend(
+                self.pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .drain(),
+            );
+            if self.ready.is_empty() {
+                match self.wake.recv().await {
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        }
+    }
+}
+
 /// Represents a newly created Savfox session (formerly called a session/conversation), including
 /// the first event (which is [`EventMsg::SessionConfigured`]).
 pub struct NewSession {
@@ -52,6 +87,7 @@ pub struct SessionManager {
 pub(crate) struct SessionManagerState {
     sessions: Arc<RwLock<HashMap<SessionId, Arc<SavfoxSession>>>>,
     session_created_tx: broadcast::Sender<SessionId>,
+    agent_inboxes: Mutex<Vec<Weak<PendingAgents>>>,
     auth_manager: Arc<AuthManager>,
     models_manager: Arc<ModelsManager>,
     skills_manager: Arc<SkillsManager>,
@@ -73,6 +109,7 @@ impl SessionManager {
             state: Arc::new(SessionManagerState {
                 sessions: Arc::new(RwLock::new(HashMap::new())),
                 session_created_tx,
+                agent_inboxes: Mutex::default(),
                 models_manager: Arc::new(ModelsManager::new(
                     savfox_home.clone(),
                     auth_manager.clone(),
@@ -110,11 +147,12 @@ impl SessionManager {
         savfox_home: PathBuf,
     ) -> Self {
         let auth_manager = AuthManager::from_auth_for_testing(auth);
-        let (session_created_tx, _) = broadcast::channel(THREAD_CREATED_CHANNEL_CAPACITY);
+        let (session_created_tx, _) = broadcast::channel(2);
         Self {
             state: Arc::new(SessionManagerState {
                 sessions: Arc::new(RwLock::new(HashMap::new())),
                 session_created_tx,
+                agent_inboxes: Mutex::default(),
                 models_manager: Arc::new(ModelsManager::with_provider(
                     savfox_home.clone(),
                     auth_manager.clone(),
@@ -189,6 +227,34 @@ impl SessionManager {
     #[must_use]
     pub fn subscribe_session_created(&self) -> broadcast::Receiver<SessionId> {
         self.state.session_created_tx.subscribe()
+    }
+
+    /// Subscribe before taking the snapshot. Ordinary started/resumed sessions have
+    /// their own readers and must never be claimed by a collab listener.
+    pub async fn subscribe_agent_sessions(&self) -> AgentSessions {
+        let wake = self.subscribe_session_created();
+        let pending = Arc::new(PendingAgents::default());
+        let sessions = self.state.sessions.read().await;
+        let mut inboxes = self
+            .state
+            .agent_inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inboxes.push(Arc::downgrade(&pending));
+        pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(
+                sessions
+                    .iter()
+                    .filter(|(_, s)| s.announced.load(Ordering::Acquire))
+                    .map(|(&id, s)| (id, Arc::clone(s))),
+            );
+        AgentSessions {
+            wake,
+            pending,
+            ready: Vec::new(),
+        }
     }
 
     pub async fn get_session(&self, session_id: SessionId) -> SavfoxResult<Arc<SavfoxSession>> {
@@ -430,7 +496,26 @@ impl SessionManagerState {
         })
     }
 
-    pub(crate) fn notify_session_created(&self, session_id: SessionId) {
+    pub(crate) fn notify_session_created(&self, session: &Arc<SavfoxSession>) {
+        let session_id = session.id();
+        let mut inboxes = self
+            .agent_inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if session.announced.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        inboxes.retain(|inbox| {
+            let Some(inbox) = inbox.upgrade() else {
+                return false;
+            };
+            inbox
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(session_id, Arc::clone(session));
+            true
+        });
+        drop(inboxes);
         let _ = self.session_created_tx.send(session_id);
     }
 }

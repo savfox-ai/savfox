@@ -482,7 +482,7 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
         start_meta.remote_stream_ref.as_ref(),
     ) {
         (Some(config), Some(account), Some(realm), Some(stream)) => {
-            matches!(stream, arkret::CommitStreamRef::Sidecar { .. })
+            matches!(stream, arkret::StreamRef::Sidecar { .. })
                 || savfox_channels::arkret::FileArkretCryptoStore::for_account(
                     &gateway_channel.config().savfox_home,
                     config,
@@ -1445,7 +1445,7 @@ mod tests {
             account_id: Some("agent-account".to_owned()),
             remote_realm_id: Some(realm.to_string()),
             remote_strand_id: Some(arkret::StrandId::from_event_id(&event).to_string()),
-            remote_stream_ref: Some(arkret::CommitStreamRef::Realm {
+            remote_stream_ref: Some(arkret::StreamRef::Realm {
                 realm_id: realm.clone(),
             }),
             remote_event_id: Some(event.to_string()),
@@ -1496,7 +1496,7 @@ mod tests {
             account_id: "agent-account".to_owned(),
             realm_id: realm.to_string(),
             strand_id: arkret::StrandId::from_event_id(&event).to_string(),
-            stream_ref: arkret::CommitStreamRef::Realm { realm_id: realm },
+            stream_ref: arkret::StreamRef::Realm { realm_id: realm },
         };
         let sessions = std::sync::Arc::new(SessionStore::from_home(home.path()));
         let bindings = ArkretExecutionBindingStore::new(home.path());

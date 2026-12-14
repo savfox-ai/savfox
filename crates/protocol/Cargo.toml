@@ -14,10 +14,6 @@ workspace = true
 
 [dependencies]
 savfox-utils = { workspace = true }
-savfox-exec-policy = { workspace = true }
-icu_decimal = { workspace = true }
-icu_locale_core = { workspace = true }
-icu_provider = { workspace = true, features = ["sync"] }
 mime_guess = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
@@ -25,7 +21,6 @@ serde_json = { workspace = true }
 serde_with = { workspace = true, features = ["macros", "base64"] }
 strum = { workspace = true }
 strum_macros = { workspace = true }
-sys-locale = { workspace = true }
 tracing = { workspace = true }
 ts-rs = { workspace = true, features = [
     "uuid-impl",

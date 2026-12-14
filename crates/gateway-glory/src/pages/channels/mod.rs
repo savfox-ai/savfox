@@ -144,7 +144,7 @@ fn get_channel_types() -> &'static [ChannelTypeInfo] {
 }
 
 fn build_channel_types() -> Vec<ChannelTypeInfo> {
-    vec![
+    let mut forms = vec![
         ChannelTypeInfo {
             id: "discord".into(),
             name: "Discord".into(),
@@ -1365,56 +1365,11 @@ fn build_channel_types() -> Vec<ChannelTypeInfo> {
                 },
             ],
         },
-    ]
-}
-
-/// Extract health counts from channel status data.
-fn compute_health_counts(
-    channels_status: Option<&serde_json::Value>,
-) -> (usize, usize, usize, usize) {
-    let map = channels_status.and_then(|status| {
-        status
-            .get("instances")
-            .and_then(Value::as_object)
-            .filter(|instances| !instances.is_empty())
-            .or_else(|| status.get("channels").and_then(Value::as_object))
+    ];
+    forms.retain(|form| {
+        savfox_gateway_shared::channel_capabilities(&form.id).is_some_and(|spec| spec.configurable)
     });
-
-    let Some(m) = map else {
-        return (0, 0, 0, 0);
-    };
-
-    let mut connected = 0usize;
-    let mut running = 0usize;
-    let mut disconnected = 0usize;
-    let mut errored = 0usize;
-
-    for v in m.values() {
-        let is_configured = v
-            .get("configured")
-            .and_then(|r| r.as_bool())
-            .unwrap_or(false);
-        let is_running = v.get("running").and_then(|r| r.as_bool()).unwrap_or(false);
-        let is_connected = v
-            .get("connected")
-            .and_then(|r| r.as_bool())
-            .unwrap_or(false);
-        let has_error = v.get("lastError").and_then(|r| r.as_str()).is_some();
-
-        if is_running && is_connected {
-            connected += 1;
-        } else if is_running {
-            running += 1;
-        } else if is_configured {
-            disconnected += 1;
-        }
-
-        if has_error {
-            errored += 1;
-        }
-    }
-
-    (connected, running, disconnected, errored)
+    forms
 }
 
 fn format_uptime_compact(ms: u64) -> String {
@@ -3187,6 +3142,19 @@ mod tests {
             patch["authorizedEventRef"],
             values[&field_value_key("arkret", "authorizedEventRef")]
         );
+    }
+
+    #[test]
+    fn configurable_channels_have_exactly_one_editor() {
+        let forms = build_channel_types();
+        for spec in savfox_gateway_shared::CHANNEL_CATALOG {
+            assert_eq!(
+                forms.iter().filter(|form| form.id == spec.platform).count(),
+                usize::from(spec.configurable),
+                "{}",
+                spec.platform
+            );
+        }
     }
 
     #[test]

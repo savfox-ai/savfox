@@ -59,11 +59,11 @@ savfox gateway --host 0.0.0.0 --port 443 --tls-cert cert.pem --tls-key key.pem
 |------|--------|------|
 | `--host <ADDR>` | `127.0.0.1` | 绑定地址 |
 | `--port <PORT>` | `18881` | 监听端口 |
-| `--token <TOKEN>` | 自动生成 | 认证用 Bearer 令牌 |
+| `--token <TOKEN>` | `SAVFOX_GATEWAY_TOKEN` | 命令行优先于环境变量，之后读取网关配置。两份 Compose 文件均要求提供非空的 `SAVFOX_TOKEN` 并将其映射到容器内的 `SAVFOX_GATEWAY_TOKEN`。 |
 | `--tls-cert <PATH>` | — | HTTPS/WSS 所需的 TLS 证书 |
 | `--tls-key <PATH>` | — | TLS 私钥 |
 
-如果省略 `--token`，网关会复用 `<savfox-home>/gateway/token` 中格式有效的令牌。
+如果命令行、环境变量和配置均未提供令牌，网关会复用 `<savfox-home>/gateway/token` 中格式有效的令牌。
 首次启动或该文件无效时才会生成并持久化新令牌。启动输出只显示令牌指纹和令牌文件路径。
 
 ## 认证
@@ -144,6 +144,10 @@ ws://localhost:18881/ws
 - **Sessions** — `sessions.list`、`sessions.preview`、`sessions.patch`、`sessions.reset`、`sessions.delete`
 - **Config** — `config.get`、`config.set`、`config.apply`、`config.patch`
 - **Cron** — `cron.list`、`cron.add`、`cron.update`、`cron.remove`、`cron.run`、`cron.runs`
+
+  变更落盘后立即唤醒调度器，最多并发运行 4 个定时任务。启动前复查任务是否仍存在、启用、到期且定义未变。手动触发与定时触发共用同一任务的互斥保护。关停会取消尚未完成的调度工作，已经产生的外部效果无法撤回。
+
+  Core 的实验性 `cron` 工具只做时间预览。传入 `{"schedule":"0 0 9 * * *"}` 最多返回 5 个 UTC 时间。工具拒绝增删字段和命令字符串。管理任务请使用网关 RPC 或 `savfox cron`。
 - **Models** — `models.list`
 - **System** — `connect`、`health`、`status`、`wake`、`send`
 
@@ -192,6 +196,12 @@ savfox gateway devices revoke <ID>
 ```bash
 savfox gateway channels
 ```
+
+渠道配置 RPC 使用不可变的实例 ID，例如 `matrix-support`。调用 `channels.config.save` 时，`channel` 传平台，`id` 传完整实例 ID，新建也一样。调用 `channels.config.get`、`channels.config.delete` 和 `channels.arkret.unbind` 时，`channel` 传完整实例 ID。用 `channels.config.list` 查看实例，不能仅凭平台名选中配置。`channels/` 目录的文件必须命名为 `<id>.json`，且与文件内的小写 ID 一致。升级前请先核对并更正不匹配的文件名。
+
+`channels.status` 的 `channels` 返回平台概览，`instances` 按实例 ID 返回健康状态。面板只统计已保存实例。错误字段统一为 `last_error`，缺失、空值或仅含空白的内容均不计错。指标使用下划线命名，`last_message_time` 和 `last_event_time` 是毫秒级 Unix 时间戳，`connection_uptime_ms` 是毫秒时长。
+
+`channels.list` 列出全部平台，分别用 `configurable`、`receive`、`send`、`probe`、`listener` 表示可配置、接收、发送、探测和常驻监听能力。`endpoint` 非空时提供 HTTP 入站地址。配置 Webhook 不代表监听器已运行。没有探测能力时，`channels.test` 只检查配置。调用 `channels.login` 和 `channels.logout` 必须传已保存的 `id`，且该实例的 `runtime_capability` 必须为 `persistent`。保存配置后服务端会自动更新该实例的运行状态。停止监听不再清除平台凭据。
 
 ### 节点
 

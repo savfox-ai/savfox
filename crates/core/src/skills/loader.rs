@@ -5,7 +5,7 @@ use std::{fmt, fs};
 
 use dirs::home_dir;
 use dunce::canonicalize as canonicalize_path;
-use savfox_app_server_protocol::ConfigLayerSource;
+use savfox_config::layers::ConfigLayerSource;
 use savfox_protocol::protocol::SkillScope;
 use serde::Deserialize;
 use toml::Value as TomlValue;

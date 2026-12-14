@@ -118,3 +118,47 @@ pub fn split_into_batches(texts: &[String], max_tokens_per_batch: usize) -> Vec<
 
     batches
 }
+
+fn ordered_embeddings(
+    count: usize,
+    dims: usize,
+    items: impl Iterator<Item = (usize, Vec<f32>)>,
+) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+    let mut ordered = vec![None; count];
+    for (index, vector) in items {
+        if index >= count
+            || ordered[index].is_some()
+            || vector.is_empty()
+            || vector.len() != dims
+            || !vector.iter().all(|v| v.is_finite())
+        {
+            return Err(EmbeddingError::InvalidResponse(format!(
+                "invalid embedding at index {index}"
+            )));
+        }
+        ordered[index] = Some(vector);
+    }
+    ordered
+        .into_iter()
+        .collect::<Option<_>>()
+        .ok_or_else(|| EmbeddingError::InvalidResponse("missing embedding".into()))
+}
+
+#[test]
+fn indexed_vectors_must_form_a_complete_permutation() {
+    let a = (0, vec![1.0]);
+    let b = (1, vec![2.0]);
+    for input in [
+        vec![a.clone()],
+        vec![a.clone(), a.clone()],
+        vec![a.clone(), (2, vec![1.0])],
+        vec![a.clone(), (1, vec![])],
+        vec![a.clone(), (1, vec![1.0, 2.0])],
+    ] {
+        assert!(ordered_embeddings(2, 1, input.into_iter()).is_err());
+    }
+    assert_eq!(
+        ordered_embeddings(2, 1, [b, a].into_iter()).unwrap(),
+        vec![vec![1.0], vec![2.0]]
+    );
+}

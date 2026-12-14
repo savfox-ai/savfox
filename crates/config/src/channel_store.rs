@@ -6,7 +6,6 @@ use serde_json::Value;
 use tracing::{info, warn};
 
 const CHANNELS_SUBDIR: &str = "channels";
-const DEFAULT_CHANNEL_KIND: &str = "channel";
 
 fn default_router_agent_id() -> String {
     "default".to_owned()
@@ -176,12 +175,6 @@ fn is_json_file(path: &Path) -> bool {
     path.extension().map(|e| e == "json").unwrap_or(false)
 }
 
-fn parse_channel_config(content: &str) -> Result<ChannelConfig, serde_json::Error> {
-    let mut config = serde_json::from_str::<ChannelConfig>(content)?;
-    normalize_config(&mut config);
-    Ok(config)
-}
-
 fn normalize_channel_name(raw: &str) -> Option<String> {
     let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let compact = compact.trim();
@@ -192,21 +185,6 @@ fn normalize_channel_name(raw: &str) -> Option<String> {
     }
 }
 
-fn kind_from_id_candidate(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if let Some((prefix, _)) = trimmed.split_once('-') {
-        normalize_slug(prefix).or_else(|| normalize_slug(trimmed))
-    } else {
-        normalize_slug(trimmed)
-    }
-}
-
-fn resolve_kind(raw_kind: &str, fallback: Option<&str>) -> String {
-    normalize_slug(raw_kind)
-        .or_else(|| fallback.and_then(kind_from_id_candidate))
-        .unwrap_or_else(|| DEFAULT_CHANNEL_KIND.to_owned())
-}
-
 fn resolve_name(raw_name: &str) -> String {
     normalize_channel_name(raw_name).unwrap_or_else(|| "Default".to_owned())
 }
@@ -215,83 +193,56 @@ fn resolve_slug(name: &str) -> String {
     normalize_slug(name).unwrap_or_else(|| "default".to_owned())
 }
 
-fn resolve_id(slug: &str, kind: &str) -> String {
-    format!("{kind}-{slug}")
-}
+/// Canonical file key. A platform alone never identifies an instance.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ChannelInstanceId(String);
 
-fn resolve_instance_id(raw_id: &str, slug: &str, kind: &str) -> String {
-    let generated = resolve_id(slug, kind);
-    normalize_slug(raw_id)
-        .filter(|id| id != kind)
-        .unwrap_or(generated)
-}
-
-fn normalize_config(config: &mut ChannelConfig) {
-    let kind = resolve_kind(&config.kind, Some(&config.id));
-    config.kind = kind.clone();
-    config.name = resolve_name(&config.name);
-    config.slug = resolve_slug(&config.name);
-    config.id = resolve_instance_id(&config.id, &config.slug, &kind);
-}
-
-fn normalized_selector(selector: &str) -> String {
-    normalize_slug(selector).unwrap_or_else(|| selector.trim().to_ascii_lowercase())
-}
-
-fn selector_matches(config: &ChannelConfig, selector: &str) -> bool {
-    let selector = normalized_selector(selector);
-    let id = normalized_selector(&config.id);
-    let kind = normalized_selector(&config.kind);
-    id == selector || kind == selector
-}
-
-fn id_matches(config: &ChannelConfig, channel_id: &str) -> bool {
-    normalized_selector(&config.id) == normalized_selector(channel_id)
-}
-
-async fn find_channel_config_path(
-    savfox_home: &PathBuf,
-    predicate: impl Fn(&ChannelConfig) -> bool,
-) -> std::io::Result<Option<PathBuf>> {
-    let dir = channels_dir(savfox_home);
-    if !dir.exists() {
-        return Ok(None);
+impl ChannelInstanceId {
+    pub fn parse(raw: &str) -> std::io::Result<Self> {
+        let id = raw.trim().to_ascii_lowercase();
+        if !id.contains('-') || normalize_slug(&id).as_ref() != Some(&id) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "expected channel instance id <kind>-<slug>",
+            ));
+        }
+        Ok(Self(id))
     }
 
-    let mut entries = tokio::fs::read_dir(&dir).await?;
-    while let Some(entry) = entries.next_entry().await? {
-        let path = entry.path();
-        if !is_json_file(&path) {
-            continue;
-        }
-
-        let Ok(content) = tokio::fs::read_to_string(&path).await else {
-            continue;
-        };
-        let Ok(config) = parse_channel_config(&content) else {
-            continue;
-        };
-
-        if predicate(&config) {
-            return Ok(Some(path));
-        }
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 
-    Ok(None)
+    fn path(&self, home: &Path) -> PathBuf {
+        home.join(CHANNELS_SUBDIR).join(format!("{}.json", self.0))
+    }
+
+    pub fn check_kind(&self, kind: &str) -> std::io::Result<()> {
+        if kind.is_empty()
+            || !self
+                .0
+                .starts_with(&format!("{}-", kind.to_ascii_lowercase()))
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "channel id does not match kind",
+            ));
+        }
+        Ok(())
+    }
 }
 
-async fn find_channel_config_path_by_id(
-    savfox_home: &PathBuf,
-    channel_id: &str,
-) -> std::io::Result<Option<PathBuf>> {
-    find_channel_config_path(savfox_home, |c| id_matches(c, channel_id)).await
-}
-
-async fn find_channel_config_path_by_selector(
-    savfox_home: &PathBuf,
-    selector: &str,
-) -> std::io::Result<Option<PathBuf>> {
-    find_channel_config_path(savfox_home, |c| selector_matches(c, selector)).await
+fn parse_channel_config(content: &str, path: &Path) -> std::io::Result<ChannelConfig> {
+    let config: ChannelConfig = serde_json::from_str(content)?;
+    let id = ChannelInstanceId::parse(&config.id)?;
+    id.check_kind(&config.kind)?;
+    if config.id != id.as_str() || path.file_stem().and_then(|v| v.to_str()) != Some(id.as_str()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "channel id does not match file",
+        ));
+    }
+    Ok(config)
 }
 
 pub async fn ensure_channels_dir(savfox_home: &PathBuf) -> std::io::Result<()> {
@@ -322,7 +273,7 @@ pub async fn list_channel_configs(savfox_home: &PathBuf) -> std::io::Result<Vec<
         let path = entry.path();
         if is_json_file(&path) {
             match tokio::fs::read_to_string(&path).await {
-                Ok(content) => match parse_channel_config(&content) {
+                Ok(content) => match parse_channel_config(&content, &path) {
                     Ok(config) => {
                         configs.push(config);
                     }
@@ -341,39 +292,29 @@ pub async fn list_channel_configs(savfox_home: &PathBuf) -> std::io::Result<Vec<
     Ok(configs)
 }
 
-pub async fn get_channel_config(
-    savfox_home: &PathBuf,
-    selector: &str,
-) -> std::io::Result<Option<ChannelConfig>> {
-    let Some(path) = find_channel_config_path_by_selector(savfox_home, selector).await? else {
-        return Ok(None);
-    };
-
-    let content = tokio::fs::read_to_string(&path).await?;
-    match parse_channel_config(&content) {
-        Ok(config) => Ok(Some(config)),
-        Err(e) => {
-            warn!("Failed to parse channel config {}: {}", path.display(), e);
-            Ok(None)
-        }
-    }
+pub async fn list_channel_configs_by_kind(
+    home: &PathBuf,
+    kind: &str,
+) -> std::io::Result<Vec<ChannelConfig>> {
+    let mut configs = list_channel_configs(home).await?;
+    configs.retain(|config| config.kind.eq_ignore_ascii_case(kind));
+    Ok(configs)
 }
 
-async fn get_channel_config_by_id(
-    savfox_home: &PathBuf,
-    channel_id: &str,
-) -> std::io::Result<Option<ChannelConfig>> {
-    let Some(path) = find_channel_config_path_by_id(savfox_home, channel_id).await? else {
-        return Ok(None);
-    };
+pub async fn get_channel_config(home: &Path, id: &str) -> std::io::Result<Option<ChannelConfig>> {
+    let id = ChannelInstanceId::parse(id)?;
+    load_instance(home, &id).await
+}
 
-    let content = tokio::fs::read_to_string(&path).await?;
-    match parse_channel_config(&content) {
-        Ok(config) => Ok(Some(config)),
-        Err(e) => {
-            warn!("Failed to parse channel config {}: {}", path.display(), e);
-            Ok(None)
-        }
+pub async fn load_instance(
+    home: &Path,
+    id: &ChannelInstanceId,
+) -> std::io::Result<Option<ChannelConfig>> {
+    let path = id.path(home);
+    match tokio::fs::read_to_string(&path).await {
+        Ok(content) => parse_channel_config(&content, &path).map(Some),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
     }
 }
 
@@ -381,27 +322,23 @@ pub async fn save_channel_config(
     savfox_home: &PathBuf,
     config: &ChannelConfig,
 ) -> std::io::Result<()> {
+    let id = ChannelInstanceId::parse(&config.id)?;
+    id.check_kind(&config.kind)?;
+    if let Some(previous) = load_instance(savfox_home, &id).await?
+        && !previous.kind.eq_ignore_ascii_case(&config.kind)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "cannot change channel kind",
+        ));
+    }
     ensure_channels_dir(savfox_home).await?;
-
-    let original_id = normalize_slug(&config.id);
+    let target_path = id.path(savfox_home);
     let mut normalized = config.clone();
-    normalize_config(&mut normalized);
-
-    let target_path = channels_dir(savfox_home).join(format!("{}.json", normalized.id.clone()));
-    let mut stale_paths = std::collections::HashSet::<PathBuf>::new();
-    if let Some(existing) = find_channel_config_path_by_id(savfox_home, &normalized.id).await?
-        && existing != target_path
-    {
-        stale_paths.insert(existing);
-    }
-    if let Some(old_id) = original_id
-        && normalized_selector(&old_id) != normalized_selector(&normalized.id)
-        && let Some(previous) = find_channel_config_path_by_id(savfox_home, &old_id).await?
-        && previous != target_path
-    {
-        stale_paths.insert(previous);
-    }
-
+    normalized.id = id.0;
+    normalized.kind.make_ascii_lowercase();
+    normalized.name = resolve_name(&config.name);
+    normalized.slug = resolve_slug(&normalized.name);
     let content = serde_json::to_string_pretty(&normalized)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
@@ -411,25 +348,15 @@ pub async fn save_channel_config(
     savfox_utils::fs::write_atomically_async(&target_path, content.into_bytes(), Some(0o600))
         .await?;
 
-    for existing in stale_paths {
-        if let Err(err) = tokio::fs::remove_file(&existing).await {
-            warn!(
-                "Failed to remove old channel config {} after rename: {}",
-                existing.display(),
-                err
-            );
-        }
-    }
-
     info!("Saved channel config: {}", target_path.display());
     Ok(())
 }
 
-pub async fn delete_channel_config(savfox_home: &PathBuf, selector: &str) -> std::io::Result<bool> {
-    let Some(path) = find_channel_config_path_by_selector(savfox_home, selector).await? else {
+pub async fn delete_channel_config(home: &Path, id: &ChannelInstanceId) -> std::io::Result<bool> {
+    if load_instance(home, id).await?.is_none() {
         return Ok(false);
-    };
-
+    }
+    let path = id.path(home);
     tokio::fs::remove_file(&path).await?;
     info!("Deleted channel config: {}", path.display());
     Ok(true)
@@ -441,28 +368,16 @@ pub async fn preview_merged_channel_config(
     channel_name: &str,
     patch: &Value,
 ) -> std::io::Result<ChannelConfig> {
-    let kind = resolve_kind(channel_kind, None);
-    let lookup_id = patch
-        .get("id")
-        .and_then(|v| v.as_str())
-        .and_then(normalize_slug)
-        .or_else(|| {
-            patch.get("name").and_then(|v| v.as_str()).map(|name| {
-                let slug = resolve_slug(&resolve_name(name));
-                resolve_id(&slug, &kind)
-            })
-        })
-        .unwrap_or_else(|| {
-            let slug = resolve_slug(&resolve_name(channel_name));
-            resolve_id(&slug, &kind)
-        });
-    let existing = get_channel_config_by_id(savfox_home, &lookup_id).await?;
+    let kind = channel_kind.to_ascii_lowercase();
+    let id = ChannelInstanceId::parse(patch.get("id").and_then(Value::as_str).unwrap_or_default())?;
+    id.check_kind(&kind)?;
+    let existing = load_instance(savfox_home, &id).await?;
     let now = chrono::Utc::now().timestamp();
 
     let initial_name = resolve_name(channel_name);
     let initial_slug = resolve_slug(&initial_name);
     let mut config = existing.unwrap_or(ChannelConfig {
-        id: lookup_id,
+        id: id.0,
         kind: kind.clone(),
         slug: initial_slug,
         name: initial_name,
@@ -562,7 +477,7 @@ pub async fn preview_merged_channel_config(
     }
     config.name = resolve_name(&config.name);
     config.slug = resolve_slug(&config.name);
-    config.id = resolve_instance_id(&config.id, &config.slug, &config.kind);
+
     if config.created_at.is_none() {
         config.created_at = Some(now);
     }
@@ -615,11 +530,64 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn channel_files_use_id_names_and_lookup_by_kind() {
+    async fn mutations_require_an_exact_instance_in_either_creation_order() {
+        for order in [["matrix-a", "matrix-b"], ["matrix-b", "matrix-a"]] {
+            let home =
+                std::env::temp_dir().join(format!("savfox-channel-store-{}", uuid::Uuid::new_v4()));
+            for id in order {
+                merge_channel_config(&home, "matrix", "Same", &json!({"id":id}))
+                    .await
+                    .unwrap();
+            }
+            for invalid in ["matrix", "", "../matrix-a", "matrix/a"] {
+                assert!(ChannelInstanceId::parse(invalid).is_err());
+                assert!(
+                    merge_channel_config(&home, "matrix", "Same", &json!({"id":invalid}))
+                        .await
+                        .is_err()
+                );
+            }
+            assert_eq!(
+                list_channel_configs_by_kind(&home, "matrix")
+                    .await
+                    .unwrap()
+                    .len(),
+                2
+            );
+            let id = ChannelInstanceId::parse(" MATRIX-A ").unwrap();
+            assert!(delete_channel_config(&home, &id).await.unwrap());
+            assert!(!delete_channel_config(&home, &id).await.unwrap());
+            let other = get_channel_config(&home, "matrix-b")
+                .await
+                .unwrap()
+                .unwrap();
+            tokio::fs::copy(home.join("channels/matrix-b.json"), id.path(&home))
+                .await
+                .unwrap();
+            assert!(load_instance(&home, &id).await.is_err());
+            assert!(delete_channel_config(&home, &id).await.is_err());
+            assert!(
+                save_channel_config(
+                    &home,
+                    &ChannelConfig {
+                        id: "matrix-a".into(),
+                        ..other
+                    }
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(list_channel_configs(&home).await.unwrap().len(), 1);
+            tokio::fs::remove_dir_all(home).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn channel_files_use_id_names_and_lookup_by_id() {
         let home =
             std::env::temp_dir().join(format!("savfox-channel-store-{}", uuid::Uuid::new_v4()));
         let config = ChannelConfig {
-            id: "matrix".to_owned(),
+            id: "matrix-matrix".to_owned(),
             kind: "matrix".to_owned(),
             slug: String::new(),
             name: "Matrix".to_owned(),
@@ -646,7 +614,7 @@ mod tests {
             .to_owned();
         assert_eq!(file_name, "matrix-matrix.json");
 
-        let loaded = get_channel_config(&home, "matrix")
+        let loaded = get_channel_config(&home, "matrix-matrix")
             .await
             .expect("lookup")
             .expect("exists");
@@ -661,7 +629,7 @@ mod tests {
             "http://127.0.0.1:6006"
         );
 
-        let deleted = delete_channel_config(&home, "matrix")
+        let deleted = delete_channel_config(&home, &ChannelInstanceId::parse(&loaded.id).unwrap())
             .await
             .expect("delete");
         assert!(deleted);
@@ -678,7 +646,7 @@ mod tests {
         let channels = home.join(CHANNELS_SUBDIR);
 
         let first = ChannelConfig {
-            id: String::new(),
+            id: "matrix-primary-matrix".to_owned(),
             kind: "matrix".to_owned(),
             slug: String::new(),
             name: "Primary Matrix".to_owned(),
@@ -729,9 +697,9 @@ mod tests {
             .to_owned();
         assert_eq!(second_name, "matrix-primary-matrix.json");
 
-        let loaded = get_channel_config(&home, "matrix")
+        let loaded = get_channel_config(&home, &second.id)
             .await
-            .expect("lookup by kind")
+            .expect("lookup by id")
             .expect("config should exist");
         assert_eq!(loaded.id, "matrix-primary-matrix");
         assert_eq!(loaded.name, "Renamed Matrix");
@@ -747,7 +715,7 @@ mod tests {
             &home,
             "Matrix",
             "Primary Matrix",
-            &json!({ "homeserver": "http://127.0.0.1:6006" }),
+            &json!({ "id": "matrix-primary-matrix", "homeserver": "http://127.0.0.1:6006" }),
         )
         .await
         .expect("merge first");
@@ -779,14 +747,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn merge_channel_generates_id_from_name_and_keeps_kind_lookup() {
+    async fn merge_channel_keeps_explicit_id_and_lists_by_kind() {
         let home =
             std::env::temp_dir().join(format!("savfox-channel-store-{}", uuid::Uuid::new_v4()));
         let merged = merge_channel_config(
             &home,
             "Matrix",
             "My Matrix Home",
-            &json!({ "homeserver": "http://127.0.0.1:6006" }),
+            &json!({ "id": "matrix-my-matrix-home", "homeserver": "http://127.0.0.1:6006" }),
         )
         .await
         .expect("merge");
@@ -795,12 +763,9 @@ mod tests {
         assert_eq!(merged.id, "matrix-my-matrix-home");
         assert_eq!(merged.name, "My Matrix Home");
 
-        let by_kind = get_channel_config(&home, "matrix")
-            .await
-            .expect("lookup by kind")
-            .expect("config should exist");
-        assert_eq!(by_kind.id, "matrix-my-matrix-home");
-        assert_eq!(by_kind.kind, "matrix");
+        let by_kind = list_channel_configs_by_kind(&home, "matrix").await.unwrap();
+        assert_eq!(by_kind.len(), 1);
+        assert_eq!(by_kind[0].id, "matrix-my-matrix-home");
 
         let by_id = get_channel_config(&home, "matrix-my-matrix-home")
             .await
@@ -821,7 +786,7 @@ mod tests {
             &home,
             "Matrix",
             "Primary Matrix",
-            &json!({ "homeserver": "http://127.0.0.1:6006", "groups": "!room-a:example.org" }),
+            &json!({ "id":"matrix-primary-matrix", "homeserver": "http://127.0.0.1:6006", "groups": "!room-a:example.org" }),
         )
         .await
         .expect("merge first");
@@ -829,7 +794,7 @@ mod tests {
             &home,
             "Matrix",
             "Backup Matrix",
-            &json!({ "homeserver": "http://127.0.0.1:7007", "groups": "!room-b:example.org" }),
+            &json!({ "id": "matrix-backup-matrix", "homeserver": "http://127.0.0.1:7007", "groups": "!room-b:example.org" }),
         )
         .await
         .expect("merge second");
@@ -905,7 +870,7 @@ mod tests {
             &home,
             "telegram",
             "My Telegram",
-            &json!({
+            &json!({ "id": "telegram-my-telegram",
                 "bot_token": "123:ABC",
                 "dm_policy": {
                     "mode": "allowlist",
@@ -928,7 +893,7 @@ mod tests {
         let grp = merged.group_policy.unwrap();
         assert_eq!(grp.mode, AccessPolicyMode::Disabled);
 
-        let loaded = get_channel_config(&home, "telegram")
+        let loaded = get_channel_config(&home, &merged.id)
             .await
             .expect("lookup")
             .expect("exists");

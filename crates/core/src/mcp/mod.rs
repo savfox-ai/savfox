@@ -5,7 +5,6 @@ use std::env;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use async_channel::unbounded;
 use savfox_protocol::mcp::{Resource, ResourceTemplate, Tool};
 use savfox_protocol::protocol::{McpListToolsResponseEvent, SandboxPolicy};
 use serde_json::Value;
@@ -151,7 +150,7 @@ pub async fn collect_mcp_snapshot(config: &Config) -> McpListToolsResponseEvent 
         compute_auth_statuses(mcp_servers.iter(), config.mcp_oauth_credentials_store_mode).await;
 
     let mut mcp_connection_manager = McpConnectionManager::default();
-    let (tx_event, rx_event) = unbounded();
+    let (tx_event, rx_event) = crate::event_queue::channel();
     drop(rx_event);
     let cancel_token = CancellationToken::new();
 

@@ -1431,7 +1431,7 @@ mod requirements_exec_policy_tests {
     use std::path::Path;
 
     use pretty_assertions::assert_eq;
-    use savfox_app_server_protocol::ConfigLayerSource;
+    use savfox_config::layers::ConfigLayerSource;
     use savfox_exec_policy::{Decision, Evaluation, RuleMatch};
     use savfox_utils::absolute_path::AbsolutePathBuf;
     use tempfile::tempdir;

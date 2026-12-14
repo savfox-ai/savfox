@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use savfox_app_server_protocol::{Tools, UserSavedConfig};
+pub use savfox_config::layers;
 use savfox_config::types::{
     DEFAULT_OTEL_ENVIRONMENT, History, McpServerConfig, McpServerDisabledReason,
     McpServerTransportConfig, Notice, NotificationMethod, Notifications, OtelConfig,
@@ -52,7 +52,7 @@ pub mod provider_store;
 pub mod schema;
 pub mod service;
 pub use savfox_utils::git::GhostSnapshotConfig;
-pub use service::{ConfigService, ConfigServiceError};
+pub use service::{ConfigService, ConfigServiceError, ConfigSnapshot};
 
 /// Maximum number of bytes of the documentation that will be embedded. Larger
 /// files are *silently truncated* to this size so we do not take up too much of
@@ -1159,34 +1159,6 @@ pub struct ConfigToml {
     pub oss_provider: Option<String>,
 }
 
-impl From<ConfigToml> for UserSavedConfig {
-    fn from(config_toml: ConfigToml) -> Self {
-        let model = config_toml
-            .model
-            .as_ref()
-            .and_then(SelectedModel::to_model_id);
-        let model_reasoning_effort = config_toml.model_reasoning_effort.or_else(|| {
-            config_toml
-                .model
-                .as_ref()
-                .and_then(|selected| selected.reasoning_effort)
-        });
-
-        Self {
-            approval_policy: config_toml.approval_policy,
-            sandbox_mode: config_toml.sandbox_mode,
-            sandbox_settings: config_toml.sandbox_workspace_write.map(From::from),
-            forced_chatgpt_workspace_id: config_toml.forced_chatgpt_workspace_id,
-            forced_login_method: config_toml.forced_login_method,
-            model,
-            model_reasoning_effort,
-            model_reasoning_summary: config_toml.model_reasoning_summary,
-            model_verbosity: config_toml.model_verbosity,
-            tools: config_toml.tools.map(From::from),
-        }
-    }
-}
-
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ProjectConfig {
@@ -1226,15 +1198,6 @@ pub struct AgentsToml {
     /// Stop admitting new subagent requests once their combined reported tokens reach this value.
     /// Unset means unlimited. Zero prevents spawning any subagents.
     pub max_reported_tokens: Option<u64>,
-}
-
-impl From<ToolsToml> for Tools {
-    fn from(tools_toml: ToolsToml) -> Self {
-        Self {
-            web_search: tools_toml.web_search,
-            view_image: tools_toml.view_image,
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]

@@ -1,10 +1,10 @@
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap};
 use std::path::Path;
 
 use futures::TryStreamExt;
-use sqlx::SqlitePool;
-use sqlx::migrate::MigrateDatabase;
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{ConnectOptions, Connection, SqlitePool};
 use tracing::info;
 
 use crate::types::{MemoryChunk, MemoryIndexMeta, MemoryMetadata, MemorySource};
@@ -12,28 +12,67 @@ use crate::types::{MemoryChunk, MemoryIndexMeta, MemoryMetadata, MemorySource};
 pub struct VectorStorage {
     pool: SqlitePool,
     vector_dims: usize,
+    expected: Option<MemoryIndexMeta>,
 }
 
 impl VectorStorage {
     pub async fn new(path: &Path, vector_dims: usize) -> Result<Self, sqlx::Error> {
-        let db_url = if path.to_str() == Some(":memory:") {
-            "sqlite::memory:".to_owned()
+        let pool = if path == Path::new(":memory:") {
+            SqlitePool::connect("sqlite::memory:").await?
         } else {
-            format!("sqlite:{}", path.to_string_lossy())
+            SqlitePool::connect_with(
+                SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(true),
+            )
+            .await?
         };
 
-        if !sqlx::Sqlite::database_exists(&db_url)
-            .await
-            .unwrap_or(false)
-        {
-            sqlx::Sqlite::create_database(&db_url).await?;
-        }
-
-        let pool = SqlitePool::connect(&db_url).await?;
-
-        let storage = Self { pool, vector_dims };
+        let storage = Self {
+            pool,
+            vector_dims,
+            expected: None,
+        };
         storage.initialize().await?;
         Ok(storage)
+    }
+
+    pub(crate) fn for_index(&self, meta: MemoryIndexMeta) -> Self {
+        Self {
+            pool: self.pool.clone(),
+            vector_dims: meta.vector_dims,
+            expected: Some(meta),
+        }
+    }
+
+    // Check in the same snapshot as the operation. A different process can
+    // publish another model while the query embedding is in flight.
+    async fn check_generation(
+        db: &mut sqlx::SqliteConnection,
+        expected: &Option<MemoryIndexMeta>,
+    ) -> Result<(), sqlx::Error> {
+        if let Some(expected) = expected {
+            let raw: Option<String> =
+                sqlx::query_scalar("SELECT value FROM index_meta WHERE key='index_meta_v1'")
+                    .fetch_optional(&mut *db)
+                    .await?;
+            if let Some(raw) = raw {
+                let current = serde_json::from_str::<MemoryIndexMeta>(&raw)
+                    .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+                if expected.matches(&current) {
+                    return Ok(());
+                }
+            } else if !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM chunks)")
+                .fetch_one(db)
+                .await?
+            {
+                return Ok(());
+            }
+            return Err(sqlx::Error::Protocol(
+                "index changed, sync before using vectors".into(),
+            ));
+        }
+        Ok(())
     }
 
     async fn initialize(&self) -> Result<(), sqlx::Error> {
@@ -101,12 +140,41 @@ impl VectorStorage {
             .execute(&self.pool)
             .await?;
 
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let installed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='chunk_terms')",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !installed {
+            sqlx::raw_sql(r#"
+                CREATE VIRTUAL TABLE chunk_terms USING fts5(content, tokenize="unicode61 tokenchars '_%'");
+                INSERT INTO chunk_terms(rowid,content) SELECT rowid,content FROM chunks;
+                CREATE TRIGGER chunks_fts_insert AFTER INSERT ON chunks BEGIN
+                    INSERT INTO chunk_terms(rowid,content) VALUES(new.rowid,new.content);
+                END;
+                CREATE TRIGGER chunks_fts_delete AFTER DELETE ON chunks BEGIN
+                    DELETE FROM chunk_terms WHERE rowid=old.rowid;
+                END;
+            "#).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
         info!("Vector storage initialized with {} dims", self.vector_dims);
         Ok(())
     }
 
     pub async fn insert_chunk(&self, chunk: &MemoryChunk) -> Result<(), sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
+        if chunk.embedding.as_ref().is_some_and(|v| {
+            v.is_empty() || v.len() != self.vector_dims || !v.iter().all(|v| v.is_finite())
+        }) {
+            return Err(sqlx::Error::Protocol("invalid vector".into()));
+        }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        Self::check_generation(&mut tx, &self.expected).await?;
+        sqlx::query("DELETE FROM chunks WHERE id=?")
+            .bind(&chunk.id)
+            .execute(&mut *tx)
+            .await?;
         Self::insert_chunk_on(&mut tx, chunk).await?;
         tx.commit().await
     }
@@ -161,60 +229,20 @@ impl VectorStorage {
         Ok(rows.into_iter().collect())
     }
 
-    /// Publish a fully embedded revision atomically, including empty files.
-    pub(crate) async fn replace_file_chunks(
-        &self,
-        source: &MemorySource,
-        path: &str,
-        hash: &str,
-        chunks: &[MemoryChunk],
-    ) -> Result<(), sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM chunks WHERE source = ?1 AND file_path = ?2")
-            .bind(source_name(source))
-            .bind(path)
-            .execute(&mut *tx)
+    pub(crate) async fn stage(&self) -> Result<IndexUpdate, sqlx::Error> {
+        // A dedicated connection owns the temporary tables. Dropping it on
+        // cancellation discards all work without retaining a writer lock.
+        let mut db = self.pool.connect_options().connect().await?;
+        let version = sqlx::query_scalar("PRAGMA data_version")
+            .fetch_one(&mut db)
             .await?;
-        for chunk in chunks {
-            Self::insert_chunk_on(&mut tx, chunk).await?;
-        }
-        sqlx::query(
-            "INSERT OR REPLACE INTO indexed_files (source, file_path, hash) VALUES (?1, ?2, ?3)",
-        )
-        .bind(source_name(source))
-        .bind(path)
-        .bind(hash)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await
-    }
-
-    /// Prune only after a complete successful source scan. Include legacy rows
-    /// without a manifest so removed files from older indexes are cleaned up.
-    pub(crate) async fn prune_source_files(
-        &self,
-        source: &MemorySource,
-        live: &HashSet<String>,
-    ) -> Result<(), sqlx::Error> {
-        let source = source_name(source);
-        let mut tx = self.pool.begin().await?;
-        let paths: Vec<(String,)> = sqlx::query_as("SELECT file_path FROM indexed_files WHERE source = ?1 UNION SELECT file_path FROM chunks WHERE source = ?1 AND file_path IS NOT NULL")
-            .bind(source).fetch_all(&mut *tx).await?;
-        for (path,) in paths {
-            if !live.contains(&path) {
-                sqlx::query("DELETE FROM chunks WHERE source = ?1 AND file_path = ?2")
-                    .bind(source)
-                    .bind(&path)
-                    .execute(&mut *tx)
-                    .await?;
-                sqlx::query("DELETE FROM indexed_files WHERE source = ?1 AND file_path = ?2")
-                    .bind(source)
-                    .bind(&path)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-        }
-        tx.commit().await
+        sqlx::raw_sql("
+            PRAGMA temp_store=FILE;
+            CREATE TEMP TABLE chunks AS SELECT * FROM main.chunks LIMIT 0;
+            CREATE TEMP TABLE embeddings AS SELECT * FROM main.embeddings LIMIT 0;
+            CREATE TEMP TABLE live_files(source TEXT, file_path TEXT, hash TEXT, unchanged INTEGER, PRIMARY KEY(source,file_path));
+        ").execute(&mut db).await?;
+        Ok(IndexUpdate { db, version })
     }
 
     pub async fn delete_chunk(&self, id: &str) -> Result<bool, sqlx::Error> {
@@ -264,6 +292,13 @@ impl VectorStorage {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        if query_embedding.len() != self.vector_dims
+            || query_embedding.is_empty()
+            || !query_embedding.iter().all(|n| n.is_finite())
+        {
+            return Err(sqlx::Error::Protocol("invalid query embedding".into()));
+        }
+        let expected = self.expected.clone();
         let pool = self.pool.clone();
         let query_embedding = query_embedding.to_vec();
         // Run cosine work on a blocking worker rather than Tokio's async workers.
@@ -271,12 +306,16 @@ impl VectorStorage {
         tokio::task::spawn_blocking(move || {
             tokio::runtime::Handle::current().block_on(async move {
                 let mut tx = pool.begin().await?;
+                Self::check_generation(&mut tx,&expected).await?;
                 let mut rows = sqlx::query_as::<_, (String, Vec<u8>)>(
                     "SELECT c.id, e.embedding FROM chunks c JOIN embeddings e ON c.id = e.chunk_id ORDER BY c.rowid",
                 ).fetch(&mut *tx);
                 let mut best = BinaryHeap::new();
                 let mut ordinal = 0;
                 while let Some((id, bytes)) = rows.try_next().await? {
+                    if bytes.len()!=query_embedding.len()*4 {
+                        return Err(sqlx::Error::Protocol("incompatible embedding dimensions".into()));
+                    }
                     let embedding = Self::bytes_to_embedding(&bytes);
                     let candidate = RankedChunk { id, score: cosine_similarity(&query_embedding, &embedding), ordinal };
                     retain_top_k(&mut best, candidate, limit);
@@ -306,33 +345,26 @@ impl VectorStorage {
         query: &str,
         limit: usize,
     ) -> Result<Vec<(MemoryChunk, f32)>, sqlx::Error> {
-        let pattern = format!("%{query}%");
-
-        let rows = sqlx::query_as::<_, ChunkRow>(
-            r#"
-            SELECT id, source, content, file_path, line_start, line_end, 
-                   token_count, hash, created_at, updated_at
-            FROM chunks
-            WHERE content LIKE ?1
-            ORDER BY rowid DESC
-            LIMIT ?2
-            "#,
+        let expression = query
+            .split_whitespace()
+            .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        if expression.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query_as::<_, ScoredRow>(
+            "SELECT c.*, -rank AS score FROM chunk_terms JOIN chunks c ON c.rowid=chunk_terms.rowid
+             WHERE chunk_terms MATCH ? ORDER BY rank, c.id LIMIT ?",
         )
-        .bind(&pattern)
-        .bind(limit as i32)
+        .bind(expression)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
         .fetch_all(&self.pool)
         .await?;
-
-        let results: Vec<(MemoryChunk, f32)> = rows
+        Ok(rows
             .into_iter()
-            .map(|row| {
-                let chunk = row.into_chunk();
-                let score = bm25_score(&chunk.content, query);
-                (chunk, score)
-            })
-            .collect();
-
-        Ok(results)
+            .map(|row| (row.chunk.into_chunk(), row.score as f32))
+            .collect())
     }
 
     pub async fn get_index_meta(&self) -> Result<Option<MemoryIndexMeta>, sqlx::Error> {
@@ -353,22 +385,6 @@ impl VectorStorage {
             }
             None => Ok(None),
         }
-    }
-
-    pub async fn set_index_meta(&self, meta: &MemoryIndexMeta) -> Result<(), sqlx::Error> {
-        let json = serde_json::to_string(meta).map_err(|_| {
-            sqlx::Error::Encode(Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Failed to serialize index meta",
-            )))
-        })?;
-
-        sqlx::query("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('index_meta_v1', ?1)")
-            .bind(&json)
-            .execute(&self.pool)
-            .await?;
-
-        Ok(())
     }
 
     pub async fn get_chunk_count(&self) -> Result<usize, sqlx::Error> {
@@ -406,6 +422,96 @@ impl VectorStorage {
             .iter()
             .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect()
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct ScoredRow {
+    #[sqlx(flatten)]
+    chunk: ChunkRow,
+    score: f64,
+}
+
+pub(crate) struct IndexUpdate {
+    db: sqlx::SqliteConnection,
+    version: i64,
+}
+
+impl IndexUpdate {
+    pub(crate) async fn originals(&mut self) -> Result<Vec<MemoryChunk>, sqlx::Error> {
+        Ok(sqlx::query_as::<_, ChunkRow>(
+            "SELECT * FROM main.chunks WHERE source NOT IN ('file','session')",
+        )
+        .fetch_all(&mut self.db)
+        .await?
+        .into_iter()
+        .map(ChunkRow::into_chunk)
+        .collect())
+    }
+
+    pub(crate) async fn file(
+        &mut self,
+        source: &MemorySource,
+        path: &Path,
+        hash: &str,
+        unchanged: bool,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("INSERT INTO live_files VALUES(?,?,?,?)")
+            .bind(source_name(source))
+            .bind(path.to_string_lossy())
+            .bind(hash)
+            .bind(unchanged)
+            .execute(&mut self.db)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn append(&mut self, chunks: &[MemoryChunk]) -> Result<(), sqlx::Error> {
+        for chunk in chunks {
+            VectorStorage::insert_chunk_on(&mut self.db, chunk).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn publish(
+        mut self,
+        meta: &MemoryIndexMeta,
+        rebuild: bool,
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let current: i64 = sqlx::query_scalar("PRAGMA data_version")
+            .fetch_one(&mut *tx)
+            .await?;
+        if self.version != current {
+            return Err(sqlx::Error::Protocol(
+                "memory changed during sync, retry".into(),
+            ));
+        }
+        if rebuild {
+            sqlx::query("DELETE FROM main.chunks")
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query("DELETE FROM main.chunks AS c WHERE source IN ('file','session') AND NOT EXISTS
+              (SELECT 1 FROM live_files f WHERE f.source=c.source AND f.file_path=c.file_path AND f.unchanged)")
+                .execute(&mut *tx).await?;
+        }
+        sqlx::raw_sql(
+            "
+            INSERT INTO main.chunks SELECT * FROM temp.chunks;
+            INSERT INTO main.embeddings SELECT * FROM temp.embeddings;
+            DELETE FROM main.indexed_files;
+            INSERT INTO main.indexed_files SELECT source,file_path,hash FROM live_files;
+        ",
+        )
+        .execute(&mut *tx)
+        .await?;
+        let json = serde_json::to_string(meta).map_err(|err| sqlx::Error::Encode(Box::new(err)))?;
+        sqlx::query("INSERT OR REPLACE INTO index_meta VALUES('index_meta_v1',?)")
+            .bind(json)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await
     }
 }
 
@@ -576,22 +682,6 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     dot / (mag_a * mag_b)
 }
 
-fn bm25_score(content: &str, query: &str) -> f32 {
-    let query_lower = query.to_lowercase();
-    let content_lower = content.to_lowercase();
-
-    let query_terms: Vec<&str> = query_lower.split_whitespace().collect();
-    let mut score = 0.0;
-
-    for term in query_terms {
-        if content_lower.contains(term) {
-            score += 1.0;
-        }
-    }
-
-    score
-}
-
 #[cfg(test)]
 mod sync_tests {
     use super::*;
@@ -616,62 +706,126 @@ mod sync_tests {
 
     #[tokio::test]
     async fn replacement_repairs_legacy_duplicates_and_rolls_back_failed_writes() {
-        let storage = VectorStorage::new(Path::new(":memory:"), 2).await.unwrap();
-        storage.insert_chunk(&chunk("old1", "old")).await.unwrap();
-        storage.insert_chunk(&chunk("old2", "old")).await.unwrap();
-        storage
-            .replace_file_chunks(
-                &MemorySource::File,
-                "notes.md",
-                "new",
-                &[chunk("new", "new")],
-            )
+        let dir = tempfile::tempdir().unwrap();
+        let storage = VectorStorage::new(&dir.path().join("test.db"), 2)
             .await
             .unwrap();
+        let meta = MemoryIndexMeta {
+            algorithm: 1,
+            sessions: false,
+            model: "a".into(),
+            provider: "test".into(),
+            chunk_tokens: 10,
+            chunk_overlap: 1,
+            vector_dims: 2,
+            indexed_at: chrono::Utc::now(),
+        };
+        for id in ["old1", "old2"] {
+            storage.insert_chunk(&chunk(id, "old")).await.unwrap();
+        }
+        let mut update = storage.stage().await.unwrap();
+        update
+            .file(&MemorySource::File, Path::new("notes.md"), "new", false)
+            .await
+            .unwrap();
+        update.append(&[chunk("new", "new")]).await.unwrap();
+        update.publish(&meta, true).await.unwrap();
         assert_eq!(storage.get_chunk_count().await.unwrap(), 1);
         assert!(storage.get_embedding("old1").await.unwrap().is_none());
-        sqlx::query("CREATE TRIGGER fail_insert BEFORE INSERT ON chunks WHEN NEW.content = 'fail' BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
-            .execute(&storage.pool).await.unwrap();
-        assert!(
-            storage
-                .replace_file_chunks(
-                    &MemorySource::File,
-                    "notes.md",
-                    "fail",
-                    &[chunk("fail", "fail")]
-                )
-                .await
-                .is_err()
-        );
-        assert_eq!(storage.get_chunk_count().await.unwrap(), 1);
-        assert!(storage.get_chunk("new").await.unwrap().is_some());
+        sqlx::query("CREATE TRIGGER fail_insert BEFORE INSERT ON chunks WHEN NEW.content='fail' BEGIN SELECT RAISE(ABORT,'injected'); END").execute(&storage.pool).await.unwrap();
+        let mut update = storage.stage().await.unwrap();
+        update
+            .append(&[chunk("a", "pass"), chunk("b", "fail")])
+            .await
+            .unwrap();
+        assert!(update.publish(&meta, true).await.is_err());
+        assert_eq!(storage.search_fts("new", 1).await.unwrap().len(), 1);
         assert_eq!(
             storage
                 .source_file_hashes(&MemorySource::File)
                 .await
-                .unwrap()
-                .get("notes.md")
-                .map(String::as_str),
-            Some("new")
+                .unwrap()["notes.md"],
+            "new"
         );
-
-        // Legacy entries lacking a manifest are also pruned after source deletion.
+        let update = storage.stage().await.unwrap();
         storage
             .insert_chunk(&chunk("legacy", "legacy"))
             .await
             .unwrap();
+        assert!(update.publish(&meta, true).await.is_err());
         storage
-            .prune_source_files(&MemorySource::File, &HashSet::new())
+            .stage()
+            .await
+            .unwrap()
+            .publish(&meta, false)
             .await
             .unwrap();
         assert_eq!(storage.get_chunk_count().await.unwrap(), 0);
-        assert!(
-            storage
-                .source_file_hashes(&MemorySource::File)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+    }
+
+    // Run one size per process so a peak working set can be recorded externally.
+    #[tokio::test]
+    #[ignore = "local 10k / 100k search benchmark"]
+    async fn retrieval_baseline() {
+        let n: i64 = std::env::var("SAVFOX_BENCH_CHUNKS")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let storage = VectorStorage::new(&dir.path().join("bench.db"), 16)
+            .await
+            .unwrap();
+        sqlx::query("WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<?)
+            INSERT INTO chunks SELECT i,'file',CASE WHEN i%100=0 THEN 'red quick fox' ELSE 'blue' END,
+            NULL,1,1,1,'','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z' FROM ids")
+            .bind(n).execute(&storage.pool).await.unwrap();
+        sqlx::query("INSERT INTO embeddings SELECT id,? FROM chunks")
+            .bind(VectorStorage::embedding_to_bytes(&[1.0; 16]))
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+        for vector in [false, true] {
+            let mut elapsed = Vec::new();
+            for _ in 0..21 {
+                let start = std::time::Instant::now();
+                let results = if vector {
+                    storage.search_similar(&[1.0; 16], 10).await
+                } else {
+                    storage.search_fts("fox red", 10).await
+                }
+                .unwrap();
+                assert_eq!(results.len(), 10);
+                elapsed.push(start.elapsed());
+            }
+            elapsed.remove(0);
+            elapsed.sort();
+            eprintln!("n={n} vector={vector} p95={:?}", elapsed[18]);
+        }
+    }
+
+    #[tokio::test]
+    async fn keyword_rank_precedes_limit_and_symbols_are_literal() {
+        let storage = VectorStorage::new(Path::new(":memory:"), 2).await.unwrap();
+        for (id, content) in [
+            ("old", "red fox red fox"),
+            ("new", "red quick fox newer"),
+            ("code", "snake_case 中文 搜索"),
+            ("symbol", "% _"),
+            ("noise", "red blue"),
+        ] {
+            storage.insert_chunk(&chunk(id, content)).await.unwrap();
+        }
+        for (query, id) in [
+            ("fox red", "old"),
+            ("中文 搜索", "code"),
+            ("snake_case", "code"),
+            ("%", "symbol"),
+            ("_", "symbol"),
+        ] {
+            assert_eq!(storage.search_fts(query, 1).await.unwrap()[0].0.id, id);
+        }
+        assert_eq!(storage.search_fts("red fox", 10).await.unwrap().len(), 2);
+        assert!(storage.search_fts("   ", 1).await.unwrap().is_empty());
     }
 }
 

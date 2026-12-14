@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use anyhow::{Context, Result};
-use savfox_app_server_protocol::ConfigLayerSource;
+use savfox_config::layers::ConfigLayerSource;
 use savfox_core::config::{CONFIG_TOML_FILE, Constrained, ConstraintError, find_savfox_home};
 use savfox_core::config_loader::{
     CloudRequirementsLoader, ConfigLayerStack, ConfigLayerStackOrdering, LoaderOverrides,

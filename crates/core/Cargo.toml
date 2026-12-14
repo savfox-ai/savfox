@@ -30,7 +30,6 @@ clap = { workspace = true, features = ["derive"] }
 cron = { workspace = true }
 savfox-api-client = { workspace = true }
 savfox-config = { workspace = true }
-savfox-app-server-protocol = { workspace = true }
 savfox-apply-patch = { workspace = true }
 savfox-async-utils = { workspace = true }
 savfox-http-client = { workspace = true }

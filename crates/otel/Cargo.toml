@@ -22,7 +22,6 @@ disable-default-metrics-exporter = []
 
 [dependencies]
 chrono = { workspace = true }
-savfox-app-server-protocol = { workspace = true }
 savfox-utils = { workspace = true }
 savfox-api-client = { workspace = true }
 savfox-protocol = { workspace = true }

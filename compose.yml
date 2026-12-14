@@ -10,7 +10,7 @@ services:
     environment:
       SAVFOX_HOME: /data/savfox
       RUST_LOG: "${RUST_LOG:-info}"
-      SAVFOX_TOKEN: "${SAVFOX_TOKEN:?SAVFOX_TOKEN is required}"
+      SAVFOX_GATEWAY_TOKEN: "${SAVFOX_TOKEN:?SAVFOX_TOKEN is required}"
       REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
       DATABASE_URL: "${DATABASE_URL:-postgres://savfox:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/savfox}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"

@@ -7,7 +7,7 @@
 
 use std::sync::LazyLock;
 
-use savfox_app_server_protocol::ConfigLayerSource;
+use savfox_config::layers::ConfigLayerSource;
 use serde::{Deserialize, Serialize};
 use toml::Value as TomlValue;
 

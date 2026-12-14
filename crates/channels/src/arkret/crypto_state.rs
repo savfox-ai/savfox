@@ -209,14 +209,18 @@ pub struct ArkretMlsReplayContinuation {
     pub installed_epoch: u64,
     pub target_ref: EventId,
     pub target_digest: arkret::Hash,
-    pub target_commit_ref: arkret::RealmCommitId,
+    pub target_commit_ref: arkret::StreamCommitId,
     pub target_position: u64,
-    pub head: arkret::RealmCommit,
+    pub head: arkret::StreamCommit,
 }
 
 /// Historical roster material fetched through the authenticated own Station.
 #[derive(Debug, Clone)]
 pub struct ArkretMlsRosterMaterial {
+    pub sidecar_origin: Option<(
+        arkret::AccountId,
+        arkret_models_collaboration::sidecar::SidecarEncryptionMode,
+    )>,
     pub request: arkret::MlsMemberRosterAuthorityReadRequestBody,
     pub pages: Vec<arkret::MlsSelfRosterAuthorityReadResponseBody>,
     pub genesis_material: arkret::MlsGroupStateMaterialResponseBody,
@@ -315,6 +319,18 @@ pub struct ArkretCryptoStateFile {
     /// Immutable root strategy from the verified Realm Genesis original.
     #[serde(default)]
     realm_content_strategies: BTreeMap<RealmId, arkret_wire::EncryptionBackupStrategy>,
+    #[serde(default)]
+    sidecar_content_strategies: BTreeMap<
+        arkret::SidecarId,
+        (
+            arkret::AccountId,
+            arkret_wire::EncryptionBackupStrategy,
+            EventId,
+        ),
+    >,
+    /// Latest owner coverage confirmed by the Station for this exact private root.
+    #[serde(default)]
+    sidecar_root_backups: BTreeMap<arkret::Hash, arkret::BackupId>,
     /// Candidate accepted base bytes, atomically saved with the actual MLS
     /// checkpoint. Re-admitted through the current bound own-Station session before replay.
     #[serde(default)]
@@ -373,6 +389,8 @@ impl ArkretCryptoStateFile {
             mls_group_states: BTreeMap::new(),
             mls_station_currents: BTreeMap::new(),
             realm_content_strategies: BTreeMap::new(),
+            sidecar_content_strategies: BTreeMap::new(),
+            sidecar_root_backups: BTreeMap::new(),
             mls_accepted_bases: BTreeMap::new(),
             mls_replay_continuations: BTreeMap::new(),
             mls_identities: BTreeMap::new(),
@@ -585,6 +603,13 @@ impl FileArkretCryptoStore {
     }
 
     #[must_use]
+    pub(super) fn private_exchange_store(&self) -> Option<super::sidecar::SidecarExchangeStore> {
+        Some(super::sidecar::SidecarExchangeStore::for_scope(
+            self.path.parent()?.parent()?,
+            &self.scope_id,
+        ))
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -927,7 +952,7 @@ impl FileArkretCryptoStore {
         };
         anyhow::ensure!(
             authority_head.stream_ref
-                == arkret::CommitStreamRef::Realm {
+                == arkret::StreamRef::Realm {
                     realm_id: realm_id.clone()
                 },
             "presence authority head belongs to another independent stream"
@@ -966,7 +991,7 @@ impl FileArkretCryptoStore {
             endpoint.actor_id == actor_id
                 && &endpoint.authorization_event_ref == authorization_ref
                 && matches!(&endpoint.endpoint,
-                    arkret::MlsWelcomeRecipientEndpoint::AgentRuntime { verification_method: method }
+                    arkret::EndpointId::AgentRuntime { verification_method: method }
                     if method.as_str() == verification_method),
             "presence runtime authority differs from the accepted Agent MLS endpoint"
         );
@@ -1002,7 +1027,6 @@ impl FileArkretCryptoStore {
             group_state_ref: group_state_ref.clone(),
         };
         let binding = arkret_wire::SignalAeadBinding {
-            realm_id: &realm_id,
             scope_ref: &scope_ref,
             sender_actor_id: &actor_id,
             sender_device_id: None,
@@ -1043,7 +1067,6 @@ impl FileArkretCryptoStore {
         let verification_method = arkret::DidUrl::new(verification_method.to_owned())
             .map_err(|error| anyhow::anyhow!("invalid Arkret verification method: {error}"))?;
         let mut envelope = arkret_wire::SignalEnvelope {
-            realm_id,
             scope_ref,
             sender_actor_id: actor_id,
             sender_device_id: None,
@@ -1309,7 +1332,7 @@ impl FileArkretCryptoStore {
         accepted.validate_shape()?;
         anyhow::ensure!(
             delivery.commit_event_ref == accepted.event.event_id
-                && delivery.realm_id == accepted.event.realm_id
+                && accepted.commit.stream_ref == accepted.event.stream_ref()?
                 && delivery.effective_scope == accepted.event.scope_ref,
             "Welcome allocation does not bind its accepted Commit"
         );
@@ -1483,13 +1506,17 @@ impl FileArkretCryptoStore {
             {
                 anyhow::ensure!(
                     source_stream_ref
-                        == &arkret::CommitStreamRef::Realm {
+                        == &arkret::StreamRef::Realm {
                             realm_id: realm_id.clone()
                         },
                     "Realm Genesis current result belongs to another stream"
                 );
                 let genesis: arkret::RealmGenesis = serde_json::from_value(value.clone())?;
                 genesis.validate()?;
+                anyhow::ensure!(
+                    genesis.purpose != arkret::RealmPurpose::Sidecar,
+                    "private Realm requires its own verified audience and MLS binding"
+                );
                 direct = genesis.purpose == arkret::RealmPurpose::DirectConversation;
             }
             let CurrentState::Value {
@@ -1502,8 +1529,8 @@ impl FileArkretCryptoStore {
                 continue;
             };
             anyhow::ensure!(
-                scope_ref.realm_id_opt() == Some(realm_id)
-                    && source_stream_ref == &arkret::CommitStreamRef::from_scope(scope_ref, None)?,
+                scope_ref.realm_id() == Some(realm_id)
+                    && source_stream_ref == &arkret::StreamRef::from_scope(scope_ref, None)?,
                 "Station MLS current result has a mismatched Realm or stream"
             );
             let group: arkret::MlsGroupValue = serde_json::from_value(value.clone())?;
@@ -1561,7 +1588,7 @@ impl FileArkretCryptoStore {
         };
         let event = &full.event;
         anyhow::ensure!(
-            &event.realm_id.event_id() == genesis.request()
+            &event.require_realm_id()?.event_id() == genesis.request()
                 && event.event_id == *genesis.request()
                 && event.scope_ref == ScopeRef::RealmGenesis,
             "Realm content strategy is outside its original Genesis"
@@ -1571,7 +1598,10 @@ impl FileArkretCryptoStore {
         let strategy = object.initial_encryption_backup_strategy;
         let _guard = self.acquire_mutation()?;
         let mut state = self.load()?;
-        if let Some(previous) = state.realm_content_strategies.get(&event.realm_id) {
+        if let Some(previous) = state
+            .realm_content_strategies
+            .get(&event.require_realm_id()?)
+        {
             anyhow::ensure!(
                 *previous == strategy,
                 "accepted Realm root strategy changed"
@@ -1580,7 +1610,7 @@ impl FileArkretCryptoStore {
         }
         state
             .realm_content_strategies
-            .insert(event.realm_id.clone(), strategy);
+            .insert(event.require_realm_id()?, strategy);
         self.save(&mut state)
     }
 
@@ -1620,7 +1650,7 @@ impl FileArkretCryptoStore {
         roster: &ArkretMlsRosterMaterial,
     ) -> anyhow::Result<bool> {
         anyhow::ensure!(
-            roster.request.realm_id == accepted.event.realm_id
+            accepted.commit.stream_ref == accepted.event.stream_ref()?
                 && roster.request.effective_scope == accepted.event.scope_ref
                 && roster.request.target_commit_event_ref == accepted.event.event_id,
             "MLS roster differs from the accepted transition"
@@ -1668,7 +1698,7 @@ impl FileArkretCryptoStore {
         &self,
         scope: &ScopeRef,
         target: &arkret::CommittedEventFullView,
-    ) -> anyhow::Result<Option<arkret::RealmCommit>> {
+    ) -> anyhow::Result<Option<arkret::StreamCommit>> {
         let (epoch, base) = self.installed_mls_base(scope)?;
         let digest = arkret::Hash::new(arkret::canonical::canonical_sha256(target)?)?;
         let group_id = scope.canonical_mls_group_id()?;
@@ -1711,7 +1741,7 @@ impl FileArkretCryptoStore {
         scope: &ScopeRef,
         target: &arkret::CommittedEventFullView,
         installed_base: &EventId,
-        head: Option<arkret::RealmCommit>,
+        head: Option<arkret::StreamCommit>,
     ) -> anyhow::Result<()> {
         let group_id = scope.canonical_mls_group_id()?;
         let _guard = self.acquire_mutation()?;
@@ -1727,7 +1757,7 @@ impl FileArkretCryptoStore {
         );
         if let Some(head) = head {
             anyhow::ensure!(
-                head.stream_ref == arkret::CommitStreamRef::from_scope(scope, None)?
+                head.stream_ref == arkret::StreamRef::from_scope(scope, None)?
                     && target.event.scope_ref == *scope
                     && head.stream_position < target.commit.stream_position,
                 "MLS replay continuation scope/target mismatch"
@@ -1765,7 +1795,7 @@ impl FileArkretCryptoStore {
             "historical MLS transition is not a Commit"
         );
         anyhow::ensure!(
-            roster.request.realm_id == accepted.event.realm_id
+            accepted.commit.stream_ref == accepted.event.stream_ref()?
                 && roster.request.effective_scope == accepted.event.scope_ref
                 && roster.request.target_commit_event_ref == accepted.event.event_id,
             "historical MLS roster target mismatch"
@@ -1872,7 +1902,7 @@ impl FileArkretCryptoStore {
         );
         let mut group = ArkretMlsGroup::restore_from_state_record(record)?;
         anyhow::ensure!(
-            roster.request.realm_id == accepted.event.realm_id
+            accepted.commit.stream_ref == accepted.event.stream_ref()?
                 && roster.request.effective_scope == accepted.event.scope_ref
                 && roster.request.mls_group_id == group_id
                 && roster.request.target_commit_event_ref == accepted.event.event_id
@@ -2071,7 +2101,7 @@ impl FileArkretCryptoStore {
                 keypackage_ref: claim.keypackage_ref.clone(),
                 claim_id: delivery.keypackage_claim_ref.to_string(),
                 welcome_ref: Some(delivery.welcome_id.to_string()),
-                realm_id: Some(delivery.realm_id.to_string()),
+                realm_id: delivery.effective_scope.realm_id().map(ToString::to_string),
                 strand_id: None,
                 mls_group_id: updated.group_id.as_str().to_owned(),
                 epoch: updated.epoch,
@@ -2167,7 +2197,7 @@ impl FileArkretCryptoStore {
                 .map_err(anyhow::Error::msg)?,
             recipient,
             recipient_id: local_station.clone(),
-            realm_id: delivery.realm_id.clone(),
+            effective_scope: delivery.effective_scope.clone(),
             mls_group_id: group_id,
             mls_epoch: payload.next_epoch(),
             welcome_ref: delivery.welcome_id.clone(),
@@ -2207,11 +2237,11 @@ impl FileArkretCryptoStore {
             serde_json::from_value(serde_json::to_value(&event.payload)?)?;
         payload.validate_shape()?;
         anyhow::ensure!(
-            event.realm_id == delta.realm_id
-                && payload.realm_id == delta.realm_id
+            event.realm_id().as_ref() == Some(&payload.realm_id)
+                && delta.stream_ref().realm_id() == Some(&payload.realm_id)
                 && event.scope_ref
                     == (ScopeRef::Realm {
-                        realm_id: delta.realm_id.clone()
+                        realm_id: payload.realm_id.clone()
                     })
                 && delta.commit().event_ref == event.event_id
                 && payload.unordered_participant_ids.contains(&event.actor_id),
@@ -2242,7 +2272,7 @@ impl FileArkretCryptoStore {
             };
             anyhow::ensure!(
                 source_stream_ref
-                    == &arkret::CommitStreamRef::Realm {
+                    == &arkret::StreamRef::Realm {
                         realm_id: realm_id.clone()
                     },
                 "Direct binding current belongs to another stream"
@@ -2492,7 +2522,7 @@ impl FileArkretCryptoStore {
                 payload.pre_encryption_header.effective_scope,
                 ScopeRef::Sidecar { .. }
             ) && accepted_ref.stream_ref
-                == arkret::CommitStreamRef::from_scope(
+                == arkret::StreamRef::from_scope(
                     &payload.pre_encryption_header.effective_scope,
                     None
                 )?,
@@ -2514,7 +2544,7 @@ impl FileArkretCryptoStore {
                 payload.pre_encryption_header.effective_scope,
                 ScopeRef::Realm { .. }
             ) && accepted_ref.stream_ref
-                == arkret::CommitStreamRef::from_scope(
+                == arkret::StreamRef::from_scope(
                     &payload.pre_encryption_header.effective_scope,
                     None
                 )?,
@@ -2795,10 +2825,7 @@ impl FileArkretCryptoStore {
     {
         let _guard = self.acquire_mutation()?;
         let mut state = self.load()?;
-        let realm_id = scope
-            .realm_id_opt()
-            .context("Arkret encryption requires an existing scope")?
-            .as_str();
+        let realm_id = scope.effective_scope_key()?;
         self.require_creator_ready(scope)?;
         match scope {
             ScopeRef::Realm { .. } => {
@@ -3145,10 +3172,15 @@ fn retain_verified_sidecar_epoch(
     if !matches!(group.scope(), arkret::ScopeRef::Sidecar { .. }) {
         return Ok(());
     }
+    let origin = roster
+        .sidecar_origin
+        .as_ref()
+        .context("private activation needs the admitted Sidecar creation")?;
     let context = arkret::verified_sidecar_root_context(
         &roster.pages,
         &roster.request,
         group.group_ciphersuite_canonical_id()?,
+        origin.1,
     )?;
     anyhow::ensure!(
         context.effective_scope == *group.scope()
@@ -3169,14 +3201,21 @@ fn retain_verified_sidecar_epoch(
         covered_key_access_revision: revision,
         public_tree_ref: commit.ratchet_tree_ref().clone(),
     };
-    if let Some(prior) = state.realm_content_strategies.insert(
-        accepted.event.realm_id.clone(),
+    let sidecar = group
+        .scope()
+        .sidecar_id()
+        .context("verified group lacks Sidecar scope")?
+        .clone();
+    let strategy = (
+        origin.0.clone(),
         context.encryption_backup_strategy,
-    ) {
-        anyhow::ensure!(
-            prior == context.encryption_backup_strategy,
-            "home Sidecar strategy changed"
-        );
+        context.backup_strategy_ref,
+    );
+    if let Some(prior) = state
+        .sidecar_content_strategies
+        .insert(sidecar, strategy.clone())
+    {
+        anyhow::ensure!(prior == strategy, "Sidecar activation strategy changed");
     }
     state
         .mls_station_currents
@@ -3184,6 +3223,27 @@ fn retain_verified_sidecar_epoch(
         .or_default()
         .insert(group.epoch(), current);
     Ok(())
+}
+
+fn content_strategy(
+    state: &ArkretCryptoStateFile,
+    scope: &ScopeRef,
+) -> anyhow::Result<(arkret_wire::EncryptionBackupStrategy, EventId)> {
+    match scope {
+        ScopeRef::Realm { realm_id } => Ok((
+            *state
+                .realm_content_strategies
+                .get(realm_id)
+                .context("content is waiting for its accepted Realm Genesis")?,
+            realm_id.event_id(),
+        )),
+        ScopeRef::Sidecar { sidecar_id } => state
+            .sidecar_content_strategies
+            .get(sidecar_id)
+            .map(|(_, strategy, reference)| (*strategy, reference.clone()))
+            .context("content is waiting for the accepted Sidecar protection choice"),
+        _ => anyhow::bail!("content strategy needs an effective MLS scope"),
+    }
 }
 
 fn accepted_content_root_context(
@@ -3199,10 +3259,7 @@ fn accepted_content_root_context(
         .get(id.as_str())
         .and_then(|epochs| epochs.get(&epoch))
         .context("content is waiting for its accepted epoch coordinates")?;
-    let strategy = state
-        .realm_content_strategies
-        .get(&original.realm_id)
-        .context("content is waiting for its accepted Realm Genesis")?;
+    let (strategy, backup_strategy_ref) = content_strategy(state, &original.scope_ref)?;
     anyhow::ensure!(
         group.scope() == &original.scope_ref
             && current.effective_scope == original.scope_ref
@@ -3216,8 +3273,8 @@ fn accepted_content_root_context(
         epoch,
         group_state_ref: reference.clone(),
         cipher_suite: current.cipher_suite.as_str().to_owned(),
-        encryption_backup_strategy: *strategy,
-        backup_strategy_ref: original.realm_id.event_id(),
+        encryption_backup_strategy: strategy,
+        backup_strategy_ref,
     };
     context.validate()?;
     Ok(context)
@@ -3244,6 +3301,29 @@ fn content_root_basis(
         group.scope() == &original.scope_ref && current.current_mls_commit_event_ref == *reference,
         "content differs from its installed accepted epoch"
     );
+    // An owned Agent has no independent cold backup repository. In a shared
+    // or direct Realm it commits its own epoch root without owner backup IDs.
+    if matches!(original.scope_ref, ScopeRef::Realm { .. })
+        && matches!(
+            group.local_content_endpoint()?.endpoint,
+            arkret_wire::EndpointId::AgentRuntime { .. }
+        )
+    {
+        let context = accepted_content_root_context(state, group, original, reference, epoch)?;
+        let root = group.export_content_root(&context)?;
+        let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
+        return Ok((context, root_ref, vec![]));
+    }
+    if matches!(original.scope_ref, ScopeRef::Sidecar { .. }) {
+        let context = accepted_content_root_context(state, group, original, reference, epoch)?;
+        let root = group.export_content_root(&context)?;
+        let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
+        let backup = state
+            .sidecar_root_backups
+            .get(&root_ref)
+            .context("private epoch lacks current owner backup coverage")?;
+        return Ok((context, root_ref, vec![backup.clone()]));
+    }
     let mut selected = None;
     let mut backups = BTreeSet::new();
     for backup in state
@@ -3280,12 +3360,8 @@ fn content_root_basis(
     if let Some((context, root_ref)) = selected {
         return Ok((context, root_ref, backups.into_iter().collect()));
     }
-    // Shared business replies may name the same immutable root packages as
-    // their already accepted, successfully decrypted request. This is not an
-    // Agent backup or custody receipt: the receiving Station must revalidate
-    // every physical package and its current sufficient recipient at submit.
-    // Only a qualified collaboration/Direct Genesis installs this strategy;
-    // Agent/Human PCRs cannot enter this path.
+    // A private reply can reuse the exact authenticated backup references
+    // of an admitted request at this epoch. The Station rechecks coverage.
     let context = accepted_content_root_context(state, group, original, reference, epoch)?;
     let root = group.export_content_root(&context)?;
     let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
@@ -3299,7 +3375,7 @@ fn content_root_basis(
             || material.protection.backup_refs.is_empty()
             || !material.protection.blob_refs.is_empty()
             || cached.accepted_ref.stream_ref
-                != arkret::CommitStreamRef::from_scope(&original.scope_ref, None)?
+                != arkret::StreamRef::from_scope(&original.scope_ref, None)?
         {
             continue;
         }
@@ -3386,9 +3462,9 @@ fn extract_realm_crypto_policy(
     realm_value: &Value,
 ) -> Option<ArkretRealmCryptoPolicy> {
     if realm_value
-        .pointer("/state_at_window_start/realm_metadata/collaboration_role")
+        .pointer("/state_at_window_start/realm_metadata/purpose")
         .and_then(Value::as_str)
-        .is_some_and(|role| role.eq_ignore_ascii_case("direct_conversation"))
+        .is_some_and(|purpose| purpose.eq_ignore_ascii_case("direct_conversation"))
     {
         return Some(ArkretRealmCryptoPolicy {
             realm_id: realm_id.to_owned(),
@@ -3588,11 +3664,11 @@ mod tests {
         store.ensure_created().unwrap();
         let entry = CurrentState::Value {
             selector: arkret::CurrentSelector::RealmGenesis,
-            source_stream_ref: arkret::CommitStreamRef::Realm {
+            source_stream_ref: arkret::StreamRef::Realm {
                 realm_id: FIXTURE_REALM_B.clone(),
             },
             revision: arkret::CurrentRevision {
-                commit_id: arkret::RealmCommitId::from_digest([70; 32]),
+                commit_id: arkret::StreamCommitId::from_digest([70; 32]),
                 stream_position: 0,
             },
             value: serde_json::json!({}),
@@ -3733,21 +3809,21 @@ mod tests {
             at,
         )
         .unwrap();
-        let commit = arkret::RealmCommit {
-            commit_id: arkret::RealmCommitId::from_digest([3; 32]),
-            realm_id: realm.clone(),
-            stream_ref: arkret::CommitStreamRef::Realm {
+        let commit = arkret::StreamCommit {
+            commit_id: arkret::StreamCommitId::from_digest([3; 32]),
+
+            stream_ref: arkret::StreamRef::Realm {
                 realm_id: realm.clone(),
             },
             stream_position: 15,
-            previous_commit_ref: Some(arkret::RealmCommitId::from_digest([2; 32])),
+            previous_commit_ref: Some(arkret::StreamCommitId::from_digest([2; 32])),
             event_ref: event.event_id.clone(),
             governance_generation: 0,
-            authority_ref: arkret::RealmCommitAuthorityRef::GenesisOrChangeEvent(realm.event_id()),
+            authority_ref: arkret::StreamCommitAuthorityRef::GenesisOrChangeEvent(realm.event_id()),
             committed_at: at,
             producer_signer_fact_digest: None,
             signature: arkret::DetachedObjectSignature {
-                context: arkret::DetachedSignatureContext::RealmCommit,
+                context: arkret::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: arkret::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret::DidUrl::new("did:web:station.example#authority")
                     .unwrap(),
@@ -3758,7 +3834,6 @@ mod tests {
             },
         };
         garth::CommittedDelta {
-            realm_id: realm.clone(),
             view: arkret::CommittedEventView::Full(arkret::CommittedEventFullView {
                 event,
                 commit,
@@ -3857,7 +3932,9 @@ mod tests {
                     realm_id: FIXTURE_REALM.clone(),
                 };
             } else {
-                full.event.realm_id = FIXTURE_REALM.clone();
+                full.commit.stream_ref = arkret::StreamRef::Realm {
+                    realm_id: FIXTURE_REALM.clone(),
+                };
             }
             assert!(
                 store
@@ -3891,11 +3968,11 @@ mod tests {
             selector: arkret::CurrentSelector::DirectConversationBinding {
                 pair_key: payload.pair_key,
             },
-            source_stream_ref: arkret::CommitStreamRef::Realm {
+            source_stream_ref: arkret::StreamRef::Realm {
                 realm_id: FIXTURE_REALM_B.clone(),
             },
             revision: arkret::CurrentRevision {
-                commit_id: arkret::RealmCommitId::from_digest([3; 32]),
+                commit_id: arkret::StreamCommitId::from_digest([3; 32]),
                 stream_position: 15,
             },
             value: serde_json::to_value(current).unwrap(),
@@ -4613,8 +4690,8 @@ mod tests {
         );
         let reference = CommittedEventRef {
             event_id: authored.event().event_id.clone(),
-            commit_id: arkret::RealmCommitId::from_digest([97; 32]),
-            stream_ref: arkret::CommitStreamRef::from_scope(group.scope(), None).unwrap(),
+            commit_id: arkret::StreamCommitId::from_digest([97; 32]),
+            stream_ref: arkret::StreamRef::from_scope(group.scope(), None).unwrap(),
             stream_position: 1,
         };
         // Structural Commit coordinates are fixture inputs, not a Station
@@ -4723,7 +4800,7 @@ mod tests {
         let request_id = arkret::base64url_encode(rand::random::<[u8; 16]>());
         let mut request = json!({
             "claim_request_id":request_id, "requester_account_id":requester.as_account_id(),
-            "intended_realm_id":scope.realm_id_opt().unwrap(), "effective_scope":scope,
+            "intended_scope":scope,
             "mls_group_id":scope.canonical_mls_group_id().unwrap(), "claim_purpose":"realm_membership",
             "required_capabilities":[arkret_models_crypto::ARKRET_CONTENT_V1],
             "expires_at":arkret::canonical::format_timestamp_canonical(expires),
@@ -4732,7 +4809,7 @@ mod tests {
             MlsEndpointIdentity::HumanDevice { device_id, .. } => {
                 request["target_account_id"] = json!(package.actor_id.as_account_id().unwrap());
                 request["target_device_ids"] = json!([device_id]);
-                arkret::MlsWelcomeRecipientEndpoint::Device {
+                arkret::EndpointId::Device {
                     device_id: device_id.clone(),
                 }
             }
@@ -4745,7 +4822,7 @@ mod tests {
                 request["target_agent_id"] = json!(agent_id);
                 request["target_agent_verification_method"] = json!(verification_method);
                 request["target_agent_key_authorize_event_id"] = json!(authorization);
-                arkret::MlsWelcomeRecipientEndpoint::AgentRuntime {
+                arkret::EndpointId::AgentRuntime {
                     verification_method: verification_method.clone(),
                 }
             }
@@ -4764,8 +4841,8 @@ mod tests {
                 .unwrap(),
             claim_id: arkret_wire::KeypackageClaimId::new(package.claim_id.as_deref().unwrap())
                 .unwrap(),
-            intended_realm_id: request.intended_realm_id,
-            effective_scope: request.effective_scope,
+
+            intended_scope: request.intended_scope,
             mls_group_id: request.mls_group_id,
             target_membership_commit_id: None,
             requester_actor_id: requester.clone(),
@@ -4819,6 +4896,7 @@ mod tests {
             .enumerate()
             .map(|(index, record)| {
                 let page = arkret::MlsRosterAuthorityReadResponseBody {
+                    installation: None,
                     manifest: manifest.clone(),
                     page_index: index as u64,
                     records: vec![record.clone()],
@@ -4854,10 +4932,10 @@ mod tests {
 
     fn accepted_add_roster_fixture(historical: bool) {
         use arkret::{
-            Base64UrlString, CommitStreamRef, CommittedEventFullView, DetachedObjectSignature,
-            DetachedSignatureAlgorithm, DetachedSignatureContext, DidUrl, Event, EventKind, Hash,
-            MlsGovernanceBindingPayload, MlsWelcomeRecipientEndpoint, RealmCommit,
-            RealmCommitAuthorityRef, RealmCommitId,
+            Base64UrlString, CommittedEventFullView, DetachedObjectSignature,
+            DetachedSignatureAlgorithm, DetachedSignatureContext, DidUrl, EndpointId, Event,
+            EventKind, Hash, MlsGovernanceBindingPayload, StreamCommit, StreamCommitAuthorityRef,
+            StreamCommitId, StreamRef,
         };
         use arkret_wire::{KeypackageClaimId, MlsWelcomeDeliveryId};
         // A real two-member RFC fixture. Structural Commit signatures here are
@@ -4866,7 +4944,6 @@ mod tests {
         let store = FileArkretCryptoStore::for_account(home.path(), "accepted-roster", "alice");
         store.ensure_created().unwrap();
         let scope = ScopeRef::Sidecar {
-            realm_id: FIXTURE_REALM.clone(),
             sidecar_id: arkret::SidecarId::from_event_id(&FIXTURE_EVENT_1),
         };
         let seed = [41u8; 32];
@@ -4953,27 +5030,24 @@ mod tests {
                 .unwrap()
                 .to_string(),
         );
-        let ScopeRef::Sidecar {
-            realm_id,
-            sidecar_id,
-        } = &scope
-        else {
+        let ScopeRef::Sidecar { sidecar_id } = &scope else {
             unreachable!()
         };
         let binding = MlsGovernanceBindingPayload::sidecar(
-            realm_id.clone(),
             sidecar_id.clone(),
             Some(FIXTURE_EVENT_1.clone()),
             0,
             1,
             0,
             arkret::sidecar_participant_authority_digest(
-                sidecar_id,
-                realm_id,
+                &arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
+                &FIXTURE_REALM,
                 &alice_account,
+                &FIXTURE_EVENT_1,
                 &[arkret::SidecarParticipantAuthorityAgent {
-                    agent_id: DidCoreId::new("ak:did_core:web:bob.example").unwrap(),
-                    join_event_ref: FIXTURE_EVENT_1.clone(),
+                    agent_account_id: test_account("ak:did_core:web:bob.example"),
+                    admission_generation: 1,
+                    agent_join_event_ref: FIXTURE_EVENT_1.clone(),
                 }],
             )
             .unwrap(),
@@ -5020,7 +5094,7 @@ mod tests {
             event: Event {
                 event_id: FIXTURE_EVENT_2.clone(),
                 kind: EventKind::MlsCommit,
-                realm_id: realm_id.clone(),
+
                 scope_ref: scope.clone(),
                 actor_id: alice_actor.clone(),
                 executed_by: None,
@@ -5032,26 +5106,26 @@ mod tests {
                 payload: payload.into_iter().collect(),
                 producer_proof: None,
             },
-            commit: RealmCommit {
-                commit_id: RealmCommitId::from_digest([61; 32]),
-                realm_id: realm_id.clone(),
-                stream_ref: CommitStreamRef::from_scope(&scope, None).unwrap(),
+            commit: StreamCommit {
+                commit_id: StreamCommitId::from_digest([61; 32]),
+
+                stream_ref: StreamRef::from_scope(&scope, None).unwrap(),
                 stream_position: 2,
-                previous_commit_ref: Some(RealmCommitId::from_digest([60; 32])),
+                previous_commit_ref: Some(StreamCommitId::from_digest([60; 32])),
                 event_ref: FIXTURE_EVENT_2.clone(),
                 governance_generation: 0,
-                authority_ref: RealmCommitAuthorityRef::GenesisOrChangeEvent(
+                authority_ref: StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     FIXTURE_EVENT_1.clone(),
                 ),
                 committed_at: Utc::now(),
                 producer_signer_fact_digest: None,
-                signature: signature(DetachedSignatureContext::RealmCommit),
+                signature: signature(DetachedSignatureContext::StreamCommit),
             },
         };
 
         // Production accepted items arrive through the canonical wire decoder.
         // Normalize this locally constructed fixture once before any clones:
-        // RealmCommit/signature timestamps serialize at millisecond precision.
+        // StreamCommit/signature timestamps serialize at millisecond precision.
         let accepted: CommittedEventFullView =
             serde_json::from_value(serde_json::to_value(&accepted).unwrap()).unwrap();
 
@@ -5134,7 +5208,7 @@ mod tests {
                 genesis_event_ref: FIXTURE_EVENT_1.clone(),
                 actor_id: alice_actor.clone(),
                 leaf_signature_key_base64url: creator_leaf.signature_key,
-                endpoint: MlsWelcomeRecipientEndpoint::Device {
+                endpoint: EndpointId::Device {
                     device_id: alice_device,
                 },
                 authorization_event_ref: FIXTURE_EVENT_9.clone(),
@@ -5154,7 +5228,8 @@ mod tests {
             },
         ];
         let request = arkret::MlsMemberRosterAuthorityReadRequestBody {
-            realm_id: realm_id.clone(),
+            installation_nonce: None,
+            full_manifest_digest: None,
             effective_scope: scope.clone(),
             mls_group_id: alice_group.group_id(),
             target_commit_event_ref: accepted.event.event_id.clone(),
@@ -5164,12 +5239,16 @@ mod tests {
         };
         let manifest: MlsRosterAuthorityManifest = serde_json::from_value(json!({
             "sidecar_backup_strategy": arkret::EncryptionBackupStrategy::EpochContentRoots,
-            "governance_station_id":station,"realm_id":realm_id,"effective_scope":scope,"mls_group_id":alice_group.group_id(),"genesis_event_ref":*FIXTURE_EVENT_1,"group_info_ref":info_ref,"ratchet_tree_ref":tree_ref,"target_commit_event_ref":accepted.event.event_id,"target_epoch":"1","authority_head_commit_event_ref":accepted.event.event_id,"caller_actor_id":alice_actor,"total_record_count":2,"page_count":1,"records_digest":arkret::canonical::canonical_sha256(&records).unwrap(),"issued_at":arkret::canonical::format_timestamp_canonical(at),"signature":placeholder
+            "governance_station_id":station,"effective_scope":scope,"mls_group_id":alice_group.group_id(),"genesis_event_ref":*FIXTURE_EVENT_1,"group_info_ref":info_ref,"ratchet_tree_ref":tree_ref,"target_commit_event_ref":accepted.event.event_id,"target_epoch":"1","authority_head_commit_event_ref":accepted.event.event_id,"caller_actor_id":alice_actor,"total_record_count":2,"page_count":1,"records_digest":arkret::canonical::canonical_sha256(&records).unwrap(),"issued_at":arkret::canonical::format_timestamp_canonical(at),"signature":placeholder
         })).unwrap();
         let pages =
             signed_test_roster_pages(&records, &manifest, &request, &resolution, &seed, &method);
-        let material:arkret::MlsGroupStateMaterialResponseBody=serde_json::from_value(json!({"realm_id":realm_id,"effective_scope":scope,"mls_group_id":alice_group.group_id(),"epoch":"0","group_state_event_id":*FIXTURE_EVENT_1,"group_info_ref":info_ref,"group_info_base64url":arkret::base64url_encode(group_info),"ratchet_tree_ref":tree_ref,"ratchet_tree_base64url":arkret::base64url_encode(tree)})).unwrap();
+        let material:arkret::MlsGroupStateMaterialResponseBody=serde_json::from_value(json!({"effective_scope":scope,"mls_group_id":alice_group.group_id(),"epoch":"0","group_state_event_id":*FIXTURE_EVENT_1,"group_info_ref":info_ref,"group_info_base64url":arkret::base64url_encode(group_info),"ratchet_tree_ref":tree_ref,"ratchet_tree_base64url":arkret::base64url_encode(tree)})).unwrap();
         let roster = ArkretMlsRosterMaterial {
+            sidecar_origin: Some((
+                test_account("ak:did_core:web:alice.example"),
+                arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired,
+            )),
             request: request.clone(),
             pages: pages.clone(),
             genesis_material: material.clone(),
@@ -5179,7 +5258,7 @@ mod tests {
                 .install_accepted_mls_commit(
                     &accepted,
                     &base,
-                    &ArkretMlsRosterMaterial {
+                    &ArkretMlsRosterMaterial { sidecar_origin: Some((test_account("ak:did_core:web:alice.example"),arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired)),
                         request: roster.request.clone(),
                         pages: Vec::new(),
                         genesis_material: roster.genesis_material.clone(),
@@ -5189,6 +5268,10 @@ mod tests {
         );
         for change in 0..5 {
             let mut invalid = ArkretMlsRosterMaterial {
+                sidecar_origin: Some((
+                    test_account("ak:did_core:web:alice.example"),
+                    arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired,
+                )),
                 request: request.clone(),
                 pages: pages.clone(),
                 genesis_material: material.clone(),
@@ -5196,7 +5279,7 @@ mod tests {
             match change {
                 0 => {
                     invalid.request.effective_scope = ScopeRef::Realm {
-                        realm_id: realm_id.clone(),
+                        realm_id: FIXTURE_REALM.clone(),
                     }
                 }
                 1 => invalid.request.target_epoch = 2,
@@ -5242,11 +5325,11 @@ mod tests {
                 "ak:mls_welcome_delivery:01904100-0000-7000-8000-000000000004",
             )
             .unwrap(),
-            realm_id: realm_id.clone(),
+
             effective_scope: scope.clone(),
             commit_event_ref: FIXTURE_EVENT_2.clone(),
             recipient_actor_id: bob_actor,
-            recipient_endpoint: MlsWelcomeRecipientEndpoint::AgentRuntime {
+            recipient_endpoint: EndpointId::AgentRuntime {
                 verification_method: bob_method,
             },
             keypackage_claim_ref: add.welcome.keypackage_claim_ref.clone(),
@@ -5286,8 +5369,8 @@ mod tests {
             .unwrap();
         let reference = CommittedEventRef {
             event_id: FIXTURE_EVENT_9.clone(),
-            commit_id: RealmCommitId::from_digest([62; 32]),
-            stream_ref: CommitStreamRef::from_scope(&scope, None).unwrap(),
+            commit_id: StreamCommitId::from_digest([62; 32]),
+            stream_ref: StreamRef::from_scope(&scope, None).unwrap(),
             stream_position: 3,
         };
         let reopened = FileArkretCryptoStore::for_account(home.path(), "accepted-roster", "alice");
@@ -5310,19 +5393,20 @@ mod tests {
             for (epoch, event_number) in [(2u64, 10u64), (3, 11)] {
                 let event_id = fixture_event_id(event_number as u8 + 80);
                 let self_binding = MlsGovernanceBindingPayload::sidecar(
-                    realm_id.clone(),
                     sidecar_id.clone(),
                     Some(historical_predecessor.event.event_id.clone()),
                     epoch - 1,
                     epoch,
                     0,
                     arkret::sidecar_participant_authority_digest(
-                        sidecar_id,
-                        realm_id,
+                        &arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
+                        &FIXTURE_REALM,
                         &alice_account,
+                        &FIXTURE_EVENT_1,
                         &[arkret::SidecarParticipantAuthorityAgent {
-                            agent_id: DidCoreId::new("ak:did_core:web:bob.example").unwrap(),
-                            join_event_ref: FIXTURE_EVENT_1.clone(),
+                            agent_account_id: test_account("ak:did_core:web:bob.example"),
+                            admission_generation: 1,
+                            agent_join_event_ref: FIXTURE_EVENT_1.clone(),
                         }],
                     )
                     .unwrap(),
@@ -5351,7 +5435,7 @@ mod tests {
                 transition.commit.event_ref = transition.event.event_id.clone();
                 transition.commit.previous_commit_ref =
                     Some(historical_predecessor.commit.commit_id.clone());
-                transition.commit.commit_id = RealmCommitId::from_digest([epoch as u8 + 70; 32]);
+                transition.commit.commit_id = StreamCommitId::from_digest([epoch as u8 + 70; 32]);
                 transition.commit.stream_position =
                     historical_predecessor.commit.stream_position + 1;
                 let mut self_roster = roster.clone();
@@ -5457,24 +5541,26 @@ mod tests {
             .unwrap(),
         };
         let next_binding = MlsGovernanceBindingPayload::sidecar(
-            realm_id.clone(),
             sidecar_id.clone(),
             Some(historical_predecessor.event.event_id.clone()),
             base_epoch,
             next_epoch,
             0,
             arkret::sidecar_participant_authority_digest(
-                sidecar_id,
-                realm_id,
+                &arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
+                &FIXTURE_REALM,
                 &alice_account,
+                &FIXTURE_EVENT_1,
                 &[
                     arkret::SidecarParticipantAuthorityAgent {
-                        agent_id: DidCoreId::new("ak:did_core:web:bob.example").unwrap(),
-                        join_event_ref: FIXTURE_EVENT_1.clone(),
+                        agent_account_id: test_account("ak:did_core:web:bob.example"),
+                        admission_generation: 1,
+                        agent_join_event_ref: FIXTURE_EVENT_1.clone(),
                     },
                     arkret::SidecarParticipantAuthorityAgent {
-                        agent_id: DidCoreId::new("ak:did_core:web:charlie.example").unwrap(),
-                        join_event_ref: FIXTURE_EVENT_2.clone(),
+                        agent_account_id: test_account("ak:did_core:web:charlie.example"),
+                        admission_generation: 1,
+                        agent_join_event_ref: FIXTURE_EVENT_2.clone(),
                     },
                 ],
             )
@@ -5517,7 +5603,7 @@ mod tests {
         next_accepted.commit.committed_at = committed_at;
         next_accepted.commit.signature.created_at = committed_at;
         next_accepted.commit.event_ref = next_accepted.event.event_id.clone();
-        next_accepted.commit.commit_id = RealmCommitId::from_digest([63; 32]);
+        next_accepted.commit.commit_id = StreamCommitId::from_digest([63; 32]);
         next_accepted.commit.previous_commit_ref =
             Some(historical_predecessor.commit.commit_id.clone());
         next_accepted.commit.stream_position = historical_predecessor.commit.stream_position + 1;
@@ -5563,6 +5649,10 @@ mod tests {
         next_request.target_epoch = next_epoch;
         next_request.target_commit_event_ref = next_accepted.event.event_id.clone();
         let next_roster = ArkretMlsRosterMaterial {
+            sidecar_origin: Some((
+                test_account("ak:did_core:web:alice.example"),
+                arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired,
+            )),
             pages: signed_test_roster_pages(
                 &next_records,
                 &next_manifest,
@@ -5630,7 +5720,7 @@ mod tests {
                 .install_accepted_mls_commit(
                     &next_accepted,
                     &next_base,
-                    &ArkretMlsRosterMaterial {
+                    &ArkretMlsRosterMaterial { sidecar_origin: Some((test_account("ak:did_core:web:alice.example"),arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired)),
                         request: next_roster.request.clone(),
                         pages: Vec::new(),
                         genesis_material: next_roster.genesis_material.clone(),
@@ -5665,7 +5755,7 @@ mod tests {
                     0 => predecessor.event.event_id = FIXTURE_EVENT_13.clone(),
                     1 => {
                         predecessor.event.scope_ref = ScopeRef::Realm {
-                            realm_id: realm_id.clone(),
+                            realm_id: FIXTURE_REALM.clone(),
                         }
                     }
                     2 => predecessor.event.payload.clear(),
@@ -5738,7 +5828,7 @@ mod tests {
                     == Some(ordinary_head)
             );
             let mut other_target = continued_target.clone();
-            other_target.commit.commit_id = RealmCommitId::from_digest([95; 32]);
+            other_target.commit.commit_id = StreamCommitId::from_digest([95; 32]);
             assert!(
                 progress
                     .mls_replay_continuation(&scope, &other_target)
@@ -5891,7 +5981,7 @@ mod tests {
             .unwrap();
         let next_reference = CommittedEventRef {
             event_id: FIXTURE_EVENT_13.clone(),
-            commit_id: RealmCommitId::from_digest([64; 32]),
+            commit_id: StreamCommitId::from_digest([64; 32]),
             stream_ref: next_accepted.commit.stream_ref.clone(),
             stream_position: 4,
         };
@@ -5912,10 +6002,10 @@ mod tests {
     #[test]
     fn accepted_native_content_retries_after_reopen_preserve_authenticated_cache() {
         use arkret::{
-            Base64UrlString, CommitStreamRef, CommittedEventFullView, DetachedObjectSignature,
-            DetachedSignatureAlgorithm, DetachedSignatureContext, DidUrl, Event, EventKind, Hash,
-            MlsGovernanceBindingPayload, MlsWelcomeRecipientEndpoint, RealmCommit,
-            RealmCommitAuthorityRef, RealmCommitId,
+            Base64UrlString, CommittedEventFullView, DetachedObjectSignature,
+            DetachedSignatureAlgorithm, DetachedSignatureContext, DidUrl, EndpointId, Event,
+            EventKind, Hash, MlsGovernanceBindingPayload, StreamCommit, StreamCommitAuthorityRef,
+            StreamCommitId, StreamRef,
         };
         use arkret_wire::{KeypackageClaimId, MlsWelcomeDeliveryId};
         // A real two-member RFC fixture. Structural Commit signatures here are
@@ -5924,7 +6014,6 @@ mod tests {
         let store = FileArkretCryptoStore::for_account(home.path(), "retry", "bob");
         store.ensure_created().unwrap();
         let scope = ScopeRef::Sidecar {
-            realm_id: FIXTURE_REALM.clone(),
             sidecar_id: arkret::SidecarId::from_event_id(&FIXTURE_EVENT_1),
         };
         let alice_actor = ActorId::account(test_account("ak:did_core:web:alice.example"));
@@ -5962,27 +6051,24 @@ mod tests {
                 .unwrap()
                 .to_string(),
         );
-        let ScopeRef::Sidecar {
-            realm_id,
-            sidecar_id,
-        } = &scope
-        else {
+        let ScopeRef::Sidecar { sidecar_id } = &scope else {
             unreachable!()
         };
         let binding = MlsGovernanceBindingPayload::sidecar(
-            realm_id.clone(),
             sidecar_id.clone(),
             Some(FIXTURE_EVENT_1.clone()),
             0,
             1,
             0,
             arkret::sidecar_participant_authority_digest(
-                sidecar_id,
-                realm_id,
+                &arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
+                &FIXTURE_REALM,
                 &test_account("ak:did_core:web:alice.example"),
+                &FIXTURE_EVENT_1,
                 &[arkret::SidecarParticipantAuthorityAgent {
-                    agent_id: DidCoreId::new("ak:did_core:web:bob.example").unwrap(),
-                    join_event_ref: FIXTURE_EVENT_1.clone(),
+                    agent_account_id: test_account("ak:did_core:web:bob.example"),
+                    admission_generation: 1,
+                    agent_join_event_ref: FIXTURE_EVENT_1.clone(),
                 }],
             )
             .unwrap(),
@@ -6014,7 +6100,7 @@ mod tests {
             event: Event {
                 event_id: FIXTURE_EVENT_2.clone(),
                 kind: EventKind::MlsCommit,
-                realm_id: realm_id.clone(),
+
                 scope_ref: scope.clone(),
                 actor_id: alice_actor,
                 executed_by: None,
@@ -6026,20 +6112,20 @@ mod tests {
                 payload: payload.into_iter().collect(),
                 producer_proof: None,
             },
-            commit: RealmCommit {
-                commit_id: RealmCommitId::from_digest([61; 32]),
-                realm_id: realm_id.clone(),
-                stream_ref: CommitStreamRef::from_scope(&scope, None).unwrap(),
+            commit: StreamCommit {
+                commit_id: StreamCommitId::from_digest([61; 32]),
+
+                stream_ref: StreamRef::from_scope(&scope, None).unwrap(),
                 stream_position: 2,
-                previous_commit_ref: Some(RealmCommitId::from_digest([60; 32])),
+                previous_commit_ref: Some(StreamCommitId::from_digest([60; 32])),
                 event_ref: FIXTURE_EVENT_2.clone(),
                 governance_generation: 0,
-                authority_ref: RealmCommitAuthorityRef::GenesisOrChangeEvent(
+                authority_ref: StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     FIXTURE_EVENT_1.clone(),
                 ),
                 committed_at: Utc::now(),
                 producer_signer_fact_digest: None,
-                signature: signature(DetachedSignatureContext::RealmCommit),
+                signature: signature(DetachedSignatureContext::StreamCommit),
             },
         };
         let delivery = MlsWelcomeDelivery {
@@ -6047,11 +6133,11 @@ mod tests {
                 "ak:mls_welcome_delivery:01904100-0000-7000-8000-000000000004",
             )
             .unwrap(),
-            realm_id: realm_id.clone(),
+
             effective_scope: scope.clone(),
             commit_event_ref: FIXTURE_EVENT_2.clone(),
             recipient_actor_id: bob_actor,
-            recipient_endpoint: MlsWelcomeRecipientEndpoint::AgentRuntime {
+            recipient_endpoint: EndpointId::AgentRuntime {
                 verification_method: bob_method,
             },
             keypackage_claim_ref: add.welcome.keypackage_claim_ref.clone(),
@@ -6102,8 +6188,8 @@ mod tests {
             .unwrap();
         let reference = CommittedEventRef {
             event_id: FIXTURE_EVENT_9.clone(),
-            commit_id: RealmCommitId::from_digest([62; 32]),
-            stream_ref: CommitStreamRef::from_scope(&scope, None).unwrap(),
+            commit_id: StreamCommitId::from_digest([62; 32]),
+            stream_ref: StreamRef::from_scope(&scope, None).unwrap(),
             stream_position: 3,
         };
         let read = |store: &FileArkretCryptoStore, payload: &EncryptedPayload| {
@@ -6134,8 +6220,8 @@ mod tests {
         let stable = std::fs::read(store.path()).unwrap();
         assert!(!String::from_utf8_lossy(&stable).contains("durable private request"));
         let other_stream = CommittedEventRef {
-            stream_ref: CommitStreamRef::Realm {
-                realm_id: realm_id.clone(),
+            stream_ref: StreamRef::Realm {
+                realm_id: FIXTURE_REALM.clone(),
             },
             ..reference.clone()
         };
@@ -6179,19 +6265,20 @@ mod tests {
                 .to_string(),
         );
         let next_binding = MlsGovernanceBindingPayload::sidecar(
-            realm_id.clone(),
             sidecar_id.clone(),
             Some(FIXTURE_EVENT_2.clone()),
             1,
             2,
             0,
             arkret::sidecar_participant_authority_digest(
-                sidecar_id,
-                realm_id,
+                &arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
+                &FIXTURE_REALM,
                 &test_account("ak:did_core:web:alice.example"),
+                &FIXTURE_EVENT_1,
                 &[arkret::SidecarParticipantAuthorityAgent {
-                    agent_id: DidCoreId::new("ak:did_core:web:bob.example").unwrap(),
-                    join_event_ref: FIXTURE_EVENT_1.clone(),
+                    agent_account_id: test_account("ak:did_core:web:bob.example"),
+                    admission_generation: 1,
+                    agent_join_event_ref: FIXTURE_EVENT_1.clone(),
                 }],
             )
             .unwrap(),
@@ -6213,7 +6300,7 @@ mod tests {
         accepted_next.event.payload =
             serde_json::from_value(serde_json::to_value(next_payload).unwrap()).unwrap();
         accepted_next.commit.event_ref = FIXTURE_EVENT_6.clone();
-        accepted_next.commit.commit_id = RealmCommitId::from_digest([64; 32]);
+        accepted_next.commit.commit_id = StreamCommitId::from_digest([64; 32]);
         accepted_next.commit.previous_commit_ref = Some(accepted.commit.commit_id.clone());
         accepted_next.commit.stream_position = 4;
         let base = arkret::MlsGroupValue {
@@ -6230,8 +6317,13 @@ mod tests {
             public_tree_ref: arkret::BlobRef::from_bytes(b"unused public tree"),
         };
         let roster = ArkretMlsRosterMaterial {
+            sidecar_origin: Some((
+                test_account("ak:did_core:web:alice.example"),
+                arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired,
+            )),
             request: arkret::MlsMemberRosterAuthorityReadRequestBody {
-                realm_id: realm_id.clone(),
+                installation_nonce: None,
+                full_manifest_digest: None,
                 effective_scope: scope.clone(),
                 mls_group_id: alice_group.group_id(),
                 target_commit_event_ref: FIXTURE_EVENT_6.clone(),
@@ -6241,7 +6333,6 @@ mod tests {
             },
             pages: Vec::new(),
             genesis_material: arkret::MlsGroupStateMaterialResponseBody {
-                realm_id: realm_id.clone(),
                 effective_scope: scope.clone(),
                 mls_group_id: alice_group.group_id(),
                 epoch: Default::default(),
@@ -6289,7 +6380,6 @@ mod tests {
         )
         .unwrap();
         let scope = ScopeRef::Sidecar {
-            realm_id: FIXTURE_REALM.clone(),
             sidecar_id: arkret::SidecarId::from_event_id(&FIXTURE_EVENT_1),
         };
         let actor = ActorId::account(account);
@@ -6319,6 +6409,18 @@ mod tests {
         )
         .unwrap();
         let context = &material.content_context.root_context;
+        state.sidecar_root_backups.insert(
+            material.content_context.root_ref.clone(),
+            material.protection.backup_refs[0].clone(),
+        );
+        state.sidecar_content_strategies.insert(
+            arkret::SidecarId::from_event_id(&FIXTURE_EVENT_1),
+            (
+                test_account("ak:did_core:web:alice.example"),
+                context.encryption_backup_strategy,
+                context.backup_strategy_ref.clone(),
+            ),
+        );
         state
             .mls_station_currents
             .entry(group_id.clone())
@@ -6363,8 +6465,8 @@ mod tests {
             .try_decrypt_accepted_content_block_detailed(
                 &CommittedEventRef {
                     event_id: FIXTURE_EVENT_2.clone(),
-                    commit_id: arkret::RealmCommitId::from_digest([99; 32]),
-                    stream_ref: arkret::CommitStreamRef::from_scope(&scope, None).unwrap(),
+                    commit_id: arkret::StreamCommitId::from_digest([99; 32]),
+                    stream_ref: arkret::StreamRef::from_scope(&scope, None).unwrap(),
                     stream_position: 1,
                 },
                 &request,
@@ -6443,7 +6545,6 @@ mod tests {
             );
         }
         let other_scope = ScopeRef::Sidecar {
-            realm_id: FIXTURE_REALM.clone(),
             sidecar_id: arkret::SidecarId::from_event_id(&FIXTURE_EVENT_2),
         };
         assert!(matches!(
@@ -6521,7 +6622,7 @@ mod tests {
                     "actor_profiles": {},
                     "realm_metadata": {
                         "title": "Direct conversation",
-                        "collaboration_role": "direct_conversation"
+                        "purpose": "direct_conversation"
                     },
                     "e2ee_epoch": null
                 }
@@ -6576,6 +6677,40 @@ mod tests {
     }
 
     #[test]
+    fn private_genesis_cannot_seed_ordinary_mls_current() {
+        let home = temp_home("private-current-purpose");
+        let store = FileArkretCryptoStore::for_account(&home, "c1", "agent");
+        let genesis = arkret::RealmGenesis::sidecar(
+            arkret::GenesisSalt::generate().unwrap(),
+            arkret::TrustDomainId::new("ak:trust_domain:station.example").unwrap(),
+            arkret::SecurityClass::Standard,
+            &arkret::AccountId::new(
+                DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
+                DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+            ),
+            FIXTURE_REALM_B.clone(),
+            arkret::SidecarEncryptionMode::MlsRequired,
+        )
+        .unwrap();
+        let entry = CurrentState::Value {
+            selector: arkret::CurrentSelector::RealmGenesis,
+            source_stream_ref: arkret::StreamRef::Realm {
+                realm_id: FIXTURE_REALM.clone(),
+            },
+            revision: arkret::CurrentRevision {
+                commit_id: arkret::StreamCommitId::from_digest([3; 32]),
+                stream_position: 0,
+            },
+            value: serde_json::to_value(genesis).unwrap(),
+        };
+        assert!(
+            store
+                .record_verified_mls_current_entries(&FIXTURE_REALM, &[entry])
+                .is_err()
+        );
+    }
+
+    #[test]
     fn verified_direct_genesis_classifies_agent_chat_without_prejoin_history() {
         let home = temp_home("direct-current-purpose");
         let store = FileArkretCryptoStore::for_account(&home, "c1", "agent");
@@ -6594,11 +6729,11 @@ mod tests {
         .unwrap();
         let mut entry = CurrentState::Value {
             selector: arkret::CurrentSelector::RealmGenesis,
-            source_stream_ref: arkret::CommitStreamRef::Realm {
+            source_stream_ref: arkret::StreamRef::Realm {
                 realm_id: FIXTURE_REALM_B.clone(),
             },
             revision: arkret::CurrentRevision {
-                commit_id: arkret::RealmCommitId::from_digest([3; 32]),
+                commit_id: arkret::StreamCommitId::from_digest([3; 32]),
                 stream_position: 0,
             },
             value: serde_json::to_value(genesis).unwrap(),
@@ -6616,7 +6751,7 @@ mod tests {
         let CurrentState::Value {
             source_stream_ref, ..
         } = &mut entry;
-        *source_stream_ref = arkret::CommitStreamRef::Realm {
+        *source_stream_ref = arkret::StreamRef::Realm {
             realm_id: FIXTURE_REALM.clone(),
         };
         store
@@ -6715,18 +6850,17 @@ mod tests {
             value: base64::engine::general_purpose::STANDARD_NO_PAD.encode([42; 32]),
         };
         for stream_ref in [
-            arkret::CommitStreamRef::Realm {
+            arkret::StreamRef::Realm {
                 realm_id: other_realm,
             },
-            arkret::CommitStreamRef::Sidecar {
-                realm_id: realm_id.clone(),
+            arkret::StreamRef::Sidecar {
                 sidecar_id: arkret::SidecarId::from_event_id(&event),
             },
         ] {
             let head = arkret::CommitStreamHead {
                 stream_ref,
                 stream_position: 3,
-                commit_id: arkret::RealmCommitId::from_digest([45; 32]),
+                commit_id: arkret::StreamCommitId::from_digest([45; 32]),
             };
             let error = store
                 .seal_online_presence_signal(
@@ -6796,11 +6930,11 @@ mod tests {
             value: base64::engine::general_purpose::STANDARD_NO_PAD.encode([27; 32]),
         };
         let head = arkret::CommitStreamHead {
-            stream_ref: arkret::CommitStreamRef::Realm {
+            stream_ref: arkret::StreamRef::Realm {
                 realm_id: FIXTURE_REALM.clone(),
             },
             stream_position: 1,
-            commit_id: arkret::RealmCommitId::from_digest([27; 32]),
+            commit_id: arkret::StreamCommitId::from_digest([27; 32]),
         };
         let first = store
             .seal_online_presence_signal(
