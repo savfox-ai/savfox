@@ -90,3 +90,20 @@ fn test_apply_patch_cli_stdin_add_and_update() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn invalid_later_hunk_leaves_the_directory_untouched() -> anyhow::Result<()> {
+    let tmp = tempdir()?;
+    let result = apply_patch_command()?
+        .current_dir(tmp.path())
+        .arg("*** Begin Patch\n*** Add File: created.txt\n+hello\n*** Update File: missing.txt\n@@\n-old\n+new\n*** End Patch")
+        .assert()
+        .failure()
+        .stdout("");
+    assert!(
+        String::from_utf8_lossy(&result.get_output().stderr)
+            .contains("Failed to read file to update missing.txt")
+    );
+    assert_eq!(fs::read_dir(tmp.path())?.count(), 0);
+    Ok(())
+}
