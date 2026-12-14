@@ -286,13 +286,27 @@ fn stop_server(
     let deadline = Instant::now() + grace;
     let mut closed = false;
     while child.try_wait()?.is_none() {
-        if !closed && let Ok(mut pipe) = stdin.try_lock() {
-            pipe.take();
-            closed = true;
+        if !closed {
+            match stdin.try_lock() {
+                Ok(mut pipe) => {
+                    pipe.take();
+                    closed = true;
+                }
+                Err(std::sync::TryLockError::Poisoned(err)) => {
+                    err.into_inner().take();
+                    closed = true;
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            child.kill()?;
+            // The server may have exited between try_wait and kill.
+            if let Err(err) = child.kill()
+                && child.try_wait()?.is_none()
+            {
+                return Err(err);
+            }
             child.wait()?;
             break;
         }
@@ -373,6 +387,17 @@ mod shutdown_tests {
         let (mut child, pipe) = server("eof");
         stop_server(&mut child, &pipe, Duration::from_secs(5)).unwrap();
         assert!(pipe.lock().unwrap().is_none());
+        assert!(child.try_wait().unwrap().unwrap().success());
+    }
+
+    #[test]
+    fn poisoned_pipe_still_delivers_eof() {
+        let (mut child, pipe) = server("eof");
+        let _ = std::panic::catch_unwind(|| {
+            let _writer = pipe.lock().unwrap();
+            panic!("simulate failed writer");
+        });
+        stop_server(&mut child, &pipe, Duration::from_secs(5)).unwrap();
         assert!(child.try_wait().unwrap().unwrap().success());
     }
 
