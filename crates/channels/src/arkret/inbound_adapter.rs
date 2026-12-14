@@ -1,11 +1,10 @@
-//! Adapt Arkret account-stream Events and Notifications into savfox internal
-//! commands.
+//! Adapt Arkret account-stream Events into savfox internal commands.
 //!
 //! Frame-level parsing (NDJSON `Delta` / `CatchupComplete` / etc.) is provided
 //! by the Arkret SDK
 //! (`arkret::AccountSubscribeFrame` / [`AccountSubscribeFrame::from_ndjson_line`]).
-//! This module owns the host-dispatch boundary: given an SDK Event or a
-//! Notification projection, decide whether Savfox should dispatch and how.
+//! This module owns the host-dispatch boundary: given an SDK Event, decide
+//! whether Savfox should dispatch and how.
 
 use arkret::EventPayloadExt as _;
 use garth::{DecodedInbound, InboundDecoder};
@@ -86,7 +85,6 @@ pub enum ArkretInboundSkipReason {
     EncryptedContent,
     PlaintextSidecar,
     UnsupportedContentKind(String),
-    UnsupportedNotificationKind(String),
     LoopbackFromAccount,
     ContentReadNotGranted,
     EmptyBody,
@@ -358,204 +356,6 @@ pub fn parse_event_values_for_account(
     ArkretInboundParseResult { events, skipped }
 }
 
-/// Walk an account-stream `notifications` delta and extract task-oriented
-/// notifications that should wake the configured savfox agent.
-///
-/// The Arkret v1 account stream carries notification projection deltas at the
-/// top level as either `{ "events": [...] }`, `{ "items": [...] }`, or a raw
-/// array. Savfox only dispatches `assignment` and `schedule` notifications here:
-/// message/mention notifications are already represented by visible
-/// accepted `ak.message.create` events, and dispatching both would double-wake
-/// the agent.
-#[must_use]
-pub fn parse_notification_delta_for_account(
-    notifications_value: &Value,
-    account: &ArkretAccountConfig,
-) -> ArkretInboundParseResult {
-    let mut events = Vec::new();
-    let mut skipped = Vec::new();
-    let Some(notifications) = notification_items(notifications_value) else {
-        return ArkretInboundParseResult { events, skipped };
-    };
-    for raw_notification in notifications {
-        match classify_notification_event(raw_notification, &account.id, &account.principal_id) {
-            ArkretInboundEventOutcome::Dispatchable(parsed) => {
-                if let Some(reason) = dispatch_skip_reason(&parsed, account) {
-                    skipped.push(ArkretInboundSkippedEvent {
-                        account_id: parsed.account_id.clone(),
-                        event_id: Some(parsed.event_id.clone()),
-                        realm_id: Some(parsed.realm_id.clone()),
-                        chat_type: parsed.chat_type.clone(),
-                        participant_count: parsed.participant_count,
-                        sender_did: Some(parsed.sender_did.clone()),
-                        sender_actor_id: None,
-                        strand_id: parsed.strand_id.clone(),
-                        reply_to: parsed.thread_root_id.clone(),
-                        encrypted_payload: None,
-                        encrypted_metadata_payload: None,
-                        accepted_ref: None,
-                        accepted_view: None,
-                        source_track_name: None,
-                        causal_after_event_ids: Vec::new(),
-                        reason,
-                    });
-                } else {
-                    events.push(*parsed);
-                }
-            }
-            ArkretInboundEventOutcome::Skip(event) => skipped.push(*event),
-        }
-    }
-    ArkretInboundParseResult { events, skipped }
-}
-
-fn notification_items(value: &Value) -> Option<&Vec<Value>> {
-    if value.is_null() {
-        return None;
-    }
-    value
-        .get("events")
-        .and_then(Value::as_array)
-        .or_else(|| value.get("items").and_then(Value::as_array))
-        .or_else(|| value.as_array())
-}
-
-fn classify_notification_event(
-    notification: &Value,
-    account_id: &str,
-    principal_id: &str,
-) -> ArkretInboundEventOutcome {
-    let Some(notification_kind) = notification_kind(notification) else {
-        return skip_notification(
-            notification,
-            account_id,
-            ArkretInboundSkipReason::MissingRequiredField("notification_kind"),
-        );
-    };
-    if !matches!(notification_kind, "assignment" | "schedule") {
-        return skip_notification(
-            notification,
-            account_id,
-            ArkretInboundSkipReason::UnsupportedNotificationKind(notification_kind.to_owned()),
-        );
-    }
-    let Some(event_id) = notification_identity(notification) else {
-        return skip_notification(
-            notification,
-            account_id,
-            ArkretInboundSkipReason::MissingRequiredField("notification_id|source_event_id"),
-        );
-    };
-    let Some(realm_id) = notification_string(notification, &["realm_id"]) else {
-        return skip_notification(
-            notification,
-            account_id,
-            ArkretInboundSkipReason::MissingRequiredField("realm_id"),
-        );
-    };
-    let Ok(typed_realm_id) = arkret::RealmId::new(realm_id.clone()) else {
-        return skip_notification(
-            notification,
-            account_id,
-            ArkretInboundSkipReason::MissingRequiredField("valid realm_id"),
-        );
-    };
-    let body = notification_body(notification_kind, notification);
-    let sender_did = notification_sender(notification, principal_id);
-    ArkretInboundEventOutcome::Dispatchable(Box::new(ArkretInboundEvent {
-        account_id: account_id.to_owned(),
-        event_id,
-        realm_id,
-        scope_ref: arkret::ScopeRef::Realm {
-            realm_id: typed_realm_id,
-        },
-        chat_type: None,
-        participant_count: None,
-        strand_id: notification_strand_id(notification),
-        sender_did,
-        sender_actor_id: None,
-        body,
-        thread_root_id: None,
-        mentioned_account_ids: Vec::new(),
-        sidecar_exchange: None,
-    }))
-}
-
-fn notification_kind(notification: &Value) -> Option<&str> {
-    notification_string_ref(notification, &["notification_kind", "kind"])
-}
-
-fn notification_identity(notification: &Value) -> Option<String> {
-    notification_string(notification, &["notification_id", "id"])
-        .or_else(|| notification_string(notification, &["source_event_id", "event_id"]))
-}
-
-fn notification_sender(notification: &Value, principal_id: &str) -> String {
-    notification_string(
-        notification,
-        &["source_actor_id", "sender_actor_id", "sender"],
-    )
-    .or_else(|| {
-        notification_string(notification, &["actor_id"])
-            .filter(|actor| !actor.eq_ignore_ascii_case(principal_id) && actor.starts_with("did:"))
-    })
-    .unwrap_or_else(|| "arkret:notification".to_owned())
-}
-
-fn notification_strand_id(notification: &Value) -> Option<String> {
-    notification_string(notification, &["strand_id"]).or_else(|| {
-        notification_string(notification, &["source_ref"])
-            .filter(|source_ref| source_ref.starts_with("ak:strand:"))
-    })
-}
-
-fn notification_body(notification_kind: &str, notification: &Value) -> String {
-    let mut parts = Vec::new();
-    let summary = notification_string(notification, &["body", "preview", "title"])
-        .filter(|value| !value.trim().is_empty());
-    match notification_kind {
-        "assignment" => {
-            parts.push("Arkret assignment notification: you were assigned to a Strand.".to_owned())
-        }
-        "schedule" => parts.push(
-            "Arkret schedule notification: a due date or calendar schedule changed.".to_owned(),
-        ),
-        _ => parts.push(format!("Arkret {notification_kind} notification.")),
-    }
-    if let Some(summary) = summary {
-        parts.push(format!("Summary: {summary}"));
-    }
-    if let Some(strand_id) = notification_strand_id(notification) {
-        parts.push(format!("strand_id: {strand_id}"));
-    }
-    if let Some(source_event_id) =
-        notification_string(notification, &["source_event_id", "event_id"])
-    {
-        parts.push(format!("source_event_id: {source_event_id}"));
-    }
-    if let Some(source_actor_id) = notification_string(
-        notification,
-        &["source_actor_id", "sender_actor_id", "sender", "actor_id"],
-    ) {
-        parts.push(format!("source_actor_id: {source_actor_id}"));
-    }
-    parts.join("\n")
-}
-
-fn notification_string(notification: &Value, keys: &[&str]) -> Option<String> {
-    notification_string_ref(notification, keys).map(str::to_owned)
-}
-
-fn notification_string_ref<'a>(notification: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter().find_map(|key| {
-        notification
-            .get(*key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    })
-}
-
 fn skip_event(
     event: &Value,
     account_id: &str,
@@ -650,34 +450,6 @@ fn skip_sdk_event(
         sender_did: Some(event.actor_id.signing_principal_id().as_str().to_owned()),
         sender_actor_id: Some(event.actor_id.clone()),
         strand_id: None,
-        reply_to: None,
-        encrypted_payload: None,
-        encrypted_metadata_payload: None,
-        accepted_ref: None,
-        accepted_view: None,
-        source_track_name: None,
-        causal_after_event_ids: Vec::new(),
-        reason,
-    }))
-}
-
-fn skip_notification(
-    notification: &Value,
-    account_id: &str,
-    reason: ArkretInboundSkipReason,
-) -> ArkretInboundEventOutcome {
-    ArkretInboundEventOutcome::Skip(Box::new(ArkretInboundSkippedEvent {
-        account_id: account_id.to_owned(),
-        event_id: notification_identity(notification),
-        realm_id: notification_string(notification, &["realm_id"]),
-        chat_type: None,
-        participant_count: None,
-        sender_did: notification_string(
-            notification,
-            &["source_actor_id", "sender_actor_id", "sender", "actor_id"],
-        ),
-        sender_actor_id: None,
-        strand_id: notification_strand_id(notification),
         reply_to: None,
         encrypted_payload: None,
         encrypted_metadata_payload: None,
@@ -1126,100 +898,5 @@ mod tests {
             result.skipped[0].reason,
             ArkretInboundSkipReason::EncryptedContent
         );
-    }
-
-    #[test]
-    fn parse_notification_delta_dispatches_assignment() {
-        let account = make_account(Some(REALM_1.as_str()));
-        let notifications = json!({
-            "events": [{
-                "notification_id": "ak:notification:n1",
-                "notification_kind": "assignment",
-                "realm_id": REALM_1.as_str(),
-                "strand_id": "ak:strand:s1",
-                "source_event_id": "ak:event:rel1",
-                "source_actor_id": "ak:did_core:web:example.org:user-alice",
-                "body": "You were assigned to a Strand."
-            }]
-        });
-
-        let result = parse_notification_delta_for_account(&notifications, &account);
-
-        assert_eq!(result.skipped, Vec::new());
-        assert_eq!(result.events.len(), 1);
-        let event = &result.events[0];
-        assert_eq!(event.event_id, "ak:notification:n1");
-        assert_eq!(event.realm_id, REALM_1.as_str());
-        assert_eq!(
-            event.sender_did,
-            "ak:did_core:web:example.org:user-alice".to_owned()
-        );
-        assert_eq!(event.strand_id.as_deref(), Some("ak:strand:s1"));
-        assert_eq!(event.thread_root_id, None);
-        assert!(event.body.contains("assignment notification"));
-        assert!(event.body.contains("source_event_id: ak:event:rel1"));
-    }
-
-    #[test]
-    fn parse_notification_delta_dispatches_schedule_array_shape() {
-        let account = make_account(None);
-        let notifications = json!([{
-            "id": "ak:notification:n2",
-            "kind": "schedule",
-            "realm_id": REALM_1.as_str(),
-            "source_ref": "ak:strand:s2",
-            "source_event_id": "ak:event:update1",
-            "sender": "ak:did_core:web:example.org:user-bob"
-        }]);
-
-        let result = parse_notification_delta_for_account(&notifications, &account);
-
-        assert_eq!(result.events.len(), 1);
-        assert_eq!(result.events[0].event_id, "ak:notification:n2");
-        assert_eq!(result.events[0].strand_id.as_deref(), Some("ak:strand:s2"));
-        assert_eq!(result.events[0].thread_root_id, None);
-        assert!(result.events[0].body.contains("schedule notification"));
-    }
-
-    #[test]
-    fn parse_notification_delta_skips_unsupported_kind() {
-        let account = make_account(None);
-        let notifications = json!({
-            "events": [{
-                "notification_id": "ak:notification:n3",
-                "notification_kind": "mention",
-                "realm_id": REALM_1.as_str(),
-                "source_event_id": "ak:event:msg1"
-            }]
-        });
-
-        let result = parse_notification_delta_for_account(&notifications, &account);
-
-        assert!(result.events.is_empty());
-        assert_eq!(result.skipped.len(), 1);
-        assert_eq!(
-            result.skipped[0].reason,
-            ArkretInboundSkipReason::UnsupportedNotificationKind("mention".to_owned())
-        );
-    }
-
-    #[test]
-    fn parse_notification_delta_accepts_any_realm_for_user_agent() {
-        let account = make_account(Some("ak:realm:allowed"));
-        let notifications = json!({
-            "events": [{
-                "notification_id": "ak:notification:n4",
-                "notification_kind": "assignment",
-                "realm_id": REALM_1.as_str(),
-                "strand_id": "ak:strand:s4",
-                "source_event_id": "ak:event:rel4"
-            }]
-        });
-
-        let result = parse_notification_delta_for_account(&notifications, &account);
-
-        assert_eq!(result.events.len(), 1);
-        assert!(result.skipped.is_empty());
-        assert_eq!(result.events[0].realm_id, REALM_1.as_str());
     }
 }

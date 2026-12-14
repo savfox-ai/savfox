@@ -108,8 +108,6 @@ impl FileArkretCryptoStore {
         }) {
             anyhow::ensure!(
                 packet.actor_id.as_account_id() == Some(owner)
-                    && packet.custodian_actor_id.is_none()
-                    && packet.custody_authorization_ref.is_none()
                     && packet
                         .signature_proof
                         .agent_authorization_event_ref

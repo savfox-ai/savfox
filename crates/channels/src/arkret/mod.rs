@@ -4,8 +4,8 @@
 //! * **agent** — Agent runtime configuration seeded from an Inkson bootstrap. Runtime keys use
 //!   `agent_key_proof` to mint short-lived DPoP-bound `ak.session.grant` credentials for protected
 //!   self endpoints.
-//! * **applet** — register this node as an Arkret Applet Service with managed Bot Devices
-//!   and Ed25519 event signing (see the [`applet`] and [`signer`] submodules).
+//! * **applet** — register this node as an Arkret Applet Service with managed Bot Devices and
+//!   Ed25519 event signing (see the [`applet`] and [`signer`] submodules).
 //!
 //! Principal provisioning is performed by Inkson/Arkret; this adapter consumes the resulting
 //! bootstrap and runtime-key authorization. Agent MLS identities reuse that authorized
@@ -15,9 +15,9 @@
 //!
 //! * [`config`] — typed wrapper for the saved `ChannelConfig` JSON, plus
 //!   `load_arkret_channel_configs` + `resolve_arkret_outbound_account_for_config`.
-//! * [`inbound_adapter`] — adapt Arkret SDK-decoded inbound Events and account notification deltas
-//!   into a savfox `ArkretInboundEvent` ready for the agent pipeline. Frame parsing itself lives in
-//!   the Arkret SDK (`AccountSubscribeFrame::from_ndjson_line`).
+//! * [`inbound_adapter`] — adapt Arkret SDK-decoded inbound Events into a savfox
+//!   `ArkretInboundEvent` ready for the agent pipeline. Frame parsing itself lives in the Arkret
+//!   SDK (`AccountSubscribeFrame::from_ndjson_line`).
 //! * [`client`] — thin wrapper around [`arkret::http_client::Client`]. Agent mode must use a
 //!   DPoP-bound client.
 //! * [`outbound`] — build a `ak.message.create` Event from `(realm_id, strand_id, body, actor)`.
@@ -78,8 +78,7 @@ pub use inbound_adapter::{
     ArkretInboundEvent, ArkretInboundEventOutcome, ArkretInboundParseResult,
     ArkretInboundSkipReason, ArkretInboundSkippedEvent, account_allows_event_read,
     classify_message_event, extract_message_event, parse_delta_frame_for_account,
-    parse_event_values_for_account, parse_notification_delta_for_account, should_dispatch_event,
-    structured_mention_account_ids,
+    parse_event_values_for_account, should_dispatch_event, structured_mention_account_ids,
 };
 pub use mls_leaf_authority::{VerifiedMlsLeafAuthority, verified_welcome_leaf_authority};
 pub use outbound::{

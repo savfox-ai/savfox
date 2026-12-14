@@ -2815,14 +2815,20 @@ fn arkret_runtime_key_claim_can_sign(
     channel_id: &str,
     values: &std::collections::HashMap<String, String>,
 ) -> bool {
-    ["baseUrl", "serviceId", "agentId", "principalControlRealmId", "controllerAccountId"]
-        .into_iter()
-        .all(|field| {
-            values
-                .get(&field_value_key(channel_id, field))
-                .map(|value| value.trim())
-                .is_some_and(|value| !value.is_empty())
-        })
+    [
+        "baseUrl",
+        "serviceId",
+        "agentId",
+        "principalControlRealmId",
+        "controllerAccountId",
+    ]
+    .into_iter()
+    .all(|field| {
+        values
+            .get(&field_value_key(channel_id, field))
+            .map(|value| value.trim())
+            .is_some_and(|value| !value.is_empty())
+    })
 }
 
 fn arkret_runtime_self_can_verify(
@@ -3658,7 +3664,10 @@ mod tests {
             json!(savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap())
         );
         assert_eq!(patch["baseUrl"], json!("https://arkret.example.org"));
-        assert_eq!(patch["serviceId"], json!("ak:did_core:web:arkret.example.org"));
+        assert_eq!(
+            patch["serviceId"],
+            json!("ak:did_core:web:arkret.example.org")
+        );
         assert_eq!(patch["agentId"], json!("ak:did_core:web:agent.example"));
         assert_eq!(
             patch["principalControlRealmId"],

@@ -1773,40 +1773,41 @@ fn arkret_pairing(
         });
     let verify_ctx = ctx.clone();
     let verify_generation = generation.clone();
-    let verify_self = sapid::button()
-        .label("Verify runtime-self & Save")
-        .enabled(ctx.scope.bond(move || {
-            !busy.get()
-                && !arkret_agent_is_bound("arkret", &values.get())
-                && arkret_runtime_self_can_verify("arkret", &values.get())
-        }))
-        .on_press(move || {
-            let ctx = verify_ctx.clone();
-            let generation = verify_generation.clone();
-            generation.set(generation.get().wrapping_add(1));
-            let current = generation.get();
-            ctx.clone().spawn(async move {
-                ui::set(busy, true);
-                ui::set(error, String::new());
-                let result =
-                    verify_arkret_runtime_self(&ctx, values, generation.clone(), current).await;
-                if generation.get() != current {
-                    return;
-                }
-                if let Err(message) = result {
-                    update(values, |values| {
-                        if !values.get(&arkret_pairing_state_key("arkret")).is_some_and(
-                            |state| matches!(state.as_str(), "save_failed" | "poll_failed"),
-                        ) {
-                            values
-                                .insert(arkret_pairing_state_key("arkret"), "error".to_owned());
-                        }
-                    });
-                    ui::set(error, message);
-                }
-                ui::set(busy, false);
+    let verify_self =
+        sapid::button()
+            .label("Verify runtime-self & Save")
+            .enabled(ctx.scope.bond(move || {
+                !busy.get()
+                    && !arkret_agent_is_bound("arkret", &values.get())
+                    && arkret_runtime_self_can_verify("arkret", &values.get())
+            }))
+            .on_press(move || {
+                let ctx = verify_ctx.clone();
+                let generation = verify_generation.clone();
+                generation.set(generation.get().wrapping_add(1));
+                let current = generation.get();
+                ctx.clone().spawn(async move {
+                    ui::set(busy, true);
+                    ui::set(error, String::new());
+                    let result =
+                        verify_arkret_runtime_self(&ctx, values, generation.clone(), current).await;
+                    if generation.get() != current {
+                        return;
+                    }
+                    if let Err(message) = result {
+                        update(values, |values| {
+                            if !values.get(&arkret_pairing_state_key("arkret")).is_some_and(
+                                |state| matches!(state.as_str(), "save_failed" | "poll_failed"),
+                            ) {
+                                values
+                                    .insert(arkret_pairing_state_key("arkret"), "error".to_owned());
+                            }
+                        });
+                        ui::set(error, message);
+                    }
+                    ui::set(busy, false);
+                });
             });
-        });
     let confirmed = ctx.scope.cage(false);
     let unbind_ctx = ctx.clone();
     let unbind = sapid::button()
@@ -1925,7 +1926,9 @@ async fn sign_arkret_runtime_key_claim(
     if current_arkret_mode(kind, &snapshot) == "applet" {
         return Err("Agent authorization is available in agent mode".to_owned());
     }
-    if !ensure_arkret_runtime_key_ref(ctx, values, kind, &mut snapshot, &generation, current).await? {
+    if !ensure_arkret_runtime_key_ref(ctx, values, kind, &mut snapshot, &generation, current)
+        .await?
+    {
         return Ok(());
     }
     let patch = build_channel_patch(kind, fields, &snapshot)?;
@@ -1986,7 +1989,9 @@ async fn verify_arkret_runtime_self(
         });
         return Ok(());
     }
-    if !ensure_arkret_runtime_key_ref(ctx, values, kind, &mut snapshot, &generation, current).await? {
+    if !ensure_arkret_runtime_key_ref(ctx, values, kind, &mut snapshot, &generation, current)
+        .await?
+    {
         return Ok(());
     }
     let patch = build_channel_patch(kind, fields, &snapshot)?;
