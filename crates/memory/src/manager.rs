@@ -236,10 +236,10 @@ impl MemoryManager {
 
     pub async fn search(&self, query: &str) -> Result<Vec<MemorySearchResult>, MemoryError> {
         if self.config.max_results == 0 {
-             return Ok(Vec::new());
-         }
-         let query_embedding = self.query_embedding(query).await?;
-         let storage = self.storage.read().await;
+            return Ok(Vec::new());
+        }
+        let query_embedding = self.query_embedding(query).await?;
+        let storage = self.storage.read().await;
         self.check_index(&storage).await?;
         let results = self
             .search
@@ -257,10 +257,10 @@ impl MemoryManager {
 
     pub async fn search_vector(&self, query: &str) -> Result<Vec<MemorySearchResult>, MemoryError> {
         if self.config.max_results == 0 {
-             return Ok(Vec::new());
-         }
-         let query_embedding = self.query_embedding(query).await?;
- 
+            return Ok(Vec::new());
+        }
+        let query_embedding = self.query_embedding(query).await?;
+
         let storage = self.storage.read().await;
         self.check_index(&storage).await?;
         let results = self
