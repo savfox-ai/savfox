@@ -42,3 +42,4 @@ target*
 
 # Local verification evidence and metadata.
 /artifacts/
+/docs/book/
