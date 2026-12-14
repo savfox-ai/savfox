@@ -1,7 +1,5 @@
 # 目录
 
-[简介](getting-started.md)
-
 # 用户指南
 
 - [快速开始](getting-started.md)
