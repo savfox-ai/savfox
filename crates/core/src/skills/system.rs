@@ -91,7 +91,7 @@ fn install_with_registry(
     let relative = Path::new(REGISTRY_SUBDIR).join(registry_dir_from_url(url));
     let target = savfox_home.as_path().join(&relative);
     let legacy = skills_root_dir.as_path().join(relative);
-    if legacy.is_dir() {
+    if !target.is_dir() && legacy.is_dir() {
         tracing::warn!(legacy = %legacy.display(), target = %target.display(),
             "leaving a legacy registry checkout untouched; compare local edits before removing it");
     }
