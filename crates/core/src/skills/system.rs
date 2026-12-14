@@ -48,6 +48,14 @@ pub(crate) fn install_system_skills(
     savfox_home: &Path,
     registry_config: Option<&savfox_config::types::RegistryConfig>,
 ) -> Result<(), SystemSkillsError> {
+    install_with_registry(savfox_home, registry_config, ensure_default_registry_cloned)
+}
+
+fn install_with_registry(
+    savfox_home: &Path,
+    registry_config: Option<&savfox_config::types::RegistryConfig>,
+    ensure_registry: impl FnOnce(&str, &Path),
+) -> Result<(), SystemSkillsError> {
     let savfox_home = AbsolutePathBuf::try_from(savfox_home)
         .map_err(|source| SystemSkillsError::io("normalize savfox home dir", source))?;
     let skills_root_dir = savfox_home
@@ -63,26 +71,31 @@ pub(crate) fn install_system_skills(
         .join(SYSTEM_SKILLS_MARKER_FILENAME)
         .map_err(|source| SystemSkillsError::io("resolve system skills marker path", source))?;
     let expected_fingerprint = embedded_system_skills_fingerprint();
-    if dest_system.as_path().is_dir()
-        && read_marker(&marker_path).is_ok_and(|marker| marker == expected_fingerprint)
-    {
-        // System skills are up to date. Still ensure the default registry is cloned.
-        ensure_default_registry_cloned(savfox_home.as_path(), registry_config);
-        return Ok(());
+    let current = dest_system.as_path().is_dir()
+        && read_marker(&marker_path).is_ok_and(|marker| marker == expected_fingerprint);
+    if !current {
+        if dest_system.as_path().exists() {
+            fs::remove_dir_all(dest_system.as_path()).map_err(|source| {
+                SystemSkillsError::io("remove existing system skills dir", source)
+            })?;
+        }
+
+        write_embedded_dir(&SYSTEM_SKILLS_DIR, &dest_system)?;
+        fs::write(marker_path.as_path(), format!("{expected_fingerprint}\n"))
+            .map_err(|source| SystemSkillsError::io("write system skills marker", source))?;
     }
 
-    if dest_system.as_path().exists() {
-        fs::remove_dir_all(dest_system.as_path())
-            .map_err(|source| SystemSkillsError::io("remove existing system skills dir", source))?;
+    // Match GitRegistry's home-relative path for every embedded cache state.
+    let default_config = savfox_config::types::RegistryConfig::default();
+    let url = &registry_config.unwrap_or(&default_config).git;
+    let relative = Path::new(REGISTRY_SUBDIR).join(registry_dir_from_url(url));
+    let target = savfox_home.as_path().join(&relative);
+    let legacy = skills_root_dir.as_path().join(relative);
+    if legacy.is_dir() {
+        tracing::warn!(legacy = %legacy.display(), target = %target.display(),
+            "leaving a legacy registry checkout untouched; compare local edits before removing it");
     }
-
-    write_embedded_dir(&SYSTEM_SKILLS_DIR, &dest_system)?;
-    fs::write(marker_path.as_path(), format!("{expected_fingerprint}\n"))
-        .map_err(|source| SystemSkillsError::io("write system skills marker", source))?;
-
-    // Clone the default registry on first install.
-    ensure_default_registry_cloned(skills_root_dir.as_path(), registry_config);
-
+    ensure_registry(url, &target);
     Ok(())
 }
 
@@ -99,23 +112,8 @@ fn registry_dir_from_url(git_url: &str) -> String {
         .join("/")
 }
 
-/// Clone the skill registry if its folder doesn't exist yet.
-///
-/// The registry is cloned to `{savfox_home}/registry/{domain}/{org}/{repo}`
-/// derived from the git URL. Uses the config if provided, otherwise falls
-/// back to the default registry URL.
-///
-/// This is a best-effort operation — failures are logged but do not
-/// prevent startup.
-fn ensure_default_registry_cloned(
-    savfox_home: &Path,
-    registry_config: Option<&savfox_config::types::RegistryConfig>,
-) {
-    let default_config = savfox_config::types::RegistryConfig::default();
-    let config = registry_config.unwrap_or(&default_config);
-    let git_url = &config.git;
-    let dir_name = registry_dir_from_url(git_url);
-    let registry_dir = savfox_home.join(REGISTRY_SUBDIR).join(&dir_name);
+/// A failed clone should not prevent use of embedded skills.
+fn ensure_default_registry_cloned(git_url: &str, registry_dir: &Path) {
     if registry_dir.is_dir() {
         return;
     }
@@ -130,13 +128,8 @@ fn ensure_default_registry_cloned(
     }
 
     match std::process::Command::new("git")
-        .args([
-            "clone",
-            "--depth",
-            "1",
-            git_url,
-            &registry_dir.to_string_lossy(),
-        ])
+        .args(["clone", "--depth", "1", "--", git_url])
+        .arg(registry_dir)
         .output()
     {
         Ok(output) if output.status.success() => {
@@ -247,6 +240,39 @@ impl SystemSkillsError {
 #[cfg(test)]
 mod tests {
     use super::{SYSTEM_SKILLS_DIR, collect_fingerprint_items};
+
+    #[test]
+    fn registry_target_is_independent_of_the_embedded_cache() {
+        let home = tempfile::tempdir().expect("home");
+        let config = savfox_config::types::RegistryConfig {
+            git: "https://example.org/org/skills.git".into(),
+        };
+        let relative = "registry/example.org/org/skills";
+        let target = home.path().join(relative);
+        let legacy = home.path().join("skills").join(relative);
+        let install = || {
+            super::install_with_registry(home.path(), Some(&config), |url, path| {
+                assert_eq!(url, config.git);
+                assert_eq!(path, target);
+            })
+            .expect("install skills");
+        };
+        install();
+        assert!(!legacy.exists());
+        for dir in [&target, &legacy] {
+            std::fs::create_dir_all(dir).expect("checkout");
+            std::fs::write(dir.join("local"), dir.to_string_lossy().as_bytes()).expect("edits");
+        }
+        install();
+        std::fs::write(home.path().join("skills/.system/.system.marker"), "old").expect("marker");
+        install();
+        for dir in [&target, &legacy] {
+            assert_eq!(
+                std::fs::read_to_string(dir.join("local")).expect("preserved"),
+                dir.to_string_lossy()
+            );
+        }
+    }
 
     #[test]
     fn fingerprint_traverses_nested_entries() {
