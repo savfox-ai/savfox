@@ -1,4 +1,3 @@
-use crate::embedding::EmbeddingProvider;
 use crate::storage::VectorStorage;
 use crate::types::{MemorySearchResult, SNIPPET_MAX_CHARS};
 
@@ -27,28 +26,18 @@ impl HybridSearch {
     pub async fn search(
         &self,
         storage: &VectorStorage,
-        provider: &dyn EmbeddingProvider,
+        query_embedding: &[f32],
         query: &str,
         limit: usize,
     ) -> Result<Vec<MemorySearchResult>, SearchError> {
-        let embedding_result = provider
-            .embed(&[query.to_owned()])
-            .await
-            .map_err(|e| SearchError::EmbeddingError(e.to_string()))?;
-
-        let [query_embedding] = embedding_result.embeddings.as_slice() else {
-            return Err(SearchError::EmbeddingError(
-                "expected one query vector".into(),
-            ));
-        };
-
+        let candidates = limit.saturating_mul(2);
         let vector_results = storage
-            .search_similar(query_embedding, limit * 2)
+            .search_similar(query_embedding, candidates)
             .await
             .map_err(|e| SearchError::StorageError(e.to_string()))?;
 
         let keyword_results = storage
-            .search_fts(query, limit * 2)
+            .search_fts(query, candidates)
             .await
             .map_err(|e| SearchError::StorageError(e.to_string()))?;
 
@@ -150,6 +139,7 @@ impl HybridSearch {
             b.score
                 .partial_cmp(&a.score)
                 .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.chunk.id.cmp(&b.chunk.id))
         });
         results.truncate(limit);
 
@@ -181,9 +171,6 @@ fn create_snippet(content: &str) -> String {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SearchError {
-    #[error("Embedding error: {0}")]
-    EmbeddingError(String),
-
     #[error("Storage error: {0}")]
     StorageError(String),
 }
