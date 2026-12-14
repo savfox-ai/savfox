@@ -41,10 +41,24 @@ pub fn canonical_provider_id(provider_id: &str) -> String {
 /// Three-state result so callers can distinguish "no entry for this provider"
 /// (`None`) from "registered but no default URL" (`Some(None)` — currently only
 /// `"other"`, the catch-all custom OpenAI-compatible slot).
-#[must_use]
-pub fn provider_default_base_url_entry(provider_id: &str) -> Option<Option<&'static str>> {
-    let canonical = canonical_provider_id(provider_id);
-    match canonical.as_str() {
+macro_rules! providers {
+    ($($id:literal => $url:expr),* $(,)?) => {
+        #[must_use]
+        pub fn known_provider_ids() -> &'static [&'static str] {
+            &[$($id),*]
+        }
+
+        #[must_use]
+        pub fn provider_default_base_url_entry(provider_id: &str) -> Option<Option<&'static str>> {
+            match canonical_provider_id(provider_id).as_str() {
+                $($id => $url,)*
+                _ => None,
+            }
+        }
+    };
+}
+
+providers! {
         "abacus" => Some(Some("https://routellm.abacus.ai/v1")),
         "aihubmix" => Some(Some("https://aihubmix.com/v1")),
         "alibaba" => Some(Some(
@@ -140,8 +154,6 @@ pub fn provider_default_base_url_entry(provider_id: &str) -> Option<Option<&'sta
         "zhipuai" => Some(Some("https://open.bigmodel.cn/api/paas/v4")),
         "zhipuai-coding-plan" => Some(Some("https://open.bigmodel.cn/api/coding/paas/v4")),
         "volcengine" => Some(Some("https://ark.cn-beijing.volces.com/api/coding/v3")),
-        _ => None,
-    }
 }
 
 #[must_use]

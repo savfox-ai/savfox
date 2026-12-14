@@ -1,5 +1,12 @@
 import Foundation
 
+public struct DiscoveredGateway {
+    public let name: String
+    public let host: String
+    public let port: Int
+    public let version: String?
+}
+
 /// Discovers Savfox gateways on the local network via Bonjour/mDNS.
 public class GatewayDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
 
@@ -7,7 +14,7 @@ public class GatewayDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDe
     public static let serviceType = "_savfox-gw._tcp."
 
     /// Discovered gateways.
-    public private(set) var gateways: [GatewayClient.DiscoveredGateway] = []
+    public private(set) var gateways: [DiscoveredGateway] = []
 
     /// Delegate for discovery events.
     public weak var delegate: GatewayDiscoveryDelegate?
@@ -55,10 +62,10 @@ public class GatewayDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDe
 
     // MARK: - NetServiceDelegate
 
-    public func netServiceIdResolveAddress(_ sender: NetService) {
+    public func netServiceDidResolveAddress(_ sender: NetService) {
         guard let host = sender.hostName else { return }
 
-        let gateway = GatewayClient.DiscoveredGateway(
+        let gateway = DiscoveredGateway(
             name: sender.name,
             host: host,
             port: sender.port,
@@ -73,6 +80,6 @@ public class GatewayDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDe
 
 /// Delegate for gateway discovery events.
 public protocol GatewayDiscoveryDelegate: AnyObject {
-    func gatewayDiscovery(_ discovery: GatewayDiscovery, didDiscover gateway: GatewayClient.DiscoveredGateway)
-    func gatewayDiscovery(_ discovery: GatewayDiscovery, didUpdateGateways gateways: [GatewayClient.DiscoveredGateway])
+    func gatewayDiscovery(_ discovery: GatewayDiscovery, didDiscover gateway: DiscoveredGateway)
+    func gatewayDiscovery(_ discovery: GatewayDiscovery, didUpdateGateways gateways: [DiscoveredGateway])
 }

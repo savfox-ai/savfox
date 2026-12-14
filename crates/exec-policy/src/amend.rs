@@ -1,8 +1,8 @@
-use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use serde_json;
+use tempfile::NamedTempFile;
 use thiserror::Error;
 
 use crate::Decision;
@@ -20,36 +20,10 @@ pub enum AmendError {
     },
     #[error("failed to format prefix tokens: {source}")]
     SerializePrefix { source: serde_json::Error },
-    #[error("failed to open policy file {path}: {source}")]
-    OpenPolicyFile {
-        path: PathBuf,
-        source: std::io::Error,
-    },
-    #[error("failed to write to policy file {path}: {source}")]
-    WritePolicyFile {
-        path: PathBuf,
-        source: std::io::Error,
-    },
-    #[error("failed to lock policy file {path}: {source}")]
-    LockPolicyFile {
-        path: PathBuf,
-        source: std::io::Error,
-    },
-    #[error("failed to seek policy file {path}: {source}")]
-    SeekPolicyFile {
-        path: PathBuf,
-        source: std::io::Error,
-    },
-    #[error("failed to read policy file {path}: {source}")]
-    ReadPolicyFile {
-        path: PathBuf,
-        source: std::io::Error,
-    },
-    #[error("failed to read metadata for policy file {path}: {source}")]
-    PolicyMetadata {
-        path: PathBuf,
-        source: std::io::Error,
-    },
+    #[error("failed to update policy {path}: {source}")]
+    Update { path: PathBuf, source: io::Error },
+    #[error("invalid candidate policy {path}: {source}")]
+    Invalid { path: PathBuf, source: crate::Error },
 }
 
 /// Note this session uses advisory file locking and performs blocking I/O, so it should be used
@@ -72,23 +46,18 @@ pub fn blocking_append_prefix_rule(
     decision: Decision,
 ) -> Result<(), AmendError> {
     let rule = format_prefix_rule(prefix, decision)?;
-
-    let dir = policy_path
-        .parent()
-        .ok_or_else(|| AmendError::MissingParent {
-            path: policy_path.to_path_buf(),
-        })?;
-    match std::fs::create_dir(dir) {
-        Ok(()) => {}
-        Err(ref source) if source.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(source) => {
-            return Err(AmendError::CreatePolicyDir {
-                dir: dir.to_path_buf(),
-                source,
-            });
+    edit_policy(policy_path, |contents| {
+        if contents.lines().any(|line| line == rule) {
+            return false;
         }
-    }
-    append_locked_line(policy_path, &rule)
+        if !contents.is_empty() && !contents.ends_with('\n') {
+            contents.push('\n');
+        }
+        contents.push_str(&rule);
+        contents.push('\n');
+        true
+    })?;
+    Ok(())
 }
 
 /// Remove one exact canonical prefix rule. Returns `true` when a rule changed.
@@ -98,47 +67,73 @@ pub fn blocking_remove_prefix_rule(
     decision: Decision,
 ) -> Result<bool, AmendError> {
     let rule = format_prefix_rule(prefix, decision)?;
-    if !policy_path.exists() {
-        return Ok(false);
-    }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(policy_path)
-        .map_err(|source| AmendError::OpenPolicyFile {
-            path: policy_path.to_path_buf(),
-            source,
-        })?;
-    file.lock().map_err(|source| AmendError::LockPolicyFile {
-        path: policy_path.to_path_buf(),
+    edit_policy(policy_path, |contents| {
+        let retained: String = contents
+            .split_inclusive('\n')
+            .filter(|line| line.trim_end_matches(['\r', '\n']) != rule)
+            .collect();
+        if retained.len() == contents.len() {
+            return false;
+        }
+        *contents = retained;
+        true
+    })
+}
+
+// Never lock the policy inode: replacing it would let a second writer lock
+// a different file. The sibling lock remains in place across all generations.
+fn edit_policy(path: &Path, edit: impl FnOnce(&mut String) -> bool) -> Result<bool, AmendError> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| AmendError::MissingParent { path: path.into() })?;
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    fs::create_dir_all(dir).map_err(|source| AmendError::CreatePolicyDir {
+        dir: dir.into(),
         source,
     })?;
-    let mut contents = String::new();
-    file.read_to_string(&mut contents)
-        .map_err(|source| AmendError::ReadPolicyFile {
-            path: policy_path.to_path_buf(),
-            source,
-        })?;
-    let original_count = contents.lines().count();
-    let retained = contents
-        .lines()
-        .filter(|line| *line != rule)
-        .collect::<Vec<_>>();
-    if retained.len() == original_count {
+    let fail = |source| AmendError::Update {
+        path: path.into(),
+        source,
+    };
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_added_extension("lock"))
+        .map_err(fail)?;
+    lock.lock().map_err(fail)?;
+    let (mut contents, permissions) = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => (
+            fs::read_to_string(path).map_err(fail)?,
+            Some(meta.permissions()),
+        ),
+        Ok(_) => return Err(fail(io::Error::other("policy must be a regular file"))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (String::new(), None),
+        Err(e) => return Err(fail(e)),
+    };
+    if !edit(&mut contents) {
         return Ok(false);
     }
-    let rewritten = if retained.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", retained.join("\n"))
-    };
-    file.set_len(0)
-        .and_then(|()| file.seek(SeekFrom::Start(0)).map(|_| ()))
-        .and_then(|()| file.write_all(rewritten.as_bytes()))
-        .map_err(|source| AmendError::WritePolicyFile {
-            path: policy_path.to_path_buf(),
+    crate::PolicyParser::new()
+        .parse(&path.to_string_lossy(), &contents)
+        .map_err(|source| AmendError::Invalid {
+            path: path.into(),
             source,
         })?;
+    let mut temp = NamedTempFile::new_in(dir).map_err(fail)?;
+    temp.write_all(contents.as_bytes()).map_err(fail)?;
+    if let Some(permissions) = permissions {
+        temp.as_file().set_permissions(permissions).map_err(fail)?;
+    }
+    temp.as_file().sync_all().map_err(fail)?;
+    temp.into_temp_path()
+        .persist(path)
+        .map_err(|e| fail(e.error))?;
     Ok(true)
 }
 
@@ -160,54 +155,6 @@ fn format_prefix_rule(prefix: &[String], decision: Decision) -> Result<String, A
     Ok(format!(
         r#"prefix_rule(pattern={pattern}, decision="{decision}")"#
     ))
-}
-
-fn append_locked_line(policy_path: &Path, line: &str) -> Result<(), AmendError> {
-    let mut file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .append(true)
-        .open(policy_path)
-        .map_err(|source| AmendError::OpenPolicyFile {
-            path: policy_path.to_path_buf(),
-            source,
-        })?;
-    file.lock().map_err(|source| AmendError::LockPolicyFile {
-        path: policy_path.to_path_buf(),
-        source,
-    })?;
-
-    file.seek(SeekFrom::Start(0))
-        .map_err(|source| AmendError::SeekPolicyFile {
-            path: policy_path.to_path_buf(),
-            source,
-        })?;
-    let mut contents = String::new();
-    file.read_to_string(&mut contents)
-        .map_err(|source| AmendError::ReadPolicyFile {
-            path: policy_path.to_path_buf(),
-            source,
-        })?;
-
-    if contents.lines().any(|existing| existing == line) {
-        return Ok(());
-    }
-
-    if !contents.is_empty() && !contents.ends_with('\n') {
-        file.write_all(b"\n")
-            .map_err(|source| AmendError::WritePolicyFile {
-                path: policy_path.to_path_buf(),
-                source,
-            })?;
-    }
-
-    file.write_all(format!("{line}\n").as_bytes())
-        .map_err(|source| AmendError::WritePolicyFile {
-            path: policy_path.to_path_buf(),
-            source,
-        })?;
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -309,5 +256,71 @@ prefix_rule(pattern=["echo", "Hello, world!"], decision="allow")
 prefix_rule(pattern=["echo", "Hello, world!"], decision="allow")
 "#
         );
+    }
+
+    #[test]
+    fn rejects_invalid_candidate_without_touching_the_policy() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("default.rules");
+        fs::write(&path, "# keep\r\n").unwrap();
+        let result = edit_policy(&path, |content| {
+            content.push_str("prefix_rule(");
+            true
+        });
+        assert!(matches!(result, Err(AmendError::Invalid { .. })));
+        assert_eq!(fs::read(&path).unwrap(), b"# keep\r\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_replace_preserves_original_policy() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("default.rules");
+        let prefix = ["old".to_owned()];
+        blocking_append_allow_prefix_rule(&path, &prefix).unwrap();
+        let original = fs::read(&path).unwrap();
+        // Permit readers but deny replacement for the duration of the edit.
+        let reader = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        assert!(matches!(
+            blocking_remove_prefix_rule(&path, &prefix, Decision::Allow),
+            Err(AmendError::Update { .. })
+        ));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        drop(reader);
+        assert!(blocking_remove_prefix_rule(&path, &prefix, Decision::Allow).unwrap());
+    }
+
+    #[test]
+    fn concurrent_amendments_preserve_unrelated_lines_and_each_other() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("default.rules");
+        fs::write(&path, "# keep\r\n").unwrap();
+        let old = ["old".to_owned()];
+        blocking_append_allow_prefix_rule(&path, &old).unwrap();
+        let barrier = std::sync::Barrier::new(9);
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let (path, barrier) = (&path, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    let prefix = [format!("cmd{}", i % 4)];
+                    blocking_append_allow_prefix_rule(path, &prefix).unwrap();
+                });
+            }
+            barrier.wait();
+            assert!(blocking_remove_prefix_rule(&path, &old, Decision::Allow).unwrap());
+        });
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.starts_with("# keep\r\n"));
+        assert_eq!(text.lines().count(), 5);
+        for i in 0..4 {
+            let rule = format_prefix_rule(&[format!("cmd{i}")], Decision::Allow).unwrap();
+            assert!(text.lines().any(|line| line == rule));
+        }
     }
 }

@@ -41,7 +41,7 @@ function npmFixture(t) {
   const base = temporary(t);
   const root = path.join(base, 'nodejs');
   fs.mkdirSync(path.join(root, 'bin'), { recursive: true });
-  for (const file of ['platforms.json', 'package.json', 'bin/savfox.js']) fs.copyFileSync(path.join(repo, 'nodejs', file), path.join(root, file));
+  for (const file of ['platforms.json', 'package.json', 'bin/savfox.js', 'bin/platform.cjs']) fs.copyFileSync(path.join(repo, 'nodejs', file), path.join(root, file));
   const platforms = JSON.parse(fs.readFileSync(path.join(root, 'platforms.json'), 'utf8'));
   for (const p of platforms) {
     const dir = path.join(base, 'dist', p.target, 'savfox');
@@ -63,6 +63,39 @@ test('npm main package has exact platform dependencies and no bundled binaries',
     const binary = path.join(output, `savfox-${p.platform}`, 'vendor', p.target, 'savfox', p.os === 'win32' ? 'savfox.exe' : 'savfox');
     assert.equal(fs.readFileSync(binary, 'utf8'), 'fixture binary');
   }
+});
+
+test('published launcher uses the packaged platform manifest as its only mapping', t => {
+  const { root, platforms } = npmFixture(t);
+  platforms.push({ target: 'fixture-triple', os: 'testos', cpu: 'testcpu', platform: 'testos-testcpu' });
+  fs.writeFileSync(path.join(root, 'platforms.json'), JSON.stringify(platforms));
+  const dir = path.join(root, '..', 'dist', 'fixture-triple', 'savfox');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'savfox'), 'fixture binary');
+  const output = packageNpm('0.3.2', root);
+  const resolvePlatform = require(path.join(output, 'savfox/bin/platform.cjs'));
+  for (const p of platforms) assert.deepEqual(resolvePlatform(p.os, p.cpu), p);
+  assert.throws(() => resolvePlatform('win32', 'arm64'), /Unsupported platform/);
+  assert.throws(() => resolvePlatform('android', 'arm64'), /Unsupported platform/);
+});
+
+test('development vendoring follows the Cargo target directory', t => {
+  const { root, base, platforms } = npmFixture(t);
+  const entry = platforms.find(p => p.os === process.platform && p.cpu === process.arch);
+  if (!entry) return t.skip('no published binary for this host');
+  fs.mkdirSync(path.join(root, 'scripts'));
+  fs.copyFileSync(path.join(repo, 'nodejs/scripts/dev.js'), path.join(root, 'scripts/dev.js'));
+  fs.writeFileSync(path.join(base, 'Cargo.toml'), '[workspace]\nresolver = "3"\n');
+  const target = path.join(base, 'custom build');
+  const name = entry.os === 'win32' ? 'savfox.exe' : 'savfox';
+  const dir = path.join(target, entry.target, 'release');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, name), 'development binary');
+  const result = spawnSync(process.execPath, [path.join(root, 'scripts/dev.js'), 'vendor'], {
+    cwd: base, encoding: 'utf8', env: { ...process.env, CARGO_TARGET_DIR: target },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(path.join(root, 'vendor', entry.target, 'savfox', name), 'utf8'), 'development binary');
 });
 
 test('missing artifact stops packaging before replacing previous packages', t => {

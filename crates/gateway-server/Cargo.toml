@@ -57,7 +57,7 @@ mime_guess = { workspace = true }
 matrix-bot-sdk = { workspace = true }
 rust-embed = { workspace = true }
 ed25519-dalek = { workspace = true }
-clap = { workspace = true, features = ["derive"] }
+clap = { workspace = true, features = ["derive", "env"] }
 futures-util = { workspace = true, features = ["sink"] }
 form_urlencoded = { workspace = true }
 hex = { workspace = true }

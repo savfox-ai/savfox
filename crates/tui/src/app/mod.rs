@@ -15,17 +15,17 @@ use ratatui::style::Stylize;
 use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 use savfox_ansi_escape::ansi_escape_line;
-use savfox_app_server_protocol::ConfigLayerSource;
 use savfox_core::auth::CLIENT_ID;
 use savfox_core::config::edit::{ConfigEdit, ConfigEditsBuilder};
+use savfox_core::config::layers::ConfigLayerSource;
 use savfox_core::config::provider_store::persist_provider_connection;
 use savfox_core::config::{Config, ConfigBuilder, ConfigOverrides};
 use savfox_core::config_loader::ConfigLayerStackOrdering;
 use savfox_core::features::Feature;
 use savfox_core::models_manager::manager::RefreshStrategy;
 use savfox_core::protocol::{
-    AskForApproval, DeprecationNoticeEvent, Event, EventMsg, FinalOutput, ListSkillsResponseEvent,
-    Op, SandboxPolicy, SessionSource, SkillErrorInfo, TokenUsage,
+    AskForApproval, DeprecationNoticeEvent, Event, EventMsg, ListSkillsResponseEvent, Op,
+    SandboxPolicy, SessionSource, SkillErrorInfo, TokenUsage,
 };
 #[cfg(target_os = "windows")]
 use savfox_core::windows_sandbox::WindowsSandboxLevelExt;
@@ -52,7 +52,7 @@ use savfox_utils::absolute_path::AbsolutePathBuf;
 use tokio::select;
 use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 use tokio::sync::mpsc::unbounded_channel;
-use tokio::sync::{Mutex, broadcast, mpsc};
+use tokio::sync::{Mutex, mpsc};
 use toml_edit::value as toml_edit_value;
 
 use crate::app_backtrack::BacktrackState;
@@ -133,7 +133,7 @@ fn session_summary(
     let usage_line = if token_usage.is_zero() {
         None
     } else {
-        Some(FinalOutput::from(token_usage).to_string())
+        Some(savfox_common::num_format::FinalOutput::from(token_usage).to_string())
     };
     let resume_command = resume_command_for_summary(session_name.as_deref(), session_id);
 
@@ -1134,7 +1134,7 @@ impl App {
         crate::ascii_logo::set_terminal_title("Savfox");
         tui.frame_requester().schedule_frame();
 
-        let mut session_created_rx = session_manager.subscribe_session_created();
+        let mut session_created_rx = session_manager.subscribe_agent_sessions().await;
         let mut listen_for_sessions = true;
 
         let exit_reason = loop {
@@ -1165,13 +1165,10 @@ impl App {
                 // Listen on new session creation due to collab tools.
                 created = session_created_rx.recv(), if listen_for_sessions => {
                     match created {
-                        Ok(session_id) => {
-                            app.handle_session_created(session_id).await?;
+                        Some((session_id, session)) => {
+                            app.handle_session_created(session_id, session).await?;
                         }
-                        Err(broadcast::error::RecvError::Lagged(_)) => {
-                            tracing::warn!("session_created receiver lagged; skipping resync");
-                        }
-                        Err(broadcast::error::RecvError::Closed) => {
+                        None => {
                             listen_for_sessions = false;
                         }
                     }
@@ -2544,17 +2541,14 @@ impl App {
         Ok(())
     }
 
-    async fn handle_session_created(&mut self, session_id: SessionId) -> Result<()> {
+    async fn handle_session_created(
+        &mut self,
+        session_id: SessionId,
+        session: Arc<savfox_core::SavfoxSession>,
+    ) -> Result<()> {
         if self.session_event_channels.contains_key(&session_id) {
             return Ok(());
         }
-        let session = match self.server.get_session(session_id).await {
-            Ok(session) => session,
-            Err(err) => {
-                tracing::warn!("failed to attach listener for session {session_id}: {err}");
-                return Ok(());
-            }
-        };
         let config_snapshot = session.config_snapshot().await;
         let event = Event {
             id: String::new(),

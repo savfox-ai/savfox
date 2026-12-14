@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use tracing::info;
 use zip::ZipArchive;
 
-use crate::archive::{extract_entry, normalized_entry_name, replace_from_archive};
+use crate::archive::{extract_entry, normalized_entry_name, publish_skill};
 
 /// Strategy for handling conflicts when installing skills from a zip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +80,7 @@ fn install_zip_sync(
     };
     for skill in skills {
         let target = skills_dir.join(&skill.name);
-        let outcome = replace_from_archive(
+        let outcome = publish_skill(
             skills_dir,
             &target,
             strategy == ConflictStrategy::Skip,

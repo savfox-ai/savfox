@@ -38,10 +38,12 @@ pub struct SessionsPage {
 }
 
 /// The outcome of extracting metadata from a rollout.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ExtractionOutcome {
     /// The extracted session metadata.
     pub metadata: SessionMetadata,
+    /// Initial tool snapshot from the same read.
+    pub dynamic_tools: Option<Vec<savfox_protocol::dynamic_tools::DynamicToolSpec>>,
     /// The number of rollout lines that failed to parse.
     pub parse_errors: usize,
 }

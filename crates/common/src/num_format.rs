@@ -1,3 +1,46 @@
+use savfox_protocol::protocol::TokenUsage;
+use std::fmt;
+#[derive(Debug, Clone)]
+pub struct FinalOutput {
+    pub token_usage: TokenUsage,
+}
+
+impl From<TokenUsage> for FinalOutput {
+    fn from(token_usage: TokenUsage) -> Self {
+        Self { token_usage }
+    }
+}
+
+impl fmt::Display for FinalOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let token_usage = &self.token_usage;
+
+        write!(
+            f,
+            "Token usage: total={} input={}{} output={}{}",
+            format_with_separators(token_usage.blended_total()),
+            format_with_separators(token_usage.non_cached_input()),
+            if token_usage.cached_input() > 0 {
+                format!(
+                    " (+ {} cached)",
+                    format_with_separators(token_usage.cached_input())
+                )
+            } else {
+                String::new()
+            },
+            format_with_separators(token_usage.output_tokens),
+            if token_usage.reasoning_output_tokens > 0 {
+                format!(
+                    " (reasoning {})",
+                    format_with_separators(token_usage.reasoning_output_tokens)
+                )
+            } else {
+                String::new()
+            }
+        )
+    }
+}
+
 use std::sync::OnceLock;
 
 use icu_decimal::DecimalFormatter;

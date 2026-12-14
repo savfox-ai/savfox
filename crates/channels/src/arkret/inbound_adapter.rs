@@ -84,6 +84,7 @@ pub enum ArkretInboundSkipReason {
     KindNotMessageCreate,
     MissingRequiredField(&'static str),
     EncryptedContent,
+    PlaintextSidecar,
     UnsupportedContentKind(String),
     UnsupportedNotificationKind(String),
     LoopbackFromAccount,
@@ -93,11 +94,7 @@ pub enum ArkretInboundSkipReason {
     /// does not contain this account's principal: the request is treated as
     /// nonexistent — no execution, no error (`zh/models/sidecar.md` §7.2.2).
     SidecarNotAddressed,
-    /// `ak.agent.sidecar.exchange.control` delivered on a private Strand this
-    /// runtime is an MLS member of. It is never dispatched to the agent, but
-    /// it is the only source of terminal exchange state (§7.2.3), so the
-    /// gateway decrypts and folds it instead of discarding it as a non-message
-    /// kind.
+    /// Owner controls fold into exchange state without triggering the Agent.
     SidecarExchangeControl,
 }
 
@@ -145,7 +142,7 @@ pub fn classify_message_event(event: &Value, account_id: &str) -> ArkretInboundE
             ),
         },
         Ok(DecodedInbound::Event(event_envelope)) => {
-            if event_envelope.kind == arkret::EventKind::AgentSidecarExchangeControl {
+            if event_envelope.kind == arkret::EventKind::SidecarExchangeControl {
                 return classify_sidecar_exchange_control(&event_envelope, account_id);
             }
             skip_sdk_event(
@@ -155,7 +152,7 @@ pub fn classify_message_event(event: &Value, account_id: &str) -> ArkretInboundE
             )
         }
         Err(_) if message_content_has_encrypted_carrier(&event_envelope.payload) => {
-            skip_encrypted_sdk_event(&event_envelope, account_id)
+            defer_message(&event_envelope, account_id)
         }
         Err(_) => skip_sdk_event(
             &event_envelope,
@@ -176,14 +173,10 @@ fn classify_sdk_message_create(
 ) -> ArkretInboundEventOutcome {
     if payload.encrypted_content.is_some() || message_content_has_encrypted_carrier(&event.payload)
     {
-        return skip_encrypted_sdk_event(event, account_id);
+        return defer_message(event, account_id);
     }
     if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
-        return skip_sdk_event(
-            event,
-            account_id,
-            ArkretInboundSkipReason::MissingRequiredField("encrypted_content"),
-        );
+        return defer_message(event, account_id);
     }
     let Some(content) = payload.content.as_ref() else {
         return skip_sdk_event(
@@ -201,14 +194,21 @@ fn classify_sdk_message_create(
         );
     }
     let body = content.body.as_str();
-    let strand_id = Some(payload.strand_id.as_str().to_owned());
+    let strand_id = payload.strand_id.as_ref().map(ToString::to_string);
+    let Ok(scope_key) = event.scope_ref.effective_scope_key() else {
+        return skip_sdk_event(
+            event,
+            account_id,
+            ArkretInboundSkipReason::MissingRequiredField("scope_ref"),
+        );
+    };
     let thread_root_id = payload.reply_to_id.clone();
     let mentioned_account_ids = structured_mention_account_ids(content);
 
     ArkretInboundEventOutcome::Dispatchable(Box::new(ArkretInboundEvent {
         account_id: account_id.to_owned(),
         event_id: event.event_id.as_str().to_owned(),
-        realm_id: event.realm_id.as_str().to_owned(),
+        realm_id: scope_key.to_owned(),
         scope_ref: event.scope_ref.clone(),
         chat_type: None,
         participant_count: None,
@@ -590,14 +590,12 @@ fn skip_event(
     }))
 }
 
-/// `ak.agent.sidecar.exchange.control` carries only private-Strand routing and
-/// ciphertext on the wire (§7.2.3). Surface both so the gateway can decrypt and
-/// fold it; the plaintext never reaches the agent pipeline.
+/// Controls fold into exchange state only after verified private delivery.
 fn classify_sidecar_exchange_control(
     event: &arkret::Event,
     account_id: &str,
 ) -> ArkretInboundEventOutcome {
-    let payload: Option<arkret::AgentSidecarExchangeControlPayload> =
+    let payload: Option<arkret::SidecarExchangeControlPayload> =
         serde_json::to_value(&event.payload)
             .ok()
             .and_then(|value| serde_json::from_value(value).ok());
@@ -611,14 +609,20 @@ fn classify_sidecar_exchange_control(
                     ..
                 } => None,
             },
-            super::crypto_state::encrypted_payload_for_event(event, &payload.encrypted_payload),
+            payload.encrypted_payload.as_ref().and_then(|encrypted| {
+                super::crypto_state::encrypted_payload_for_event(event, encrypted)
+            }),
         ),
         None => (None, None),
     };
     ArkretInboundEventOutcome::Skip(Box::new(ArkretInboundSkippedEvent {
         account_id: account_id.to_owned(),
         event_id: Some(event.event_id.as_str().to_owned()),
-        realm_id: Some(event.realm_id.as_str().to_owned()),
+        realm_id: event
+            .scope_ref
+            .effective_scope_key()
+            .ok()
+            .map(str::to_owned),
         chat_type: None,
         participant_count: None,
         sender_did: Some(event.actor_id.signing_principal_id().as_str().to_owned()),
@@ -643,7 +647,11 @@ fn skip_sdk_event(
     ArkretInboundEventOutcome::Skip(Box::new(ArkretInboundSkippedEvent {
         account_id: account_id.to_owned(),
         event_id: Some(event.event_id.as_str().to_owned()),
-        realm_id: Some(event.realm_id.as_str().to_owned()),
+        realm_id: event
+            .scope_ref
+            .effective_scope_key()
+            .ok()
+            .map(str::to_owned),
         chat_type: None,
         participant_count: None,
         sender_did: Some(event.actor_id.signing_principal_id().as_str().to_owned()),
@@ -688,19 +696,23 @@ fn skip_notification(
     }))
 }
 
-fn skip_encrypted_sdk_event(event: &arkret::Event, account_id: &str) -> ArkretInboundEventOutcome {
+fn defer_message(event: &arkret::Event, account_id: &str) -> ArkretInboundEventOutcome {
     let message = event.as_message_create().ok();
     ArkretInboundEventOutcome::Skip(Box::new(ArkretInboundSkippedEvent {
         account_id: account_id.to_owned(),
         event_id: Some(event.event_id.as_str().to_owned()),
-        realm_id: Some(event.realm_id.as_str().to_owned()),
+        realm_id: event
+            .scope_ref
+            .effective_scope_key()
+            .ok()
+            .map(str::to_owned),
         chat_type: None,
         participant_count: None,
         sender_did: Some(event.actor_id.signing_principal_id().as_str().to_owned()),
         sender_actor_id: Some(event.actor_id.clone()),
         strand_id: message
             .as_ref()
-            .map(|payload| payload.strand_id.as_str().to_owned()),
+            .and_then(|payload| payload.strand_id.as_ref().map(ToString::to_string)),
         reply_to: message
             .as_ref()
             .and_then(|payload| payload.reply_to_id.clone()),
@@ -708,9 +720,20 @@ fn skip_encrypted_sdk_event(event: &arkret::Event, account_id: &str) -> ArkretIn
         encrypted_metadata_payload: extract_encrypted_metadata_payload_from_message_content(event),
         accepted_ref: None,
         accepted_view: None,
-        source_track_name: message.as_ref().map(|payload| payload.track_name.clone()),
+        source_track_name: message
+            .as_ref()
+            .and_then(|payload| payload.track_name.clone()),
         causal_after_event_ids: Vec::new(),
-        reason: ArkretInboundSkipReason::EncryptedContent,
+        reason: if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+            && message.as_ref().is_some_and(|m| {
+                m.content.is_some()
+                    && m.encrypted_content.is_none()
+                    && m.encrypted_metadata.is_none()
+            }) {
+            ArkretInboundSkipReason::PlaintextSidecar
+        } else {
+            ArkretInboundSkipReason::EncryptedContent
+        },
     }))
 }
 
@@ -770,21 +793,21 @@ mod tests {
 
     fn committed_event_value(raw_event: Value) -> Value {
         let event: arkret::Event = serde_json::from_value(raw_event).unwrap();
-        let commit = arkret::RealmCommit {
-            commit_id: arkret::RealmCommitId::from_digest([0x41; 32]),
-            realm_id: event.realm_id.clone(),
-            stream_ref: arkret::CommitStreamRef::from_scope(&event.scope_ref, None).unwrap(),
+        let commit = arkret::StreamCommit {
+            commit_id: arkret::StreamCommitId::from_digest([0x41; 32]),
+
+            stream_ref: arkret::StreamRef::from_scope(&event.scope_ref, None).unwrap(),
             stream_position: 0,
             previous_commit_ref: None,
             event_ref: event.event_id.clone(),
             governance_generation: 0,
-            authority_ref: arkret::RealmCommitAuthorityRef::GenesisOrChangeEvent(fixture_event_id(
-                0x42,
-            )),
+            authority_ref: arkret::StreamCommitAuthorityRef::GenesisOrChangeEvent(
+                fixture_event_id(0x42),
+            ),
             committed_at: chrono::Utc::now(),
             producer_signer_fact_digest: None,
             signature: arkret::DetachedObjectSignature {
-                context: arkret::DetachedSignatureContext::RealmCommit,
+                context: arkret::DetachedSignatureContext::StreamCommit,
                 signature_algorithm: arkret::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret::DidUrl::new("did:web:station.example#key-1").unwrap(),
                 signed_digest: arkret::Hash::new(format!("sha256:{}", "11".repeat(32))).unwrap(),

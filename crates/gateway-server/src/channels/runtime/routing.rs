@@ -46,7 +46,7 @@ pub(crate) struct StartThreadMeta {
     pub remote_realm_id: Option<String>,
     pub remote_strand_id: Option<String>,
     #[cfg(feature = "arkret")]
-    pub remote_stream_ref: Option<arkret::CommitStreamRef>,
+    pub remote_stream_ref: Option<arkret::StreamRef>,
     pub remote_event_id: Option<String>,
     pub remote_agent_did: Option<String>,
     pub delivery_mode: Option<String>,
@@ -625,9 +625,14 @@ async fn load_saved_channel_config(
         return Some(config);
     }
 
-    match savfox_core::config::channel_store::get_channel_config(&savfox_home, platform).await {
-        Ok(Some(config)) if config.enabled => Some(config),
-        Ok(_) => None,
+    match savfox_core::config::channel_store::list_channel_configs_by_kind(&savfox_home, platform)
+        .await
+    {
+        Ok(configs) => {
+            let mut enabled = configs.into_iter().filter(|config| config.enabled);
+            let only = enabled.next()?;
+            enabled.next().is_none().then_some(only)
+        }
         Err(err) => {
             warn!(
                 platform,
@@ -795,7 +800,7 @@ mod tests {
         let home = tempdir().expect("tempdir");
         let savfox_home = home.path().to_path_buf();
         let default = savfox_core::config::channel_store::ChannelConfig {
-            id: "discord".to_owned(),
+            id: "discord-default".to_owned(),
             kind: "discord".to_owned(),
             slug: "discord".to_owned(),
             name: "Discord".to_owned(),
@@ -816,6 +821,23 @@ mod tests {
                 .await;
 
         assert!(resolved.is_none());
+        assert!(
+            load_saved_channel_config(home.path(), "discord", "room-1", None)
+                .await
+                .is_some()
+        );
+        let other = savfox_core::config::channel_store::ChannelConfig {
+            id: "discord-other".into(),
+            ..default
+        };
+        savfox_core::config::channel_store::save_channel_config(&savfox_home, &other)
+            .await
+            .unwrap();
+        assert!(
+            load_saved_channel_config(home.path(), "discord", "room-1", None)
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]

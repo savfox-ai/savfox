@@ -2,8 +2,6 @@
 
 mod model_info;
 
-use std::collections::HashSet;
-
 pub use model_info::{BASE_INSTRUCTIONS, find_model_info_for_slug};
 use savfox_protocol::openai_models::ModelInfo;
 // Pure provider-id helpers live in `savfox-utils` so the WASM frontend can
@@ -13,11 +11,6 @@ pub use savfox_utils::provider_id::{
     DEFAULT_OPENAI_API_BASE_URL, canonical_provider_id, provider_default_base_url,
     provider_default_base_url_entry,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Provider {
-    pub base_url: Option<&'static str>,
-}
 
 /// Build a `ModelInfo` using model-registry defaults, while requiring only the
 /// fields needed for provider model lists.
@@ -29,13 +22,7 @@ pub fn model_info_with_defaults(slug: &str, name: &str) -> ModelInfo {
     model
 }
 
-#[must_use]
-pub fn provider_registry(provider_id: &str) -> Option<Provider> {
-    let base_url = provider_default_base_url_entry(provider_id)?;
-    Some(Provider { base_url })
-}
-
-/// Resolve metadata from a model slug for a known provider.
+/// Derive metadata only for an explicitly supplied slug and a known provider.
 #[must_use]
 pub fn provider_model_info(provider_id: &str, model_slug: &str) -> Option<ModelInfo> {
     let slug = model_slug.trim();
@@ -49,31 +36,11 @@ pub fn provider_model_info(provider_id: &str, model_slug: &str) -> Option<ModelI
     Some(model_info_with_defaults(slug, slug))
 }
 
-/// Expand a provider's model slug list into detailed model metadata.
-///
-/// Unknown providers are ignored. Duplicate slugs are removed while preserving
-/// the first occurrence order.
-#[must_use]
-pub fn provider_models_from_slugs(provider_id: &str, model_slugs: &[String]) -> Vec<ModelInfo> {
-    let mut seen = HashSet::new();
-    model_slugs
-        .iter()
-        .filter_map(|slug| {
-            let trimmed = slug.trim();
-            if trimmed.is_empty() || !seen.insert(trimmed.to_owned()) {
-                return None;
-            }
-            provider_model_info(provider_id, trimmed)
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         DEFAULT_OPENAI_API_BASE_URL, canonical_provider_id, provider_default_base_url,
-        provider_default_base_url_entry, provider_model_info, provider_models_from_slugs,
-        provider_registry,
+        provider_default_base_url_entry, provider_model_info,
     };
 
     #[test]
@@ -112,9 +79,8 @@ mod tests {
     }
 
     #[test]
-    fn provider_registry_resolves_known_provider() {
-        let registry = provider_registry("openai").expect("openai should be known");
-        assert_eq!(registry.base_url, Some(DEFAULT_OPENAI_API_BASE_URL));
+    fn explicit_slug_required_even_for_known_provider() {
+        assert!(provider_model_info("openai", " ").is_none());
     }
 
     #[test]
@@ -127,19 +93,5 @@ mod tests {
     #[test]
     fn provider_model_info_rejects_unknown_provider() {
         assert!(provider_model_info("unknown-provider", "some-model").is_none());
-    }
-
-    #[test]
-    fn provider_models_from_slugs_dedupes_and_preserves_order() {
-        let models = provider_models_from_slugs(
-            "openai",
-            &[
-                "model-a".to_owned(),
-                "model-a".to_owned(),
-                "model-b".to_owned(),
-            ],
-        );
-        let slugs: Vec<&str> = models.iter().map(|model| model.slug.as_str()).collect();
-        assert_eq!(slugs, vec!["model-a", "model-b"]);
     }
 }

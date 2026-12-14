@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
+use crate::developer_instructions::{DeveloperInstructions, format_allow_prefixes};
 use async_channel::{Receiver, Sender};
 use futures::future::BoxFuture;
 use futures::prelude::*;
@@ -23,10 +24,7 @@ use savfox_protocol::config_types::{
 use savfox_protocol::dynamic_tools::{DynamicToolResponse, DynamicToolSpec};
 use savfox_protocol::items::{PlanItem, TurnItem, UserMessageItem};
 use savfox_protocol::mcp::CallToolResult;
-use savfox_protocol::models::{
-    BaseInstructions, ContentItem, DeveloperInstructions, ResponseInputItem, ResponseItem,
-    format_allow_prefixes,
-};
+use savfox_protocol::models::{BaseInstructions, ContentItem, ResponseInputItem, ResponseItem};
 use savfox_protocol::openai_models::ModelInfo;
 use savfox_protocol::protocol::{
     FileChange, HasLegacyEvent, InitialHistory, ItemCompletedEvent, ItemStartedEvent,
@@ -141,7 +139,7 @@ pub(crate) use tool_orchestrator::{get_last_assistant_message_from_turn, run_tur
 pub struct SessionHandle {
     pub(crate) next_id: AtomicU64,
     pub(crate) tx_sub: Sender<SessionCommand>,
-    pub(crate) rx_event: Receiver<Event>,
+    pub(crate) rx_event: crate::event_queue::EventReceiver,
     // Last known status of the agent.
     pub(crate) agent_status: watch::Receiver<AgentStatus>,
     pub(crate) session: Arc<Session>,
@@ -339,7 +337,7 @@ fn parse_textual_approval_reply(text: &str) -> Option<ParsedApprovalReply> {
 /// A session has at most 1 running task at a time, and can be interrupted by user input.
 pub(crate) struct Session {
     pub(crate) conversation_id: SessionId,
-    tx_event: Sender<Event>,
+    tx_event: crate::event_queue::EventSender,
     agent_status: watch::Sender<AgentStatus>,
     state: Mutex<SessionState>,
     /// The set of enabled features should be invariant for the lifetime of the
@@ -556,7 +554,7 @@ pub(crate) struct SessionSettingsUpdate {
 
 // Shared Session methods that don't fit a specific sub-module
 impl Session {
-    pub(crate) fn get_tx_event(&self) -> Sender<Event> {
+    pub(crate) fn get_tx_event(&self) -> crate::event_queue::EventSender {
         self.tx_event.clone()
     }
 
@@ -1002,10 +1000,10 @@ mod tests {
     use std::time::{Duration, Duration as StdDuration};
 
     use pretty_assertions::assert_eq;
-    use savfox_app_server_protocol::{AppInfo, AuthMode};
     use savfox_protocol::SessionId;
     use savfox_protocol::mcp::CallToolResult as McpCallToolResult;
     use savfox_protocol::models::{ContentItem, FunctionCallOutputPayload, ResponseItem};
+    use savfox_protocol::{AppInfo, account::AuthMode};
     use serde::Deserialize;
     use serde_json::json;
     use tokio::time::sleep;
@@ -1742,7 +1740,7 @@ mod tests {
     }
 
     async fn wait_for_session_rolled_back(
-        rx: &async_channel::Receiver<Event>,
+        rx: &crate::event_queue::EventReceiver,
     ) -> crate::protocol::SessionRolledBackEvent {
         let deadline = StdDuration::from_secs(2);
         let start = std::time::Instant::now();
@@ -1759,7 +1757,9 @@ mod tests {
         }
     }
 
-    async fn wait_for_session_rollback_failed(rx: &async_channel::Receiver<Event>) -> ErrorEvent {
+    async fn wait_for_session_rollback_failed(
+        rx: &crate::event_queue::EventReceiver,
+    ) -> ErrorEvent {
         let deadline = StdDuration::from_secs(2);
         let start = std::time::Instant::now();
         loop {
@@ -1811,7 +1811,7 @@ mod tests {
     }
 
     pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
-        let (tx_event, _rx_event) = async_channel::unbounded();
+        let (tx_event, _rx_event) = crate::event_queue::channel();
         let savfox_home = tempfile::tempdir().expect("create temp dir");
         let mut config = build_test_config(savfox_home.path()).await;
         config.model = Some("test-model".to_owned());
@@ -1931,9 +1931,9 @@ mod tests {
     pub(crate) async fn make_session_and_context_with_rx() -> (
         Arc<Session>,
         Arc<TurnContext>,
-        async_channel::Receiver<Event>,
+        crate::event_queue::EventReceiver,
     ) {
-        let (tx_event, rx_event) = async_channel::unbounded();
+        let (tx_event, rx_event) = crate::event_queue::channel();
         let savfox_home = tempfile::tempdir().expect("create temp dir");
         let mut config = build_test_config(savfox_home.path()).await;
         config.model = Some("test-model".to_owned());

@@ -452,8 +452,11 @@ pub(crate) async fn start_saved_channel(
         "discord" => start_discord_channel(config, registry, channel, session_store).await,
         "telegram" => start_telegram_channel(config, registry, channel, session_store).await,
         "slack" => start_slack_channel(config, registry, channel).await,
-        "mattermost" | "googlechat" | "line" | "whatsapp" | "qq" | "wechat" | "msteams"
-        | "signal" | "irc" | "zalo" | "webhook" => start_webhook_only_channel(config).await,
+        kind if savfox_gateway_shared::channel_capabilities(kind)
+            .is_some_and(|spec| !spec.listener && spec.endpoint.is_some()) =>
+        {
+            start_webhook_only_channel(config).await
+        }
         "feishu" | "lark" => start_feishu_channel(config, registry, channel, session_store).await,
         _ => {
             anyhow::bail!("channel type '{kind}' has no supported gateway runtime");
@@ -516,7 +519,7 @@ pub(crate) async fn stop_channel_instance(
     Ok(stopped)
 }
 
-async fn channel_runtime_alive(
+pub(crate) async fn channel_runtime_alive(
     config: &savfox_core::config::channel_store::ChannelConfig,
     channel: &Arc<GatewayChannel>,
 ) -> bool {

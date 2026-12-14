@@ -65,11 +65,11 @@ savfox gateway --host 0.0.0.0 --port 443 --tls-cert cert.pem --tls-key key.pem
 |------|---------|-------------|
 | `--host <ADDR>` | `127.0.0.1` | Bind address |
 | `--port <PORT>` | `18881` | Listen port |
-| `--token <TOKEN>` | Auto-generated | Bearer token for authentication |
+| `--token <TOKEN>` | `SAVFOX_GATEWAY_TOKEN` | The flag overrides the environment, then gateway settings and stored or generated credentials. Both Compose files require a nonempty `SAVFOX_TOKEN` and pass it as `SAVFOX_GATEWAY_TOKEN`. |
 | `--tls-cert <PATH>` | — | TLS certificate for HTTPS/WSS |
 | `--tls-key <PATH>` | — | TLS private key |
 
-If `--token` is omitted, the gateway reuses the valid token stored at
+If the flag, environment and configured token are all absent, the gateway reuses the valid token stored at
 `<savfox-home>/gateway/token`. On the first run, or if that file is invalid, it
 generates and persists a new token. Startup output shows only its fingerprint
 and the token file path.
@@ -206,6 +206,12 @@ Manage chat channel channel integrations:
 ```bash
 savfox gateway channels
 ```
+
+Channel configuration RPCs use immutable instance IDs such as `matrix-support`. Send the platform in `channel` and the full instance ID in `id` on `channels.config.save`, including creation. For `channels.config.get`, `channels.config.delete` and `channels.arkret.unbind`, send that full ID in `channel`. Use `channels.config.list` to discover instances. A platform name alone cannot select a saved instance. Files in `channels/` must be named `<id>.json` and contain the same lowercase ID. Rename mismatched files before upgrading.
+
+`channels.status` returns platform summaries in `channels` and per-ID health in `instances`. Dashboard totals count only saved instances. The error field is `last_error`. Missing, null and blank errors do not count. Metric keys use snake case. `last_message_time` and `last_event_time` are Unix milliseconds and `connection_uptime_ms` is a duration in milliseconds.
+
+`channels.list` reports every platform with independent `configurable`, `receive`, `send`, `probe` and `listener` flags. Use a non-null `endpoint` to discover inbound HTTP routes. A configured webhook does not imply a running listener. Without a probe, `channels.test` only checks configuration. For `channels.login` and `channels.logout`, pass the saved instance `id` and use only instances with `runtime_capability` equal to `persistent`. Saving a configuration already reconciles that instance. Stopping a listener does not clear platform credentials.
 
 ### Nodes
 

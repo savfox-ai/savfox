@@ -30,6 +30,7 @@ mod client;
 mod client_common;
 pub mod commands;
 mod compact_remote;
+pub mod developer_instructions;
 pub mod savfox;
 mod savfox_session;
 pub use savfox_session::{SavfoxSession, SessionConfigSnapshot};
@@ -42,6 +43,7 @@ pub mod embedding;
 pub mod env;
 mod environment_context;
 pub mod error;
+mod event_queue;
 pub mod exec;
 pub mod exec_env;
 mod exec_policy;
@@ -95,7 +97,7 @@ pub mod web_search;
 // Re-export common auth types for workspace consumers
 pub use auth::{AuthManager, SavfoxAuth};
 pub use savfox_protocol::protocol::InitialHistory;
-pub use session_manager::{NewSession, SessionManager};
+pub use session_manager::{AgentSessions, NewSession, SessionManager};
 pub mod default_client;
 pub mod rollout;
 pub(crate) mod safety;
@@ -149,7 +151,7 @@ pub use exec_policy::{ExecPolicyError, check_execpolicy_for_warnings, load_exec_
 // Re-export the protocol types from the standalone `savfox-protocol` crate so existing
 // `savfox_core::protocol::...` references continue to work across the workspace.
 pub use safety::get_platform_sandbox;
-pub use savfox_model::{canonical_provider_id, provider_model_info, provider_models_from_slugs};
+pub use savfox_model::{canonical_provider_id, provider_model_info};
 // Re-export protocol config enums to ensure call sites can use the same types
 // as those in the protocol crate when constructing protocol messages.
 pub use savfox_protocol::config_types as protocol_config_types;

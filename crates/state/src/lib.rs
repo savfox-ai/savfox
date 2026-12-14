@@ -21,9 +21,9 @@ pub use model::{
     Anchor, BackfillStats, ExtractionOutcome, LogEntry, LogQuery, LogRow, SessionMetadata,
     SessionMetadataBuilder, SessionsPage, SortKey,
 };
-pub use runtime::STATE_DB_FILENAME;
 /// Preferred entrypoint: owns configuration and metrics.
 pub use runtime::StateRuntime;
+pub use runtime::{STATE_DB_FILENAME, extract_dynamic_tools};
 
 /// Errors encountered during DB operations. Tags: [stage]
 pub const DB_ERROR_METRIC: &str = "savfox.db.error";

@@ -5,6 +5,7 @@ use std::time::Instant;
 use owo_colors::{OwoColorize, Style};
 use savfox_common::create_config_summary_entries;
 use savfox_common::elapsed::{format_duration, format_elapsed};
+use savfox_common::num_format::format_with_separators;
 use savfox_core::config::Config;
 use savfox_core::protocol::{
     AgentMessageEvent, AgentReasoningRawContentEvent, AgentStatus, BackgroundEventEvent,
@@ -18,7 +19,6 @@ use savfox_core::protocol::{
 };
 use savfox_core::web_search::web_search_detail;
 use savfox_protocol::items::TurnItem;
-use savfox_protocol::num_format::format_with_separators;
 use savfox_protocol::plan_tool::{StepStatus, UpdatePlanArgs};
 use shlex::try_join;
 

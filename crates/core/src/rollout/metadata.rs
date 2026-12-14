@@ -112,8 +112,27 @@ pub(crate) async fn extract_metadata_from_rollout(
     }
     Ok(ExtractionOutcome {
         metadata,
+        dynamic_tools: savfox_state::extract_dynamic_tools(&items).map(<[_]>::to_vec),
         parse_errors,
     })
+}
+
+pub(crate) async fn replay_rollout(
+    runtime: &savfox_state::StateRuntime,
+    path: &Path,
+    default_provider: &str,
+    otel: Option<&OtelManager>,
+) -> anyhow::Result<()> {
+    let ticket = runtime.begin_replay(path).await?;
+    let mut outcome = extract_metadata_from_rollout(path, default_provider, otel).await?;
+    if path.starts_with(
+        runtime
+            .savfox_home()
+            .join(rollout::ARCHIVED_SESSIONS_SUBDIR),
+    ) {
+        outcome.metadata.archived_at = Some(outcome.metadata.updated_at);
+    }
+    runtime.finish_replay(ticket, &outcome).await
 }
 
 pub(crate) async fn backfill_sessions(
@@ -124,14 +143,14 @@ pub(crate) async fn backfill_sessions(
     let timer = otel.and_then(|otel| otel.start_timer(DB_METRIC_BACKFILL_DURATION_MS, &[]).ok());
     let sessions_root = config.savfox_home.join(rollout::SESSIONS_SUBDIR);
     let archived_root = config.savfox_home.join(rollout::ARCHIVED_SESSIONS_SUBDIR);
-    let mut rollout_paths: Vec<(PathBuf, bool)> = Vec::new();
-    for (root, archived) in [(sessions_root, false), (archived_root, true)] {
+    let mut rollout_paths = Vec::new();
+    for root in [sessions_root, archived_root] {
         if !tokio::fs::try_exists(&root).await.unwrap_or(false) {
             continue;
         }
         match collect_rollout_paths(&root).await {
             Ok(paths) => {
-                rollout_paths.extend(paths.into_iter().map(|path| (path, archived)));
+                rollout_paths.extend(paths);
             }
             Err(err) => {
                 warn!(
@@ -141,7 +160,7 @@ pub(crate) async fn backfill_sessions(
             }
         }
     }
-    rollout_paths.sort_by_key(|(path, _archived)| {
+    rollout_paths.sort_by_key(|path| {
         let parsed = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -154,59 +173,13 @@ pub(crate) async fn backfill_sessions(
         upserted: 0,
         failed: 0,
     };
-    for (path, archived) in rollout_paths {
+    for path in rollout_paths {
         stats.scanned = stats.scanned.saturating_add(1);
-        match extract_metadata_from_rollout(&path, config.model_provider_id.as_str(), otel).await {
-            Ok(outcome) => {
-                if outcome.parse_errors > 0
-                    && let Some(otel) = otel
-                {
-                    otel.counter(
-                        DB_ERROR_METRIC,
-                        outcome.parse_errors as i64,
-                        &[("stage", "backfill_sessions")],
-                    );
-                }
-                let mut metadata = outcome.metadata;
-                if archived && metadata.archived_at.is_none() {
-                    let fallback_archived_at = metadata.updated_at;
-                    metadata.archived_at = file_modified_time_utc(&path)
-                        .await
-                        .or(Some(fallback_archived_at));
-                }
-                if let Err(err) = runtime.upsert_session(&metadata).await {
-                    stats.failed = stats.failed.saturating_add(1);
-                    warn!("failed to upsert rollout {}: {err}", path.display());
-                } else {
-                    stats.upserted = stats.upserted.saturating_add(1);
-                    if let Ok(meta_line) = rollout::list::read_session_meta_line(&path).await {
-                        if let Err(err) = runtime
-                            .persist_dynamic_tools(
-                                meta_line.meta.id,
-                                meta_line.meta.dynamic_tools.as_deref(),
-                            )
-                            .await
-                        {
-                            if let Some(otel) = otel {
-                                otel.counter(
-                                    DB_ERROR_METRIC,
-                                    1,
-                                    &[("stage", "backfill_dynamic_tools")],
-                                );
-                            }
-                            warn!("failed to backfill dynamic tools {}: {err}", path.display());
-                        }
-                    } else {
-                        warn!(
-                            "failed to read session meta for dynamic tools {}",
-                            path.display()
-                        );
-                    }
-                }
-            }
+        match replay_rollout(runtime, &path, &config.model_provider_id, otel).await {
+            Ok(()) => stats.upserted += 1,
             Err(err) => {
-                stats.failed = stats.failed.saturating_add(1);
-                warn!("failed to extract rollout {}: {err}", path.display());
+                stats.failed += 1;
+                warn!("failed to replay rollout {}: {err}", path.display());
             }
         }
     }
@@ -353,6 +326,24 @@ mod tests {
 
         assert_eq!(outcome.metadata, expected);
         assert_eq!(outcome.parse_errors, 0);
+        let state = savfox_state::StateRuntime::init(dir.path().to_owned(), "openai".into(), None)
+            .await
+            .expect("state");
+        for _ in 0..2 {
+            replay_rollout(&state, &path, "openai", None)
+                .await
+                .expect("replay");
+        }
+        assert_eq!(
+            state
+                .get_session(id)
+                .await
+                .expect("read")
+                .expect("session")
+                .id,
+            id
+        );
+        assert!(state.pending_replays().await.expect("pending").is_empty());
     }
 
     #[test]

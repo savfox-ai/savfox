@@ -38,7 +38,7 @@ async fn default_sdk_version_still_uses_the_initialize_lifecycle() -> anyhow::Re
         !params.protocol_version.has_initialize(),
         "the SDK default should exercise the handshake-free revision"
     );
-    let initialized = client
+    let (client, initialized) = client
         .initialize(
             params,
             Some(Duration::from_secs(5)),
@@ -71,7 +71,7 @@ async fn rmcp_client_can_list_and_read_resources() -> anyhow::Result<()> {
     )
     .await?;
 
-    client
+    let (client, _) = client
         .initialize(
             init_params(),
             Some(Duration::from_secs(5)),
@@ -129,5 +129,42 @@ async fn rmcp_client_can_list_and_read_resources() -> anyhow::Result<()> {
         }
     );
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn timed_out_and_cancelled_handshakes_can_reconnect() -> anyhow::Result<()> {
+    let connect = |args, timeout| async move {
+        let pending =
+            RmcpClient::new_stdio_client(stdio_server_bin()?.into(), args, None, &[], None).await?;
+        pending
+            .initialize(
+                init_params(),
+                timeout,
+                Box::new(|_, _| {
+                    async { Ok(ElicitationResponse::new(ElicitationAction::Cancel)) }.boxed()
+                }),
+            )
+            .await
+    };
+    let hang = || vec![OsString::from("--hang")];
+    let error = connect(hang(), Some(Duration::from_millis(100)))
+        .await
+        .err()
+        .expect("timeout");
+    assert!(error.to_string().contains("timed out handshaking"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), connect(hang(), None))
+            .await
+            .is_err()
+    );
+    let (client, _) = connect(Vec::new(), Some(Duration::from_secs(5))).await?;
+    assert!(
+        !client
+            .list_tools(None, Some(Duration::from_secs(5)))
+            .await?
+            .tools
+            .is_empty()
+    );
     Ok(())
 }

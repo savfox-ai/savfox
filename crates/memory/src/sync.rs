@@ -217,8 +217,9 @@ impl SessionFileSync {
         &self,
         entry: &SessionFileEntry,
         chunk_tokens: usize,
+        overlap: usize,
     ) -> Vec<MemoryChunk> {
-        let chunks = chunk_markdown(&entry.content, chunk_tokens, 50);
+        let chunks = chunk_markdown(&entry.content, chunk_tokens, overlap);
 
         chunks
             .into_iter()

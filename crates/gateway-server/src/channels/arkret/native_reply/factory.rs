@@ -314,7 +314,8 @@ impl NativeReceiver {
                     matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
                         || event_declares_direct_conversation_realm(event)
                         || event.kind == "ak.direct_conversation.bound"
-                        || crypto.realm_is_direct_conversation(event.realm_id.as_str())?
+                        || crypto
+                            .realm_is_direct_conversation(event.scope_ref.effective_scope_key()?)?
                 }
                 None => false,
             },
@@ -356,7 +357,7 @@ impl NativeReceiver {
             event: event.clone(),
             commit: delta.commit().clone(),
         };
-        let content = client.for_realm(&event.realm_id).await?;
+        let content = client.for_stream(delta.stream_ref()).await?;
         let client = &content;
         apply_account_accepted_mls_commit(client, crypto, &accepted, account).await?;
         if event.kind != "ak.message.create" {
@@ -375,15 +376,14 @@ impl NativeReceiver {
             return Ok(());
         }
         let reference = delta.committed_ref();
-        let parsed =
-            parse_backfill_events_for_account(&delta.realm_id, vec![event.clone()], account);
+        let parsed = parse_committed_event_for_account(&delta, account);
         let mut inbound = parsed.events.into_iter().next();
         if inbound.is_none() {
             for skipped in parsed.skipped {
                 let Some(payload) = skipped.encrypted_payload.as_ref() else {
                     continue;
                 };
-                ensure_realm_content_strategy(client, crypto, &event.realm_id).await?;
+                ensure_realm_content_strategy(client, crypto, &event.require_realm_id()?).await?;
                 // Reuses the original sealed accepted cache/RFC decrypt, not a second crypto
                 // implementation.
                 let ArkretDecryptDetailedOutcome::Decrypted {
@@ -405,7 +405,7 @@ impl NativeReceiver {
                 inbound = Some(ArkretInboundEvent {
                     account_id: skipped.account_id,
                     event_id: event.event_id.to_string(),
-                    realm_id: event.realm_id.to_string(),
+                    realm_id: event.require_realm_id()?.to_string(),
                     scope_ref: event.scope_ref.clone(),
                     chat_type: skipped.chat_type,
                     participant_count: skipped.participant_count,
@@ -459,7 +459,7 @@ impl NativeReceiver {
             )?,
             text: inbound.body,
             credentials: credentials
-                .for_realm(&event.realm_id)
+                .for_realm(&event.require_realm_id()?)
                 .await?
                 .source_request(&event.event_id)
                 .await?,
@@ -488,7 +488,7 @@ impl NativeReceiver {
             conversation: crate::arkret_delivery::RemoteConversationKey {
                 channel_config_id: channel.id.clone(),
                 account_id: account.id.clone(),
-                realm_id: source.accepted.event.realm_id.to_string(),
+                realm_id: source.accepted.event.require_realm_id()?.to_string(),
                 strand_id: source.strand.to_string(),
                 stream_ref: source_ref.stream_ref.clone(),
             },
@@ -633,13 +633,7 @@ impl NativeReceiver {
                 sidecar_exchange: None,
             };
             let mut event = build_message_create_event(&request)?;
-            apply_account_outbound_encryption(
-                crypto,
-                source.accepted.event.realm_id.as_str(),
-                &mut event,
-                None,
-                None,
-            )?;
+            apply_account_outbound_encryption(crypto, false, &mut event, None, None)?;
             let authored = savfox_channels::arkret::finalize_outbound_event(event)?;
             let key = account
                 .key_ref
@@ -1008,19 +1002,19 @@ mod native_lifetime_tests {
         let home_path = home.path().to_path_buf();
         let disabled: savfox_core::config::channel_store::ChannelConfig =
             serde_json::from_value(serde_json::json!({
-                "id":"arkret", "name":"Arkret", "kind":"arkret", "enabled":false,
+                "id":"arkret-main", "name":"Arkret", "kind":"arkret", "enabled":false,
                 "config":{"mode":"agent", "keyRef":null, "inksonBootstrap":null}
             }))
             .unwrap();
         savfox_core::config::channel_store::save_channel_config(&home_path, &disabled)
             .await
             .unwrap();
-        let crypto = FileArkretCryptoStore::for_account(&home_path, "arkret", "old-account");
+        let crypto = FileArkretCryptoStore::for_account(&home_path, &disabled.id, "old-account");
         let owner = crypto.try_acquire_native_owner().unwrap();
         assert!(
             native_require_current_account_config(
                 &home_path,
-                "arkret",
+                &disabled.id,
                 "old-account",
                 "previous-captured-config"
             )

@@ -142,8 +142,11 @@ pub(crate) fn runtime_capability(config: &ChannelConfig) -> ChannelRuntimeCapabi
                 ChannelRuntimeCapability::Webhook
             }
         }
-        "slack" | "mattermost" | "googlechat" | "line" | "whatsapp" | "qq" | "wechat"
-        | "msteams" | "signal" | "irc" | "zalo" | "webhook" => ChannelRuntimeCapability::Webhook,
+        kind if savfox_gateway_shared::channel_capabilities(kind)
+            .is_some_and(|spec| spec.endpoint.is_some()) =>
+        {
+            ChannelRuntimeCapability::Webhook
+        }
         _ => ChannelRuntimeCapability::UnsupportedRuntime,
     }
 }

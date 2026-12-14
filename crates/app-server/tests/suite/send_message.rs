@@ -9,9 +9,10 @@ use savfox_app_server_protocol::{
     JSONRPCNotification, JSONRPCResponse, NewConversationParams, NewConversationResponse,
     RequestId, SendUserMessageParams, SendUserMessageResponse,
 };
+use savfox_core::developer_instructions::DeveloperInstructions;
 use savfox_exec_policy::Policy;
 use savfox_protocol::SessionId;
-use savfox_protocol::models::{ContentItem, DeveloperInstructions, ResponseItem};
+use savfox_protocol::models::{ContentItem, ResponseItem};
 use savfox_protocol::protocol::{AskForApproval, RawResponseItemEvent, SandboxPolicy};
 use tempfile::TempDir;
 use tokio::time::timeout;
