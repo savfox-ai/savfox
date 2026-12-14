@@ -1,7 +1,5 @@
-use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::{DateTime, Utc};
 use savfox_protocol::account::AuthMode;
@@ -188,10 +186,6 @@ pub fn provider_store_path(savfox_home: &Path, account_id: &str) -> PathBuf {
     provider_models_store_dir(savfox_home).join(format!("{component}.json"))
 }
 
-/// Normalize a human-readable name into a URL/filename-safe slug.
-///
-/// Lowercases, replaces non-alphanumeric chars with hyphens, collapses
-/// consecutive hyphens, and trims leading/trailing hyphens.
 /// Check whether an account id already has a corresponding store file on disk.
 #[must_use]
 pub fn account_id_exists(savfox_home: &Path, account_id: &str) -> bool {
@@ -258,22 +252,6 @@ pub fn load_provider_store_file(
     Ok(Some(file))
 }
 
-/// Per-account-id lock serializing the load→mutate→save critical section so
-/// concurrent writers within this process (e.g. two `models.import` RPC calls)
-/// don't lose each other's updates. NOTE: this is intra-process only; a separate
-/// process (e.g. the TUI) writing the same account concurrently would still need
-/// an OS file lock — acceptable since the gateway server is the primary writer.
-fn provider_store_lock(account_id: &str) -> Arc<Mutex<()>> {
-    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
-    let registry = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = registry.lock().unwrap_or_else(|e| e.into_inner());
-    Arc::clone(
-        guard
-            .entry(sanitize_account_component(account_id).to_ascii_lowercase())
-            .or_default(),
-    )
-}
-
 /// Serialize all account changes, including credential refreshes, with the
 /// same lock and atomic writer. Taking an existing account removes its file.
 pub(crate) fn modify_provider_store_file<T>(
@@ -281,20 +259,25 @@ pub(crate) fn modify_provider_store_file<T>(
     account_id: &str,
     modify: impl FnOnce(&mut Option<ProviderStoreFile>) -> io::Result<T>,
 ) -> io::Result<T> {
-    let lock = provider_store_lock(account_id);
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    // A sibling survives atomic replacement, so CLI and gateway writers
+    // also serialize when they run in different processes.
+    let path = provider_store_path(savfox_home, account_id);
+    std::fs::create_dir_all(provider_models_store_dir(savfox_home))?;
+    let lock = std::fs::File::options()
+        .read(true)
+        .append(true)
+        .create(true)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
     let mut account = load_provider_store_file(savfox_home, account_id)?;
     let existed = account.is_some();
     let result = modify(&mut account)?;
     let Some(file) = account else {
         if existed {
-            std::fs::remove_file(provider_store_path(savfox_home, account_id))?;
+            std::fs::remove_file(&path)?;
         }
         return Ok(result);
     };
-    let dir = provider_models_store_dir(savfox_home);
-    std::fs::create_dir_all(&dir)?;
-    let path = provider_store_path(savfox_home, account_id);
     let data = serde_json::to_string_pretty(&file).map_err(std::io::Error::other)?;
     // Credentials (API keys / OAuth tokens) live in this file — write atomically
     // with 0600 so they are never world-readable, matching `auth/storage.rs`.
@@ -587,6 +570,28 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create dir");
         std::fs::write(dir.join("openai-work.json"), "{}").expect("write file");
         assert!(account_id_exists(savfox_home, "openai-work"));
+    }
+
+    #[test]
+    fn concurrent_account_writers_keep_each_update() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path();
+        let account = "openai";
+        persist_provider_connection(root, account, account, account, &[], None, None)?;
+        std::thread::scope(|scope| {
+            for id in 0..8 {
+                scope.spawn(move || {
+                    modify_provider_store_file(root, account, |file| {
+                        file.as_mut().unwrap().models.push(json!({"id":id}));
+                        Ok(())
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        let file = load_provider_store_file(root, account)?.unwrap();
+        assert_eq!(file.models.len(), 8);
+        Ok(())
     }
 
     #[test]
