@@ -37,6 +37,9 @@ impl SkillRegistry {
     /// Search for skills in the git registry.
     pub async fn search(&self, query: &str) -> anyhow::Result<Vec<SkillPackage>> {
         let results = self.git_registry.search(query).await?;
+        if results.is_empty() {
+            return Ok(Vec::new());
+        }
         let installed: HashMap<_, _> = self
             .list_installed()
             .await?
@@ -135,6 +138,37 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[tokio::test]
+    async fn search_observes_external_changes_without_a_cache_warmup() -> anyhow::Result<()> {
+        let home = TempDir::new()?;
+        let registry = SkillRegistry::new(home.path());
+        let flock = registry
+            .git_registry
+            .registry_path()
+            .join("realms/demo/flocks/tools");
+        std::fs::create_dir_all(&flock)?;
+        std::fs::write(
+            flock.join("skills.json"),
+            r#"{"items":[{"name":"org/one","version":"2.0.0"}]}"#,
+        )?;
+        let package = registry.skills_dir().join("org/one");
+        std::fs::create_dir_all(&package)?;
+        std::fs::write(
+            package.join(".savfox-manifest.json"),
+            r#"{"name":"org/one","version":"1.0.0","description":"local"}"#,
+        )?;
+        let matches = registry.search("one").await?;
+        assert_eq!(matches.len(), 1);
+        assert!(matches[0].installed);
+        assert_eq!(
+            matches[0].installed_version,
+            Some(semver::Version::new(1, 0, 0))
+        );
+        std::fs::remove_dir_all(package)?;
+        assert!(!registry.search("one").await?[0].installed);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn registry_creation() {
