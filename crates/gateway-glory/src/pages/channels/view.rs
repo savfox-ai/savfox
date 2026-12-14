@@ -1982,9 +1982,10 @@ async fn verify_arkret_runtime_self(
         persist_channel_form(&ctx.rpc, kind, fields, &snapshot).await?;
         update(values, |values| {
             values.remove(&arkret_pairing_state_key(kind));
+            values.insert(saved_arkret_binding_key(kind), "true".to_owned());
             values.insert(
                 "arkret.__pairing_message".to_owned(),
-                "Agent verified and channel saved".to_owned(),
+                "Agent runtime-self verified and channel saved".to_owned(),
             );
         });
         return Ok(());
@@ -2044,6 +2045,7 @@ async fn verify_arkret_runtime_self(
                         values.insert(saved_channel_id_key(kind), id.to_owned());
                     }
                     values.remove(&arkret_pairing_state_key(kind));
+                    values.insert(saved_arkret_binding_key(kind), "true".to_owned());
                     values.insert(
                         "arkret.__pairing_message".to_owned(),
                         "Agent runtime-self verified and channel saved".to_owned(),

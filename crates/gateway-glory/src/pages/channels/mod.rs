@@ -2808,7 +2808,11 @@ fn arkret_agent_is_bound(
     let finalization_incomplete = values
         .get(&arkret_pairing_state_key(channel_id))
         .is_some_and(|state| matches!(state.as_str(), "finalizing" | "save_failed"));
-    has_authorization && !finalization_incomplete
+    // A pasted event ref is a candidate until runtime_self has been verified
+    // and the gateway has acknowledged persistence of the complete binding.
+    has_authorization && !finalization_incomplete && values
+        .get(&saved_arkret_binding_key(channel_id))
+        .is_some_and(|saved| saved == "true")
 }
 
 fn arkret_runtime_key_claim_can_sign(
@@ -3327,6 +3331,8 @@ mod tests {
                 .to_string(),
         );
 
+        assert!(!arkret_agent_is_bound("arkret", &values));
+        values.insert(saved_arkret_binding_key("arkret"), "true".to_owned());
         assert!(arkret_agent_is_bound("arkret", &values));
 
         values.insert(arkret_pairing_state_key("arkret"), "finalizing".to_owned());

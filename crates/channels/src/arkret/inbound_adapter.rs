@@ -173,7 +173,11 @@ fn classify_sdk_message_create(
     {
         return defer_message(event, account_id);
     }
-    if event.payload.get("metadata").is_some_and(|m| m.get("sidecar_exchange_binding").is_some()) {
+    if event
+        .payload
+        .get("metadata")
+        .is_some_and(|m| m.get("sidecar_exchange_binding").is_some())
+    {
         return defer_message(event, account_id);
     }
     let Some(content) = payload.content.as_ref() else {
@@ -489,7 +493,10 @@ fn defer_message(event: &arkret::Event, account_id: &str) -> ArkretInboundEventO
             .as_ref()
             .and_then(|payload| payload.track_name.clone()),
         causal_after_event_ids: Vec::new(),
-        reason: if event.payload.get("metadata").is_some_and(|m| m.get("sidecar_exchange_binding").is_some())
+        reason: if event
+            .payload
+            .get("metadata")
+            .is_some_and(|m| m.get("sidecar_exchange_binding").is_some())
             && message.as_ref().is_some_and(|m| {
                 m.content.is_some()
                     && m.encrypted_content.is_none()

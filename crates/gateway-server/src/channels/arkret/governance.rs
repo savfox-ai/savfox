@@ -394,7 +394,10 @@ pub(super) async fn accepted_commit_roster(
     let project = http.project_for_stream(&stream).await?;
     let sidecar_origin = if stream.realm_id() != Some(&project) {
         let (owner, creation) = http.sidecar_creation(&stream).await?;
-        anyhow::ensure!(creation.source_realm_id == project, "foreign private genesis");
+        anyhow::ensure!(
+            creation.source_realm_id == project,
+            "foreign private genesis"
+        );
         Some((owner, creation.encryption_mode))
     } else {
         None

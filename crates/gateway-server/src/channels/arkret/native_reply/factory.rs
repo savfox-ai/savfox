@@ -311,7 +311,8 @@ impl NativeReceiver {
         let original_private = match &event {
             ClientEvent::Committed(delta) => match delta.event() {
                 Some(event) => {
-                    client.project_for_stream(delta.stream_ref()).await? != event.require_realm_id()?
+                    client.project_for_stream(delta.stream_ref()).await?
+                        != event.require_realm_id()?
                         || event_declares_direct_conversation_realm(event)
                         || event.kind == "ak.direct_conversation.bound"
                         || crypto

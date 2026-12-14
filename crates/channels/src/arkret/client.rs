@@ -1094,7 +1094,10 @@ impl ArkretHttpClient {
     /// Content grants retain their exact project selector. A private stream
     /// derives it from the admitted creation, never from caller routing hints.
     pub fn content_project(&self) -> anyhow::Result<&RealmId> {
-        self.session_provider.as_ref().and_then(|provider| provider.factory().content_realm.as_ref()).context("missing project grant")
+        self.session_provider
+            .as_ref()
+            .and_then(|provider| provider.factory().content_realm.as_ref())
+            .context("missing project grant")
     }
 
     pub async fn project_for_stream(&self, stream: &arkret::StreamRef) -> anyhow::Result<RealmId> {
@@ -1105,7 +1108,11 @@ impl ArkretHttpClient {
         // locators or verified home-Station genesis evidence can select P.
         if let Ok(project) = self.content_project() {
             if project == realm_id {
-                garth::own_station_results::read_collaboration_realm_genesis(self.own_station()?,project).await?;
+                garth::own_station_results::read_collaboration_realm_genesis(
+                    self.own_station()?,
+                    project,
+                )
+                .await?;
                 return Ok(project.clone());
             }
             let source = self.sidecar_creation(stream).await?.1.source_realm_id;
@@ -1115,7 +1122,11 @@ impl ArkretHttpClient {
         let joined = self.joined_realm_locators().await?;
         if joined.contains(realm_id) {
             let content = self.for_realm(realm_id).await?;
-            garth::own_station_results::read_collaboration_realm_genesis(content.own_station()?,realm_id).await?;
+            garth::own_station_results::read_collaboration_realm_genesis(
+                content.own_station()?,
+                realm_id,
+            )
+            .await?;
             return Ok(realm_id.clone());
         }
         let cached = self.cached_content_realms()?;
@@ -1342,8 +1353,15 @@ impl ArkretHttpClient {
         Ok(realms.keys().cloned().collect())
     }
 
-    pub fn open_response_route(&self, event: &arkret::Event) -> anyhow::Result<Option<arkret_models_collaboration::sidecar::SidecarSourceTrackRef>> {
-        self.private_exchanges.as_ref().map(|store| store.open_response_route(event)).transpose().map(Option::flatten)
+    pub fn open_response_route(
+        &self,
+        event: &arkret::Event,
+    ) -> anyhow::Result<Option<arkret_models_collaboration::sidecar::SidecarSourceTrackRef>> {
+        self.private_exchanges
+            .as_ref()
+            .map(|store| store.open_response_route(event))
+            .transpose()
+            .map(Option::flatten)
     }
 
     pub fn private_response_route(
@@ -1357,9 +1375,7 @@ impl ArkretHttpClient {
     }
 
     async fn for_event_submission(&self, event: &arkret::Event) -> anyhow::Result<Self> {
-        if event.kind == "ak.message.create"
-            && self.open_response_route(event)?.is_some()
-        {
+        if event.kind == "ak.message.create" && self.open_response_route(event)?.is_some() {
             let route = self.private_response_route(event)?;
             let scoped = self
                 .for_message_route(&event.scope_ref, &route.realm_id, &route.strand_id)
@@ -1373,7 +1389,10 @@ impl ArkretHttpClient {
         }
         let scoped = self.for_stream(&event.stream_ref()?).await?;
         if event.kind == "ak.message.create" {
-            anyhow::ensure!(scoped.content_project()? == &event.require_realm_id()?, "private message requires an open verified request");
+            anyhow::ensure!(
+                scoped.content_project()? == &event.require_realm_id()?,
+                "private message requires an open verified request"
+            );
         }
         Ok(scoped)
     }
@@ -1685,17 +1704,20 @@ impl ArkretHttpClient {
     /// server and pin the service DID.
     pub async fn server_describe(&self) -> anyhow::Result<ServiceDescribe> {
         self.inner
-            .describe()
+            .describe_for_role(arkret::ServiceKind::Station)
             .await
             .map_err(|err| anyhow::anyhow!(err.to_string()))
     }
 
     /// `GET /_arkret/self/agents/{agent_id}` (`ak.self.agent.resource.get.v1`).
-    pub async fn agent_get(&self, agent_id: &str) -> anyhow::Result<arkret::AgentView> {
+    pub async fn agent_runtime_self(
+        &self,
+        agent_id: &str,
+    ) -> anyhow::Result<arkret_models_collaboration::agent_operations::AgentRuntimeSelfView> {
         self.inner
-            .agent_get(agent_id)
+            .agent_runtime_self(agent_id)
             .await
-            .map_err(|err| anyhow::anyhow!("arkret agent_get: {err}"))
+            .map_err(|err| anyhow::anyhow!("arkret runtime_self: {err}"))
     }
 
     /// `GET /_arkret/self/account/subscribe` — returns a user-scoped account
@@ -2279,7 +2301,7 @@ async fn discover_account_authority_base_url(
         .build()
         .map_err(|error| anyhow::anyhow!("Arkret service discovery client: {error}"))?;
     let description = discovery
-        .describe()
+        .describe_for_role(arkret::ServiceKind::Station)
         .await
         .map_err(|error| anyhow::anyhow!("Arkret service discovery: {error}"))?;
     // A database reset can reincarnate the same URL as a different Station.

@@ -1970,7 +1970,7 @@ pub(crate) async fn handle_channels_arkret_verify_runtime_self(
         ));
     };
     let parsed =
-        savfox_channels::arkret::ArkretChannelConfig::from_strict_agent_pairing_config(&raw_config)
+        savfox_channels::arkret::ArkretChannelConfig::from_runtime_self_candidate(&raw_config)
             .map_err(|error| (INVALID_REQUEST, format!("{error:#}")))?;
     let account_id = parameters
         .get("account_id")
@@ -1992,29 +1992,6 @@ pub(crate) async fn handle_channels_arkret_verify_runtime_self(
             "Arkret agent channel config has no runtime account to verify".to_owned(),
         )
     })?;
-    let key_ref = account.key_ref.as_ref().ok_or_else(|| {
-        (
-            INVALID_REQUEST,
-            format!("Arkret agent '{}' missing keyRef", account.id),
-        )
-    })?;
-    let verification_method = account
-        .verification_method
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            (
-                INVALID_REQUEST,
-                format!(
-                    "Arkret agent '{}' missing authorized verificationMethod",
-                    account.id
-                ),
-            )
-        })?;
-    let local_public_key_digest =
-        savfox_channels::arkret::ed25519_runtime_public_key_digest(key_ref, verification_method)
-            .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
     let client = crate::channels::arkret::construct_arkret_runtime_self_client(
         &channel.config().savfox_home,
         &parsed,
@@ -2022,8 +1999,8 @@ pub(crate) async fn handle_channels_arkret_verify_runtime_self(
     )
     .await
     .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
-    let agent_view = client
-        .agent_get(&account.principal_id)
+    let view = client
+        .agent_runtime_self(&account.principal_id)
         .await
         .map_err(|err| {
             (
@@ -2031,85 +2008,36 @@ pub(crate) async fn handle_channels_arkret_verify_runtime_self(
                 format!("ak.self.agent.resource.get.v1 failed: {err:#}"),
             )
         })?;
-    let key_state = agent_view.key_state.as_ref().ok_or_else(|| {
-        (
+    if view.agent_account_id != account.actor_account_id
+        || view.principal_control_realm_id != account.principal_control_realm_id
+        || Some(view.verification_method.as_str()) != account.verification_method.as_deref()
+        || Some(view.authorized_event_ref.as_str()) != account.authorized_event_ref.as_deref()
+    {
+        return Err((
             INVALID_REQUEST,
-            "ak.self.agent.resource.get.v1 response omitted key_state".to_owned(),
-        )
-    })?;
-    let authorized_public_key_digest = key_state
-        .authorized_public_key_digest
-        .as_ref()
-        .map(arkret::Hash::as_str);
-    let key_digest_matches =
-        authorized_public_key_digest.map(|digest| digest == local_public_key_digest);
-    let status = agent_view.agent.lifecycle;
-    let approved = matches!(
-        status,
-        arkret::AgentLifecycleState::Active | arkret::AgentLifecycleState::Paused
-    ) && key_digest_matches == Some(true);
-    let ready = status == arkret::AgentLifecycleState::Active && key_digest_matches == Some(true);
-    let authorized_by_other_runtime = key_digest_matches == Some(false);
-    if approved {
-        let method = key_state
-            .authorized_verification_method
-            .as_ref()
-            .ok_or_else(|| {
-                (
-                    INVALID_REQUEST,
-                    "active Agent omitted its verification method".to_owned(),
-                )
-            })?;
-        let evidence = key_state.current_signer_evidence.as_ref().ok_or_else(|| {
-            (
-                INVALID_REQUEST,
-                "active Agent omitted its signer evidence".to_owned(),
-            )
-        })?;
-        let signer = &evidence.authenticated_signer_evidence;
-        if signer.signer_kind != arkret::AuthenticatedSignerKind::Agent {
-            return Err((
-                INVALID_REQUEST,
-                "active Agent returned non-Agent signer evidence".to_owned(),
-            ));
-        }
-        if signer.subject_id.as_str() != account.principal_id
-            || &signer.verification_method != method
-            || verification_method != method.as_str()
-        {
-            return Err((
-                INVALID_REQUEST,
-                "active Agent signer evidence does not match the configured runtime identity"
-                    .to_owned(),
-            ));
-        }
+            "runtime_self does not match the selected Agent authorization".to_owned(),
+        ));
     }
-    let message = if ready {
-        "Runtime-self verification succeeded; agent is active"
-    } else if status == arkret::AgentLifecycleState::Paused && approved {
-        "Runtime key authorized, but the agent is paused; resume it in Inkson before starting Savfox"
-    } else if authorized_by_other_runtime {
-        "Agent currently authorizes a different runtime key; this Savfox key is not active"
-    } else if status == arkret::AgentLifecycleState::Deactivated {
-        "Agent was deactivated"
-    } else {
-        "Runtime key is not yet authorized on the Arkret server"
-    };
+    let mut verified = account.clone();
+    verified.current_signer_evidence = Some(view.current_signer_evidence.clone());
+    verified.signer_resolution_evidence_ref = Some(view.signer_resolution_evidence_ref.clone());
+    // Recompute the evidence address and compare the actual Ed25519 key
+    // against the local keyring before the editor may save this binding.
+    verified
+        .validate()
+        .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
     Ok(json!({
         "platform": "arkret",
         "ok": true,
         "mode": "agent",
         "account_id": account.id.as_str(),
-        "status": status.as_wire_str(),
-        "approved": approved,
-        "ready": ready,
-        "key_digest_matches": key_digest_matches,
-        "authorized_by_other_runtime": authorized_by_other_runtime,
-        "authorized_event_ref": key_state.authorized_event_ref,
-        "signer_resolution_evidence_ref": key_state.signer_resolution_evidence_ref,
-        "current_signer_evidence": key_state.current_signer_evidence,
-        "verification_method": key_state.authorized_verification_method,
-        "message": message,
+        "approved": true,
+        "key_digest_matches": true,
+        "authorized_event_ref": view.authorized_event_ref,
+        "signer_resolution_evidence_ref": view.signer_resolution_evidence_ref,
+        "current_signer_evidence": view.current_signer_evidence,
+        "verification_method": view.verification_method,
+        "message": "Runtime-self verified against the local signing key",
     }))
 }
 

@@ -1581,7 +1581,7 @@ mod tests {
                 .encrypt_content_block_for_scope(intent.effective_scope(), &body, &original)
                 .unwrap_err()
                 .to_string()
-                .contains("accepted Realm Genesis")
+                .contains("content requires one verified Realm protection choice")
         );
         assert_eq!(std::fs::read(store.path()).unwrap(), before);
         let mut state = store.load().unwrap();

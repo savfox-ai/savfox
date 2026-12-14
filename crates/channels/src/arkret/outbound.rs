@@ -29,10 +29,7 @@ pub struct MessageCreateRequest {
 /// Build current SDK producer content before encryption and final signing.
 pub fn build_message_create_event(req: &MessageCreateRequest) -> anyhow::Result<Event> {
     anyhow::ensure!(
-        matches!(
-            req.scope_ref,
-            ScopeRef::Realm { .. }
-        ),
+        matches!(req.scope_ref, ScopeRef::Realm { .. }),
         "message requires a live scope"
     );
     anyhow::ensure!(

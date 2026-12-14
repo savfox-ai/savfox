@@ -478,7 +478,13 @@ impl NativeReplyOnboardingReceipt {
             "native onboarding requires a bounded batch"
         );
         let mut lanes = BTreeMap::new();
+        let mut events = std::collections::BTreeSet::new();
+        let mut commits = std::collections::BTreeSet::new();
         for bootstrap in &self.bootstraps {
+            anyhow::ensure!(
+                events.insert(&bootstrap.event_id) && commits.insert(&bootstrap.commit_id),
+                "native onboarding cannot bind one Event or Commit to multiple streams"
+            );
             anyhow::ensure!(
                 bootstrap.stream_position > 0,
                 "native bootstrap has no accepted position"
@@ -2344,6 +2350,9 @@ mod tests {
 
     fn native_other_bootstrap() -> arkret::CommittedEventRef {
         let mut bootstrap = native_slot(1).source;
+        bootstrap.event_id =
+            arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [97; 32]);
+        bootstrap.commit_id = arkret::StreamCommitId::from_digest([98; 32]);
         bootstrap.stream_ref = arkret::StreamRef::Realm {
             realm_id: arkret::RealmId::from_event_id(&arkret::EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,
@@ -2432,6 +2441,9 @@ mod tests {
         // A new explicit configuration can observe a later head for an
         // existing lane. It MUST NOT skip unconsumed events in that lane.
         let mut third = native_other_bootstrap();
+        third.event_id =
+            arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [99; 32]);
+        third.commit_id = arkret::StreamCommitId::from_digest([100; 32]);
         third.stream_ref = arkret::StreamRef::Realm {
             realm_id: arkret::RealmId::from_event_id(&arkret::EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,

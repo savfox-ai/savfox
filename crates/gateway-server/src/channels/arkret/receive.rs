@@ -639,9 +639,7 @@ async fn recover_pending_content(
                 }) {
                     retained
                 } else {
-                    let mut replica = garth::own_station_results::OwnStationReplica::for_stream(
-                        stream_ref.clone(),
-                    );
+                    let mut replica = receive_replica(&stream_ref, client.content_project()?)?;
                     let position = checkpoint.baseline_through;
                     anyhow::ensure!(
                         position <= checkpoint.head.stream_position,
@@ -711,7 +709,8 @@ async fn recover_pending_content(
                         own,
                         &stream_ref,
                         scope_service(&scope).as_ref(),
-                        read_budget, stream_ref.realm_id() != Some(client.content_project()?),
+                        read_budget,
+                        stream_ref.realm_id() != Some(client.content_project()?),
                     )
                     .await?;
                     cut.install(&mut recovery.replica)?;
@@ -741,7 +740,8 @@ async fn recover_pending_content(
                         own,
                         &stream_ref,
                         scope_service(&scope).as_ref(),
-                        read_budget, stream_ref.realm_id() != Some(client.content_project()?),
+                        read_budget,
+                        stream_ref.realm_id() != Some(client.content_project()?),
                     )
                     .await?;
                     cut.check_refresh(&after)?;
@@ -1735,6 +1735,22 @@ async fn receive_cut(
     Ok(ReceiveCut::Sidecar { page, head })
 }
 
+fn receive_replica(
+    stream: &arkret::StreamRef,
+    project: &arkret::RealmId,
+) -> anyhow::Result<garth::own_station_results::OwnStationReplica> {
+    use garth::own_station_results::OwnStationReplica;
+    match stream {
+        arkret::StreamRef::Realm { realm_id } if realm_id != project => {
+            Ok(OwnStationReplica::for_sidecar(realm_id.clone()))
+        }
+        _ if stream.realm_id() == Some(project) => {
+            Ok(OwnStationReplica::for_stream(stream.clone()))
+        }
+        _ => anyhow::bail!("unexpected private control stream"),
+    }
+}
+
 async fn restore_visible_checkpoint(
     own: &arkret::http_client::own_station_results::OwnStationStateClient,
     replica: &mut garth::own_station_results::OwnStationReplica,
@@ -1809,7 +1825,9 @@ async fn scan_installed_scopes(
             stream_ref: stream @ arkret::StreamRef::Realm { .. },
         } = cursor
             && station == service_id
-            && let arkret::StreamRef::Realm { realm_id: sidecar_id } = &stream
+            && let arkret::StreamRef::Realm {
+                realm_id: sidecar_id,
+            } = &stream
             && !state.mls_group_states.contains_key(
                 (arkret::ScopeRef::Realm {
                     realm_id: sidecar_id.clone(),
@@ -1838,7 +1856,9 @@ async fn scan_installed_scopes(
                 let content = client.for_stream(&stream_ref).await?;
                 let client = &content;
                 if !installed.contains(&stream_ref) {
-                    if stream_ref.realm_id() == Some(client.content_project()?) {return Ok(()); }
+                    if stream_ref.realm_id() == Some(client.content_project()?) {
+                        return Ok(());
+                    }
                     client
                         .require_plaintext_sidecar(
                             &stream_ref,
@@ -1848,8 +1868,7 @@ async fn scan_installed_scopes(
                         .await?;
                 }
                 let own = client.own_station()?;
-                let mut replica =
-                    garth::own_station_results::OwnStationReplica::for_stream(stream_ref.clone());
+                let mut replica = receive_replica(&stream_ref, client.content_project()?)?;
                 let previous = checkpoint
                     .as_ref()
                     .context("installed Agent scope has no durable checkpoint")?;
@@ -1857,7 +1876,8 @@ async fn scan_installed_scopes(
                     own,
                     &stream_ref,
                     scope_service(&scope).as_ref(),
-                    read_budget, stream_ref.realm_id() != Some(client.content_project()?),
+                    read_budget,
+                    stream_ref.realm_id() != Some(client.content_project()?),
                 )
                 .await?;
                 let limit = restore_visible_checkpoint(
@@ -1911,7 +1931,8 @@ async fn scan_installed_scopes(
                     own,
                     &stream_ref,
                     scope_service(&scope).as_ref(),
-                    read_budget, stream_ref.realm_id() != Some(client.content_project()?),
+                    read_budget,
+                    stream_ref.realm_id() != Some(client.content_project()?),
                 )
                 .await?;
                 cut.check_refresh(&after)?;
@@ -2338,8 +2359,10 @@ mod recovery_tests {
             expected(arkret::StreamScanDirection::Before(None), page(&tail, true)),
         ]);
         let mut budget = ScopeReadBudget::default();
-        let mut replica = garth::own_station_results::OwnStationReplica::for_stream(stream.clone());
-        let cut = receive_cut(&own, &stream, None, &mut budget, true).await.unwrap();
+        let mut replica = receive_replica(&stream, &event.require_realm_id().unwrap()).unwrap();
+        let cut = receive_cut(&own, &stream, None, &mut budget, true)
+            .await
+            .unwrap();
         let limit =
             restore_visible_checkpoint(&own, &mut replica, &previous, &cut, None, &mut budget)
                 .await
@@ -2351,7 +2374,9 @@ mod recovery_tests {
             limit,
         };
         let response = own.scan_commit_stream(&request).await.unwrap();
-        let after = receive_cut(&own, &stream, None, &mut budget, true).await.unwrap();
+        let after = receive_cut(&own, &stream, None, &mut budget, true)
+            .await
+            .unwrap();
         cut.check_page_floor(response.value().unwrap()).unwrap();
         after.check_page_floor(response.value().unwrap()).unwrap();
         let admitted = replica.apply_bound_scan(&own, response).await.unwrap();
@@ -2944,7 +2969,10 @@ pub(super) fn native_installed_shared_scopes(
     Ok(
         installed_scan_scopes(state, cursors, &actor, service, &endpoint)?
             .into_iter()
-            .filter(|stream| matches!(stream, arkret::StreamRef::Realm { .. }))
+            .filter(|stream| {
+                matches!(stream, arkret::StreamRef::Realm { realm_id }
+                if state.has_shared_realm_strategy(realm_id))
+            })
             .collect(),
     )
 }

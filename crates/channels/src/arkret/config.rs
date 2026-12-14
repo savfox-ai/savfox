@@ -118,6 +118,13 @@ pub struct ArkretChannelConfig {
     pub accounts: Vec<ArkretAccountConfig>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuthorizationStage {
+    Candidate,
+    RuntimeSelf,
+    Active,
+}
+
 impl ArkretChannelConfig {
     pub fn from_strict_agent_config(
         config: &savfox_core::config::channel_store::ChannelConfig,
@@ -131,6 +138,21 @@ impl ArkretChannelConfig {
     /// Runtime startup must use `from_strict_agent_config` instead.
     pub fn from_strict_agent_pairing_config(
         config: &savfox_core::config::channel_store::ChannelConfig,
+    ) -> anyhow::Result<Self> {
+        Self::parse_agent_config(config, AuthorizationStage::Candidate)
+    }
+
+    /// An issued authorization is only a lookup coordinate until the signed
+    /// runtime_self projection has been matched against the local key.
+    pub fn from_runtime_self_candidate(
+        config: &savfox_core::config::channel_store::ChannelConfig,
+    ) -> anyhow::Result<Self> {
+        Self::parse_agent_config(config, AuthorizationStage::RuntimeSelf)
+    }
+
+    fn parse_agent_config(
+        config: &savfox_core::config::channel_store::ChannelConfig,
+        stage: AuthorizationStage,
     ) -> anyhow::Result<Self> {
         let raw = config
             .config
@@ -292,7 +314,7 @@ impl ArkretChannelConfig {
         }
         savfox_gateway_shared::arkret::validate_agent_runtime_scope(&account.requested_scope)
             .map_err(anyhow::Error::msg)?;
-        parsed.validate_for_stage(false)?;
+        parsed.validate_for_stage(stage)?;
         Ok(parsed)
     }
 
@@ -401,10 +423,10 @@ impl ArkretChannelConfig {
 
     /// Validate that the channel has at least one usable account.
     pub fn validate(&self) -> anyhow::Result<()> {
-        self.validate_for_stage(true)
+        self.validate_for_stage(AuthorizationStage::Active)
     }
 
-    fn validate_for_stage(&self, require_authorization: bool) -> anyhow::Result<()> {
+    fn validate_for_stage(&self, stage: AuthorizationStage) -> anyhow::Result<()> {
         if self.base_url.trim().is_empty() {
             anyhow::bail!("Arkret channel '{}' missing base_url", self.id);
         }
@@ -433,14 +455,12 @@ impl ArkretChannelConfig {
             );
         }
         for account in &self.accounts {
-            account
-                .validate_for_stage(require_authorization)
-                .with_context(|| {
-                    format!(
-                        "Arkret channel '{}' account '{}' is invalid",
-                        self.id, account.id
-                    )
-                })?;
+            account.validate_for_stage(stage).with_context(|| {
+                format!(
+                    "Arkret channel '{}' account '{}' is invalid",
+                    self.id, account.id
+                )
+            })?;
         }
         Ok(())
     }
@@ -468,10 +488,10 @@ impl ArkretAccountConfig {
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
-        self.validate_for_stage(true)
+        self.validate_for_stage(AuthorizationStage::Active)
     }
 
-    fn validate_for_stage(&self, require_authorization: bool) -> anyhow::Result<()> {
+    fn validate_for_stage(&self, stage: AuthorizationStage) -> anyhow::Result<()> {
         if self.id.trim().is_empty() {
             anyhow::bail!("Arkret account missing id");
         }
@@ -502,13 +522,13 @@ impl ArkretAccountConfig {
             })?;
         }
 
-        self.validate_agent_runtime(&principal_id, require_authorization)
+        self.validate_agent_runtime(&principal_id, stage)
     }
 
     fn validate_agent_runtime(
         &self,
         principal_id: &DidCoreId,
-        require_authorization: bool,
+        stage: AuthorizationStage,
     ) -> anyhow::Result<()> {
         if self.key_ref.is_none() {
             anyhow::bail!(
@@ -530,7 +550,7 @@ impl ArkretAccountConfig {
                     )
                 },
             )?;
-        } else if require_authorization {
+        } else if stage != AuthorizationStage::Candidate {
             anyhow::bail!(
                 "Arkret agent '{}' missing authorized verificationMethod",
                 self.id
@@ -548,7 +568,7 @@ impl ArkretAccountConfig {
                     self.id
                 )
             })?;
-        } else if require_authorization {
+        } else if stage != AuthorizationStage::Candidate {
             anyhow::bail!(
                 "Arkret agent '{}' missing authorizedEventRef for ak.agent.key.authorize; authorization must complete before the channel can run",
                 self.id
@@ -559,8 +579,9 @@ impl ArkretAccountConfig {
             self.current_signer_evidence.is_some(),
         ];
         if evidence_fields[0] != evidence_fields[1]
-            || authorization_ref.is_some() != evidence_fields[0]
-            || (require_authorization && !evidence_fields[0])
+            || (stage != AuthorizationStage::RuntimeSelf
+                && authorization_ref.is_some() != evidence_fields[0])
+            || (stage == AuthorizationStage::Active && !evidence_fields[0])
         {
             anyhow::bail!(
                 "Arkret agent '{}' must retain the complete signer evidence and its content address together",
@@ -1269,6 +1290,20 @@ mod strict_tests {
             ArkretChannelConfig::from_strict_agent_config(&config)
                 .expect("approved candidate can run");
         }
+    }
+
+    #[test]
+    fn runtime_self_lookup_cannot_activate_without_verified_evidence() {
+        let mut config = canonical_config(default_scope());
+        let pending = ArkretChannelConfig::from_runtime_self_candidate(&config).unwrap();
+        assert!(pending.validate().is_err());
+        assert!(ArkretChannelConfig::from_strict_agent_config(&config).is_err());
+        config
+            .config
+            .as_object_mut()
+            .unwrap()
+            .remove("authorizedEventRef");
+        assert!(ArkretChannelConfig::from_runtime_self_candidate(&config).is_err());
     }
 
     #[test]

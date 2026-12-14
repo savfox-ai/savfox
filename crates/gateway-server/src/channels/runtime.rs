@@ -115,7 +115,11 @@ async fn arkret_inbound_routing_scope(
         "Arkret inbound event is missing its trusted sender"
     );
     let conversation = crate::arkret_delivery::RemoteConversationKey {
-        private_exchange: meta.reply_target.as_deref().is_some_and(|target| savfox_channels::arkret::split_sidecar_reply_target(target).1.is_some()),
+        private_exchange: meta.reply_target.as_deref().is_some_and(|target| {
+            savfox_channels::arkret::split_sidecar_reply_target(target)
+                .1
+                .is_some()
+        }),
         channel_config_id: config_id.to_owned(),
         account_id: account_id.to_owned(),
         realm_id: realm_id.to_owned(),
@@ -483,7 +487,7 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
         start_meta.remote_stream_ref.as_ref(),
     ) {
         (Some(config), Some(account), Some(realm), Some(stream)) => {
-            stream.realm_id().is_none_or(|id|id.as_str()!=realm)
+            stream.realm_id().is_none_or(|id| id.as_str() != realm)
                 || savfox_channels::arkret::FileArkretCryptoStore::for_account(
                     &gateway_channel.config().savfox_home,
                     config,
@@ -567,7 +571,13 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
                 .ensure_binding(
                     &tracked.session_id,
                     crate::arkret_delivery::RemoteConversationKey {
-                        private_exchange: start_meta.reply_target.as_deref().is_some_and(|target| savfox_channels::arkret::split_sidecar_reply_target(target).1.is_some()),
+                        private_exchange: start_meta.reply_target.as_deref().is_some_and(
+                            |target| {
+                                savfox_channels::arkret::split_sidecar_reply_target(target)
+                                    .1
+                                    .is_some()
+                            },
+                        ),
                         channel_config_id: config_id.to_owned(),
                         account_id: account_id.to_owned(),
                         realm_id: realm_id.to_owned(),

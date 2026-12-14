@@ -381,7 +381,9 @@ impl SidecarExchangeStore {
                 {
                     continue;
                 }
-                if event.payload.get("strand_id").and_then(|id| id.as_str()) != Some(record.private_strand.as_str()) || record.terminal.is_some()
+                if event.payload.get("strand_id").and_then(|id| id.as_str())
+                    != Some(record.private_strand.as_str())
+                    || record.terminal.is_some()
                     || record.superseded_by.is_some()
                     || !record.conflicting_request_event_ids.is_empty()
                     || selected.is_some()
@@ -413,8 +415,12 @@ impl SidecarExchangeStore {
         request_context: &SidecarExchangeRequestContext,
     ) -> anyhow::Result<SidecarExchangeAdmission> {
         controller_account_id.validate()?;
-        anyhow::ensure!(native_scope(accepted_ref)?.realm_id() != Some(&request_context.source_track_ref.realm_id)
-            && private_strand != request_context.source_track_ref.strand_id, "private placement must be distinct from its source");
+        anyhow::ensure!(
+            native_scope(accepted_ref)?.realm_id()
+                != Some(&request_context.source_track_ref.realm_id)
+                && private_strand != request_context.source_track_ref.strand_id,
+            "private placement must be distinct from its source"
+        );
         anyhow::ensure!(
             accepted_ref.event_id.as_str() == request_event_id,
             "Sidecar request does not match its accepted Event reference"
@@ -465,7 +471,9 @@ impl SidecarExchangeStore {
             }
             if existing.request_ref.event_id == accepted_ref.event_id {
                 anyhow::ensure!(
-                    existing.request_ref == *accepted_ref && existing.private_strand == private_strand && existing.plaintext == plaintext
+                    existing.request_ref == *accepted_ref
+                        && existing.private_strand == private_strand
+                        && existing.plaintext == plaintext
                         && existing.request_context == *request_context,
                     "Sidecar request replay changed its accepted reference or context"
                 );
@@ -515,7 +523,14 @@ impl SidecarExchangeStore {
         exchange_id: &str,
         request_event_id: &str,
         principal_id: &str,
-    ) -> anyhow::Result<Option<(ScopeRef, SidecarSourceTrackRef, Option<String>, arkret::StrandId)>> {
+    ) -> anyhow::Result<
+        Option<(
+            ScopeRef,
+            SidecarSourceTrackRef,
+            Option<String>,
+            arkret::StrandId,
+        )>,
+    > {
         controller_account_id.validate()?;
         let state = self.load()?;
         let Some(scopes) = state
@@ -1414,7 +1429,10 @@ mod tests {
                 .unwrap()
         );
         let mut independent = request_ref(&OTHER_EVENT_ID, 2);
-        if let StreamRef::Realm { realm_id: sidecar_id } = &mut independent.stream_ref {
+        if let StreamRef::Realm {
+            realm_id: sidecar_id,
+        } = &mut independent.stream_ref
+        {
             *sidecar_id = arkret::RealmId::from_event_id(&fixture_event_id(34));
         }
         assert_eq!(

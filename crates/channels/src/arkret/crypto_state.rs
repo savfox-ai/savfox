@@ -373,6 +373,11 @@ pub struct ArkretCryptoStateFile {
 }
 
 impl ArkretCryptoStateFile {
+    pub fn has_shared_realm_strategy(&self, realm: &RealmId) -> bool {
+        self.realm_content_strategies.contains_key(realm)
+            && !self.sidecar_content_strategies.contains_key(realm)
+    }
+
     fn new(scope_id: String) -> anyhow::Result<Self> {
         Ok(Self {
             version: STATE_VERSION.to_owned(),
@@ -1572,7 +1577,9 @@ impl FileArkretCryptoStore {
 
     pub fn has_sidecar_strategy(&self, scope: &ScopeRef) -> anyhow::Result<bool> {
         let state = self.load()?;
-        Ok(scope.realm_id().is_some_and(|id| state.sidecar_content_strategies.contains_key(id)))
+        Ok(scope
+            .realm_id()
+            .is_some_and(|id| state.sidecar_content_strategies.contains_key(id)))
     }
 
     pub fn has_content_strategy(&self, realm: &RealmId) -> anyhow::Result<bool> {
@@ -1600,7 +1607,10 @@ impl FileArkretCryptoStore {
         );
         let object = event.as_realm_create()?.object;
         object.validate()?;
-        anyhow::ensure!(object.purpose != arkret::RealmPurpose::Sidecar, "private Realm needs verified Sidecar strategy");
+        anyhow::ensure!(
+            object.purpose != arkret::RealmPurpose::Sidecar,
+            "private Realm needs verified Sidecar strategy"
+        );
         let strategy = object.initial_encryption_backup_strategy;
         let _guard = self.acquire_mutation()?;
         let mut state = self.load()?;
@@ -2524,11 +2534,12 @@ impl FileArkretCryptoStore {
         payload: &EncryptedPayload,
     ) -> anyhow::Result<ArkretDecryptDetailedOutcome> {
         anyhow::ensure!(
-            self.has_sidecar_strategy(&payload.pre_encryption_header.effective_scope)? && accepted_ref.stream_ref
-                == arkret::StreamRef::from_scope(
-                    &payload.pre_encryption_header.effective_scope,
-                    None
-                )?,
+            self.has_sidecar_strategy(&payload.pre_encryption_header.effective_scope)?
+                && accepted_ref.stream_ref
+                    == arkret::StreamRef::from_scope(
+                        &payload.pre_encryption_header.effective_scope,
+                        None
+                    )?,
             "accepted decryption requires the exact native Sidecar stream"
         );
         payload.verify_payload_digest()?;
@@ -2831,7 +2842,8 @@ impl FileArkretCryptoStore {
         let realm_id = scope.effective_scope_key()?;
         self.require_creator_ready(scope)?;
         match scope {
-            ScopeRef::Realm { realm_id: id } if state.sidecar_content_strategies.contains_key(id) => {}
+            ScopeRef::Realm { realm_id: id }
+                if state.sidecar_content_strategies.contains_key(id) => {}
             ScopeRef::Realm { .. } => {
                 let Some(policy) = state.realm_policies.get(realm_id) else {
                     return Ok(ArkretEncryptOutcome::PlaintextAllowed);
@@ -3173,8 +3185,13 @@ fn retain_verified_sidecar_epoch(
 ) -> anyhow::Result<()> {
     use arkret::EventPayloadExt as _;
     let Some(origin) = roster.sidecar_origin.as_ref() else {
-        anyhow::ensure!(!group.scope().realm_id().is_some_and(|id| state.sidecar_content_strategies.contains_key(id)),
-            "private activation needs the admitted Sidecar creation");
+        anyhow::ensure!(
+            !group
+                .scope()
+                .realm_id()
+                .is_some_and(|id| state.sidecar_content_strategies.contains_key(id)),
+            "private activation needs the admitted Sidecar creation"
+        );
         return Ok(());
     };
     let context = arkret::verified_sidecar_root_context(
@@ -3301,7 +3318,10 @@ fn content_root_basis(
     );
     // An owned Agent has no independent cold backup repository. In a shared
     // or direct Realm it commits its own epoch root without owner backup IDs.
-    if original.scope_ref.realm_id().is_some_and(|id| !state.sidecar_content_strategies.contains_key(id))
+    if original
+        .scope_ref
+        .realm_id()
+        .is_some_and(|id| !state.sidecar_content_strategies.contains_key(id))
         && matches!(
             group.local_content_endpoint()?.endpoint,
             arkret_wire::EndpointId::AgentRuntime { .. }
@@ -3312,7 +3332,11 @@ fn content_root_basis(
         let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
         return Ok((context, root_ref, vec![]));
     }
-    if original.scope_ref.realm_id().is_some_and(|id| state.sidecar_content_strategies.contains_key(id)) {
+    if original
+        .scope_ref
+        .realm_id()
+        .is_some_and(|id| state.sidecar_content_strategies.contains_key(id))
+    {
         let context = accepted_content_root_context(state, group, original, reference, epoch)?;
         let root = group.export_content_root(&context)?;
         let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
@@ -5028,7 +5052,10 @@ mod tests {
                 .unwrap()
                 .to_string(),
         );
-        let ScopeRef::Realm { realm_id: sidecar_id } = &scope else {
+        let ScopeRef::Realm {
+            realm_id: sidecar_id,
+        } = &scope
+        else {
             unreachable!()
         };
         let binding = MlsGovernanceBindingPayload::sidecar(
@@ -6049,7 +6076,10 @@ mod tests {
                 .unwrap()
                 .to_string(),
         );
-        let ScopeRef::Realm { realm_id: sidecar_id } = &scope else {
+        let ScopeRef::Realm {
+            realm_id: sidecar_id,
+        } = &scope
+        else {
             unreachable!()
         };
         let binding = MlsGovernanceBindingPayload::sidecar(
@@ -6153,6 +6183,14 @@ mod tests {
         bob_group.install_test_leaf_bindings(endpoints).unwrap();
         let mut state = store.load().unwrap();
         bob_group.persist_state(&mut state).unwrap();
+        state.sidecar_content_strategies.insert(
+            scope.require_realm_id().unwrap().clone(),
+            (
+                test_account("ak:did_core:web:alice.example"),
+                arkret::EncryptionBackupStrategy::EpochContentRoots,
+                FIXTURE_EVENT_1.clone(),
+            ),
+        );
         store.save(&mut state).unwrap();
         let header = |content_type| {
             EventContentPreEncryptionHeader::reconstruct(
@@ -6406,11 +6444,15 @@ mod tests {
             &FIXTURE_EVENT_1,
         )
         .unwrap();
+        // Model owner recovery coverage for this private root. Ordinary Agent
+        // messages have no personal backup and cannot provide this selector.
+        let mut material = material;
+        let backup = arkret::BackupId::new(arkret::new_prefixed_uuid7("ak:backup:")).unwrap();
+        material.protection.backup_refs = vec![backup.clone()];
         let context = &material.content_context.root_context;
-        state.sidecar_root_backups.insert(
-            material.content_context.root_ref.clone(),
-            material.protection.backup_refs[0].clone(),
-        );
+        state
+            .sidecar_root_backups
+            .insert(material.content_context.root_ref.clone(), backup);
         state.sidecar_content_strategies.insert(
             arkret::RealmId::from_event_id(&FIXTURE_EVENT_1),
             (
@@ -6440,6 +6482,15 @@ mod tests {
         state
             .realm_content_strategies
             .insert(FIXTURE_REALM.clone(), context.encryption_backup_strategy);
+        let other_private = arkret::RealmId::from_event_id(&FIXTURE_EVENT_2);
+        state.sidecar_content_strategies.insert(
+            other_private.clone(),
+            (
+                test_account("ak:did_core:web:alice.example"),
+                context.encryption_backup_strategy,
+                other_private.event_id(),
+            ),
+        );
         store.save(&mut state).unwrap();
         let request = group
             .encrypt_payload(
@@ -6851,8 +6902,8 @@ mod tests {
             arkret::StreamRef::Realm {
                 realm_id: other_realm,
             },
-            arkret::StreamRef::Realm {
-                realm_id: arkret::RealmId::from_event_id(&event),
+            arkret::StreamRef::RealmControl {
+                realm_id: realm_id.clone(),
             },
         ] {
             let head = arkret::CommitStreamHead {
