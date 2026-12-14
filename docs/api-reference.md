@@ -1363,7 +1363,6 @@ Set heartbeat configuration.
 
 | Method          | Scope | Description                           |
 |-----------------|-------|---------------------------------------|
-| `tools.invoke`  | Write | Invoke a tool directly                |
 | `talk.mode`     | Write | Set talk mode settings                |
 | `voicewake.get` | Read  | Get voice wake word settings          |
 | `voicewake.set` | Write | Configure voice wake word             |
