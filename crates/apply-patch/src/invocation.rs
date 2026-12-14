@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::Path;
 use std::str::Utf8Error;
 use std::sync::LazyLock;
@@ -6,10 +5,9 @@ use std::sync::LazyLock;
 use tree_sitter::{LanguageError, Parser, Query, QueryCursor, StreamingIterator};
 use tree_sitter_bash::LANGUAGE as BASH;
 
-use crate::parser::{Hunk, ParseError, parse_patch};
+use crate::parser::{ParseError, parse_patch};
 use crate::{
-    ApplyPatchAction, ApplyPatchArgs, ApplyPatchError, ApplyPatchFileChange, ApplyPatchFileUpdate,
-    IoError, MaybeApplyPatchVerified, unified_diff_from_chunks,
+    ApplyPatchAction, ApplyPatchArgs, ApplyPatchError, MaybeApplyPatchVerified, PatchPlan,
 };
 
 const APPLY_PATCH_COMMANDS: [&str; 2] = ["apply_patch", "applypatch"];
@@ -151,50 +149,10 @@ pub fn maybe_parse_apply_patch_verified(argv: &[String], cwd: &Path) -> MaybeApp
                     }
                 })
                 .unwrap_or_else(|| cwd.to_path_buf());
-            let mut changes = HashMap::new();
-            for hunk in hunks {
-                let path = hunk.resolve_path(&effective_cwd);
-                match hunk {
-                    Hunk::AddFile { contents, .. } => {
-                        changes.insert(path, ApplyPatchFileChange::Add { content: contents });
-                    }
-                    Hunk::DeleteFile { .. } => {
-                        let content = match std::fs::read_to_string(&path) {
-                            Ok(content) => content,
-                            Err(e) => {
-                                return MaybeApplyPatchVerified::CorrectnessError(
-                                    ApplyPatchError::IoError(IoError {
-                                        context: format!("Failed to read {}", path.display()),
-                                        source: e,
-                                    }),
-                                );
-                            }
-                        };
-                        changes.insert(path, ApplyPatchFileChange::Delete { content });
-                    }
-                    Hunk::UpdateFile {
-                        move_path, chunks, ..
-                    } => {
-                        let ApplyPatchFileUpdate {
-                            unified_diff,
-                            content: contents,
-                        } = match unified_diff_from_chunks(&path, &chunks) {
-                            Ok(diff) => diff,
-                            Err(e) => {
-                                return MaybeApplyPatchVerified::CorrectnessError(e);
-                            }
-                        };
-                        changes.insert(
-                            path,
-                            ApplyPatchFileChange::Update {
-                                unified_diff,
-                                move_path: move_path.map(|p| effective_cwd.join(p)),
-                                new_content: contents,
-                            },
-                        );
-                    }
-                }
-            }
+            let changes = match PatchPlan::new(&hunks, &effective_cwd) {
+                Ok(plan) => plan.changes(),
+                Err(err) => return MaybeApplyPatchVerified::CorrectnessError(err),
+            };
             MaybeApplyPatchVerified::Body(ApplyPatchAction {
                 changes,
                 patch,
@@ -360,6 +318,7 @@ fn extract_apply_patch_from_bash(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::fs;
     use std::path::PathBuf;
     use std::string::ToString;
@@ -369,6 +328,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+    use crate::{ApplyPatchFileChange, ApplyPatchFileUpdate, Hunk, unified_diff_from_chunks};
 
     /// Helper to construct a patch with the given body.
     fn wrap_patch(body: &str) -> String {
@@ -787,6 +747,7 @@ PATCH"#,
 
         assert_eq!(action.cwd, worktree_dir);
 
+        assert_eq!(action.changes().len(), 1);
         let change = action
             .changes()
             .get(&worktree_dir.join(source_name))
