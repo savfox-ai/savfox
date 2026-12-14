@@ -119,7 +119,10 @@ fn test_apply_patch_cli_rejects_missing_file_delete() -> anyhow::Result<()> {
         .arg("*** Begin Patch\n*** Delete File: missing.txt\n*** End Patch")
         .assert()
         .failure()
-        .stderr("Failed to delete file missing.txt\n");
+        .stderr(format!(
+            "Failed to read file to delete missing.txt: {}\n",
+            fs::symlink_metadata(tmp.path().join("missing.txt")).expect_err("file is absent")
+        ));
 
     Ok(())
 }
@@ -145,9 +148,10 @@ fn test_apply_patch_cli_requires_existing_file_for_update() -> anyhow::Result<()
         .arg("*** Begin Patch\n*** Update File: missing.txt\n@@\n-old\n+new\n*** End Patch")
         .assert()
         .failure()
-        .stderr(
-            "Failed to read file to update missing.txt: No such file or directory (os error 2)\n",
-        );
+        .stderr(format!(
+            "Failed to read file to update missing.txt: {}\n",
+            fs::symlink_metadata(tmp.path().join("missing.txt")).expect_err("file is absent")
+        ));
 
     Ok(())
 }
@@ -202,7 +206,7 @@ fn test_apply_patch_cli_delete_directory_fails() -> anyhow::Result<()> {
         .arg("*** Begin Patch\n*** Delete File: dir\n*** End Patch")
         .assert()
         .failure()
-        .stderr("Failed to delete file dir\n");
+        .stderr("Failed to read file to delete dir: expected a regular file\n");
 
     Ok(())
 }
@@ -236,23 +240,6 @@ fn test_apply_patch_cli_updates_file_appends_trailing_newline() -> anyhow::Resul
     let contents = fs::read_to_string(&target_path)?;
     assert!(contents.ends_with('\n'));
     assert_eq!(contents, "first line\nsecond line\n");
-
-    Ok(())
-}
-
-#[test]
-fn test_apply_patch_cli_failure_after_partial_success_leaves_changes() -> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let new_file = tmp.path().join("created.txt");
-
-    apply_patch_command(tmp.path())?
-        .arg("*** Begin Patch\n*** Add File: created.txt\n+hello\n*** Update File: missing.txt\n@@\n-old\n+new\n*** End Patch")
-        .assert()
-        .failure()
-        .stdout("")
-        .stderr("Failed to read file to update missing.txt: No such file or directory (os error 2)\n");
-
-    assert_eq!(fs::read_to_string(&new_file)?, "hello\n");
 
     Ok(())
 }

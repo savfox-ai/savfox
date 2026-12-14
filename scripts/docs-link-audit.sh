@@ -1,44 +1,32 @@
-#!/bin/bash
-# Audit documentation for broken internal links.
-# Usage: ./scripts/docs-link-audit.sh
+#!/usr/bin/env bash
+# Check inline local file links in both documentation trees.
 set -euo pipefail
-
-DOCS_DIR="docs/en"
-ERRORS=0
-
-echo "Auditing documentation links in $DOCS_DIR..."
-echo ""
-
-# Find all markdown files
-while IFS= read -r -d '' file; do
-    # Extract markdown links: [text](path)
-    while IFS= read -r link; do
-        # Skip external URLs, anchors, and empty links
-        if [[ "$link" =~ ^https?:// ]] || [[ "$link" =~ ^# ]] || [[ -z "$link" ]]; then
-            continue
-        fi
-
-        # Strip anchor from link
-        link_path="${link%%#*}"
-        if [[ -z "$link_path" ]]; then
-            continue
-        fi
-
-        # Resolve relative to the file's directory
-        file_dir=$(dirname "$file")
-        target="${file_dir}/${link_path}"
-
-        if [[ ! -f "$target" ]]; then
-            echo "BROKEN: $file -> $link (target: $target)"
-            ERRORS=$((ERRORS + 1))
-        fi
-    done < <(grep -oP '\]\(\K[^)]+' "$file" 2>/dev/null || true)
-done < <(find "$DOCS_DIR" -name '*.md' -print0)
-
-echo ""
-if [[ $ERRORS -eq 0 ]]; then
-    echo "All links valid."
+cd "$(dirname "$0")/.."
+if python3 -V >/dev/null 2>&1; then
+    interpreter=python3
 else
-    echo "Found $ERRORS broken link(s)."
-    exit 1
+    interpreter=python
 fi
+"$interpreter" - <<'PY'
+import re
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+errors = 0
+for lang in ("en", "zh"):
+    root = Path("docs", lang)
+    if not (root / "SUMMARY.md").is_file():
+        raise SystemExit(f"Missing {root}/SUMMARY.md")
+    for page in sorted(root.rglob("*.md")):
+        for number, line in enumerate(page.read_text(encoding="utf-8").splitlines(), 1):
+            for href in re.findall(r"\]\(([^)]+)\)", line):
+                url = urlsplit(href)
+                if url.scheme or url.netloc or not url.path:
+                    continue
+                if not (page.parent / unquote(url.path)).is_file():
+                    print(f"{page}:{number}: missing {href}")
+                    errors += 1
+if errors:
+    raise SystemExit(f"{errors} broken link(s)")
+print("Local links in docs/en and docs/zh passed.")
+PY

@@ -14,7 +14,7 @@ use crate::cron_service::{CronError, CronService};
 
 fn cron_error(err: CronError) -> (i64, String) {
     match err {
-        CronError::NotFound(_) => (INVALID_REQUEST, err.to_string()),
+        CronError::NotFound(_) | CronError::AlreadyRunning(_) => (INVALID_REQUEST, err.to_string()),
         CronError::Storage(_) => {
             tracing::error!("{err}");
             (INTERNAL_ERROR, "cron storage failed".into())

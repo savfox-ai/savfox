@@ -104,7 +104,6 @@ curl -X POST http://localhost:18881/api/token/validate \
 | `/api/exec/approval/*` | GET/POST | 执行审批管理 |
 | `/v1/chat/completions` | POST | OpenAI 兼容的 Chat API |
 | `/v1/responses` | POST | OpenResponses API |
-| `/tools/invoke` | POST | 工具调用端点 |
 
 ### 聊天流式响应限制
 
@@ -285,8 +284,8 @@ secret = "通用 webhook 的 HMAC 共享密钥"
   "method": "cron.add",
   "params": {
     "name": "daily-report",
-    "schedule": { "type": "cron", "expr": "0 9 * * *" },
-    "payload": { "type": "agentTurn", "prompt": "生成每日状态报告" }
+    "schedule": { "kind": "cron", "expression": "0 0 9 * * *" },
+    "payload": { "type": "agent_turn", "message": "生成每日状态报告" }
   }
 }
 ```
@@ -295,6 +294,11 @@ secret = "通用 webhook 的 HMAC 共享密钥"
 - `at` — 一次性执行，在指定时间触发
 - `every` — 按固定间隔重复
 - `cron` — 标准 cron 表达式
+
+网关原子替换 `$SAVFOX_HOME/cron/jobs.json` 后，才会报告任务新增、更新或删除成功。
+存储失败时，网关返回 JSON-RPC 错误 `-32603` 或 HTTP `500`，内存保留上次成功提交的任务。
+文件加载失败时，请修复后重试。如果其他进程修改了正在使用的任务文件，请核对内容并重启网关。
+重复触发正在执行的任务会返回错误（HTTP `409`）。
 
 ## 速率限制
 
@@ -310,3 +314,7 @@ app-server 分发器已经移除，不提供兼容或回退入口。这些帧会
 由同一个入口校验方法权限及会话所有权。审批使用 `exec.approval.resolve`，并提供
 `request_id`、一次性 `nonce` 和 `decision`；原有审批权限及所有权校验继续适用。
 认证、事件推送及 ping/pong 使用控制帧。
+
+## 工具调用
+
+网关已移除 `POST /tools/invoke` 和 `tools.invoke`。需要委托智能体时使用 `POST /api/agent`。智能体回复不能作为某个工具已执行的凭据。
