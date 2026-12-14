@@ -326,9 +326,12 @@ fn rollout_attachment(
         return Ok(None);
     };
     let file = fs::File::open(path).context("open requested feedback rollout")?;
-    let (buffer, truncated) =
+    let (mut buffer, truncated) =
         rollout_tail(file, DEFAULT_MAX_BYTES as u64).context("read requested feedback rollout")?;
-    let filename = if truncated {
+    let filename = if truncated && buffer.is_empty() {
+        buffer = b"Rollout omitted because the last record exceeds the attachment limit.".to_vec();
+        "rollout.omitted.txt".to_owned()
+    } else if truncated {
         "rollout.truncated.jsonl".to_owned()
     } else {
         path.file_name().map_or_else(
@@ -348,18 +351,16 @@ fn rollout_attachment(
 // Inspect the preceding byte so an exact line boundary keeps the entire record.
 fn rollout_tail(mut input: impl Read + Seek, limit: u64) -> io::Result<(Vec<u8>, bool)> {
     let end = input.seek(SeekFrom::End(0))?;
-    let start = end.saturating_sub(limit + 1);
+    let start = end.saturating_sub(limit.saturating_add(1));
     input.seek(SeekFrom::Start(start))?;
     let mut bytes = Vec::new();
     input.take(end - start).read_to_end(&mut bytes)?;
     if end > limit {
-        let Some(boundary) = bytes.iter().position(|b| *b == b'\n') else {
-            return Err(io::Error::other("rollout record exceeds attachment limit"));
-        };
-        bytes.drain(..=boundary);
-        if bytes.is_empty() {
-            return Err(io::Error::other("rollout record exceeds attachment limit"));
-        }
+        let skip = bytes
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(bytes.len(), |i| i + 1);
+        bytes.drain(..skip);
     }
     Ok((bytes, end > limit))
 }
@@ -459,7 +460,12 @@ mod tests {
             ("\u{4e8c}\nlast\n".as_bytes().to_vec(), true)
         );
         assert_eq!(read(8).unwrap(), (b"last\n".to_vec(), true));
-        assert!(read(4).is_err());
+        assert_eq!(read(4).unwrap(), (Vec::new(), true));
+        assert_eq!(read(u64::MAX).unwrap(), (data.to_vec(), false));
+        assert_eq!(
+            rollout_tail(io::Cursor::new(b"oversized"), 4).unwrap(),
+            (Vec::new(), true)
+        );
     }
 
     #[test]
