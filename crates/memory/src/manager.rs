@@ -227,6 +227,12 @@ impl MemoryManager {
     }
 
     async fn query_embedding(&self, query: &str) -> Result<Vec<f32>, MemoryError> {
+        // Reject stale indexes before calling the provider. Release the read
+        // guard during network IO and recheck the index before searching.
+        {
+            let storage = self.storage.read().await;
+            self.check_index(&storage).await?;
+        }
         self.embed_texts_cached(&[query.to_owned()])
             .await?
             .into_iter()
@@ -636,6 +642,8 @@ mod tests {
             next.config.chunk_overlap = overlap;
             next.file_sync = MemoryFileSync::new(home.path().join("memory"), 500, overlap);
             assert!(next.search("source").await.is_err());
+            assert!(next.search_vector("source").await.is_err());
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
             let result = next.sync_all().await;
             let db = next.storage.read().await;
             let meta = db.get_index_meta().await.unwrap().unwrap();
