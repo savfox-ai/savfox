@@ -71,6 +71,8 @@ async fn isolate_payload(
 pub enum CronError {
     #[error("job '{0}' not found")]
     NotFound(String),
+    #[error("job '{0}' is already running")]
+    AlreadyRunning(String),
     #[error("cron storage failed: {0}")]
     Storage(String),
 }
@@ -86,13 +88,28 @@ impl Drop for Running<'_> {
     }
 }
 
+#[derive(Debug, Default)]
+struct JobSnapshot {
+    jobs: HashMap<String, CronJob>,
+    // Startup recalculates due times, so reserializing jobs cannot identify the file we read.
+    persisted: Option<Vec<u8>>,
+}
+
+fn read_jobs(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 /// Background cron service that manages and executes scheduled jobs.
 #[derive(Debug)]
 pub struct CronService {
     /// Directory for cron data files.
     data_dir: PathBuf,
     /// All jobs keyed by ID.
-    jobs: Arc<RwLock<HashMap<String, CronJob>>>,
+    jobs: Arc<RwLock<JobSnapshot>>,
     /// Currently running job IDs — used for status reporting and
     /// preventing concurrent execution of the same job.
     running_jobs: std::sync::Mutex<HashSet<String>>,
@@ -106,7 +123,7 @@ impl CronService {
     pub fn new(data_dir: PathBuf) -> Self {
         Self {
             data_dir,
-            jobs: Arc::new(RwLock::new(HashMap::new())),
+            jobs: Default::default(),
             running_jobs: Default::default(),
             changed: Arc::new(Notify::new()),
             initialized: tokio::sync::OnceCell::new(),
@@ -138,15 +155,22 @@ impl CronService {
     pub async fn init(&self) -> Result<(), CronError> {
         self.initialized
             .get_or_try_init(|| async {
-                let mut jobs: HashMap<String, CronJob> =
-                    crate::json_store::load_json(&self.jobs_path(), "cron jobs")
-                        .await
-                        .map_err(CronError::Storage)?;
+                let path = self.jobs_path();
+                let persisted = tokio::task::spawn_blocking(move || read_jobs(&path))
+                    .await
+                    .map_err(|e| CronError::Storage(e.to_string()))?
+                    .map_err(|e| CronError::Storage(e.to_string()))?;
+                let mut jobs: HashMap<String, CronJob> = persisted
+                    .as_deref()
+                    .map(serde_json::from_slice)
+                    .transpose()
+                    .map_err(|e| CronError::Storage(e.to_string()))?
+                    .unwrap_or_default();
                 let now = crate::json_store::now_ms();
                 for job in jobs.values_mut().filter(|job| job.state.enabled) {
                     job.state.next_run_at_ms = job.schedule.next_run_ms(now);
                 }
-                *self.jobs.write().await = jobs;
+                *self.jobs.write().await = JobSnapshot { jobs, persisted };
                 Ok(())
             })
             .await
@@ -159,7 +183,7 @@ impl CronService {
     ) -> Result<T, CronError> {
         self.init().await?;
         let mut published = self.jobs.clone().write_owned().await;
-        let mut candidate = published.clone();
+        let mut candidate = published.jobs.clone();
         let result = change(&mut candidate)?;
         let path = self.jobs_path();
         let changed = Arc::clone(&self.changed);
@@ -167,8 +191,24 @@ impl CronService {
         // dispatch, rename and publication finish together before another writer.
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             let bytes = serde_json::to_vec_pretty(&candidate)?;
+            // Lock a stable sibling since the data file is replaced on commit.
+            std::fs::create_dir_all(path.parent().expect("jobs.json has a parent"))?;
+            let lock = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .read(true)
+                .open(path.with_extension("lock"))?;
+            lock.lock()?;
+            if read_jobs(&path)? != published.persisted {
+                return Err(std::io::Error::other(
+                    "jobs.json changed externally, restart the gateway",
+                ));
+            }
             savfox_utils::fs::write_atomically(&path, &bytes, Some(0o600))?;
-            *published = candidate;
+            *published = JobSnapshot {
+                jobs: candidate,
+                persisted: Some(bytes),
+            };
             changed.notify_one();
             Ok(())
         })
@@ -200,10 +240,11 @@ impl CronService {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn claim(&self, id: &str) -> Option<Running<'_>> {
+    fn claim(&self, id: &str) -> Result<Running<'_>, CronError> {
         self.running()
             .insert(id.to_owned())
             .then(|| Running(self, id.to_owned()))
+            .ok_or_else(|| CronError::AlreadyRunning(id.to_owned()))
     }
 
     // In-flight futures belong to this loop. Dropping it cancels all outstanding
@@ -220,7 +261,7 @@ impl CronService {
             if active.len() < MAX_SCHEDULED {
                 let now_ms = now();
                 let mut due = {
-                    let jobs = self.jobs.read().await;
+                    let jobs = &self.jobs.read().await.jobs;
                     let running = self.running();
                     jobs.values()
                         .filter_map(|job| {
@@ -238,7 +279,7 @@ impl CronService {
                 };
                 due.sort_unstable_by(|a, b| (a.0, &a.1.id).cmp(&(b.0, &b.1.id)));
                 for (_, job) in due.into_iter().take(MAX_SCHEDULED - active.len()) {
-                    let Some(guard) = self.claim(&job.id) else {
+                    let Ok(guard) = self.claim(&job.id) else {
                         continue;
                     };
                     let run = &run;
@@ -246,7 +287,7 @@ impl CronService {
                     active.push(async move {
                         let _guard = guard;
                         // No queued snapshot can outlive a delete, disable or reschedule.
-                        if self.jobs.read().await.get(&job.id) != Some(&job)
+                        if self.jobs.read().await.jobs.get(&job.id) != Some(&job)
                             || !job.state.enabled
                             || job.state.next_run_at_ms.is_none_or(|t| t > now())
                         {
@@ -469,19 +510,19 @@ impl CronService {
 
     /// List all jobs.
     pub async fn list_jobs(&self) -> Vec<CronJob> {
-        let jobs = self.jobs.read().await;
+        let jobs = &self.jobs.read().await.jobs;
         jobs.values().cloned().collect()
     }
 
     /// Get a job by ID.
     pub async fn get_job(&self, id: &str) -> Option<CronJob> {
-        let jobs = self.jobs.read().await;
+        let jobs = &self.jobs.read().await.jobs;
         jobs.get(id).cloned()
     }
 
     /// Get service status.
     pub async fn status(&self) -> CronServiceStatus {
-        let jobs = self.jobs.read().await;
+        let jobs = &self.jobs.read().await.jobs;
         let total = jobs.len();
         let enabled = jobs.values().filter(|j| j.state.enabled).count();
         CronServiceStatus {
@@ -609,9 +650,7 @@ impl CronService {
             .get_job(id)
             .await
             .ok_or_else(|| CronError::NotFound(id.to_owned()))?;
-        let Some(_guard) = self.claim(id) else {
-            return Ok(());
-        };
+        let _guard = self.claim(id)?;
         self.run_and_record(&job, channel).await
     }
 
@@ -729,6 +768,41 @@ mod tests {
         stop.send(()).await.unwrap();
         handle.await.unwrap();
         assert_eq!(service.status().await.running_jobs, 0);
+    }
+
+    #[tokio::test]
+    async fn stale_writers_cannot_overwrite_another_schedulers_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = CronService::from_home(dir.path());
+        let second = CronService::from_home(dir.path());
+        first.init().await.unwrap();
+        second.init().await.unwrap();
+        let (a, b) = tokio::join!(add(&first, "a"), add(&second, "b"));
+        assert_ne!(a.is_ok(), b.is_ok());
+        let (winner, stale) = if a.is_ok() {
+            (&first, &second)
+        } else {
+            (&second, &first)
+        };
+        assert!(stale.list_jobs().await.is_empty());
+        let before = std::fs::read(winner.jobs_path()).unwrap();
+        assert!(add(stale, "c").await.is_err());
+        assert_eq!(std::fs::read(winner.jobs_path()).unwrap(), before);
+        std::fs::remove_file(winner.jobs_path()).unwrap();
+        assert!(add(winner, "d").await.is_err());
+        assert_eq!(winner.list_jobs().await.len(), 1);
+    }
+
+    #[test]
+    fn duplicate_claim_is_rejected_until_release() {
+        let service = CronService::new(Default::default());
+        let claim = service.claim("id").unwrap();
+        assert!(matches!(
+            service.claim("id"),
+            Err(CronError::AlreadyRunning(_))
+        ));
+        drop(claim);
+        assert!(service.claim("id").is_ok());
     }
 
     #[tokio::test]
