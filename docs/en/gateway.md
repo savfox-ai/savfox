@@ -50,6 +50,8 @@ model IDs retain their namespaces. Mobile navigation also uses a Sapid drawer.
 Configuration secondary actions are grouped
 under “More actions”; phones use a section picker and a bottom save bar.
 
+The installer lists packages by their full relative name, such as `github.com/org/repo`. A namespace directory cannot be uninstalled as a package. Bundled skills belong to the containing package unless they have their own installation manifest.
+
 ## Starting the Gateway
 
 ```bash

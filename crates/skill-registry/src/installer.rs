@@ -8,7 +8,7 @@ use tracing::{info, warn};
 use zip::ZipArchive;
 
 use crate::archive::{extract_entry, normalized_entry_name, publish_skill};
-use crate::package::{SkillManifest, SkillPackage, SkillSourceType};
+use crate::package::{SkillManifest, SkillPackage, SkillSource, SkillSourceType};
 
 #[derive(Debug, Clone)]
 pub enum InstallProgress {
@@ -295,6 +295,10 @@ impl SkillInstaller {
                 return Ok(false);
             }
             let _lock = crate::archive::lock_and_recover(&root)?;
+            // A namespace left by a nested install is not itself a package.
+            if !is_installation(&root, &install_path) {
+                return Ok(false);
+            }
             match fs::remove_dir_all(&install_path) {
                 Ok(()) => {
                     info!(name = %name, "skill uninstalled");
@@ -317,13 +321,13 @@ impl SkillInstaller {
             let Ok(_lock) = crate::archive::lock_and_recover(&root) else {
                 return false;
             };
-            path.join("SKILL.md").is_file() || path.join(".savfox-manifest.json").is_file()
+            is_installation(&root, &path)
         })
         .await
         .unwrap_or(false)
     }
 
-    pub async fn list_installed(&self) -> anyhow::Result<Vec<(String, String)>> {
+    pub async fn list_installed(&self) -> anyhow::Result<Vec<SkillPackage>> {
         let skills_dir = self.skills_dir.clone();
         tokio::task::spawn_blocking(move || {
             let mut installed = Vec::new();
@@ -332,34 +336,64 @@ impl SkillInstaller {
             }
 
             let _lock = crate::archive::lock_and_recover(&skills_dir)?;
-            for entry in fs::read_dir(&skills_dir)? {
-                let entry = entry?;
-                if entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(crate::archive::STAGE_PREFIX)
-                {
-                    continue;
-                }
-                let path = entry.path();
-                if path.is_dir() {
-                    let manifest_path = path.join(".savfox-manifest.json");
-                    if manifest_path.exists()
-                        && let Ok(content) = std::fs::read_to_string(&manifest_path)
-                        && let Ok(manifest) = serde_json::from_str::<SkillManifest>(&content)
-                    {
-                        installed.push((manifest.name, manifest.version.to_string()));
+            let mut dirs = vec![(skills_dir.clone(), String::new(), false)];
+            while let Some((dir, prefix, bundled)) = dirs.pop() {
+                for entry in fs::read_dir(dir)? {
+                    let entry = entry?;
+                    if !entry.file_type()?.is_dir() {
                         continue;
                     }
-                    let name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("unknown")
-                        .to_owned();
-                    installed.push((name, "unknown".to_owned()));
+                    let Ok(part) = entry.file_name().into_string() else {
+                        continue;
+                    };
+                    let name = if prefix.is_empty() {
+                        part
+                    } else {
+                        format!("{prefix}/{part}")
+                    };
+                    if validate_skill_name(&name).is_err() {
+                        continue;
+                    }
+                    let path = entry.path();
+                    let marker = path.join(".savfox-manifest.json");
+                    let registered = regular_file(&marker);
+                    let manifest = if registered {
+                        let manifest: SkillManifest = serde_json::from_slice(&fs::read(&marker)?)?;
+                        anyhow::ensure!(
+                            manifest.name == name,
+                            "skill manifest does not match installation path: {name}"
+                        );
+                        Some(manifest)
+                    } else if !bundled && regular_file(&path.join("SKILL.md")) {
+                        Some(SkillManifest {
+                            name: name.clone(),
+                            ..Default::default()
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(manifest) = manifest {
+                        installed.push(SkillPackage {
+                            installed_version: registered.then(|| manifest.version.clone()),
+                            manifest,
+                            source: SkillSource {
+                                source_type: SkillSourceType::Local,
+                                url: None,
+                                path: Some(path.clone()),
+                                registry: None,
+                                checksum: None,
+                                subdir: None,
+                            },
+                            installed: true,
+                            install_path: Some(path.clone()),
+                        });
+                    }
+                    // A repository can contain many bundled SKILL.md files. Only
+                    // independently published children have their own manifest.
+                    dirs.push((path, name, bundled || registered));
                 }
             }
-
+            installed.sort_unstable_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
             Ok(installed)
         })
         .await?
@@ -374,6 +408,32 @@ impl SkillInstaller {
             let _ = tx.send(progress).await;
         }
     }
+}
+
+fn regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+// Match list_installed even for direct queries. Never descend through a
+// directory link or treat a bundled SKILL.md as its own installation.
+fn is_installation(root: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    let mut current = root.to_owned();
+    let mut bundled = false;
+    for part in relative {
+        current.push(part);
+        if !fs::symlink_metadata(&current).is_ok_and(|meta| meta.is_dir()) {
+            return false;
+        }
+        let managed = regular_file(&current.join(".savfox-manifest.json"));
+        if current == path {
+            return managed || (!bundled && regular_file(&current.join("SKILL.md")));
+        }
+        bundled |= managed;
+    }
+    false
 }
 
 // ── Git clone helpers ────────────────────────────────────────────────────────
@@ -409,8 +469,12 @@ fn validate_skill_name(name: &str) -> anyhow::Result<()> {
     if name.starts_with('/') || name.contains('\\') || name.contains(':') || name.contains('\0') {
         anyhow::bail!("skill name contains an unsafe path component: {name}");
     }
-    crate::archive::check_skill_root_name(name.split('/').next().unwrap_or_default())?;
     for component in name.split('/') {
+        crate::archive::check_skill_root_name(component)?;
+        anyhow::ensure!(
+            !component.eq_ignore_ascii_case(".git") && !component.eq_ignore_ascii_case(".system"),
+            "reserved skill directory: {component}"
+        );
         if component.is_empty() || component == "." || component == ".." {
             anyhow::bail!("skill name contains an unsafe path component: {name}");
         }
@@ -660,6 +724,56 @@ mod validation_tests {
         assert!(result.success);
         assert!(target.join("SKILL.md").is_file());
         assert!(!target.join("nested").exists());
+    }
+
+    #[tokio::test]
+    async fn nested_packages_round_trip_without_listing_namespaces_or_bundled_skills() {
+        let home = tempfile::tempdir().unwrap();
+        let installer = super::SkillInstaller::new(home.path().to_owned());
+        let mut pkg = package(serde_json::json!({"type":"embedded"}));
+        let name = "github.com/org/repo";
+        pkg.manifest.name = name.into();
+        let installed = installer.install(&pkg, None).await.unwrap();
+        assert!(installed.success, "{:?}", installed.error);
+        for folder in [
+            "github.com/org/repo/bundled",
+            "github.com/.savfox-install-123/new",
+            ".system/builtin",
+            "github.com/.git/test",
+            "local",
+        ] {
+            let dir = home.path().join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), "fixture").unwrap();
+        }
+        let bundled = "github.com/org/repo/bundled";
+        assert!(!installer.is_installed(bundled).await);
+        assert!(!installer.uninstall(bundled).await.unwrap());
+        assert!(home.path().join(bundled).join("SKILL.md").exists());
+        assert!(!installer.uninstall("github.com").await.unwrap());
+        assert!(installer.is_installed(name).await);
+        let packages = installer.list_installed().await.unwrap();
+        assert_eq!(packages.len(), 2);
+        assert_eq!(packages[0].manifest.name, name);
+        assert_eq!(
+            packages[0].installed_version,
+            Some(pkg.manifest.version.clone())
+        );
+        assert_eq!(packages[1].manifest.name, "local");
+        assert_eq!(packages[1].installed_version, None);
+        pkg.manifest.version = "2.0.0".parse().unwrap();
+        assert!(installer.install(&pkg, None).await.unwrap().success);
+        assert_eq!(
+            installer.list_installed().await.unwrap()[0]
+                .manifest
+                .version
+                .to_string(),
+            "2.0.0"
+        );
+        assert!(installer.uninstall(name).await.unwrap());
+        let packages = installer.list_installed().await.unwrap();
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].manifest.name, "local");
     }
 
     #[tokio::test]
