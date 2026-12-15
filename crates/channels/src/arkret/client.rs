@@ -2676,7 +2676,10 @@ mod tests {
     #[tokio::test]
     async fn late_transport_refresh_cannot_remove_the_current_public_issuance_source() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        async fn receive(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+        async fn receive(
+            listener: &tokio::net::TcpListener,
+            predecessor: &arkret::SessionGrantSecret,
+        ) -> tokio::net::TcpStream {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut bytes = Vec::new();
             let mut chunk = [0_u8; 4096];
@@ -2707,6 +2710,7 @@ mod tests {
             )
             .unwrap();
             assert!(presentations.next().is_none());
+            assert!(secret.as_str() == predecessor.as_str());
             let length = headers
                 .lines()
                 .find_map(|line| {
@@ -2723,6 +2727,11 @@ mod tests {
             let request: SessionGrantRefreshRequestBody =
                 serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap();
             request.validate(&secret).unwrap();
+            assert!(
+                !std::str::from_utf8(&bytes[header_end..header_end + length])
+                    .unwrap()
+                    .contains(predecessor.as_str())
+            );
             assert!(
                 serde_json::to_value(&request)
                     .unwrap()
@@ -2788,11 +2797,11 @@ mod tests {
                     async move { late_transport.refresh_session_grant(late_request).await },
                 );
             // This is an actual pending HTTP response, not a reordered helper call.
-            let pending = receive(&listener).await;
+            let pending = receive(&listener, &g0.session_grant).await;
             let early_transport = transport.clone();
             let early =
                 tokio::spawn(async move { early_transport.refresh_session_grant(request0).await });
-            reply(receive(&listener).await, &g1).await;
+            reply(receive(&listener, &g0.session_grant).await, &g1).await;
             assert_eq!(early.await.unwrap().unwrap(), g1);
             let state1 = state_from(&g1);
             let request1 = factory
@@ -2803,7 +2812,7 @@ mod tests {
             let next_transport = transport.clone();
             let next =
                 tokio::spawn(async move { next_transport.refresh_session_grant(request1).await });
-            reply(receive(&listener).await, &g2).await;
+            reply(receive(&listener, &g1.session_grant).await, &g2).await;
             assert_eq!(next.await.unwrap().unwrap(), g2);
             let state2 = state_from(&g2);
             factory.build(&state2).unwrap();

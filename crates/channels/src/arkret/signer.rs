@@ -409,9 +409,9 @@ mod tests {
             .unwrap(),
             domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1").unwrap(),
             claim_request_id: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
-            keypackage_ref: arkret::NonEmptyString::new(
-                "ak:mls:kp:01904100-0000-7000-8000-000000000001",
-            )
+            keypackage_ref: arkret::NonEmptyString::new(arkret::canonical::sha256_digest(
+                b"recipient-keypackage",
+            ))
             .unwrap(),
             recipient: arkret::RecipientMlsDurableSigner::Device {
                 recipient_account_id: arkret::AccountId::new(
@@ -563,6 +563,10 @@ mod tests {
     fn keypackage_consume_signer_uses_sdk_canonical_input() {
         let key_ref = ArkretKeyRef::InlineSeedBase64 { value: seed_b64() };
         let mut receipt = test_recipient_durable_receipt();
+        let mut malformed = receipt.clone();
+        malformed.keypackage_ref =
+            arkret::NonEmptyString::new("ak:mls:kp:01904100-0000-7000-8000-000000000001").unwrap();
+        assert!(arkret::sign_keypackages_consume_request(&malformed, TEST_VM, &TEST_SEED).is_err());
         receipt.signature =
             arkret::sign_keypackages_consume_request(&receipt, TEST_VM, &TEST_SEED).unwrap();
         verify_keypackages_consume_request(&key_ref, TEST_VM, &receipt).unwrap();

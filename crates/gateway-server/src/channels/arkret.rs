@@ -6019,13 +6019,18 @@ mod tests {
         };
         assert!(consume_outcome_acknowledges_binding(&outcome, &request));
         let mut other = request.clone();
-        other.keypackage_ref = arkret::NonEmptyString::new("sha256:another-keypackage").unwrap();
+        other.keypackage_ref =
+            arkret::NonEmptyString::new(arkret::canonical::sha256_digest(b"another-keypackage"))
+                .unwrap();
         assert!(!consume_outcome_acknowledges_binding(&outcome, &other));
         let mut other = request.clone();
         other.claim_id = arkret::identifiers::KeypackageClaimId::new(
             "ak:keypackage_claim:01904100-0000-7000-8000-000000000009",
         )
         .unwrap();
+        assert!(!consume_outcome_acknowledges_binding(&outcome, &other));
+        let mut other = request.clone();
+        other.mls_epoch += 1;
         assert!(!consume_outcome_acknowledges_binding(&outcome, &other));
         outcome.consume_signing_key.public_key_base64url =
             arkret::Base64UrlString::new(arkret::canonical::base64url_encode([7; 32])).unwrap();
