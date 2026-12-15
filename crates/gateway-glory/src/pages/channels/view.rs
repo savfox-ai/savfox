@@ -1,6 +1,7 @@
 //! Channel configuration and runtime views built with semantic widgets.
-use super::*;
 use savfox_gateway_shared::{ChannelStatusSnapshot, ChannelsStatusSnapshot};
+
+use super::*;
 
 type FormValues = Cage<HashMap<String, String>>;
 
@@ -228,7 +229,7 @@ fn dashboard(ctx: &AppContext) -> Box<dyn Widget> {
         configs: ctx.scope.cage(json!([])),
         status: ctx.scope.cage(ChannelsStatusSnapshot::default()),
         error: ctx.scope.cage(String::new()),
-        busy: ctx.scope.cage(false),
+        busy: ctx.scope.cage(true),
     };
     let connection_ctx = ctx.clone();
     let connection_state = state.clone();
@@ -352,7 +353,11 @@ fn dashboard(ctx: &AppContext) -> Box<dyn Widget> {
                 channel_card(&context.with_scope(scope), &state, entry).build(scope)
             })
         });
-    let empty = ctx.scope.bond(move || cards.get().is_empty());
+    let busy = state.busy;
+    let load_error = state.error;
+    let empty = ctx
+        .scope
+        .bond(move || !busy.get() && load_error.get().is_empty() && cards.get().is_empty());
     let empty_label = channel_copy(
         ctx,
         "No channels configured. Add a channel to get started.",

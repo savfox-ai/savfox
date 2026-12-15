@@ -200,16 +200,21 @@ pub fn sign_keypackages_upload_request(
     result.context("arkret signer: sign canonical KeyPackage upload request")
 }
 
-/// Sign the canonical typed MLS KeyPackage consume request with the runtime key.
-pub fn sign_keypackages_consume_request(
+/// Verify the frozen signed receipt before sending it, including after a restart.
+pub fn verify_keypackages_consume_request(
     key_ref: &ArkretKeyRef,
     verification_method: &str,
-    unsigned: &arkret::KeyPackagesConsumeFields,
-) -> anyhow::Result<arkret::KeyOperationSignature> {
-    let mut seed = load_seed_array(key_ref)?;
-    let result = arkret::sign_keypackages_consume_request(unsigned, verification_method, &seed);
-    seed.zeroize();
-    result.context("arkret signer: sign canonical KeyPackage consume request")
+    receipt: &arkret::RecipientMlsDurableReceipt,
+) -> anyhow::Result<()> {
+    receipt.validate_shape().map_err(anyhow::Error::msg)?;
+    let key = load_ed25519_signing_key(key_ref)?;
+    arkret::verify_keypackage_signing_input(
+        &key.verifying_key().to_bytes(),
+        verification_method,
+        &receipt.canonical_signing_bytes()?,
+        &receipt.signature,
+    )
+    .context("arkret signer: verify frozen KeyPackage receipt")
 }
 
 /// Sign the canonical typed MLS KeyPackage revoke request with the runtime key.
@@ -398,7 +403,11 @@ mod tests {
 
     fn test_recipient_durable_receipt() -> arkret::RecipientMlsDurableReceipt {
         arkret::RecipientMlsDurableReceipt {
-            domain: arkret::NonEmptyString::new("ak.recipient-mls-durable-receipt.v1").unwrap(),
+            claim_id: arkret::identifiers::KeypackageClaimId::new(
+                "ak:keypackage_claim:01904100-0000-7000-8000-000000000001",
+            )
+            .unwrap(),
+            domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1").unwrap(),
             claim_request_id: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
             keypackage_ref: arkret::NonEmptyString::new(
                 "ak:mls:kp:01904100-0000-7000-8000-000000000001",
@@ -553,20 +562,15 @@ mod tests {
     #[test]
     fn keypackage_consume_signer_uses_sdk_canonical_input() {
         let key_ref = ArkretKeyRef::InlineSeedBase64 { value: seed_b64() };
-        let unsigned = arkret::KeyPackagesConsumeFields {
-            claim_id: arkret::identifiers::KeypackageClaimId::new(
-                "ak:keypackage_claim:01904100-0000-7000-8000-000000000001",
-            )
-            .unwrap(),
-            recipient_durable_receipt: test_recipient_durable_receipt(),
-        };
-
-        let signature = sign_keypackages_consume_request(&key_ref, TEST_VM, &unsigned).unwrap();
-        let input = arkret::keypackages_consume_signing_input(&unsigned).unwrap();
-        let public_key = SigningKey::from_bytes(&TEST_SEED)
-            .verifying_key()
-            .to_bytes();
-        arkret::verify_keypackage_signing_input(&public_key, TEST_VM, &input, &signature).unwrap();
+        let mut receipt = test_recipient_durable_receipt();
+        receipt.signature =
+            arkret::sign_keypackages_consume_request(&receipt, TEST_VM, &TEST_SEED).unwrap();
+        verify_keypackages_consume_request(&key_ref, TEST_VM, &receipt).unwrap();
+        receipt.claim_id = arkret::identifiers::KeypackageClaimId::new(
+            "ak:keypackage_claim:01904100-0000-7000-8000-000000000002",
+        )
+        .unwrap();
+        assert!(verify_keypackages_consume_request(&key_ref, TEST_VM, &receipt).is_err());
     }
 
     #[test]

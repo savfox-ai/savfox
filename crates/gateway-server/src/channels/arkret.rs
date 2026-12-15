@@ -22,8 +22,8 @@ use std::time::Duration;
 use anyhow::Context;
 use arkret::{
     DeviceId, DeviceMessagesAcknowledgementRequestBody, DidCoreId, EventId,
-    KeyPackagesConsumeFields, KeyPackagesConsumeResponseBody, KeyPackagesUploadFields,
-    KeyPackagesUploadRequestBody, MlsKeyPackageRecord, RealmId, ServiceOperationId,
+    KeyPackagesConsumeResponseBody, KeyPackagesUploadFields, KeyPackagesUploadRequestBody,
+    MlsKeyPackageRecord, RealmId, ServiceOperationId,
 };
 use chrono::Utc;
 use garth::{
@@ -41,8 +41,8 @@ use savfox_channels::arkret::{
     build_user_facing_response_metadata, encode_sidecar_reply_target,
     gate_inbound_exchange_control, gate_inbound_request_binding, open_account_store,
     parse_event_values_for_account, resolve_arkret_outbound_account_for_binding,
-    sidecar_binding_from_metadata_plaintext, sign_keypackages_consume_request,
-    sign_keypackages_upload_request, structured_mention_account_ids,
+    sidecar_binding_from_metadata_plaintext, sign_keypackages_upload_request,
+    structured_mention_account_ids, verify_keypackages_consume_request,
 };
 use serde_json::{Value, json};
 use tracing::{debug, info, warn};
@@ -2192,16 +2192,12 @@ async fn upload_account_mls_key_packages(
 
 fn consume_outcome_acknowledges_binding(
     outcome: &KeyPackagesConsumeResponseBody,
-    claim_id: &str,
-    keypackage_ref: &str,
+    request: &arkret::RecipientMlsDurableReceipt,
 ) -> bool {
-    outcome.consume_receipt.claim_id.as_str() == claim_id
-        && outcome
-            .consume_receipt
-            .recipient_durable_receipt
-            .keypackage_ref
-            .as_str()
-            == keypackage_ref
+    let receipt = &outcome.consume_receipt;
+    receipt.validate_shape().is_ok()
+        && arkret::canonical::canonical_sha256(request)
+            .is_ok_and(|digest| digest == receipt.request_digest.as_str())
 }
 
 /// Outcome of an explicit Agent runtime unbind, surfaced to the RPC caller.
@@ -2296,6 +2292,7 @@ fn build_signed_keypackage_upload_request(
         .context("KeyPackage upload batch is empty")?;
     anyhow::ensure!(
         first.actor_id == actor_id
+            && actor_id.signing_principal_id() == &principal_id
             && records
                 .iter()
                 .all(|record| { record.actor_id == actor_id && record.endpoint == first.endpoint }),
@@ -2317,7 +2314,6 @@ fn build_signed_keypackage_upload_request(
         .context("project canonical MLS KeyPackage upload entries")?;
     let unsigned = KeyPackagesUploadFields {
         actor_id,
-        principal_id,
         device_id: None,
         agent_verification_method: Some(
             arkret::DidUrl::new(verification_method.to_owned()).map_err(anyhow::Error::msg)?,
@@ -2699,39 +2695,16 @@ async fn consume_account_mls_key_packages(
             );
             continue;
         };
-        let claim_id = match arkret::identifiers::KeypackageClaimId::new(binding.claim_id.clone()) {
-            Ok(value) => value,
-            Err(error) => {
-                warn!(channel_id = %channel.id, account_id = %account.id, keypackage_ref = %binding.keypackage_ref, "arkret: invalid claim id: {error}");
-                continue;
-            }
-        };
-        let unsigned = KeyPackagesConsumeFields {
-            claim_id,
-            recipient_durable_receipt,
-        };
-        let signature =
-            match sign_keypackages_consume_request(key_ref, verification_method, &unsigned) {
-                Ok(signature) => signature,
-                Err(err) => {
-                    warn!(
-                        channel_id = %channel.id,
-                        account_id = %account.id,
-                        keypackage_ref = %binding.keypackage_ref,
-                        "arkret: failed to sign canonical MLS KeyPackage consume request: {err:#}"
-                    );
-                    continue;
-                }
-            };
-        let request = unsigned.into_signed(signature);
+        let request = recipient_durable_receipt;
+        if request.claim_id.as_str() != binding.claim_id
+            || request.keypackage_ref.as_str() != binding.keypackage_ref
+            || verify_keypackages_consume_request(key_ref, verification_method, &request).is_err()
+        {
+            warn!(channel_id = %channel.id, account_id = %account.id, "arkret: invalid or mismatched durable MLS receipt");
+            continue;
+        }
         match client.inner().keypackages_consume(&request).await {
-            Ok(outcome)
-                if consume_outcome_acknowledges_binding(
-                    &outcome,
-                    &binding.claim_id,
-                    &binding.keypackage_ref,
-                ) =>
-            {
+            Ok(outcome) if consume_outcome_acknowledges_binding(&outcome, &request) => {
                 consumed_any = true;
                 if let Err(err) =
                     crypto_store.mark_mls_key_package_consumed(&binding.keypackage_ref)
@@ -5886,11 +5859,11 @@ mod tests {
     ) -> arkret::KeyPackageConsumeReceipt {
         let device_verification_method = "did:webvh:example.org:service#key-1";
         arkret::KeyPackageConsumeReceipt {
-            domain: arkret::NonEmptyString::new("ak.keypackage-consume-receipt.v1").unwrap(),
+            domain: arkret::NonEmptyString::new("ak.keypackage.consume_receipt.v1").unwrap(),
             request_digest: arkret::Hash::new(format!("sha256:{}", "22".repeat(32))).unwrap(),
-            claim_id: arkret::identifiers::KeypackageClaimId::new(claim_id.to_owned()).unwrap(),
             recipient_durable_receipt: arkret::RecipientMlsDurableReceipt {
-                domain: arkret::NonEmptyString::new("ak.recipient-mls-durable-receipt.v1").unwrap(),
+                claim_id: arkret::identifiers::KeypackageClaimId::new(claim_id.to_owned()).unwrap(),
+                domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1").unwrap(),
                 claim_request_id: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
                 keypackage_ref: arkret::NonEmptyString::new(keypackage_ref).unwrap(),
                 recipient: arkret::RecipientMlsDurableSigner::Device {
@@ -5946,24 +5919,23 @@ mod tests {
     fn pending_welcome_consume_accepts_only_its_own_receipt_binding() {
         let claim_id = "ak:keypackage_claim:01904100-0000-7000-8000-000000000008";
         let keypackage_ref = "sha256:direct-welcome-keypackage";
-        let outcome = KeyPackagesConsumeResponseBody {
-            consume_receipt: consume_receipt_fixture(claim_id, keypackage_ref),
-        };
-        assert!(consume_outcome_acknowledges_binding(
-            &outcome,
-            claim_id,
-            keypackage_ref
-        ));
-        assert!(!consume_outcome_acknowledges_binding(
-            &outcome,
-            claim_id,
-            "sha256:another-keypackage"
-        ));
-        assert!(!consume_outcome_acknowledges_binding(
-            &outcome,
+        let mut consume_receipt = consume_receipt_fixture(claim_id, keypackage_ref);
+        let request = consume_receipt.recipient_durable_receipt.clone();
+        consume_receipt.request_digest =
+            arkret::Hash::new(arkret::canonical::canonical_sha256(&request).unwrap()).unwrap();
+        let mut outcome = KeyPackagesConsumeResponseBody { consume_receipt };
+        assert!(consume_outcome_acknowledges_binding(&outcome, &request));
+        let mut other = request.clone();
+        other.keypackage_ref = arkret::NonEmptyString::new("sha256:another-keypackage").unwrap();
+        assert!(!consume_outcome_acknowledges_binding(&outcome, &other));
+        let mut other = request.clone();
+        other.claim_id = arkret::identifiers::KeypackageClaimId::new(
             "ak:keypackage_claim:01904100-0000-7000-8000-000000000009",
-            keypackage_ref
-        ));
+        )
+        .unwrap();
+        assert!(!consume_outcome_acknowledges_binding(&outcome, &other));
+        outcome.consume_receipt.recipient_durable_receipt.mls_epoch += 1;
+        assert!(!consume_outcome_acknowledges_binding(&outcome, &request));
     }
 
     #[test]

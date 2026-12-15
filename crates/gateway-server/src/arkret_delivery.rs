@@ -2384,7 +2384,8 @@ mod tests {
             .unwrap();
         let mut later = native_slot(9).source;
         later.event_id =
-            arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [97; 32]);
+            arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [101; 32]);
+        later.commit_id = arkret::StreamCommitId::from_digest([102; 32]);
         let cold = ArkretExecutionBindingStore::new(home.path());
         cold.native_resume_required_existing().await.unwrap();
         let retry = cold

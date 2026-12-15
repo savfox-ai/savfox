@@ -1160,8 +1160,21 @@ impl ArkretHttpClient {
         arkret::AccountId,
         arkret_models_collaboration::sidecar::Sidecar,
     )> {
-        let (owner, payload, _) = self.sidecar_protection(stream, None).await?;
+        let (owner, payload, ..) = self.sidecar_protection(stream, None).await?;
         Ok((owner, payload))
+    }
+
+    pub async fn sidecar_roster_origin(
+        &self,
+        stream: &arkret::StreamRef,
+        project: &RealmId,
+    ) -> anyhow::Result<arkret::Event> {
+        let (_, creation, _, event) = self.sidecar_protection(stream, None).await?;
+        anyhow::ensure!(
+            &creation.source_realm_id == project,
+            "foreign private genesis"
+        );
+        Ok(event)
     }
 
     async fn sidecar_protection(
@@ -1172,6 +1185,7 @@ impl ArkretHttpClient {
         arkret::AccountId,
         arkret_models_collaboration::sidecar::Sidecar,
         bool,
+        arkret::Event,
     )> {
         let own = self.own_station()?;
         let snapshot = own.snapshot_head(stream).await?;
@@ -1221,7 +1235,7 @@ impl ArkretHttpClient {
                     }
                 )
             });
-        Ok((owner.clone(), payload, plaintext))
+        Ok((owner.clone(), payload, plaintext, full.event.clone()))
     }
 
     /// Only previously admitted endpoints have a durable stream checkpoint.
@@ -1232,7 +1246,7 @@ impl ArkretHttpClient {
         controller: &arkret::AccountId,
         request: Option<&arkret::CommittedEventRef>,
     ) -> anyhow::Result<()> {
-        let (owner, _, plaintext) = self.sidecar_protection(stream, request).await?;
+        let (owner, _, plaintext, _) = self.sidecar_protection(stream, request).await?;
         anyhow::ensure!(
             &owner == controller && plaintext,
             "private plaintext authority is not current"
@@ -1248,7 +1262,7 @@ impl ArkretHttpClient {
             .response_source(event)?
             .context("private request is no longer open")?;
         let reader = self.for_realm(&route.realm_id).await?;
-        let (owner, creation, current) = reader
+        let (owner, creation, current, _) = reader
             .sidecar_protection(&event.stream_ref()?, Some(&request))
             .await?;
         anyhow::ensure!(
@@ -2339,11 +2353,11 @@ fn agent_client_builder(base_url: Url) -> anyhow::Result<ClientBuilder> {
     // on loopback. The SDK keeps plaintext HTTP rejected for every non-loopback
     // host, including when this opt-in is enabled.
     let http = savfox_http_client::custom_ca::build_reqwest_client_with_custom_ca(
-        reqwest::Client::builder(),
+        reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
     )
     .context("build Arkret Agent HTTP transport")?;
     Ok(ClientBuilder::new(base_url)
-        .http_client(http)
+        .http_client_without_redirects(http)
         .allow_insecure_localhost())
 }
 

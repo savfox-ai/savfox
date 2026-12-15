@@ -801,7 +801,6 @@ impl ArkretHttpClient {
                     };
                     let now = arkret::canonical::normalize_timestamp_canonical(Utc::now());
                     let payload = arkret::MlsGenesisPayload {
-                        encryption_backup_strategy: None,
                         cipher_suite: arkret::NonEmptyString::new(checks.cipher_suite)
                             .map_err(anyhow::Error::msg)?,
                         group_info_ref: blob_ref(&checks.group_info_bytes)?,
@@ -1393,7 +1392,6 @@ mod tests {
             .unwrap();
         let checks = creator_checks(&group, &intent).unwrap();
         let payload = arkret::MlsGenesisPayload {
-            encryption_backup_strategy: None,
             cipher_suite: arkret::NonEmptyString::new(checks.cipher_suite.clone()).unwrap(),
             group_info_ref: arkret::BlobRef::new(format!(
                 "ak:blob:{}",

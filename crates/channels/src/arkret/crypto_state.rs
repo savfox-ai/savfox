@@ -217,10 +217,7 @@ pub struct ArkretMlsReplayContinuation {
 /// Historical roster material fetched through the authenticated own Station.
 #[derive(Debug, Clone)]
 pub struct ArkretMlsRosterMaterial {
-    pub sidecar_origin: Option<(
-        arkret::AccountId,
-        arkret_models_collaboration::sidecar::SidecarEncryptionMode,
-    )>,
+    pub sidecar_origin: Option<arkret::Event>,
     pub request: arkret::MlsMemberRosterAuthorityReadRequestBody,
     pub pages: Vec<arkret::MlsSelfRosterAuthorityReadResponseBody>,
     pub genesis_material: arkret::MlsGroupStateMaterialResponseBody,
@@ -2206,6 +2203,7 @@ impl FileArkretCryptoStore {
         }
         .clone();
         let receipt = arkret::RecipientMlsDurableReceipt {
+            claim_id: delivery.keypackage_claim_ref.clone(),
             domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1")
                 .map_err(anyhow::Error::msg)?,
             claim_request_id: claim_outcome.claim_request_id.clone(),
@@ -3198,7 +3196,7 @@ fn retain_verified_sidecar_epoch(
         &roster.pages,
         &roster.request,
         group.group_ciphersuite_canonical_id()?,
-        origin.1,
+        origin,
     )?;
     anyhow::ensure!(
         context.effective_scope == *group.scope()
@@ -3225,7 +3223,11 @@ fn retain_verified_sidecar_epoch(
         .context("verified group lacks Sidecar scope")?
         .clone();
     let strategy = (
-        origin.0.clone(),
+        origin
+            .actor_id
+            .as_account_id()
+            .context("Sidecar genesis lacks its owner")?
+            .clone(),
         context.encryption_backup_strategy,
         context.backup_strategy_ref,
     );
@@ -4952,6 +4954,34 @@ mod tests {
         accepted_add_roster_fixture(true);
     }
 
+    fn test_sidecar_origin(owner: &AccountId) -> arkret::Event {
+        let genesis = arkret::RealmGenesis::sidecar(
+            arkret::GenesisSalt::generate().unwrap(),
+            arkret::TrustDomainId::new("ak:trust_domain:station.example").unwrap(),
+            arkret::SecurityClass::Standard,
+            owner,
+            FIXTURE_REALM_B.clone(),
+            arkret::SidecarEncryptionMode::MlsRequired,
+        )
+        .unwrap();
+        arkret::Event {
+            event_id: FIXTURE_EVENT_1.clone(),
+            kind: arkret::EventKind::RealmCreate,
+            scope_ref: ScopeRef::Realm {
+                realm_id: RealmId::from_event_id(&FIXTURE_EVENT_1),
+            },
+            actor_id: ActorId::account(owner.clone()),
+            executed_by: None,
+            authorization_ref: None,
+            applet_id: None,
+            external_ref: None,
+            created_at: Utc::now(),
+            semantic_refs: Vec::new(),
+            payload: serde_json::from_value(json!({"object":genesis})).unwrap(),
+            producer_proof: None,
+        }
+    }
+
     fn accepted_add_roster_fixture(historical: bool) {
         use arkret::{
             Base64UrlString, CommittedEventFullView, DetachedObjectSignature,
@@ -5263,17 +5293,14 @@ mod tests {
             cursor: None,
         };
         let manifest: MlsRosterAuthorityManifest = serde_json::from_value(json!({
-            "sidecar_backup_strategy": arkret::EncryptionBackupStrategy::EpochContentRoots,
             "governance_station_id":station,"effective_scope":scope,"mls_group_id":alice_group.group_id(),"genesis_event_ref":*FIXTURE_EVENT_1,"group_info_ref":info_ref,"ratchet_tree_ref":tree_ref,"target_commit_event_ref":accepted.event.event_id,"target_epoch":"1","authority_head_commit_event_ref":accepted.event.event_id,"caller_actor_id":alice_actor,"total_record_count":2,"page_count":1,"records_digest":arkret::canonical::canonical_sha256(&records).unwrap(),"issued_at":arkret::canonical::format_timestamp_canonical(at),"signature":placeholder
         })).unwrap();
         let pages =
             signed_test_roster_pages(&records, &manifest, &request, &resolution, &seed, &method);
         let material:arkret::MlsGroupStateMaterialResponseBody=serde_json::from_value(json!({"effective_scope":scope,"mls_group_id":alice_group.group_id(),"epoch":"0","group_state_event_id":*FIXTURE_EVENT_1,"group_info_ref":info_ref,"group_info_base64url":arkret::base64url_encode(group_info),"ratchet_tree_ref":tree_ref,"ratchet_tree_base64url":arkret::base64url_encode(tree)})).unwrap();
+        let sidecar_origin = test_sidecar_origin(accepted.event.actor_id.as_account_id().unwrap());
         let roster = ArkretMlsRosterMaterial {
-            sidecar_origin: Some((
-                test_account("ak:did_core:web:alice.example"),
-                arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired,
-            )),
+            sidecar_origin: Some(sidecar_origin.clone()),
             request: request.clone(),
             pages: pages.clone(),
             genesis_material: material.clone(),
@@ -5283,7 +5310,8 @@ mod tests {
                 .install_accepted_mls_commit(
                     &accepted,
                     &base,
-                    &ArkretMlsRosterMaterial { sidecar_origin: Some((test_account("ak:did_core:web:alice.example"),arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired)),
+                    &ArkretMlsRosterMaterial {
+                        sidecar_origin: Some(sidecar_origin.clone()),
                         request: roster.request.clone(),
                         pages: Vec::new(),
                         genesis_material: roster.genesis_material.clone(),
@@ -5293,10 +5321,7 @@ mod tests {
         );
         for change in 0..5 {
             let mut invalid = ArkretMlsRosterMaterial {
-                sidecar_origin: Some((
-                    test_account("ak:did_core:web:alice.example"),
-                    arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired,
-                )),
+                sidecar_origin: Some(sidecar_origin.clone()),
                 request: request.clone(),
                 pages: pages.clone(),
                 genesis_material: material.clone(),
@@ -5674,10 +5699,7 @@ mod tests {
         next_request.target_epoch = next_epoch;
         next_request.target_commit_event_ref = next_accepted.event.event_id.clone();
         let next_roster = ArkretMlsRosterMaterial {
-            sidecar_origin: Some((
-                test_account("ak:did_core:web:alice.example"),
-                arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired,
-            )),
+            sidecar_origin: Some(sidecar_origin.clone()),
             pages: signed_test_roster_pages(
                 &next_records,
                 &next_manifest,
@@ -5745,7 +5767,8 @@ mod tests {
                 .install_accepted_mls_commit(
                     &next_accepted,
                     &next_base,
-                    &ArkretMlsRosterMaterial { sidecar_origin: Some((test_account("ak:did_core:web:alice.example"),arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired)),
+                    &ArkretMlsRosterMaterial {
+                        sidecar_origin: Some(sidecar_origin.clone()),
                         request: next_roster.request.clone(),
                         pages: Vec::new(),
                         genesis_material: next_roster.genesis_material.clone(),
@@ -6352,11 +6375,9 @@ mod tests {
             covered_key_access_revision: 0,
             public_tree_ref: arkret::BlobRef::from_bytes(b"unused public tree"),
         };
+        let sidecar_origin = test_sidecar_origin(accepted.event.actor_id.as_account_id().unwrap());
         let roster = ArkretMlsRosterMaterial {
-            sidecar_origin: Some((
-                test_account("ak:did_core:web:alice.example"),
-                arkret_models_collaboration::sidecar::SidecarEncryptionMode::MlsRequired,
-            )),
+            sidecar_origin: Some(sidecar_origin.clone()),
             request: arkret::MlsMemberRosterAuthorityReadRequestBody {
                 installation_nonce: None,
                 full_manifest_digest: None,
