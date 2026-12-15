@@ -531,6 +531,8 @@ mod tests {
             key_ref: None,
             verification_method: None,
             authorized_event_ref: None,
+            authority_commit_id: None,
+            auth_base_url: "https://account.example/".to_owned(),
             signer_resolution_evidence_ref: None,
             current_signer_evidence: None,
             controller_account_id: arkret::AccountId::new(

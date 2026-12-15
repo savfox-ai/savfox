@@ -246,30 +246,37 @@ impl SessionGrantTransport for AgentSessionGrantTransport {
         request: arkret::SessionGrantRefreshRequestBody,
     ) -> BoxSessionFuture<'a, arkret::SessionGrantResponseBody> {
         Box::pin(async move {
-            request.validate()?;
             let SessionGrantRefreshRequestBody::Agent(intent) = &request else {
                 return Err(garth::Error::Protocol(
                     "Agent transport requires an Agent refresh proof".into(),
                 ));
             };
-            let session_grant = &intent.session_grant;
-            let client = build_dpop_client(
-                self.grant_base_url.clone(),
-                Arc::clone(&self.dpop_signing_key),
-                session_grant.as_str().to_owned(),
-            )?;
-            let prior = self
-                .issued
-                .lock()
-                .map_err(|_| garth::Error::Protocol("Agent issuance source lock poisoned".into()))?
-                .values()
-                .find(|source| &source.outcome.session_grant == session_grant)
-                .cloned()
-                .ok_or_else(|| {
+            // Match the signed digest to exactly one locally accepted predecessor.
+            // Its secret travels only in the DPoP-bound Authorization field.
+            let prior = {
+                let issued = self.issued.lock().map_err(|_| {
+                    garth::Error::Protocol("Agent issuance source lock poisoned".into())
+                })?;
+                let mut matches = issued
+                    .values()
+                    .filter(|source| intent.validate(&source.outcome.session_grant).is_ok());
+                let prior = matches.next().cloned().ok_or_else(|| {
                     garth::Error::Protocol(
                         "Agent refresh has no authenticated predecessor issuance".into(),
                     )
                 })?;
+                if matches.next().is_some() {
+                    return Err(garth::Error::Protocol(
+                        "Ambiguous Agent refresh predecessor".into(),
+                    ));
+                }
+                prior
+            };
+            let client = build_dpop_client(
+                self.grant_base_url.clone(),
+                Arc::clone(&self.dpop_signing_key),
+                prior.outcome.session_grant.as_str().to_owned(),
+            )?;
             if intent.principal_id != prior.request.principal_id
                 || intent.agent_key_authorization_ref != prior.request.agent_key_authorization_ref
                 || intent.agent_session_refresh_proof.verification_method
@@ -400,6 +407,11 @@ fn sign_agent_session_request(
 }
 
 impl AgentAuthenticatedTransportFactory {
+    /// Exact Agent key used for this holder-bound login, independent of DPoP.
+    pub fn runtime_verifying_key(&self) -> [u8; 32] {
+        self.runtime_signing_key.verifying_key().to_bytes()
+    }
+
     /// Validate the retained public grant and the already accepted runtime identity.
     pub fn require_runtime_binding(
         &self,
@@ -627,7 +639,6 @@ impl AuthenticatedTransportFactory for AgentAuthenticatedTransportFactory {
         Ok(SessionRefreshOptions {
             request: Some(SessionGrantRefreshRequestBody::Agent(
                 AgentSessionGrantRefreshRequestBody {
-                    session_grant: state.session_grant.clone(),
                     audience_id: Some(state.audience_id.clone()),
                     principal_id: self.account_id.principal_id.clone(),
                     agent_key_authorization_ref: self.agent_key_authorization_ref.clone(),
@@ -1542,22 +1553,19 @@ impl ArkretHttpClient {
             Url::parse(base_url).with_context(|| format!("invalid Arkret base_url: {base_url}"))?;
         anyhow::ensure!(
             resource_url.as_str() == accepted_binding.base_url
-                && account_id.station_id == accepted_binding.service_id
-                && audience == accepted_binding.service_id,
-            "Agent configured Account, audience and accepted Station differ"
+                && account_id.station_id == accepted_binding.service_id,
+            "Agent configured Account and accepted Station differ"
         );
+        verify_agent_service_audience(&audience, &accepted_binding.service_id)?;
         let authority = accepted_binding
             .authentication_metadata
             .account_authority
             .as_ref()
             .context("accepted Station omitted Account Authority")?;
-        let grant_base_url = Url::parse(authority.origin.as_str())?;
-        let discovered_grant_base_url =
-            discover_account_authority_base_url(&resource_url, &audience).await?;
-        anyhow::ensure!(
-            discovered_grant_base_url == grant_base_url,
-            "current Account Authority differs from accepted Station binding"
-        );
+        let grant_base_url = account_authority_base_url(
+            authority.origin.as_str(),
+            &authority.gate_account_base_url,
+        )?;
         let runtime_signing_key = Arc::new(load_ed25519_signing_key(key_ref)?);
         // The grant-binding key is an ephemeral session credential.  It MUST
         // not reuse the long-lived Agent runtime key that signs Agent proofs,
@@ -1721,17 +1729,6 @@ impl ArkretHttpClient {
             .describe_for_role(arkret::ServiceKind::Station)
             .await
             .map_err(|err| anyhow::anyhow!(err.to_string()))
-    }
-
-    /// `GET /_arkret/self/agents/{agent_id}` (`ak.self.agent.resource.get.v1`).
-    pub async fn agent_runtime_self(
-        &self,
-        agent_id: &str,
-    ) -> anyhow::Result<arkret_models_collaboration::agent_operations::AgentRuntimeSelfView> {
-        self.inner
-            .agent_runtime_self(agent_id)
-            .await
-            .map_err(|err| anyhow::anyhow!("arkret runtime_self: {err}"))
     }
 
     /// `GET /_arkret/self/account/subscribe` — returns a user-scoped account
@@ -2307,45 +2304,27 @@ fn verify_agent_service_audience(expected: &DidCoreId, observed: &DidCoreId) -> 
     Ok(())
 }
 
-async fn discover_account_authority_base_url(
-    resource_url: &Url,
-    audience: &DidCoreId,
-) -> anyhow::Result<Url> {
-    let discovery = agent_client_builder(resource_url.clone())?
-        .build()
-        .map_err(|error| anyhow::anyhow!("Arkret service discovery client: {error}"))?;
-    let description = discovery
-        .describe_for_role(arkret::ServiceKind::Station)
-        .await
-        .map_err(|error| anyhow::anyhow!("Arkret service discovery: {error}"))?;
-    // A database reset can reincarnate the same URL as a different Station.
-    // Never send the old Agent's proof to that Station's Account Authority.
-    verify_agent_service_audience(audience, &description.service_id)?;
-    let authority = description
-        .authentication_metadata
-        .account_authority
-        .context("Arkret service description omitted authentication_metadata.account_authority")?;
-    let authority_url = Url::parse(authority.origin.as_str()).with_context(|| {
-        format!(
-            "invalid Arkret account authority origin: {}",
-            authority.origin
-        )
-    })?;
-    let advertised_gate = Url::parse(&authority.gate_account_base_url).with_context(|| {
-        format!(
-            "invalid Arkret account authority gate_account_base_url: {}",
-            authority.gate_account_base_url
-        )
-    })?;
-    let expected_gate = joined_htu(&authority_url, "/_arkret/gate/account")?;
-    if advertised_gate.as_str().trim_end_matches('/') != expected_gate.trim_end_matches('/') {
-        anyhow::bail!(
-            "Arkret account authority metadata mismatch: origin '{}' does not own              gate_account_base_url '{}'",
-            authority.origin,
-            authority.gate_account_base_url
-        );
-    }
-    Ok(authority_url)
+fn account_authority_base_url(origin: &str, gate: &str) -> anyhow::Result<Url> {
+    let gate_url = Url::parse(gate)?;
+    anyhow::ensure!(
+        gate_url.origin().ascii_serialization() == origin
+            && gate_url.query().is_none()
+            && gate_url.fragment().is_none()
+            && gate_url.username().is_empty()
+            && gate_url.password().is_none(),
+        "Account Authority gate changed its accepted origin"
+    );
+    let deployment = gate
+        .strip_suffix('/')
+        .unwrap_or(gate)
+        .strip_suffix("/_arkret/gate/account")
+        .context("Account Authority gate omitted the registered path")?;
+    let base = Url::parse(&format!("{deployment}/"))?;
+    anyhow::ensure!(
+        joined_htu(&base, "/_arkret/gate/account")? == gate.strip_suffix('/').unwrap_or(gate),
+        "Account Authority gate changed the deployment mount"
+    );
+    Ok(base)
 }
 
 fn agent_client_builder(base_url: Url) -> anyhow::Result<ClientBuilder> {
@@ -2713,6 +2692,21 @@ mod tests {
             assert!(
                 headers.starts_with("POST /_arkret/gate/account/session-grants/refresh HTTP/1.1")
             );
+            let mut presentations = headers.lines().filter_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("authorization")
+                    .then_some(value.trim())
+            });
+            let secret = arkret::SessionGrantSecret::new(
+                presentations
+                    .next()
+                    .unwrap()
+                    .strip_prefix("DPoP ")
+                    .unwrap()
+                    .to_owned(),
+            )
+            .unwrap();
+            assert!(presentations.next().is_none());
             let length = headers
                 .lines()
                 .find_map(|line| {
@@ -2728,7 +2722,13 @@ mod tests {
             }
             let request: SessionGrantRefreshRequestBody =
                 serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap();
-            request.validate().unwrap();
+            request.validate(&secret).unwrap();
+            assert!(
+                serde_json::to_value(&request)
+                    .unwrap()
+                    .get("session_grant")
+                    .is_none()
+            );
             socket
         }
         async fn reply(
@@ -2951,7 +2951,13 @@ mod tests {
         let Some(SessionGrantRefreshRequestBody::Agent(request)) = options.request else {
             panic!("Agent refresh expected")
         };
-        request.validate().unwrap();
+        request.validate(&state.session_grant).unwrap();
+        assert!(
+            serde_json::to_value(&request)
+                .unwrap()
+                .get("session_grant")
+                .is_none()
+        );
         assert_eq!(request.principal_id, state.account_id.principal_id);
         assert_eq!(request.agent_key_authorization_ref, authorization_event());
         assert!(
@@ -3662,6 +3668,16 @@ mod tests {
         }
         for reason in ["agent_paused", "proof_invalid", "unknown"] {
             assert!(!agent_session_reason_is_irreversibly_terminal(reason));
+        }
+    }
+
+    #[test]
+    fn account_authority_keeps_the_exact_deployment_mount() {
+        for suffix in ["", "/"] {
+            let gate = format!("https://issuer.example/path/_arkret/gate/account{suffix}");
+            let base = account_authority_base_url("https://issuer.example", &gate).unwrap();
+            assert_eq!(base.as_str(), "https://issuer.example/path/");
+            assert!(account_authority_base_url("https://other.example", &gate).is_err());
         }
     }
 }

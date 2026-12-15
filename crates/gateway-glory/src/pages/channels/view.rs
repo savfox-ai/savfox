@@ -1844,6 +1844,10 @@ fn arkret_pairing(
                                 "keyRef",
                                 "verificationMethod",
                                 "authorizedEventRef",
+                                "authorityCommitId",
+                                "authorizationResult",
+                                "runtimeTarget",
+                                "__claimTarget",
                                 "signerResolutionEvidenceRef",
                                 "currentSignerEvidence",
                                 "requestedScope",
@@ -1870,7 +1874,7 @@ fn arkret_pairing(
         });
     Box::new(col().class("card arkret-pairing").fill((
         text().class("card-title").content("Arkret 0940 direct authorization"),
-        text().content("1) Configure target -> 2) Generate local key & sign AgentRuntimeKeyClaim -> 3) Authorize in Inkson & enter verificationMethod / authorizedEventRef -> 4) Verify runtime-self."),
+        text().content("Select the trusted Station and import the target from Inkson. Sign the key claim, authorize it in Inkson, then import the approved connection and verify it."),
         text().content(status),
         row().class("actions").fill((sign_claim, verify_self)),
         sapid::checkbox()
@@ -1931,6 +1935,7 @@ async fn sign_arkret_runtime_key_claim(
     if current_arkret_mode(kind, &snapshot) == "applet" {
         return Err("Agent authorization is available in agent mode".to_owned());
     }
+    import_arkret_runtime_delivery(kind, &mut snapshot)?;
     if !ensure_arkret_runtime_key_ref(ctx, values, kind, &mut snapshot, &generation, current)
         .await?
     {
@@ -1944,7 +1949,7 @@ async fn sign_arkret_runtime_key_claim(
         .rpc
         .call::<Value>(
             "channels.arkret.runtime_key_claim",
-            Some(json!({"platform": kind, "config": patch})),
+            Some(json!({"platform": kind, "id": arkret_form_instance(&snapshot), "config": patch})),
         )
         .await?;
     if generation.get() != current {
@@ -1995,6 +2000,7 @@ async fn verify_arkret_runtime_self(
         });
         return Ok(());
     }
+    import_arkret_runtime_delivery(kind, &mut snapshot)?;
     if !ensure_arkret_runtime_key_ref(ctx, values, kind, &mut snapshot, &generation, current)
         .await?
     {
@@ -2008,11 +2014,20 @@ async fn verify_arkret_runtime_self(
         .rpc
         .call::<Value>(
             "channels.arkret.verify_runtime_self",
-            Some(json!({"platform": kind, "config": patch.clone()})),
+            Some(json!({"platform": kind, "id": arkret_form_instance(&snapshot), "config": patch.clone()})),
         )
         .await?;
     if generation.get() != current {
         return Ok(());
+    }
+    let live = values.try_get().map_err(|_| "Channel editor closed")?;
+    if arkret_form_instance(&live) != arkret_form_instance(&snapshot)
+        || build_channel_patch(kind, fields, &live)? != patch
+    {
+        return Err(
+            "The channel changed during runtime-self verification. Verify the current form again."
+                .into(),
+        );
     }
     if payload["approved"].as_bool() == Some(true) {
         let authorized = payload["authorized_event_ref"]
@@ -2020,7 +2035,7 @@ async fn verify_arkret_runtime_self(
             .filter(|value| !value.trim().is_empty())
             .ok_or("Runtime-self verification omitted authorized_event_ref")?;
         let evidence = payload
-            .get("signer_resolution_evidence_ref")
+            .pointer("/current_signer_evidence/signer_resolution_evidence_ref")
             .filter(|value| !value.is_null())
             .ok_or("Runtime-self verification omitted signer_resolution_evidence_ref")?;
         let signer = payload

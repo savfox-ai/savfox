@@ -1921,6 +1921,14 @@ pub(crate) async fn handle_channels_arkret_runtime_key_claim(
             "Arkret agent channel config has no runtime account for claim generation".to_owned(),
         )
     })?;
+    crate::channels::arkret::verify_agent_target(
+        &channel.config().savfox_home,
+        &parsed,
+        account,
+        false,
+    )
+    .await
+    .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
     let now = chrono::Utc::now();
     let claim = savfox_channels::arkret::build_arkret_recoverable_runtime_key_claim(
         account,
@@ -1992,40 +2000,13 @@ pub(crate) async fn handle_channels_arkret_verify_runtime_self(
             "Arkret agent channel config has no runtime account to verify".to_owned(),
         )
     })?;
-    let client = crate::channels::arkret::construct_arkret_runtime_self_client(
+    let view = crate::channels::arkret::verify_arkret_runtime_self(
         &channel.config().savfox_home,
         &parsed,
         account,
     )
     .await
     .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
-    let view = client
-        .agent_runtime_self(&account.principal_id)
-        .await
-        .map_err(|err| {
-            (
-                INVALID_REQUEST,
-                format!("ak.self.agent.resource.get.v1 failed: {err:#}"),
-            )
-        })?;
-    if view.agent_account_id != account.actor_account_id
-        || view.principal_control_realm_id != account.principal_control_realm_id
-        || Some(view.verification_method.as_str()) != account.verification_method.as_deref()
-        || Some(view.authorized_event_ref.as_str()) != account.authorized_event_ref.as_deref()
-    {
-        return Err((
-            INVALID_REQUEST,
-            "runtime_self does not match the selected Agent authorization".to_owned(),
-        ));
-    }
-    let mut verified = account.clone();
-    verified.current_signer_evidence = Some(view.current_signer_evidence.clone());
-    verified.signer_resolution_evidence_ref = Some(view.signer_resolution_evidence_ref.clone());
-    // Recompute the evidence address and compare the actual Ed25519 key
-    // against the local keyring before the editor may save this binding.
-    verified
-        .validate()
-        .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
     Ok(json!({
         "platform": "arkret",
         "ok": true,
@@ -2034,7 +2015,6 @@ pub(crate) async fn handle_channels_arkret_verify_runtime_self(
         "approved": true,
         "key_digest_matches": true,
         "authorized_event_ref": view.authorized_event_ref,
-        "signer_resolution_evidence_ref": view.signer_resolution_evidence_ref,
         "current_signer_evidence": view.current_signer_evidence,
         "verification_method": view.verification_method,
         "message": "Runtime-self verified against the local signing key",
@@ -3222,7 +3202,7 @@ mod tests {
     /// from the stable Agent core id or a synthetic Signal device identity.
     #[cfg(feature = "arkret")]
     fn sdk_agent_verification_method() -> String {
-        "did:web:agent.example#runtime-1".to_owned()
+        "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1".to_owned()
     }
 
     #[cfg(feature = "arkret")]
@@ -3236,7 +3216,7 @@ mod tests {
                 "mode": "agent",
                 "baseUrl": "https://arkret.example.org",
                 "serviceId": "ak:did_core:web:arkret.example.org",
-                "agentId": "ak:did_core:web:agent.example",
+                "agentId": "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
                 "principalControlRealmId": arkret::RealmId::from_event_id(
                     &arkret::EventId::from_digest(
                         arkret::canonical::DigestSuite::Sha256,
@@ -3263,7 +3243,10 @@ mod tests {
             &signing_key.verifying_key(),
         );
         let evidence = arkret::build_agent_signer_evidence(
-            arkret::DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
+            arkret::DidCoreId::new(
+                "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+            )
+            .unwrap(),
             arkret::DidUrl::new(sdk_agent_verification_method()).unwrap(),
             serde_json::from_value(serde_json::to_value(jwk).unwrap()).unwrap(),
             arkret::StreamCommitId::from_digest([55; 32]),
@@ -3271,6 +3254,9 @@ mod tests {
         )
         .unwrap();
         let reference = evidence.signer_evidence_ref().unwrap();
+        config.config["authorityCommitId"] = json!(evidence.authority_commit_id);
+        config.config["authBaseUrl"] = json!("https://account.example.org/");
+        config.config["controllerAccountId"]["station_id"] = config.config["serviceId"].clone();
         config.config["signerResolutionEvidenceRef"] = json!(reference);
         config.config["currentSignerEvidence"] = json!(arkret::KeyStateCurrentSignerEvidence {
             signer_resolution_evidence_ref: reference,

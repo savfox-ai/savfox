@@ -2194,10 +2194,29 @@ fn consume_outcome_acknowledges_binding(
     outcome: &KeyPackagesConsumeResponseBody,
     request: &arkret::RecipientMlsDurableReceipt,
 ) -> bool {
-    let receipt = &outcome.consume_receipt;
-    receipt.validate_shape().is_ok()
-        && arkret::canonical::canonical_sha256(request)
-            .is_ok_and(|digest| digest == receipt.request_digest.as_str())
+    let Ok(receipt) = outcome.consume_receipt.reconstruct(request.clone()) else {
+        return false;
+    };
+    let key = &outcome.consume_signing_key;
+    if key.verification_method.as_str() != receipt.signature.kid.as_str() {
+        return false;
+    }
+    let Ok(did) = arkret::verification_method_did(key.verification_method.as_str()) else {
+        return false;
+    };
+    let Ok(bytes) = arkret::canonical::base64url_decode(key.public_key_base64url.as_str()) else {
+        return false;
+    };
+    let Ok(transcript) = receipt.canonical_signing_bytes() else {
+        return false;
+    };
+    bytes.len() == 32
+        && arkret::project_did_to_core_id(&did).is_ok_and(|station| station == request.recipient_id)
+        && arkret::signatures::verify_detached_ed25519_signature(
+            &arkret::signatures::PublicKeyMaterial::Ed25519Raw { bytes },
+            &transcript,
+            receipt.signature.signature.as_str(),
+        )
 }
 
 /// Outcome of an explicit Agent runtime unbind, surfaced to the RPC caller.
@@ -2696,7 +2715,8 @@ async fn consume_account_mls_key_packages(
             continue;
         };
         let request = recipient_durable_receipt;
-        if request.claim_id.as_str() != binding.claim_id
+        if request.recipient_id != account.actor_account_id.station_id
+            || request.claim_id.as_str() != binding.claim_id
             || request.keypackage_ref.as_str() != binding.keypackage_ref
             || verify_keypackages_consume_request(key_ref, verification_method, &request).is_err()
         {
@@ -4704,7 +4724,10 @@ async fn construct_native_account_provider(
     ArkretAgentSessionProvider,
     savfox_channels::arkret::ArkretNativeCredentialSource,
 )> {
-    construct_native_account_provider_inner(savfox_home, channel, account, true).await
+    account.validate()?;
+    let (provider, credentials, _) =
+        construct_native_account_provider_inner(savfox_home, channel, account, true).await?;
+    Ok((provider, credentials))
 }
 
 async fn construct_account_provider_for_onboarding(
@@ -4719,17 +4742,80 @@ async fn construct_account_provider_for_onboarding(
     )
 }
 
-pub(crate) async fn construct_arkret_runtime_self_client(
+/// A cold runtime can read only its own projection here. No account, MLS
+/// or business scope is installed by this read-only configuration preview.
+pub(crate) async fn verify_arkret_runtime_self(
+    home: &std::path::Path,
+    channel: &ArkretChannelConfig,
+    account: &ArkretAccountConfig,
+) -> anyhow::Result<arkret::AgentRuntimeSelfView> {
+    let (_, _, view) =
+        construct_native_account_provider_inner(home, channel, account, false).await?;
+    Ok(view)
+}
+
+/// Bind the independently selected Station and the authority mount before
+/// issuing a claim or sending an Agent proof. A preview never rewrites a pin.
+pub(crate) async fn verify_agent_target(
     savfox_home: &std::path::Path,
     channel: &ArkretChannelConfig,
     account: &ArkretAccountConfig,
-) -> anyhow::Result<ArkretHttpClient> {
-    let (provider, _) =
-        construct_native_account_provider_inner(savfox_home, channel, account, true).await?;
-    let store = FileArkretCryptoStore::for_account(savfox_home, &channel.id, &account.id);
-    ArkretHttpClient::from_provider(&provider, &store)
-        .await
-        .map_err(|error| anyhow::anyhow!("construct Arkret runtime-self client: {error}"))
+    persist_runtime_binding: bool,
+) -> anyhow::Result<arkret::StationConnectionBinding> {
+    let audience = channel
+        .service_id
+        .as_deref()
+        .context("missing Agent Station")?;
+    // Describe advertises a directory URL. The provision base may omit
+    // that one final slash, including on a mounted Station.
+    let base = channel
+        .base_url
+        .strip_suffix('/')
+        .unwrap_or(&channel.base_url);
+    let selected = url::Url::parse(&format!("{base}/"))?;
+    let description =
+        arkret::http_client::station_connection::fetch_station_description(&selected, false)
+            .await?;
+    let candidate =
+        arkret::StationConnectionBinding::from_description(&selected, &description, false)?;
+    anyhow::ensure!(
+        candidate.service_id == account.actor_account_id.station_id
+            && candidate.service_id.as_str() == audience,
+        "configured Agent Station differs from selected Station"
+    );
+    let crypto = FileArkretCryptoStore::for_account(savfox_home, &channel.id, &account.id);
+    let authority = candidate
+        .authentication_metadata
+        .account_authority
+        .as_ref()
+        .context("Agent Station omitted the Account Authority")?;
+    let auth = url::Url::parse(&account.auth_base_url)?;
+    let auth_base = account
+        .auth_base_url
+        .strip_suffix('/')
+        .unwrap_or(&account.auth_base_url);
+    let gate = authority
+        .gate_account_base_url
+        .strip_suffix('/')
+        .unwrap_or(&authority.gate_account_base_url);
+    anyhow::ensure!(
+        selected.scheme() == "https"
+            && auth.scheme() == "https"
+            && auth.origin().ascii_serialization() == authority.origin.as_str()
+            && gate == format!("{auth_base}/_arkret/gate/account")
+            && candidate.service_id == account.controller_account_id.station_id,
+        "Agent target differs from accepted Account Authority or Station"
+    );
+    let accepted_binding = if persist_runtime_binding {
+        crypto.accept_station_binding(&candidate)?
+    } else if crypto.path().exists() {
+        let accepted = crypto.accepted_station_binding()?;
+        accepted.require_same(&candidate)?;
+        accepted
+    } else {
+        candidate
+    };
+    Ok(accepted_binding)
 }
 
 async fn construct_native_account_provider_inner(
@@ -4740,70 +4826,36 @@ async fn construct_native_account_provider_inner(
 ) -> anyhow::Result<(
     ArkretAgentSessionProvider,
     savfox_channels::arkret::ArkretNativeCredentialSource,
+    arkret::AgentRuntimeSelfView,
 )> {
+    let still_current = account_runtime_fence(&channel.id, &account.id);
     let key_ref = account
         .key_ref
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("Arkret agent '{}' missing keyRef", account.id))?;
-    let verification_method = account.verification_method.as_deref().ok_or_else(|| {
-        anyhow::anyhow!(
-            "Arkret agent '{}' missing authorized verificationMethod",
-            account.id
-        )
-    })?;
-    let authorization_ref = account.authorized_event_ref.as_deref().ok_or_else(|| {
-        anyhow::anyhow!("Arkret agent '{}' missing authorizedEventRef", account.id)
-    })?;
-    let audience = channel
-        .service_id
-        .clone()
-        .unwrap_or_else(|| account.actor_account_id.station_id.to_string());
+    let (target, approved) = account.runtime_deliveries(&channel.base_url)?;
+    let verification_method = approved.verification_method.as_str();
+    let authorization_ref = approved.authorized_event_ref.as_str();
+    let audience = target.agent_account_id.station_id.as_str();
     anyhow::ensure!(
         account.actor_account_id.principal_id.as_str() == account.principal_id,
         "Agent config principal differs from its full Account"
     );
-    let selected = url::Url::parse(&channel.base_url)?;
-    let description =
-        arkret::http_client::station_connection::fetch_station_description(&selected, true).await?;
-    let candidate =
-        arkret::StationConnectionBinding::from_description(&selected, &description, true)?;
-    anyhow::ensure!(
-        candidate.service_id == account.actor_account_id.station_id
-            && candidate.service_id.as_str() == audience,
-        "configured Agent Station differs from selected Station"
-    );
-    let crypto = FileArkretCryptoStore::for_account(savfox_home, &channel.id, &account.id);
-    let accepted_binding = if persist_runtime_binding {
-        crypto.accept_station_binding(&candidate)?
-    } else if crypto.path().exists() {
-        let accepted = crypto.accepted_station_binding()?;
-        accepted.require_same(&candidate)?;
-        accepted
-    } else {
-        candidate
-    };
+    let accepted_binding =
+        verify_agent_target(savfox_home, channel, account, persist_runtime_binding).await?;
     let _device_id = DeviceId::new(account.device_id.clone())
         .map_err(|err| anyhow::anyhow!("invalid Arkret device_id: {err}"))?;
-    let runtime_public_key_digest =
-        savfox_channels::arkret::ed25519_runtime_public_key_digest(key_ref, verification_method)?;
-    info!(
-        channel_id = %channel.id,
-        account_id = %account.id,
-        verification_method,
-        runtime_public_key_digest,
-        "arkret: constructing agent session provider"
-    );
     let (provider, session, credentials) =
         ArkretHttpClient::login_agent_provider_with_native_credentials(
-            &channel.base_url,
+            &accepted_binding.base_url,
             key_ref,
             account.actor_account_id.clone(),
             &accepted_binding,
-            account_runtime_fence(&channel.id, &account.id),
+            Arc::clone(&still_current),
             verification_method,
             authorization_ref,
             account.requested_scope.clone(),
-            &audience,
+            audience,
             None,
         )
         .await?;
@@ -4818,12 +4870,34 @@ async fn construct_native_account_provider_inner(
         ),
         "Agent session grant differs from the exact requested runtime scope"
     );
+    let client = garth::TransportProvider::provide(&provider).await?;
+    let local_key = provider.factory().runtime_verifying_key();
+    let view = client
+        .verified_agent_runtime_self(&accepted_binding, &target, &approved, &local_key)
+        .await?;
+    let revoked = authorization_fence_key(channel, account).is_none_or(|key| {
+        known_revoked_authorizations()
+            .lock()
+            .map_or(true, |known| known.contains(&key))
+    });
+    anyhow::ensure!(
+        !revoked
+            && still_current()
+            && provider
+                .session()
+                .current_state()
+                .is_some_and(|state| state.grant_ref == granted.grant_ref
+                    && state.account_id == account.actor_account_id
+                    && state.audience_id == account.actor_account_id.station_id
+                    && state.expires_at > Utc::now()),
+        "Agent authorization or session changed during runtime_self"
+    );
     if persist_runtime_binding {
         savfox_channels::arkret::save_verified_runtime_scope(
             savfox_home,
             &channel.id,
             account,
-            runtime_public_key_digest.clone(),
+            arkret::canonical::sha256_digest(local_key),
             &granted.granted_scope,
         )
         .await?;
@@ -4832,7 +4906,7 @@ async fn construct_native_account_provider_inner(
         "arkret: agent '{}' obtained DPoP-bound session; audience='{}' expires_at='{}'",
         account.id, audience, session.expires_at
     );
-    Ok((provider, credentials))
+    Ok((provider, credentials, view))
 }
 
 /// Send a `ak.message.create` event as one of the channel's configured
@@ -5371,6 +5445,8 @@ mod tests {
             key_ref: None,
             verification_method: None,
             authorized_event_ref: None,
+            authority_commit_id: None,
+            auth_base_url: "https://account.example/".to_owned(),
             signer_resolution_evidence_ref: None,
             current_signer_evidence: None,
             controller_account_id: arkret::AccountId::new(
@@ -5416,6 +5492,7 @@ mod tests {
         )
         .unwrap();
         let reference = root.signer_evidence_ref().unwrap();
+        account.authority_commit_id = Some(root.authority_commit_id.clone());
         account.signer_resolution_evidence_ref = Some(reference.clone());
         account.current_signer_evidence = Some(arkret::KeyStateCurrentSignerEvidence {
             signer_resolution_evidence_ref: reference,
@@ -5857,7 +5934,7 @@ mod tests {
         claim_id: &str,
         keypackage_ref: &str,
     ) -> arkret::KeyPackageConsumeReceipt {
-        let device_verification_method = "did:webvh:example.org:service#key-1";
+        let device_verification_method = "did:web:station.example#key-1";
         arkret::KeyPackageConsumeReceipt {
             domain: arkret::NonEmptyString::new("ak.keypackage.consume_receipt.v1").unwrap(),
             request_digest: arkret::Hash::new(format!("sha256:{}", "22".repeat(32))).unwrap(),
@@ -5869,7 +5946,7 @@ mod tests {
                 recipient: arkret::RecipientMlsDurableSigner::Device {
                     recipient_account_id: arkret::AccountId::new(
                         actor_id(),
-                        arkret::DidCoreId::new("ak:did_core:webvh:example.org:service".to_owned())
+                        arkret::DidCoreId::new("ak:did_core:web:station.example".to_owned())
                             .unwrap(),
                     ),
                     recipient_device_id: arkret::DeviceId::new(
@@ -5881,10 +5958,8 @@ mod tests {
                     )
                     .unwrap(),
                 },
-                recipient_id: arkret::DidCoreId::new(
-                    "ak:did_core:webvh:example.org:service".to_owned(),
-                )
-                .unwrap(),
+                recipient_id: arkret::DidCoreId::new("ak:did_core:web:station.example".to_owned())
+                    .unwrap(),
                 effective_scope: arkret::ScopeRef::Realm {
                     realm_id: realm_id(),
                 },
@@ -5918,12 +5993,30 @@ mod tests {
     #[test]
     fn pending_welcome_consume_accepts_only_its_own_receipt_binding() {
         let claim_id = "ak:keypackage_claim:01904100-0000-7000-8000-000000000008";
-        let keypackage_ref = "sha256:direct-welcome-keypackage";
+        let keypackage_ref = &format!("sha256:{}", "a1".repeat(32));
         let mut consume_receipt = consume_receipt_fixture(claim_id, keypackage_ref);
         let request = consume_receipt.recipient_durable_receipt.clone();
         consume_receipt.request_digest =
             arkret::Hash::new(arkret::canonical::canonical_sha256(&request).unwrap()).unwrap();
-        let mut outcome = KeyPackagesConsumeResponseBody { consume_receipt };
+        use ed25519_dalek::Signer as _;
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[53; 32]);
+        let signature = signing_key.sign(&consume_receipt.canonical_signing_bytes().unwrap());
+        consume_receipt.signature.signature =
+            arkret::Base64UrlString::new(arkret::canonical::base64url_encode(signature.to_bytes()))
+                .unwrap();
+        let mut outcome = KeyPackagesConsumeResponseBody {
+            consume_receipt: arkret::KeyPackageConsumeReceiptProjection::from_receipt(
+                &consume_receipt,
+            ),
+            consume_signing_key: arkret::KeyPackageConsumeSigningKey {
+                verification_method: arkret::DidUrl::new(consume_receipt.signature.kid.to_string())
+                    .unwrap(),
+                public_key_base64url: arkret::Base64UrlString::new(
+                    arkret::canonical::base64url_encode(signing_key.verifying_key().as_bytes()),
+                )
+                .unwrap(),
+            },
+        };
         assert!(consume_outcome_acknowledges_binding(&outcome, &request));
         let mut other = request.clone();
         other.keypackage_ref = arkret::NonEmptyString::new("sha256:another-keypackage").unwrap();
@@ -5934,7 +6027,8 @@ mod tests {
         )
         .unwrap();
         assert!(!consume_outcome_acknowledges_binding(&outcome, &other));
-        outcome.consume_receipt.recipient_durable_receipt.mls_epoch += 1;
+        outcome.consume_signing_key.public_key_base64url =
+            arkret::Base64UrlString::new(arkret::canonical::base64url_encode([7; 32])).unwrap();
         assert!(!consume_outcome_acknowledges_binding(&outcome, &request));
     }
 

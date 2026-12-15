@@ -160,6 +160,7 @@ fn native_account_configuration_digest(
     Ok(arkret::canonical::canonical_sha256(&serde_json::json!({
         "channel": channel.id, "base_url": channel.base_url,
         "service_id": channel.service_id, "delivery_mode": channel.delivery_mode,
+        "auth_base_url": account.auth_base_url, "authority_commit_id": account.authority_commit_id,
         "account": account.id, "mode": account.mode.as_str(),
         "principal_id": account.principal_id, "actor": account.actor_account_id,
         "controller": account.controller_account_id, "device_id": account.device_id,
@@ -751,21 +752,29 @@ pub(crate) async fn native_save_onboarding(
             &account.signer_resolution_evidence_ref,
             &account.requested_scope,
         ))?)?;
-        // This original provider obtains a real qualified current grant. A
-        // JSON key/event label alone cannot initialize an owned runtime.
-        let provider = construct_account_provider_for_onboarding(home, &parsed, account).await?;
-        let crypto = FileArkretCryptoStore::for_account(home, &parsed.id, &account.id);
         let previous_agent = match previous {
             Some(value) if !native_previous_is_explicitly_unbound(value) => {
-                ArkretChannelConfig::from_strict_agent_pairing_config(value)?
+                let prior = ArkretChannelConfig::from_strict_agent_pairing_config(value)?;
+                let bound = prior
                     .accounts
                     .first()
-                    .map(|account| account.actor_account_id.clone())
+                    .context("missing previously saved Agent")?;
+                anyhow::ensure!(
+                    prior.base_url == parsed.base_url
+                        && bound.auth_base_url == account.auth_base_url
+                        && bound.actor_account_id == account.actor_account_id
+                        && bound.controller_account_id == account.controller_account_id
+                        && bound.principal_control_realm_id == account.principal_control_realm_id,
+                    "Agent target changed; explicitly disconnect the previous binding first"
+                );
+                Some(bound.actor_account_id.clone())
             }
-            // The original unbind clears ALL binding fields. This is an
-            // explicit configuration transition, not a parsing-error fallback.
             _ => None,
         };
+        // Verify the exact saved target before obtaining a grant or persisting
+        // any configuration. A pasted authorization cannot redirect the host.
+        let provider = construct_account_provider_for_onboarding(home, &parsed, account).await?;
+        let crypto = FileArkretCryptoStore::for_account(home, &parsed.id, &account.id);
         let fresh_account = previous_agent.as_ref() != Some(&account.actor_account_id);
         if previous.is_some() {
             // Even a legitimate new Agent cannot recover an erased ledger by
