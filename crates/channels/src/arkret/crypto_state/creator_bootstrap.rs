@@ -550,6 +550,7 @@ fn creator_checks(
 }
 
 fn original_runtime_key(
+    store: &FileArkretCryptoStore,
     record: &MlsCreatorBootstrapRecord,
     key_ref: &ArkretKeyRef,
 ) -> anyhow::Result<ed25519_dalek::SigningKey> {
@@ -560,9 +561,11 @@ fn original_runtime_key(
             anyhow::bail!("runtime cannot take over a Device creator");
         };
         anyhow::ensure!(
-            arkret::base64url_encode(key.verifying_key().to_bytes())
-                == authority.key().public_key_base64url.as_str(),
-            "creator recovery requires its original runtime key"
+            authority.endpoint_auth_bundle_id()
+                == &store.runtime_endpoint()?.endpoint_auth_bundle_id
+                && arkret::base64url_encode(key.verifying_key().to_bytes())
+                    == authority.key().public_key_base64url.as_str(),
+            "creator recovery requires its original runtime key and endpoint authority"
         );
     }
     Ok(key)
@@ -620,7 +623,7 @@ impl ArkretHttpClient {
                     && record.rejection().is_none(),
                 "creator terminal attempt requires explicit recovery or retry"
             );
-            let key = original_runtime_key(&record, key_ref)?;
+            let key = original_runtime_key(store, &record, key_ref)?;
             if let Err(error) = verify_frozen_creator_producer(&record, &key) {
                 store.quarantine_creator_invariant(
                     &record,
@@ -700,6 +703,7 @@ impl ArkretHttpClient {
                 }
                 State::RealmAccepted => {
                     let request = arkret::SignerKeysQueryRequestBody {
+                        known_endpoint_bundle_ids: Vec::new(),
                         request_id: arkret::RequestId::new(arkret::base64url_encode(
                             rand::random::<[u8; 32]>(),
                         ))?,
@@ -732,8 +736,12 @@ impl ArkretHttpClient {
                         Utc::now(),
                     )?;
                     anyhow::ensure!(
-                        authority.key().public_key_base64url.as_str()
-                            == arkret::base64url_encode(key.verifying_key().to_bytes()),
+                        response.value()?.endpoint_auth_bundles.as_slice()
+                            == std::slice::from_ref(store.runtime_endpoint()?)
+                            && authority.endpoint_auth_bundle_id()
+                                == &store.runtime_endpoint()?.endpoint_auth_bundle_id
+                            && authority.key().public_key_base64url.as_str()
+                                == arkret::base64url_encode(key.verifying_key().to_bytes()),
                         "current creator Agent key differs from local original"
                     );
                     let read =
@@ -749,7 +757,9 @@ impl ArkretHttpClient {
                         let after = client.signer_keys_query(&request).await?;
                         after.value()?.validate_for_request(&request)?;
                         anyhow::ensure!(
-                            after.value()?.resolutions == response.value()?.resolutions,
+                            after.value()?.resolutions == response.value()?.resolutions
+                                && after.value()?.endpoint_auth_bundles
+                                    == response.value()?.endpoint_auth_bundles,
                             "creator Agent authority changed while reading its scope cut"
                         );
                         let authority =
@@ -779,7 +789,8 @@ impl ArkretHttpClient {
                             .authorization_event_ref()
                             .clone(),
                         ArkretMlsSigner::from_ed25519_signing_key(key),
-                    )?;
+                    )?
+                    .with_endpoint_auth_bundle(store.runtime_endpoint()?.clone())?;
                     let mut group = identity.create_group_with_governance_binding(
                         scope,
                         evidence.governance_binding(),
@@ -806,7 +817,6 @@ impl ArkretHttpClient {
                         ratchet_tree_ref: blob_ref(&checks.ratchet_tree_bytes)?,
                         creator_leaf_authority: checks.creator_leaf_authority,
                         governance_binding: evidence.governance_binding().clone(),
-                        created_at: now,
                     };
                     let unsigned = arkret::TypedEventDraft::<arkret::event_spec::MlsGenesis>::new(
                         scope.clone(),
@@ -1187,7 +1197,84 @@ mod tests {
         .unwrap()
     }
 
+    fn creator_endpoint(
+        intent: &MlsCreatorBootstrapIntent,
+    ) -> arkret_wire::EndpointAuthBundleEntry {
+        let at = arkret::canonical::normalize_timestamp_canonical(
+            Utc::now() - chrono::Duration::minutes(5),
+        );
+        let account = intent.owner_actor_id().as_account_id().unwrap();
+        let station = &account.station_id;
+        let method = intent.creator_signer_method().as_str();
+        let device_seed = [46; 32];
+        use arkret_test_kit::pcr_genesis::{HumanPcrFixtureInput, HumanPcrOriginalsFixture};
+        let owner = HumanPcrOriginalsFixture::webvh(HumanPcrFixtureInput {
+            station_id: station,
+            endpoint: &"https://principal.example/".parse().unwrap(),
+            root_seed: [7; 32],
+            next_root_seed: [8; 32],
+            device_seed,
+            device_hpke_private_key: [51; 32],
+            device_id: "ak:device:01904100-0000-7000-8000-000000000001"
+                .parse()
+                .unwrap(),
+            genesis_salt: arkret_wire::GenesisSalt::new(arkret::canonical::base64url_encode(
+                [61; 32],
+            ))
+            .unwrap(),
+            created_at: at - chrono::Duration::minutes(5),
+        })
+        .unwrap();
+        let signer = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
+        let key = arkret_wire::Base64UrlString::new(arkret::canonical::base64url_encode(
+            signer.verifying_key().to_bytes(),
+        ))
+        .unwrap();
+        use arkret_signatures::endpoint_auth::candidate::EndpointCapabilityProposal;
+        use arkret_signatures::endpoint_auth::sign_endpoint_input;
+        let mut bundle = owner.endpoint_auth_bundle.bundle;
+        let proposal = EndpointCapabilityProposal {
+            account_id: owner.account,
+            device_generation: 1,
+            delegation_depth: 1,
+            issuer_device_id: owner.device_id,
+            endpoint_subject: arkret_wire::EndpointSubject::OwnedAgentRuntime {
+                agent_id: account.principal_id.clone(),
+                key_id: arkret_wire::AgentKeyId::new(method.split_once('#').unwrap().1).unwrap(),
+                verification_method: intent.creator_signer_method().clone(),
+                signing_key: key,
+                agent_key_scope_digest: arkret_wire::Hash::new(
+                    arkret::canonical::canonical_sha256(&["read"]).unwrap(),
+                )
+                .unwrap(),
+            },
+            not_before: at - chrono::Duration::minutes(2),
+            expires_at: at + chrono::Duration::hours(2),
+        };
+        let proof = proposal
+            .clone()
+            .with_candidate_pop(
+                sign_endpoint_input(&proposal.signing_input().unwrap(), &[11; 32]).unwrap(),
+            )
+            .unwrap();
+        let input = proof.issuer_signing_input(&proposal, at).unwrap();
+        let cert = proof
+            .finish(
+                &proposal,
+                at,
+                &bundle.generation_entries[0].certificate.anchor_signing_key,
+                sign_endpoint_input(&input, &[46; 32]).unwrap(),
+            )
+            .unwrap();
+        bundle.capability_certificates.push(cert);
+        arkret_wire::EndpointAuthBundleEntry {
+            endpoint_auth_bundle_id: bundle.content_id().unwrap(),
+            bundle,
+        }
+    }
+
     fn local_acceptance(
+        endpoint: &arkret_wire::EndpointAuthBundleEntry,
         intent: &MlsCreatorBootstrapIntent,
     ) -> (
         MlsCreatorBootstrapAcceptedCreate,
@@ -1234,16 +1321,7 @@ mod tests {
             genesis_commit: commit.clone(),
             producer_signer_fact: None,
             authority_transitions: Vec::new(),
-            current_generation: 0,
-            current_service_id: intent
-                .owner_actor_id()
-                .as_account_id()
-                .unwrap()
-                .station_id
-                .clone(),
             current_route_record: serde_json::json!({}),
-            realm_stream_head: head.clone(),
-            bundle_issued_at: now,
             current_assertion: arkret::RealmAuthorityCurrentAssertion {
                 realm_id: commit.require_realm_id().unwrap().clone(),
                 current_generation: 0,
@@ -1289,6 +1367,7 @@ mod tests {
         let authority = MlsCreatorBootstrapAgentAuthority::from_current_signer_query(
             intent,
             arkret::SignerKeyResolution::CurrentResolved {
+                endpoint_auth_bundle_id: endpoint.endpoint_auth_bundle_id.clone(),
                 selector: arkret::SignerKeyQuerySelector::CurrentAdmission {
                     sender: arkret::CurrentSignerKeyQuerySender::Agent {
                         actor: intent.owner_actor_id().clone(),
@@ -1334,7 +1413,8 @@ mod tests {
         let store = FileArkretCryptoStore::for_account(home.path(), "creator-cas", "runtime");
         let intent = intent(5);
         let client = local_session(&intent);
-        let (create, absence, evidence) = local_acceptance(&intent);
+        let endpoint = creator_endpoint(&intent);
+        let (create, absence, evidence) = local_acceptance(&endpoint, &intent);
         store.begin_creator_bootstrap(intent.clone()).unwrap();
         let read = || {
             FileArkretCryptoStore::for_account(home.path(), "creator-cas", "runtime")
@@ -1373,6 +1453,8 @@ mod tests {
                 .clone(),
             ArkretMlsSigner::from_ed25519_signing_key(key.clone()),
         )
+        .unwrap()
+        .with_endpoint_auth_bundle(endpoint)
         .unwrap();
         let mut group = identity
             .create_group_with_governance_binding(
@@ -1398,7 +1480,6 @@ mod tests {
             .unwrap(),
             creator_leaf_authority: checks.creator_leaf_authority.clone(),
             governance_binding: evidence.governance_binding().clone(),
-            created_at: create.accepted_event().created_at,
         };
         let unsigned = arkret::TypedEventDraft::<arkret::event_spec::MlsGenesis>::new(
             intent.effective_scope().clone(),
@@ -1575,7 +1656,7 @@ mod tests {
         assert_eq!(std::fs::read(store.path()).unwrap(), before);
         let mut state = store.load().unwrap();
         let strategy = serde_json::from_value(
-            create.accepted_event().payload["object"]["initial_encryption_backup_strategy"].clone(),
+            create.accepted_event().payload["object"]["initial_encryption_backup_policy"].clone(),
         )
         .unwrap();
         state.realm_content_strategies.insert(
@@ -1752,6 +1833,8 @@ mod tests {
                     &[11; 32],
                 )),
             )
+            .unwrap()
+            .with_endpoint_auth_bundle(creator_endpoint(&intent))
             .unwrap();
             let mut group = identity
                 .create_group_with_governance_binding(

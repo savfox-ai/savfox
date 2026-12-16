@@ -22,8 +22,8 @@ use std::time::Duration;
 use anyhow::Context;
 use arkret::{
     DeviceId, DeviceMessagesAcknowledgementRequestBody, DidCoreId, EventId,
-    KeyPackagesConsumeResponseBody, KeyPackagesUploadFields, KeyPackagesUploadRequestBody,
-    MlsKeyPackageRecord, RealmId, ServiceOperationId,
+    KeyPackagesConsumeResponseBody, KeyPackagesUploadRequestBody, MlsKeyPackageRecord, RealmId,
+    ServiceOperationId,
 };
 use chrono::Utc;
 use garth::{
@@ -41,8 +41,8 @@ use savfox_channels::arkret::{
     build_user_facing_response_metadata, encode_sidecar_reply_target,
     gate_inbound_exchange_control, gate_inbound_request_binding, open_account_store,
     parse_event_values_for_account, resolve_arkret_outbound_account_for_binding,
-    sidecar_binding_from_metadata_plaintext, sign_keypackages_upload_request,
-    structured_mention_account_ids, verify_keypackages_consume_request,
+    sidecar_binding_from_metadata_plaintext, structured_mention_account_ids,
+    verify_keypackages_consume_request,
 };
 use serde_json::{Value, json};
 use tracing::{debug, info, warn};
@@ -193,7 +193,7 @@ const ACCOUNT_AUTH_WARNING_INTERVAL: Duration = Duration::from_secs(30);
 const ACCOUNT_PRESENCE_REFRESH: Duration = Duration::from_secs(20);
 const DEVICE_MESSAGES_PULL_MAX_PAGES: usize = 16;
 
-const KEYPACKAGES_UPLOAD_SCOPE: &str = ServiceOperationId::SELF_KEYS_KEYPACKAGES_UPLOAD_CREATE_V1;
+const KEYPACKAGES_UPLOAD_SCOPE: &str = ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_UPLOAD_V1;
 const KEYPACKAGES_CONSUME_SCOPE: &str =
     ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CONSUME_V1;
 const KEYPACKAGE_MIN_AVAILABLE: usize = 8;
@@ -1002,7 +1002,6 @@ fn public_presence_mode_matches_account(
 
 fn owner_direct_main_strand(
     entries: &[arkret::CurrentState],
-    realm_id: &RealmId,
     account: &ArkretAccountConfig,
 ) -> anyhow::Result<Option<arkret::StrandId>> {
     let agent = arkret::ActorId::account(account.actor_account_id.clone());
@@ -1021,8 +1020,8 @@ fn owner_direct_main_strand(
             serde_json::from_value(value.clone())?;
         binding.validate_shape()?;
         anyhow::ensure!(
-            binding.binding.realm_id == *realm_id && binding.binding.pair_key == *pair_key,
-            "Direct presence binding differs from its selector or Realm"
+            binding.binding.pair_key == *pair_key,
+            "Direct presence binding differs from its selector"
         );
         let owner_pair = binding.binding.authorization_basis.kind
             == arkret::DirectConversationAuthorizationKind::AgentController
@@ -1048,7 +1047,7 @@ fn direct_presence_head_from_verified_cut(
     realm_id: &RealmId,
     account: &ArkretAccountConfig,
 ) -> anyhow::Result<Option<arkret::CommitStreamHead>> {
-    if owner_direct_main_strand(entries, realm_id, account)?.is_none() {
+    if owner_direct_main_strand(entries, account)?.is_none() {
         return Ok(None);
     }
     let stream = arkret::StreamRef::Realm {
@@ -1434,7 +1433,7 @@ async fn check_message_route(
     );
     let (snapshot, _) = governance::verified_scope_snapshot(client, realm).await?;
     let entries = &snapshot.current_state_entries;
-    let main = owner_direct_main_strand(entries, realm, account)?
+    let main = owner_direct_main_strand(entries, account)?
         .context("Direct reply has no accepted owner pair")?;
     // verified_scope_snapshot binds every current selector to this Realm.
     anyhow::ensure!(
@@ -2040,6 +2039,44 @@ async fn publish_account_mls_key_packages(
         );
         return;
     };
+    let checked = async {
+        let home = crypto_store.home();
+        let station = verify_agent_target(home, channel, account, false).await?;
+        let (target, approved) = account.runtime_deliveries(&channel.base_url)?;
+        let key = savfox_channels::arkret::runtime_verifying_key_bytes(key_ref)?;
+        let pins = savfox_channels::arkret::runtime_owner_pins(home, &target.controller_account_id)
+            .await?;
+        let view = client
+            .inner()
+            .verified_agent_runtime_self(
+                &station,
+                &target,
+                &approved,
+                &key,
+                &account.requested_scope,
+                &pins,
+            )
+            .await?;
+        savfox_channels::arkret::advance_runtime_owner_pins(
+            home,
+            &target.controller_account_id,
+            pins,
+            view.clone(),
+        )
+        .await?;
+        Ok::<_, anyhow::Error>(
+            crypto_store.with_runtime_endpoint(view.endpoint_auth_bundles[0].clone()),
+        )
+    }
+    .await;
+    let bound = match checked {
+        Ok(store) => store,
+        Err(error) => {
+            warn!(account_id=%account.id,"arkret: KeyPackage authorization unavailable: {error:#}");
+            return;
+        }
+    };
+    let crypto_store = &bound;
     match crypto_store.ensure_agent_mls_key_package(
         &account.actor_account_id,
         key_ref,
@@ -2124,7 +2161,12 @@ async fn upload_account_mls_key_packages(
     verification_method: &str,
     authorized_event_ref: &str,
 ) {
+    let Ok(entry) = crypto_store.runtime_endpoint() else {
+        warn!("arkret: missing authenticated runtime bundle for MLS upload");
+        return;
+    };
     let request = match build_signed_keypackage_upload_request(
+        entry,
         arkret::ActorId::account(account.actor_account_id.clone()),
         principal,
         records,
@@ -2291,6 +2333,7 @@ pub(crate) async fn unbind_arkret_account(
 }
 
 fn build_signed_keypackage_upload_request(
+    entry: &arkret_wire::EndpointAuthBundleEntry,
     actor_id: arkret::ActorId,
     principal_id: DidCoreId,
     records: &[MlsKeyPackageRecord],
@@ -2323,7 +2366,19 @@ fn build_signed_keypackage_upload_request(
         .collect::<Result<Vec<_>, _>>()
         .map_err(anyhow::Error::msg)
         .context("project canonical MLS KeyPackage upload entries")?;
-    let unsigned = KeyPackagesUploadFields {
+    for record in records {
+        let bytes = arkret::base64url_decode(&record.keypackage)?;
+        let leaf = arkret::mls::author_leaf_from_key_package_bytes(&bytes, 0)?;
+        let key = savfox_channels::arkret::runtime_verifying_key_bytes(key_ref)?;
+        anyhow::ensure!(
+            leaf.signature_key.as_slice() == key.as_slice()
+                && arkret::mls::endpoint_auth_bundle_id_from_key_package_bytes(&bytes)?.as_ref()
+                    == Some(&entry.endpoint_auth_bundle_id),
+            "KeyPackage does not belong to the verified runtime key and user chain"
+        );
+    }
+    let upload = KeyPackagesUploadRequestBody {
+        endpoint_auth_bundles: vec![entry.clone()],
         actor_id,
         device_id: None,
         agent_verification_method: Some(
@@ -2335,9 +2390,8 @@ fn build_signed_keypackage_upload_request(
         strand_id: None,
         mls_group_id: None,
     };
-    let endpoint_signature =
-        sign_keypackages_upload_request(key_ref, verification_method, &unsigned)?;
-    Ok(unsigned.into_signed(endpoint_signature))
+    upload.validate_shape().map_err(anyhow::Error::msg)?;
+    Ok(upload)
 }
 
 async fn recipient_page_with_content_session(
@@ -2569,6 +2623,16 @@ async fn drain_account_device_messages_from_cursor(
         {
             return;
         }
+        if outcome.has_more
+            && outcome
+                .next_cursor
+                .as_ref()
+                .is_none_or(|next| next.is_empty() || Some(next) == cursor.as_ref())
+        {
+            warn!(channel_id = %channel.id, account_id = %account.id, reason, page,
+                "arkret: device message page has no advancing cursor");
+            return;
+        }
         if let Some(next_cursor) = outcome.next_cursor {
             if contiguous_complete {
                 let save = receive::delivery_scope(channel, account);
@@ -2589,15 +2653,6 @@ async fn drain_account_device_messages_from_cursor(
                 }
             }
             cursor = Some(next_cursor);
-        }
-        if outcome.limited == Some(true) {
-            warn!(
-                channel_id = %channel.id,
-                account_id = %account.id,
-                reason,
-                page,
-                "arkret: device_messages page was limited"
-            );
         }
         if !outcome.has_more {
             return;
@@ -4281,6 +4336,8 @@ fn refreshed_grant_matches_account(
 /// principal, another device, or without the required service operation proves
 /// nothing. Resource content authorization remains separate from this ceiling.
 async fn ensure_fresh_runtime_authorization(
+    home: &std::path::Path,
+    channel: &ArkretChannelConfig,
     provider: &ArkretAgentSessionProvider,
     account: &ArkretAccountConfig,
     required_operation: &str,
@@ -4298,6 +4355,43 @@ async fn ensure_fresh_runtime_authorization(
         refreshed_grant_matches_account(&state, account, required_operation),
         "refreshed Arkret runtime grant lost its identity binding or {required_operation} operation"
     );
+    let station = verify_agent_target(home, channel, account, false).await?;
+    let (target, approved) = account.runtime_deliveries(&channel.base_url)?;
+    provider.factory().require_runtime_binding(
+        &state,
+        &target.agent_account_id,
+        approved.verification_method.as_str(),
+        approved.authorized_event_ref.as_str(),
+    )?;
+    let pins =
+        savfox_channels::arkret::runtime_owner_pins(home, &target.controller_account_id).await?;
+    let client = garth::TransportProvider::provide(provider).await?;
+    let view = client
+        .verified_agent_runtime_self(
+            &station,
+            &target,
+            &approved,
+            &provider.factory().runtime_verifying_key(),
+            &state.granted_scope,
+            &pins,
+        )
+        .await?;
+    anyhow::ensure!(
+        provider
+            .session()
+            .current_state()
+            .is_some_and(
+                |current| current.grant_ref == state.grant_ref && current.expires_at > Utc::now()
+            ),
+        "Agent session changed during authorization"
+    );
+    savfox_channels::arkret::advance_runtime_owner_pins(
+        home,
+        &target.controller_account_id,
+        pins,
+        view.clone(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -4583,6 +4677,8 @@ async fn consume_sidecar_exchange_binding(
             let private_strand_id = request_context.source_track_ref.strand_id.as_str();
             anyhow::ensure!(native_sidecar, "request requires verified private delivery");
             ensure_fresh_runtime_authorization(
+                &gateway_channel.config().savfox_home,
+                channel,
                 provider,
                 account,
                 ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1,
@@ -4838,7 +4934,7 @@ async fn construct_native_account_provider_inner(
     let _device_id = DeviceId::new(account.device_id.clone())
         .map_err(|err| anyhow::anyhow!("invalid Arkret device_id: {err}"))?;
     let (provider, session, credentials) =
-        ArkretHttpClient::login_agent_provider_with_native_credentials(
+        match ArkretHttpClient::login_agent_provider_with_native_credentials(
             &accepted_binding.base_url,
             key_ref,
             account.actor_account_id.clone(),
@@ -4850,7 +4946,29 @@ async fn construct_native_account_provider_inner(
             audience,
             None,
         )
-        .await?;
+        .await
+        {
+            Ok(login) => login,
+            Err(error) => {
+                if persist_runtime_binding && still_current() {
+                    match savfox_channels::arkret::reconfirm_offline_runtime(
+                        savfox_home,
+                        &accepted_binding,
+                        account,
+                    )
+                    .await
+                    {
+                        Ok(()) => anyhow::bail!(
+                            "Agent reconfirmation signed. Waiting for the controller to commit and deliver renewed authority"
+                        ),
+                        Err(cause) => {
+                            tracing::debug!(%cause,"No eligible Arkret survivor exchange completed")
+                        }
+                    }
+                }
+                return Err(error.into());
+            }
+        };
     let granted = provider
         .session()
         .current_state()
@@ -4864,8 +4982,24 @@ async fn construct_native_account_provider_inner(
     );
     let client = garth::TransportProvider::provide(&provider).await?;
     let local_key = provider.factory().runtime_verifying_key();
+    provider.factory().require_runtime_binding(
+        &granted,
+        &target.agent_account_id,
+        verification_method,
+        authorization_ref,
+    )?;
+    let pins =
+        savfox_channels::arkret::runtime_owner_pins(savfox_home, &target.controller_account_id)
+            .await?;
     let view = client
-        .verified_agent_runtime_self(&accepted_binding, &target, &approved, &local_key)
+        .verified_agent_runtime_self(
+            &accepted_binding,
+            &target,
+            &approved,
+            &local_key,
+            &granted.granted_scope,
+            &pins,
+        )
         .await?;
     let revoked = authorization_fence_key(channel, account).is_none_or(|key| {
         known_revoked_authorizations()
@@ -4884,7 +5018,15 @@ async fn construct_native_account_provider_inner(
                     && state.expires_at > Utc::now()),
         "Agent authorization or session changed during runtime_self"
     );
+    provider.factory().bind_runtime_ceiling(&view)?;
     if persist_runtime_binding {
+        savfox_channels::arkret::advance_runtime_owner_pins(
+            savfox_home,
+            &target.controller_account_id,
+            pins,
+            view.clone(),
+        )
+        .await?;
         savfox_channels::arkret::save_verified_runtime_scope(
             savfox_home,
             &channel.id,
@@ -5603,7 +5745,6 @@ mod tests {
                 arkret::ActorId::account(account.actor_account_id.clone()),
                 arkret::ActorId::account(account.controller_account_id.clone()),
             ],
-            realm_id: realm_id(),
             main_strand_id: arkret::StrandId::from_event_id(&event(90)),
             founding_unit_digest: pair_key.clone(),
             authorization_basis: arkret::DirectConversationAuthorizationBasis {
@@ -5611,7 +5752,6 @@ mod tests {
                 event_refs: vec![event(91), event(92)],
             },
             initial_exact_pair_group_state_ref: event(93),
-            created_at: Utc::now(),
         };
         let mut value = arkret::DirectConversationBindingCurrentValue {
             binding_event_ref: event(94),
@@ -5951,11 +6091,6 @@ mod tests {
                 effective_scope: arkret::ScopeRef::Realm {
                     realm_id: realm_id(),
                 },
-                mls_group_id: arkret::ScopeRef::Realm {
-                    realm_id: realm_id(),
-                }
-                .canonical_mls_group_id()
-                .unwrap(),
                 mls_epoch: 1,
                 welcome_ref: arkret::identifiers::MlsWelcomeDeliveryId::new(
                     "ak:mls_welcome_delivery:01904100-0000-7000-8000-000000000007",
@@ -6028,16 +6163,32 @@ mod tests {
     #[test]
     fn account_sync_extracts_strongly_typed_mls_commit_event() {
         let realm_id = realm_id();
-        let actor =
-            arkret::ActorId::account(arkret::AccountId::new(actor_id(), principal_server_id()));
+        use arkret_test_kit::pcr_genesis::{HumanPcrFixtureInput, HumanPcrOriginalsFixture};
+        let founder = HumanPcrOriginalsFixture::webvh(HumanPcrFixtureInput {
+            station_id: &principal_server_id(),
+            endpoint: &url::Url::parse("https://principal.example/").unwrap(),
+            root_seed: [1; 32],
+            next_root_seed: [2; 32],
+            device_seed: [7; 32],
+            device_hpke_private_key: [8; 32],
+            device_id: "ak:device:01904100-0000-7000-8000-000000000006"
+                .parse()
+                .unwrap(),
+            genesis_salt: arkret_wire::GenesisSalt::new(arkret::canonical::base64url_encode(
+                [3; 32],
+            ))
+            .unwrap(),
+            created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+        })
+        .unwrap();
+        let actor = arkret::ActorId::account(founder.account);
         let identity = arkret::mls::ArkretMlsIdentity::new_human_device(
             actor.clone(),
-            arkret::DeviceId::new("ak:device:01904100-0000-7000-8000-000000000006".to_owned())
-                .unwrap(),
-            arkret::mls::ArkretMlsSigner::from_ed25519_signing_key(
-                ed25519_dalek::SigningKey::from_bytes(&[7_u8; 32]),
-            ),
+            founder.device_id,
+            arkret::mls::ArkretMlsSigner::from_ed25519_signing_key(founder.device_signing_key),
         )
+        .unwrap()
+        .with_endpoint_auth_bundle(founder.endpoint_auth_bundle)
         .unwrap();
         let mut group = identity
             .create_group(&arkret::ScopeRef::Realm {
@@ -6761,7 +6912,7 @@ mod tests {
             principal_id.clone(),
             principal_server_id(),
         ));
-        let identity = arkret::ArkretMlsIdentity::new_agent(
+        let identity = arkret::ArkretMlsIdentity::new_test_agent(
             actor.clone(),
             arkret::DidUrl::new(verification_method.clone()).unwrap(),
             EventId::new(authorize_event_id).unwrap(),
@@ -6775,7 +6926,9 @@ mod tests {
             identity.key_package_record().unwrap(),
         ];
 
+        let entry = identity.endpoint_auth_bundle().unwrap();
         let request = build_signed_keypackage_upload_request(
+            entry,
             actor.clone(),
             principal_id.clone(),
             &records,
@@ -6802,18 +6955,34 @@ mod tests {
         );
         assert_eq!(request.keypackages[0].last_resort, None);
         assert_eq!(request.keypackages[1].last_resort, None);
-        let unsigned = request.unsigned();
-        let batch_input = arkret::keypackages_upload_signing_input(&unsigned).unwrap();
-        let public_key = ed25519_dalek::SigningKey::from_bytes(&seed)
-            .verifying_key()
-            .to_bytes();
-        arkret::verify_keypackage_signing_input(
-            &public_key,
-            &verification_method,
-            &batch_input,
-            &request.endpoint_signature,
-        )
-        .unwrap();
+        assert_eq!(
+            request.endpoint_auth_bundles.as_slice(),
+            std::slice::from_ref(entry)
+        );
+        assert!(
+            serde_json::to_value(&request)
+                .unwrap()
+                .get("endpoint_signature")
+                .is_none()
+        );
+        let mut forged = records.clone();
+        let mut bytes = arkret::base64url_decode(&forged[0].keypackage).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        forged[0].keypackage = arkret::base64url_encode(&bytes);
+        forged[0].keypackage_ref =
+            arkret::Hash::new(arkret::canonical::sha256_digest(&bytes)).unwrap();
+        assert!(
+            build_signed_keypackage_upload_request(
+                entry,
+                actor.clone(),
+                principal_id.clone(),
+                &forged,
+                &key_ref,
+                &verification_method,
+                authorize_event_id
+            )
+            .is_err()
+        );
 
         let wrong_station = arkret::ActorId::account(arkret::AccountId::new(
             principal_id.clone(),
@@ -6821,6 +6990,7 @@ mod tests {
         ));
         assert!(
             build_signed_keypackage_upload_request(
+                entry,
                 wrong_station.clone(),
                 principal_id.clone(),
                 &records,
@@ -6834,6 +7004,7 @@ mod tests {
         mixed[1].actor_id = wrong_station;
         assert!(
             build_signed_keypackage_upload_request(
+                entry,
                 actor.clone(),
                 principal_id.clone(),
                 &mixed,
@@ -6845,6 +7016,7 @@ mod tests {
         );
         assert!(
             build_signed_keypackage_upload_request(
+                entry,
                 actor,
                 principal_id,
                 &records,

@@ -371,7 +371,7 @@ impl ScopeReadOperation {
     fn endpoint(&self) -> &'static str {
         match self {
             Self::SnapshotHead(_) => {
-                ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_READ_MANIFEST_HEAD_V1
+                ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_HEAD_READ_RESOLVE_V1
             }
             _ => ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1,
         }
@@ -2087,8 +2087,29 @@ mod recovery_tests {
         commit.validate_content_address().unwrap();
     }
 
+    fn historical_device() -> arkret_test_kit::pcr_genesis::HumanPcrOriginalsFixture {
+        use arkret_test_kit::pcr_genesis::{HumanPcrFixtureInput, HumanPcrOriginalsFixture};
+        HumanPcrOriginalsFixture::webvh(HumanPcrFixtureInput {
+            station_id: &DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+            endpoint: &"https://station.example/".parse().unwrap(),
+            root_seed: [66; 32],
+            next_root_seed: [67; 32],
+            device_seed: [43; 32],
+            device_hpke_private_key: [68; 32],
+            device_id: arkret_wire::DeviceId::new("ak:device:0196419b-0000-7000-8000-000000000001")
+                .unwrap(),
+            genesis_salt: arkret_wire::GenesisSalt::new(
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            )
+            .unwrap(),
+            created_at: "2026-10-04T00:00:00.000Z".parse().unwrap(),
+        })
+        .unwrap()
+    }
+
     fn target() -> (arkret::Event, ed25519_dalek::SigningKey) {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[43; 32]);
+        let fixture = historical_device();
+        let key = fixture.device_signing_key;
         let realm_id =
             arkret::RealmId::new("ak:realm:AfF-hFqRoMbajXkPapH-xaq0xwK-UKt2ph2zTs9JZRAO").unwrap();
         let event = arkret::Event {
@@ -2098,10 +2119,7 @@ mod recovery_tests {
                 realm_id: realm_id.clone(),
             },
 
-            actor_id: arkret::ActorId::account(arkret::AccountId::new(
-                DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
-                DidCoreId::new("ak:did_core:web:station.example").unwrap(),
-            )),
+            actor_id: arkret::ActorId::account(fixture.account),
             executed_by: None,
             authorization_ref: None,
             applet_id: None,
@@ -2125,7 +2143,7 @@ mod recovery_tests {
             &mut event,
             &arkret::signatures::Ed25519DetachedJwsSigner::new(
                 key.clone(),
-                "did:web:alice.example#ak:device:0196419b-0000-7000-8000-000000000001",
+                fixture.device_verification_method.as_str(),
             ),
             arkret::signatures::SignEventOptions::new()
                 .with_created_at("2026-10-05T00:00:00.000Z".parse().unwrap()),
@@ -2215,12 +2233,15 @@ mod recovery_tests {
                 } else if let Some(key) = body.get("__signer_key") {
                     let request: arkret::SignerKeysQueryRequestBody =
                         serde_json::from_slice(&request[header_end..header_end + len]).unwrap();
+                    let entry = historical_device().endpoint_auth_bundle;
                     serde_json::to_value(arkret::SignerKeyQueryResponseBody {
+                        endpoint_auth_bundles: vec![entry.clone()],
                         request_id: request.request_id,
                         stream_ref: request.stream_ref,
                         recipient_account_id: request.recipient_account_id,
                         recipient_actor_id: request.recipient_actor_id,
                         resolutions: vec![arkret::SignerKeyResolution::HistoricalResolved {
+                            endpoint_auth_bundle_id: entry.endpoint_auth_bundle_id,
                             selector: request.queries[0].clone(),
                             key: serde_json::from_value(key.clone()).unwrap(),
                             accepted_at: serde_json::from_value(body["__accepted_at"].clone())
@@ -2254,14 +2275,11 @@ mod recovery_tests {
     ) -> Value {
         heads.sort_by(|left, right| left.stream_ref.cmp(&right.stream_ref));
         let at = "2026-10-05T00:00:01.000Z".parse().unwrap();
-        let signature = arkret::signatures::detached_object::sign_detached_object(
-            &json!({}),
-            arkret::DetachedSignatureContext::RealmSnapshot,
-            arkret::DidUrl::new("did:web:station.example#key-1").unwrap(),
-            at,
-            &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
-        )
-        .unwrap();
+        let signature = arkret::DetachedObjectSignature {
+            verification_method: arkret::DidUrl::new("did:web:station.example#key-1").unwrap(),
+            created_at: at,
+            signature: arkret::Base64UrlString::new("AA").unwrap(),
+        };
         let mut snapshot = arkret::RealmStateSnapshot {
             purpose: arkret::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
@@ -2325,7 +2343,7 @@ mod recovery_tests {
         let page = |row: &arkret::StreamCommit, truncated| {
             json!({
                 "committed_events":[{"commit": row, "event_disclosure": {"status":"withheld"}}],
-                "readable_floor": {"oldest_position":7, "floor_commit_id":base.commit_id, "floor_reason":"membership_join"},
+                "readable_floor": {"oldest_position":7, "floor_commit_id":base.commit_id, "floor_reason_code":"membership_join"},
                 "truncated":truncated
             })
         };
@@ -2395,7 +2413,7 @@ mod recovery_tests {
             stream_position: 0,
             commit_id: private.commit_id.clone(),
         };
-        let page = json!({"committed_events":[{"commit":private,"event_disclosure":{"status":"withheld"}}],"readable_floor":{"oldest_position":0,"floor_commit_id":private.commit_id,"floor_reason":"stream_start"},"truncated":false});
+        let page = json!({"committed_events":[{"commit":private,"event_disclosure":{"status":"withheld"}}],"readable_floor":{"oldest_position":0,"floor_commit_id":private.commit_id,"floor_reason_code":"stream_start"},"truncated":false});
         let expected = |direction, response| {
             json!({"__expected_scan":arkret::StreamScanRequestBody{
             stream_ref:previous.stream_ref.clone(),direction,limit:1
@@ -2445,7 +2463,7 @@ mod recovery_tests {
         fork.commit_id = arkret::StreamCommitId::from_digest([17; 32]);
         let (own, _, server) = http(vec![
             scan_snapshot(&event.require_realm_id().unwrap(), vec![fork]),
-            json!({"committed_events":[{"commit":commit,"event_disclosure":{"status":"withheld"}}],"readable_floor":{"oldest_position":0,"floor_commit_id":commit.commit_id,"floor_reason":"stream_start"},"truncated":false}),
+            json!({"committed_events":[{"commit":commit,"event_disclosure":{"status":"withheld"}}],"readable_floor":{"oldest_position":0,"floor_commit_id":commit.commit_id,"floor_reason_code":"stream_start"},"truncated":false}),
         ]);
         let snapshot = ReceiveCut::Realm(
             own.snapshot_head(&event.stream_ref().unwrap())
@@ -2534,7 +2552,7 @@ mod recovery_tests {
                 stream_position: 2,
                 commit_id: next.commit_id.clone(),
             };
-            let floor = json!({"oldest_position":1,"floor_commit_id":base.commit_id,"floor_reason":"membership_join"});
+            let floor = json!({"oldest_position":1,"floor_commit_id":base.commit_id,"floor_reason_code":"membership_join"});
             let (own, _, server) = http(vec![
                 json!({"committed_events":[{"commit":base,"event_disclosure":{"status":"withheld"}}],"readable_floor":floor,"truncated":false}),
                 json!({"committed_events":[{"commit":next,"event_disclosure":{"status":"withheld"}}],"readable_floor":floor,"truncated":false}),
@@ -2659,6 +2677,9 @@ mod recovery_tests {
         );
         let original_fact =
             arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
+                endpoint_auth_bundle_id: historical_device()
+                    .endpoint_auth_bundle
+                    .endpoint_auth_bundle_id,
                 event_id: event.event_id.clone(),
                 actor: event.actual_signer().clone(),
                 device_id: human.device_id,
@@ -2692,7 +2713,7 @@ mod recovery_tests {
             }),
         );
         let bodies = vec![
-            json!({"committed_events":[{"commit":first,"event":event}],"readable_floor":{"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason":"stream_start"},"truncated":false}),
+            json!({"committed_events":[{"commit":first,"event":event}],"readable_floor":{"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason_code":"stream_start"},"truncated":false}),
             json!({"__signer_key":resolved,"__accepted_at":original_fact.accepted_at}),
             json!({"committed_events":[{"commit":second,"event_disclosure":{"status":"withheld"}}],"truncated":false}),
             json!({"committed_events":[{"commit":third,"event_disclosure":{"status":"withheld"}}],"truncated":false}),

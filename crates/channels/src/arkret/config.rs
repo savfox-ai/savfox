@@ -17,12 +17,12 @@ const REQUIRED_LISTEN_SCOPE: &[&str] = &[
     ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1,
     ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1,
     ServiceOperationId::SELF_SIGNER_KEYS_READ_RESOLVE_V1,
-    ServiceOperationId::SELF_KEYS_KEYPACKAGES_UPLOAD_CREATE_V1,
+    ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_UPLOAD_V1,
     ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CONSUME_V1,
-    ServiceOperationId::SELF_KEYS_KEYPACKAGES_READ_CLAIM_V1,
-    ServiceOperationId::SELF_MLS_READ_GROUP_STATE_MATERIAL_V1,
-    ServiceOperationId::SELF_MLS_READ_ROSTER_AUTHORITY_V1,
-    ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_READ_MANIFEST_HEAD_V1,
+    ServiceOperationId::SELF_KEYS_KEYPACKAGE_CLAIM_READ_RESOLVE_V1,
+    ServiceOperationId::SELF_MLS_GROUP_STATE_MATERIAL_READ_RESOLVE_V1,
+    ServiceOperationId::SELF_MLS_ROSTER_AUTHORITY_READ_RESOLVE_V1,
+    ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_HEAD_READ_RESOLVE_V1,
     ServiceOperationId::SELF_DEVICE_MESSAGES_READ_LIST_V1,
     ServiceOperationId::SELF_DEVICE_MESSAGES_COMMAND_ACK_V1,
     ServiceOperationId::SELF_SIGNAL_COMMAND_SEND_V1,
@@ -1127,6 +1127,59 @@ pub fn build_arkret_recoverable_runtime_key_claim(
     build_runtime_key_claim(account, now, Some(savfox_home))
 }
 
+/// Sign only an explicitly approved, owner-bound candidate. A claim alone
+/// cannot authorize an endpoint, and this proof never installs the certificate.
+pub fn sign_arkret_runtime_candidate(
+    account: &ArkretAccountConfig,
+    exchange: arkret_signatures::endpoint_auth::candidate::EndpointAgentCandidate,
+    min_generation: u64,
+    now: DateTime<Utc>,
+) -> anyhow::Result<arkret_signatures::endpoint_auth::candidate::EndpointCapabilityCandidateProof> {
+    exchange.validate_exchange(now, min_generation)?;
+    anyhow::ensure!(
+        exchange
+            .agent_key_scope
+            .actions
+            .iter()
+            .all(|action| account.has_requested_scope(action)),
+        "Agent candidate exceeds the locally requested actions"
+    );
+    let proposal = exchange.candidate;
+    let arkret_wire::EndpointSubject::OwnedAgentRuntime {
+        agent_id,
+        verification_method,
+        signing_key,
+        key_id,
+        ..
+    } = &proposal.endpoint_subject
+    else {
+        anyhow::bail!("An Agent can sign only its own runtime candidate");
+    };
+    let (did, fragment) = verification_method
+        .as_str()
+        .split_once('#')
+        .context("Missing runtime method fragment")?;
+    let key = load_ed25519_signing_key(account.key_ref.as_ref().context("Missing runtime key")?)?;
+    anyhow::ensure!(
+        proposal.account_id == account.controller_account_id
+            && proposal.account_id.station_id == account.actor_account_id.station_id
+            && agent_id == &account.actor_account_id.principal_id
+            && did.starts_with("did:key:")
+            && arkret_wire::project_did_to_core_id(&arkret_wire::Did::new(did)?)? == *agent_id
+            && account
+                .verification_method
+                .as_deref()
+                .is_none_or(|expected| expected == verification_method.as_str())
+            && fragment == key_id.as_str()
+            && signing_key.as_str() == arkret::base64url_encode(key.verifying_key().to_bytes())
+            && now < proposal.expires_at,
+        "Agent candidate owner, method, key or validity window differs from this runtime"
+    );
+    let input = proposal.signing_input()?;
+    let signature = arkret_signatures::endpoint_auth::sign_endpoint_input(&input, &key.to_bytes())?;
+    Ok(proposal.with_candidate_pop(signature)?)
+}
+
 fn build_runtime_key_claim(
     account: &ArkretAccountConfig,
     now: DateTime<Utc>,
@@ -1268,6 +1321,82 @@ mod strict_tests {
         let mut config = canonical_config(scope);
         install_approved_evidence(&mut config);
         config
+    }
+
+    #[test]
+    fn runtime_candidate_requires_local_key_owner_method_generation_and_requested_actions() {
+        use arkret_signatures::endpoint_auth::candidate::{
+            EndpointAgentCandidate, EndpointCapabilityProposal,
+        };
+        let account = account_with_retained_signer_evidence();
+        let now = "2026-09-16T00:00:00.000Z".parse::<DateTime<Utc>>().unwrap();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[37; 32]);
+        let candidate_for = |action: &str| {
+            let scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope =
+                serde_json::from_value(json!({
+                    "actions":[action], "resources":[{"kind":"operation","operation":action}]
+                }))
+                .unwrap();
+            EndpointAgentCandidate {
+                candidate: EndpointCapabilityProposal {
+                    account_id: account.controller_account_id.clone(),
+                    device_generation: 3,
+                    delegation_depth: 1,
+                    issuer_device_id: arkret_wire::DeviceId::new(
+                        "ak:device:01904100-0000-7000-8000-000000000006",
+                    )
+                    .unwrap(),
+                    endpoint_subject: arkret_wire::EndpointSubject::OwnedAgentRuntime {
+                        agent_id: account.actor_account_id.principal_id.clone(),
+                        key_id: arkret_wire::AgentKeyId::new("runtime-1").unwrap(),
+                        verification_method: DidUrl::new(
+                            account.verification_method.clone().unwrap(),
+                        )
+                        .unwrap(),
+                        signing_key: arkret_wire::Base64UrlString::new(arkret::base64url_encode(
+                            key.verifying_key().to_bytes(),
+                        ))
+                        .unwrap(),
+                        agent_key_scope_digest: arkret_wire::Hash::new(
+                            arkret::canonical::canonical_sha256(&scope).unwrap(),
+                        )
+                        .unwrap(),
+                    },
+                    not_before: now,
+                    expires_at: now + chrono::Duration::days(30),
+                },
+                agent_key_scope: scope,
+            }
+        };
+        let exchange = candidate_for(&account.requested_scope[0]);
+        let proof = sign_arkret_runtime_candidate(&account, exchange.clone(), 3, now).unwrap();
+        proof.verify().unwrap();
+        assert_eq!(proof.proposal, exchange.candidate);
+        assert!(sign_arkret_runtime_candidate(&account, exchange.clone(), 4, now).is_err());
+        assert!(
+            sign_arkret_runtime_candidate(
+                &account,
+                exchange.clone(),
+                3,
+                now + chrono::Duration::seconds(901)
+            )
+            .is_err()
+        );
+        let mut other = account.clone();
+        other.verification_method =
+            Some("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#other".into());
+        assert!(sign_arkret_runtime_candidate(&other, exchange.clone(), 3, now).is_err());
+        other = account.clone();
+        other.requested_scope.clear();
+        assert!(sign_arkret_runtime_candidate(&other, exchange.clone(), 3, now).is_err());
+        other = account.clone();
+        other.controller_account_id = account.actor_account_id.clone();
+        assert!(sign_arkret_runtime_candidate(&other, exchange.clone(), 3, now).is_err());
+        other = account.clone();
+        other.key_ref = Some(ArkretKeyRef::InlineSeedBase64 {
+            value: STANDARD_NO_PAD.encode([38_u8; 32]),
+        });
+        assert!(sign_arkret_runtime_candidate(&other, exchange, 3, now).is_err());
     }
 
     #[test]
@@ -1854,7 +1983,7 @@ mod strict_tests {
         let rendered = serde_json::to_value(&public_key).expect("serialize");
         assert_eq!(rendered["kty"], json!("OKP"));
         assert_eq!(rendered["algorithm"], json!("Ed25519"));
-        assert_eq!(rendered["kid"], json!(verification_method));
+        assert_eq!(rendered["verification_method"], json!(verification_method));
         assert!(rendered.get("alg").is_none());
         assert!(rendered.get("key_digest").is_none());
         arkret_signatures::agent::agent_runtime_public_key_digest(&public_key)
@@ -2148,7 +2277,7 @@ mod tests {
             default_agent_runtime_scope().unwrap()
         );
         for required_scope in [
-            ServiceOperationId::SELF_KEYS_KEYPACKAGES_UPLOAD_CREATE_V1,
+            ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_UPLOAD_V1,
             ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CONSUME_V1,
             ServiceOperationId::SELF_DEVICE_MESSAGES_READ_LIST_V1,
             ServiceOperationId::SELF_DEVICE_MESSAGES_COMMAND_ACK_V1,

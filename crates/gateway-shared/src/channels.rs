@@ -98,7 +98,7 @@ pub const CHANNEL_CATALOG: &[ChannelCapabilities] = &[
     platform!("webhook", webhook, configurable),
     platform!("matrix", webhook, configurable, send, listener, probe),
     ChannelCapabilities {
-        endpoint: Some("/_arkret/edge/applet/transactions"),
+        endpoint: Some("/_arkret/edge/applets/transactions"),
         ..platform!("arkret", configurable, receive, send, listener, probe)
     },
     platform!("mattermost", webhook, configurable, send),

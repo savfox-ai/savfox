@@ -260,7 +260,7 @@ async fn retirement_cancels_pending_body_before_host_initialization() {
         &state,
         body,
         salvo::http::Method::POST,
-        "https://savfox.example/_arkret/edge/applet/transactions"
+        "https://savfox.example/_arkret/edge/applets/transactions"
             .parse()
             .unwrap(),
         salvo::http::HeaderMap::new(),
@@ -329,7 +329,7 @@ async fn assert_body_read_problem(error: salvo::http::ParseError, code: arkret_w
         &state,
         std::future::ready(Err(error)),
         salvo::http::Method::POST,
-        "https://savfox.example/_arkret/edge/applet/transactions"
+        "https://savfox.example/_arkret/edge/applets/transactions"
             .parse()
             .unwrap(),
         salvo::http::HeaderMap::new(),
@@ -381,7 +381,7 @@ async fn unknown_applet_target_renders_registered_not_found() {
     use salvo::test::TestClient;
 
     for request in [
-        TestClient::post("https://savfox.example/_arkret/edge/applet/transactions"),
+        TestClient::post("https://savfox.example/_arkret/edge/applets/transactions"),
         TestClient::get("https://savfox.example/_arkret/describe"),
         TestClient::get(
             "https://savfox.example/_arkret/open/services/ak:did_core:web:unconfigured-applet-target.example/resolution",

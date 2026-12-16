@@ -57,7 +57,7 @@ fn fixture() -> ClaimFixture {
     };
     let fields = serde_json::from_value(serde_json::json!({
         "claim_request_id": arkret::base64url_encode([1; 16]),
-        "claim_purpose": "realm_membership",
+        "claim_kind": "realm_membership",
         "requester_account_id": committer.actor_id.as_account_id().unwrap(),
         "target_account_id": target.actor_id.as_account_id().unwrap(),
         "target_device_ids": [device_id],
@@ -189,7 +189,6 @@ fn ordinary_device_claim_signs_the_winning_receipt_and_generation() {
         join_event_envelope_digest: claim_original_digest(&"join").unwrap(),
         realm_id: f.fields.intended_scope.require_realm_id().unwrap().clone(),
         effective_scope: f.fields.intended_scope.clone(),
-        mls_group_id: f.fields.mls_group_id.clone(),
         governance_generation: 1,
         base_group_state_ref: EventId::from_digest(crate::arkret::DIGEST_SUITE, [12; 32]),
         previous_epoch: 1,
@@ -212,7 +211,7 @@ fn ordinary_device_claim_signs_the_winning_receipt_and_generation() {
     assert_eq!(transcript["post_join_claim_max_count"], 1);
     reservation.signature = signature(f.target.verification_method.as_str(), 8, &signing_input);
     let mut commitment = MlsJoinCommitment {
-        reservation,
+        reservation_digest: claim_original_digest(&reservation).unwrap(),
         claim_attestation: None,
         signature: signature(f.committer.verification_method.as_str(), 7, b""),
     };
@@ -221,12 +220,17 @@ fn ordinary_device_claim_signs_the_winning_receipt_and_generation() {
         7,
         &commitment.signing_bytes().unwrap(),
     );
-    let mut receipt = MlsJoinAdmissionReceipt {
-        commitment,
+    let mut receipt = arkret_wire::MlsJoinSignedReceipt {
+        commitment_digest: claim_original_digest(&commitment).unwrap(),
         issued_at: f.now,
         signature: signature(station_method, 9, b""),
     };
     receipt.signature = signature(station_method, 9, &receipt.signing_bytes().unwrap());
+    let receipt = MlsJoinAdmissionReceipt {
+        reservation,
+        commitment,
+        receipt,
+    };
     let request = f
         .authorize(ArkretMlsClaimEvidence::JoinReceipt(Box::new(
             receipt.clone(),
@@ -236,14 +240,18 @@ fn ordinary_device_claim_signs_the_winning_receipt_and_generation() {
         request.mls_join_admission_receipt.as_deref(),
         Some(&receipt)
     );
+    receipt
+        .commitment
+        .validate_for(&receipt.reservation)
+        .unwrap();
     assert_eq!(
-        request.join_admission_receipt_digest,
-        Some(claim_original_digest(&receipt).unwrap())
+        receipt.receipt.commitment_digest,
+        claim_original_digest(&receipt.commitment).unwrap()
     );
     assert_eq!(request.target_membership_commit_id, Some(f.generation));
     verify_request(&request, &request.unsigned_request()).unwrap();
     let mut wrong = request.unsigned_request();
-    wrong.join_admission_receipt_digest = Some(claim_original_digest(&"other original").unwrap());
+    wrong.target_membership_commit_id = Some(StreamCommitId::from_digest([23; 32]));
     assert!(verify_request(&request, &wrong).is_err());
 }
 
@@ -255,7 +263,6 @@ fn leaf_claim_signs_only_the_authorized_device_and_generation() {
         genesis_event_ref: EventId::from_digest(crate::arkret::DIGEST_SUITE, [14; 32]),
         target_membership_commit_id: f.generation.clone(),
         effective_scope: f.fields.intended_scope.clone(),
-        mls_group_id: f.fields.mls_group_id.clone(),
         target: f.target.clone(),
         committer: f.committer.clone(),
         issued_at: f.now,
@@ -272,8 +279,13 @@ fn leaf_claim_signs_only_the_authorized_device_and_generation() {
     let evidence = ArkretMlsClaimEvidence::LeafAllocation(Box::new(allocation.clone()));
     let request = f.authorize(evidence.clone()).unwrap();
     assert_eq!(
-        request.leaf_allocation_digest,
-        Some(claim_original_digest(&allocation).unwrap())
+        request
+            .leaf_allocation
+            .as_ref()
+            .unwrap()
+            .signing_bytes()
+            .unwrap(),
+        allocation.signing_bytes().unwrap()
     );
     assert_eq!(request.leaf_allocation.as_deref(), Some(&allocation));
     verify_request(&request, &request.unsigned_request()).unwrap();

@@ -2984,14 +2984,11 @@ mod tests {
             ),
             committed_at: at,
             producer_signer_fact_digest: None,
-            signature: arkret::signatures::detached_object::sign_detached_object(
-                &serde_json::json!({}),
-                arkret::DetachedSignatureContext::StreamCommit,
-                method.clone(),
-                at,
-                &key,
-            )
-            .unwrap(),
+            signature: arkret::DetachedObjectSignature {
+                verification_method: method.clone(),
+                created_at: at,
+                signature: arkret::Base64UrlString::new("AA").unwrap(),
+            },
         };
         let mut body = serde_json::to_value(&commit).unwrap();
         body.as_object_mut().unwrap().remove("commit_id");

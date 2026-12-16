@@ -15,13 +15,13 @@ use anyhow::Context;
 use arkret::http_client::{Auth, Client, ClientBuilder, DpopAuth};
 use arkret::sync::{AccountSubscribeFrame, AccountSubscribeParameters};
 use arkret::{
-    AgentSessionGrantRefreshRequestBody, AgentSessionGrantSigningInput, AgentSessionRefreshProof,
-    AgentSessionRefreshProofContext, AuthoredEvent, AuthoritySubmitRequestBody,
-    AuthoritySubmitResponseBody, Base64UrlString, DidCoreId, DidUrl, EventAdmissionSubmission,
-    EventId, KeyPackagesClaimRequestBody, KeyPackagesClaimResponseBody,
+    AgentSessionGrantRefreshRequestBody, AgentSessionGrantSigningInput, AgentSessionGrantTarget,
+    AgentSessionRefreshProof, AgentSessionRefreshProofContext, AuthoredEvent,
+    AuthoritySubmitRequestBody, AuthoritySubmitResponseBody, Base64UrlString, DidCoreId, DidUrl,
+    EventAdmissionSubmission, EventId, KeyPackagesClaimRequestBody, KeyPackagesClaimResponseBody,
     KeyPackagesClaimServiceBinding, NonEmptyString, PeerKeyPackageClaimPurpose,
-    PeerKeyPackageRequesterAuthorization, RealmId, ServiceDescribe, SessionGrantDpopBindingProof,
-    SessionGrantRefreshRequestBody, StrandId, UnsignedAgentSessionRefreshProof,
+    PeerKeyPackageRequesterAuthorization, RealmId, ServiceDescribe, SessionGrantRefreshRequestBody,
+    StrandId, UnsignedAgentSessionRefreshProof,
 };
 use chrono::Utc;
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -313,6 +313,9 @@ pub struct AgentAuthenticatedTransportFactory {
     content_realm: Option<RealmId>,
     reply_strand: Option<StrandId>,
     content_sessions: Option<Arc<AgentContentSessions>>,
+    key_scope: Arc<
+        std::sync::OnceLock<arkret_models_collaboration::events_payloads::agent::AgentKeyScope>,
+    >,
 }
 
 #[derive(Default)]
@@ -390,6 +393,12 @@ fn sign_agent_session_request(
 ) -> anyhow::Result<arkret::SessionGrantRequestBody> {
     let proof = arkret::AgentSessionGrantProof {
         proof_kind: arkret::AgentSessionGrantProofKind::AgentKeyProof,
+        holder_jkt: request.target.holder_jkt.clone(),
+        issuer_id: request.target.issuer_id.clone(),
+        operation_id: arkret_wire::ServiceOperationId::GATE_ACCOUNT_SESSION_GRANT_COMMAND_ISSUE_V1
+            .to_owned(),
+        http_method: "POST".into(),
+        canonical_target_uri: request.target.canonical_target_uri.clone(),
         challenge: request.proof.challenge.clone(),
         request_canonical_digest: request.canonical_request_digest()?,
         audience_id: request.proof.audience_id.clone(),
@@ -460,8 +469,13 @@ impl AgentAuthenticatedTransportFactory {
                 strand_ids: strand.cloned().into_iter().collect(),
                 track_names: Vec::new(),
             },
-            SessionGrantDpopBindingProof {
-                proof_jwt: proof.header_value,
+            AgentSessionGrantTarget {
+                holder_jkt: proof.jkt,
+                issuer_id: self.session_transport.issuer_id.clone(),
+                canonical_target_uri: joined_htu(
+                    &self.session_transport.grant_base_url,
+                    SESSION_GRANT_PATH,
+                )?,
             },
             arkret::AgentSessionGrantProofInput {
                 challenge: arkret::base64url_encode(rand::random::<[u8; 32]>()),
@@ -474,12 +488,66 @@ impl AgentAuthenticatedTransportFactory {
         sign_agent_session_request(unsigned, &self.runtime_signing_key)
     }
 
+    /// Install the immutable scope only from the verified Event bound to this factory.
+    pub fn bind_runtime_ceiling(&self, view: &arkret::AgentRuntimeSelfView) -> anyhow::Result<()> {
+        use arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload;
+        let event = view
+            .current_key_authorization
+            .reducer_input()
+            .context("withheld runtime authority")?;
+        let payload = AgentKeyAuthorizePayload::try_from(event)?;
+        anyhow::ensure!(
+            view.agent_account_id == self.account_id
+                && view.verification_method == self.verification_method
+                && event.event_id == self.agent_key_authorization_ref
+                && view.authorized_event_ref == event.event_id
+                && payload.agent_key_scope.constraints.is_empty()
+                && payload
+                    .audience
+                    .iter()
+                    .any(|id| id == self.account_id.station_id.as_str()),
+            "Agent authorization does not match this transport or requires unsupported constraints"
+        );
+        let scope = payload.agent_key_scope;
+        anyhow::ensure!(
+            self.key_scope.get_or_init(|| scope.clone()) == &scope,
+            "Agent key ceiling changed within an authorization"
+        );
+        Ok(())
+    }
+
+    fn require_runtime_resource(
+        &self,
+        realm: &RealmId,
+        strand: Option<&StrandId>,
+    ) -> anyhow::Result<()> {
+        use arkret_models_collaboration::agent_scope::agent_session_scope_within_key;
+        use arkret_models_collaboration::events_payloads::agent::AgentKeyScope;
+        let ceiling = self
+            .key_scope
+            .get()
+            .context("No verified runtime scope for content")?;
+        let resource = match strand {
+            Some(id) => serde_json::json!({"kind":"strand","realm_id":realm,"resource_ref":id}),
+            None => serde_json::json!({"kind":"realm","realm_id":realm}),
+        };
+        let selected: AgentKeyScope = serde_json::from_value(
+            serde_json::json!({"actions":self.requested_scope,"resources":[resource]}),
+        )?;
+        anyhow::ensure!(
+            agent_session_scope_within_key(ceiling, &selected),
+            "Resource or action exceeds the signed Agent key scope"
+        );
+        Ok(())
+    }
+
     async fn content_provider(
         &self,
         realm: &RealmId,
         strand: Option<&StrandId>,
     ) -> anyhow::Result<ArkretAgentSessionProvider> {
         anyhow::ensure!((self.runtime_fence)(), "Agent runtime was replaced");
+        self.require_runtime_resource(realm, strand)?;
         let sessions = self
             .content_sessions
             .as_ref()
@@ -724,22 +792,6 @@ pub fn build_mls_key_packages_claim_request(
         ArkretMlsClaimEvidence::LeafAllocation(value) => (None, Some(value)),
         ArkretMlsClaimEvidence::Independent => (None, None),
     };
-    let receipt_digest = receipt.as_deref().map(claim_original_digest).transpose()?;
-    let allocation_digest = allocation
-        .as_deref()
-        .map(claim_original_digest)
-        .transpose()?;
-    anyhow::ensure!(
-        fields
-            .join_admission_receipt_digest
-            .as_ref()
-            .is_none_or(|d| Some(d) == receipt_digest.as_ref())
-            && fields
-                .leaf_allocation_digest
-                .as_ref()
-                .is_none_or(|d| Some(d) == allocation_digest.as_ref()),
-        "MLS claim digest differs from its private original"
-    );
     let mut request = KeyPackagesClaimRequestBody {
         claim_request_id: fields.claim_request_id,
         target_account_id: fields.target_account_id,
@@ -765,9 +817,7 @@ pub fn build_mls_key_packages_claim_request(
         service_binding,
         requester_authorization,
         mls_join_admission_receipt: receipt,
-        join_admission_receipt_digest: receipt_digest,
         leaf_allocation: allocation,
-        leaf_allocation_digest: allocation_digest,
     };
     validate_mls_claim_request(&request)?;
     let input = arkret::keypackage_claim_authorization_signing_bytes(
@@ -1436,6 +1486,7 @@ impl ArkretHttpClient {
                 "Agent session changed during Realm-list paging"
             );
             let request=AccountSubscribeParameters {
+                include_authority_signatures:Some(true),
                 after:account_after.clone(),catchup:Some(false),
                 filter:Some(arkret_models_collaboration::sync_frames::account_subscribe::AccountFilter {realm_ids:Some(Vec::new()),..Default::default()}),
                 realm_list_parameters:Some(arkret_models_collaboration::sync_frames::account_subscribe::RealmListParameters {
@@ -1577,7 +1628,6 @@ impl ArkretHttpClient {
             dpop_signing_key.as_ref(),
         )?;
         let dpop_jkt = binding_proof.jkt.clone();
-        let binding_proof = binding_proof.header_value;
         let bootstrap = agent_client_builder(grant_base_url.clone())?
             .auth(Auth::Dpop(DpopAuth::proof_only({
                 let expected_htu = grant_htu.clone();
@@ -1618,15 +1668,17 @@ impl ArkretHttpClient {
             strand_ids: Vec::new(),
             track_names: Vec::new(),
         };
-        let dpop_binding_proof = SessionGrantDpopBindingProof {
-            proof_jwt: binding_proof,
+        let grant_target = AgentSessionGrantTarget {
+            holder_jkt: dpop_jkt.clone(),
+            issuer_id: accepted_binding.service_id.clone(),
+            canonical_target_uri: grant_htu,
         };
         let unsigned_request = AgentSessionGrantSigningInput::new(
             principal_did.clone(),
             requested_scope,
             agent_key_authorization_ref.clone(),
             agent_scope_request,
-            dpop_binding_proof,
+            grant_target,
             arkret::AgentSessionGrantProofInput {
                 challenge,
                 audience_id: audience.clone(),
@@ -1659,6 +1711,7 @@ impl ArkretHttpClient {
             content_realm: realm_id
                 .map(|value| RealmId::new(value.to_owned()))
                 .transpose()?,
+            key_scope: Default::default(),
             content_sessions: Some(Arc::new(AgentContentSessions::default())),
         };
         let refresh_options = SessionRefreshOptions {
@@ -1740,6 +1793,7 @@ impl ArkretHttpClient {
         after: Option<&str>,
     ) -> anyhow::Result<ArkretAccountFrameStream> {
         let request = AccountSubscribeParameters {
+            include_authority_signatures: Some(true),
             after: after.map(str::to_owned),
             catchup: None,
             filter: None,
@@ -1857,7 +1911,7 @@ impl ArkretHttpClient {
         }
         let receipt = &outcome.claim_receipt;
         anyhow::ensure!(
-            receipt.request == request.unsigned_request()
+            receipt.claim_request_id == request.claim_request_id
                 && receipt.source_id == request.service_binding.source_id
                 && receipt.destination_id == request.service_binding.destination_id
                 && receipt.request_digest == claim_original_digest(request)?,
@@ -2444,8 +2498,11 @@ mod tests {
                 strand_ids: strands,
                 track_names: Vec::new(),
             },
-            SessionGrantDpopBindingProof {
-                proof_jwt: proof.header_value,
+            AgentSessionGrantTarget {
+                holder_jkt: proof.jkt,
+                issuer_id: transport.issuer_id.clone(),
+                canonical_target_uri: joined_htu(&transport.grant_base_url, SESSION_GRANT_PATH)
+                    .unwrap(),
             },
             arkret::AgentSessionGrantProofInput {
                 challenge: arkret::base64url_encode([37; 32]),
@@ -2516,6 +2573,7 @@ mod tests {
             session_transport: test_session_transport(),
             content_realm: None,
             reply_strand: None,
+            key_scope: Default::default(),
             content_sessions: None,
         }
     }
@@ -2538,6 +2596,7 @@ mod tests {
             session_transport: test_session_transport(),
             content_realm: None,
             reply_strand: None,
+            key_scope: Default::default(),
             content_sessions: None,
         };
         let mut state = agent_session_state();
@@ -2893,8 +2952,10 @@ mod tests {
                 strand_ids: Vec::new(),
                 track_names: Vec::new(),
             },
-            SessionGrantDpopBindingProof {
-                proof_jwt: "unit-only-dpop-binding".to_owned(),
+            AgentSessionGrantTarget {
+                holder_jkt: state.dpop_jkt.clone().unwrap(),
+                issuer_id: state.grant_ref.issuer_id.clone(),
+                canonical_target_uri: format!("https://arkret.example.org{SESSION_GRANT_PATH}"),
             },
             arkret::AgentSessionGrantProofInput {
                 challenge: arkret::base64url_encode([37; 32]),
@@ -2922,6 +2983,11 @@ mod tests {
         let wire = serde_json::to_value(&request).unwrap();
         assert!(wire.get("device_id").is_none());
         assert_eq!(request.agent_key_authorization_ref, authorization_event());
+        assert!(wire.get("dpop_binding_proof").is_none());
+        assert_eq!(
+            request.proof.holder_jkt.as_str(),
+            state.dpop_jkt.as_deref().unwrap()
+        );
         let mut tampered = request.proof;
         tampered.request_canonical_digest =
             arkret::Hash::new(arkret::canonical::canonical_sha256(&"changed request").unwrap())
@@ -2950,6 +3016,7 @@ mod tests {
             session_transport: test_session_transport(),
             content_realm: None,
             reply_strand: None,
+            key_scope: Default::default(),
             content_sessions: None,
         };
         let fallback = SessionRefreshOptions {
@@ -2969,6 +3036,12 @@ mod tests {
         );
         assert_eq!(request.principal_id, state.account_id.principal_id);
         assert_eq!(request.agent_key_authorization_ref, authorization_event());
+        let wire = serde_json::to_value(&request).unwrap();
+        assert!(wire.get("dpop_binding_proof").is_none());
+        assert_eq!(
+            request.agent_session_refresh_proof.audience_id,
+            state.account_id.station_id
+        );
         assert!(
             serde_json::to_value(&request)
                 .unwrap()
@@ -3047,6 +3120,25 @@ mod tests {
     #[tokio::test]
     async fn content_session_reissues_unusable_grants_and_preserves_unknown_intent() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_rustls::{TlsAcceptor, rustls};
+        let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![identity.cert.der().clone()], key.into())
+        .unwrap();
+        let tls = TlsAcceptor::from(Arc::new(config));
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .tls_certs_only([reqwest::Certificate::from_der(identity.cert.der()).unwrap()])
+            .build()
+            .unwrap();
         for state_kind in [
             "fresh",
             "strand_reply",
@@ -3055,11 +3147,14 @@ mod tests {
             "expired",
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let base = Url::parse(&format!("https://{}/", listener.local_addr().unwrap())).unwrap();
             let issued = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let observed_issue = Arc::clone(&issued);
+            let acceptor = tls.clone();
+            let expected_htu = joined_htu(&base, SESSION_GRANT_PATH).unwrap();
             let server = tokio::spawn(async move {
-                let (mut socket, _) = listener.accept().await.unwrap();
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = acceptor.accept(socket).await.unwrap();
                 observed_issue.store(true, std::sync::atomic::Ordering::SeqCst);
                 let mut bytes = Vec::new();
                 let mut chunk = [0_u8; 4096];
@@ -3073,6 +3168,25 @@ mod tests {
                 };
                 let headers = std::str::from_utf8(&bytes[..header_end]).unwrap();
                 assert!(headers.starts_with("POST /_arkret/gate/account/session-grants HTTP/1.1"));
+                let proof_jwt = headers
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("dpop"))
+                    .expect("issuer requires the holder proof")
+                    .1
+                    .trim();
+                let proof =
+                    arkret::dpop::verify_dpop_proof(&arkret::dpop::DpopVerificationRequest {
+                        proof_jwt,
+                        method: "POST",
+                        htu: &expected_htu,
+                        access_token: None,
+                        expected_nonce: None,
+                        now: Utc::now(),
+                        max_age: chrono::Duration::seconds(300),
+                        max_future_skew: chrono::Duration::seconds(30),
+                    })
+                    .unwrap();
                 let length = headers
                     .lines()
                     .find_map(|line| {
@@ -3088,6 +3202,11 @@ mod tests {
                 }
                 let request: arkret::SessionGrantRequestBody =
                     serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap();
+                let arkret::SessionGrantRequestBody::Agent(agent) = &request else {
+                    panic!("expected an Agent grant");
+                };
+                assert_eq!(agent.proof.holder_jkt, proof.jkt);
+                assert_eq!(agent.proof.canonical_target_uri, expected_htu);
                 // An unusable transient response establishes no issuance outcome.
                 socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
                 socket.shutdown().await.unwrap();
@@ -3096,8 +3215,30 @@ mod tests {
             let mut factory = content_test_factory();
             factory.session_transport = AgentSessionGrantTransport {
                 grant_base_url: base.clone(),
-                bootstrap: agent_client_builder(base)
-                    .unwrap()
+                bootstrap: ClientBuilder::new(base.clone())
+                    .http_client_without_redirects(http.clone())
+                    .auth(Auth::Dpop(DpopAuth::proof_only({
+                        let expected_htu = joined_htu(&base, SESSION_GRANT_PATH).unwrap();
+                        let holder_key = Arc::clone(&factory.dpop_signing_key);
+                        move |request| {
+                            if request.method != "POST"
+                                || request.htu != expected_htu
+                                || request.access_token.is_some()
+                            {
+                                return Err(arkret::http_client::Error::Protocol(
+                                    "unexpected DPoP kickoff request shape".to_owned(),
+                                ));
+                            }
+                            arkret::dpop::build_dpop_proof(
+                                &arkret::dpop::DpopProofRequest::new("POST", expected_htu.clone()),
+                                holder_key.as_ref(),
+                            )
+                            .map(|proof| proof.header_value)
+                            .map_err(|error| {
+                                arkret::http_client::Error::Protocol(error.to_string())
+                            })
+                        }
+                    })))
                     .retry(arkret::http_client::RetryConfig::disabled())
                     .build()
                     .unwrap(),
@@ -3109,6 +3250,12 @@ mod tests {
             factory.content_sessions = Some(Arc::clone(&sessions));
             let realm =
                 RealmId::new("ak:realm:AY789mrKRCQEVlbVgiTgLdjVO5oCMJiUCrF-D-JlRNxI").unwrap();
+            assert!(factory.require_runtime_resource(&realm, None).is_err());
+            factory.key_scope.set(serde_json::from_value(serde_json::json!({"actions":factory.requested_scope,"resources":[{"kind":"realm","realm_id":realm}]})).unwrap()).unwrap();
+            let outside =
+                RealmId::new("ak:realm:ASOv-EoZPg5yuM1Pv__u1K8vD3Q9342GxwoWmkKwjqOn").unwrap();
+            assert!(factory.require_runtime_resource(&outside, None).is_err());
+            factory.require_runtime_resource(&realm, None).unwrap();
             let mut state = agent_session_state();
             if matches!(state_kind, "narrowed" | "invalidated") {
                 state
@@ -3283,6 +3430,7 @@ mod tests {
                     default_strand_id: None,
                 })
                 .collect(),
+            has_more: next.is_some(),
             next_cursor: next.map(|value| format!("ak:cursor:{value}")),
         }
     }
@@ -3329,6 +3477,7 @@ mod tests {
                         .query_pairs()
                         .collect::<std::collections::BTreeMap<_, _>>();
                     AccountSubscribeParameters {
+                        include_authority_signatures: Some(true),
                         after: query.get("after").map(|value| value.to_string()),
                         catchup: Some(false),
                         filter: Some(serde_json::from_str(query.get("filter").unwrap()).unwrap()),

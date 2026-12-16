@@ -852,7 +852,7 @@ mod tests {
             "accepted",
         ));
         let mut misbound = accepted.clone();
-        misbound["commit"]["event_ref"] = serde_json::to_value(fixture_event_id(0x43)).unwrap();
+        misbound["commit"]["event_id"] = serde_json::to_value(fixture_event_id(0x43)).unwrap();
         let realms = json!({
             REALM_1.as_str(): {
                 "committed_events": [accepted, misbound],

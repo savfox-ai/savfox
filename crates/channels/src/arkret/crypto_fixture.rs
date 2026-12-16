@@ -48,15 +48,15 @@ pub(super) fn material(
             && protection.backup_refs.is_empty() == shared_agent(group)?,
         "content fixture does not match its root protection"
     );
-    let content_context = ContentContext {
-        root_context: context,
+    let content_context = arkret_models_crypto::ContentKdfContext {
         root_ref,
         purpose: ContentPurpose::EventBody,
         encryption_scheme: arkret::EncryptedPayloadScheme::EpochContentAead,
         encryption_algorithm: ContentEncryptionAlgorithm::Aes128Gcm,
         producer: group.local_content_endpoint()?,
         content_key_salt: arkret::crypto::content_history::fresh_content_key_salt()?,
-    };
+    }
+    .resolve(context)?;
     let key = arkret::crypto::content_history::derive_content_key(&root, &content_context)?;
     Ok(EventContentMaterial {
         key_commitment: arkret::crypto::content_history::content_key_commitment(

@@ -1930,6 +1930,30 @@ pub(crate) async fn handle_channels_arkret_runtime_key_claim(
     .await
     .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
     let now = chrono::Utc::now();
+    if let Some(proposal) = parameters.get("endpoint_candidate") {
+        let proposal = serde_json::from_value(proposal.clone()).map_err(|error| {
+            (
+                INVALID_REQUEST,
+                format!("Invalid endpoint candidate: {error}"),
+            )
+        })?;
+        let pins = savfox_channels::arkret::runtime_owner_pins(
+            &channel.config().savfox_home,
+            &account.controller_account_id,
+        )
+        .await
+        .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
+        let proof = savfox_channels::arkret::sign_arkret_runtime_candidate(
+            account,
+            proposal,
+            pins.current_generation(),
+            now,
+        )
+        .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
+        return Ok(
+            json!({"ok":true,"platform":"arkret","account_id":account.id.as_str(),"endpoint_candidate_proof":proof}),
+        );
+    }
     let claim = savfox_channels::arkret::build_arkret_recoverable_runtime_key_claim(
         account,
         now,

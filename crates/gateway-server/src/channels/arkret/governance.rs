@@ -350,7 +350,6 @@ pub(super) async fn accepted_commit_roster(
         installation_nonce: None,
         full_manifest_digest: None,
         effective_scope: accepted.event.scope_ref.clone(),
-        mls_group_id: payload.mls_group_id()?,
         target_commit_event_ref: accepted.event.event_id.clone(),
         target_epoch: payload.next_epoch(),
         caller_actor_id: arkret::ActorId::account(account.actor_account_id.clone()),

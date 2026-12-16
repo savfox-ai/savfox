@@ -1776,6 +1776,35 @@ fn arkret_pairing(
                 ui::set(busy, false);
             });
         });
+    let candidate_ctx = ctx.clone();
+    let candidate_generation = generation.clone();
+    let sign_candidate = sapid::button()
+        .label("Confirm proposal and sign proof of possession")
+        .enabled(ctx.scope.bond(move || {
+            !busy.get()
+                && values
+                    .get()
+                    .get("arkret.__endpoint_candidate")
+                    .is_some_and(|text| !text.trim().is_empty())
+        }))
+        .on_press(move || {
+            let ctx = candidate_ctx.clone();
+            let generation = candidate_generation.clone();
+            generation.set(generation.get().wrapping_add(1));
+            let current = generation.get();
+            ctx.clone().spawn(async move {
+                ui::set(busy, true);
+                ui::set(error, String::new());
+                let result =
+                    sign_arkret_endpoint_candidate(&ctx, values, generation.clone(), current).await;
+                if generation.get() == current {
+                    if let Err(message) = result {
+                        ui::set(error, message);
+                    }
+                    ui::set(busy, false);
+                }
+            });
+        });
     let verify_ctx = ctx.clone();
     let verify_generation = generation.clone();
     let verify_self =
@@ -1876,7 +1905,9 @@ fn arkret_pairing(
         text().class("card-title").content("Arkret 0940 direct authorization"),
         text().content("Select the trusted Station and import the target from Inkson. Sign the key claim, authorize it in Inkson, then import the approved connection and verify it."),
         text().content(status),
-        row().class("actions").fill((sign_claim, verify_self)),
+        sign_claim,
+        form_text(&ctx.scope,values,"arkret.__endpoint_candidate".into(),"Paste the proposal from Inkson. Check the owner, issuing device, generation, scope digest and expiry before signing.".into(),false,true),
+        row().class("actions").fill((sign_candidate, verify_self)),
         sapid::checkbox()
             .label("Confirm disconnecting the current agent")
             .checked(confirmed)
@@ -1917,6 +1948,52 @@ async fn ensure_arkret_runtime_key_ref(
         ui::set(values, snapshot.clone());
     }
     Ok(true)
+}
+
+async fn sign_arkret_endpoint_candidate(
+    ctx: &AppContext,
+    values: FormValues,
+    generation: std::rc::Rc<std::cell::Cell<u64>>,
+    current: u64,
+) -> Result<(), String> {
+    let mut snapshot = values.try_get().map_err(|_| "Channel editor closed")?;
+    let text = snapshot
+        .get("arkret.__endpoint_candidate")
+        .cloned()
+        .ok_or("Missing proposal")?;
+    let proposal: Value =
+        serde_json::from_str(&text).map_err(|e| format!("Invalid proposal: {e}"))?;
+    if !proposal.is_object() {
+        return Err("Expected an endpoint proposal object".into());
+    }
+    import_arkret_runtime_delivery("arkret", &mut snapshot)?;
+    let fields = &get_channel_types()
+        .iter()
+        .find(|platform| platform.id == "arkret")
+        .unwrap()
+        .config_fields;
+    let patch = build_channel_patch("arkret", fields, &snapshot)?;
+    let response=ctx.rpc.call::<Value>("channels.arkret.runtime_key_claim",
+        Some(json!({"platform":"arkret","id":arkret_form_instance(&snapshot),"config":patch,"endpoint_candidate":proposal}))).await?;
+    if generation.get() != current {
+        return Ok(());
+    }
+    let proof = response
+        .get("endpoint_candidate_proof")
+        .ok_or("Missing candidate proof")?;
+    let encoded = serde_json::to_string_pretty(proof).map_err(|e| e.to_string())?;
+    update(values, |state| {
+        if state.get("arkret.__endpoint_candidate") == Some(&text) {
+            state.remove("arkret.__endpoint_candidate");
+            state.insert(
+                "arkret.__pairing_message".into(),
+                format!(
+                    "Return this signed proof to Inkson. Authorization is still pending.\n{encoded}"
+                ),
+            );
+        }
+    });
+    Ok(())
 }
 
 async fn sign_arkret_runtime_key_claim(

@@ -3099,8 +3099,10 @@ mod tests {
         let (fields, mut values) = agent_scope_form();
         let mut scope = savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap();
         scope.reverse();
-        assert!(!scope.iter().any(|action| action == arkret_wire::ServiceOperationId::SELF_REALM_READ_STREAMS_V1));
-        scope.push(arkret_wire::ServiceOperationId::SELF_REALM_READ_STREAMS_V1.to_owned());
+        assert!(!scope.iter().any(
+            |action| action == arkret_wire::ServiceOperationId::SELF_REALM_STREAM_READ_LIST_V1
+        ));
+        scope.push(arkret_wire::ServiceOperationId::SELF_REALM_STREAM_READ_LIST_V1.to_owned());
         values.insert(saved_channel_id_key("arkret"), "saved-agent".to_owned());
         values.insert(
             field_value_key("arkret", "requestedScope"),

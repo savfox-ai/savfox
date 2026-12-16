@@ -31,6 +31,10 @@ mod config;
 mod content_material;
 pub use content_material::ArkretEventContent;
 mod crypto_state;
+mod endpoint_auth;
+pub use endpoint_auth::{
+    advance_runtime_owner_pins, reconfirm_offline_runtime, runtime_owner_pins,
+};
 mod grant;
 mod inbound_adapter;
 mod key_store;
@@ -49,6 +53,7 @@ pub use crypto_state::UnableToDecryptReason;
 
 pub(crate) const DIGEST_SUITE: arkret::canonical::DigestSuite =
     arkret::canonical::DigestSuite::Sha256;
+pub use arkret_signatures::endpoint_auth::candidate::EndpointAgentCandidate;
 pub use client::{
     ArkretAccountFrameStream, ArkretAgentSessionProvider, ArkretHttpClient, ArkretMlsClaimEvidence,
     ArkretNativeAgentCredentials, ArkretNativeCredentialSource, agent_session_exchange_reason,
@@ -61,7 +66,7 @@ pub use config::{
     duplicate_requested_scope_actions, load_arkret_channel_configs, load_verified_runtime_scope,
     missing_required_scope_actions, missing_required_service_operations,
     resolve_arkret_outbound_account_for_binding, resolve_arkret_outbound_account_for_config,
-    save_verified_runtime_scope, unknown_requested_scope_actions,
+    save_verified_runtime_scope, sign_arkret_runtime_candidate, unknown_requested_scope_actions,
 };
 pub use crypto_state::{
     ArkretBootstrapRecord, ArkretContentEncryptionFloor, ArkretCryptoStateFile,
@@ -96,8 +101,7 @@ pub use signer::{
     ArkretKeyRef, delete_ed25519_key_ref_from_keyring, ed25519_runtime_public_key,
     ed25519_runtime_public_key_digest, generate_ed25519_key_ref_in_keyring,
     get_or_generate_ed25519_key_ref_in_keyring, load_ed25519_seed_hex, load_ed25519_signer,
-    sign_keypackages_revoke_request, sign_keypackages_upload_request,
-    verify_keypackages_consume_request,
+    runtime_verifying_key_bytes, verify_keypackages_consume_request,
 };
 
 #[cfg(test)]

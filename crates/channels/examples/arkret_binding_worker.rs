@@ -153,11 +153,24 @@ async fn run() -> Result<()> {
                 .await?
                 .context("saved channel missing")?
         }
-        "load" | "lose_key" => existing.context("worker channel missing")?,
+        "load" | "lose_key" | "endpoint-candidate" => existing.context("worker channel missing")?,
         _ => anyhow::bail!("unknown owned binding worker operation"),
     };
     let parsed = ArkretChannelConfig::from_strict_agent_pairing_config(&config)?;
     let runtime = parsed.accounts.first().context("runtime account missing")?;
+    if operation == "endpoint-candidate" {
+        let exchange: savfox_channels::arkret::EndpointAgentCandidate =
+            serde_json::from_slice(&std::fs::read(home.join("endpoint-proposal.json"))?)?;
+        let generation = exchange.candidate.device_generation;
+        let proof = savfox_channels::arkret::sign_arkret_runtime_candidate(
+            runtime,
+            exchange,
+            generation,
+            chrono::Utc::now(),
+        )?;
+        std::fs::write(output, arkret::canonical::canonical_json_bytes(&proof)?)?;
+        return Ok(());
+    }
     if operation == "lose_key" {
         let key = runtime
             .key_ref
