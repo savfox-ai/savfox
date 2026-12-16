@@ -1487,32 +1487,45 @@ impl FileArkretCryptoStore {
         current: &arkret::AccountStateView,
     ) -> anyhow::Result<usize> {
         current.validate()?;
-        self.record_verified_mls_current_entries(&current.realm_id, &current.entries)
+        self.record_verified_mls_current_entries(
+            &current.realm_id,
+            Some(&current.realm_id),
+            &current.entries,
+        )
     }
 
-    /// Retain MLS entries only after the caller verifies their signed snapshot.
-    pub fn record_verified_mls_current_entries(
+    /// Current rows inherit their stream from the signed parent snapshot.
+    pub fn record_verified_realm_snapshot(
         &self,
         realm_id: &RealmId,
+        actor: &ActorId,
+        snapshot: &arkret::RealmStateSnapshot,
+    ) -> anyhow::Result<()> {
+        let entries = &snapshot.current_state_entries;
+        self.record_verified_mls_current_entries(realm_id, snapshot.realm_id.as_ref(), entries)?;
+        self.record_verified_direct_conversation_current_entries(realm_id, actor, entries)?;
+        Ok(())
+    }
+
+    fn record_verified_mls_current_entries(
+        &self,
+        realm_id: &RealmId,
+        parent_realm: Option<&RealmId>,
         entries: &[CurrentState],
     ) -> anyhow::Result<usize> {
+        anyhow::ensure!(
+            parent_realm == Some(realm_id),
+            "Current state parent belongs to another Realm"
+        );
         let mut accepted = Vec::new();
         let mut direct = false;
         for entry in entries {
             if let CurrentState::Value {
                 selector: arkret::CurrentSelector::RealmGenesis,
-                source_stream_ref,
                 value,
                 ..
             } = entry
             {
-                anyhow::ensure!(
-                    source_stream_ref
-                        == &arkret::StreamRef::Realm {
-                            realm_id: realm_id.clone()
-                        },
-                    "Realm Genesis current result belongs to another stream"
-                );
                 let genesis: arkret::RealmGenesis = serde_json::from_value(value.clone())?;
                 genesis.validate()?;
                 anyhow::ensure!(
@@ -1523,7 +1536,6 @@ impl FileArkretCryptoStore {
             }
             let CurrentState::Value {
                 selector: arkret::CurrentSelector::MlsGroup { scope_ref },
-                source_stream_ref,
                 value,
                 ..
             } = entry
@@ -1531,9 +1543,8 @@ impl FileArkretCryptoStore {
                 continue;
             };
             anyhow::ensure!(
-                scope_ref.realm_id() == Some(realm_id)
-                    && source_stream_ref == &arkret::StreamRef::from_scope(scope_ref, None)?,
-                "Station MLS current result has a mismatched Realm or stream"
+                scope_ref.realm_id() == Some(realm_id),
+                "Station MLS current result has a mismatched Realm"
             );
             let group: arkret::MlsGroupValue = serde_json::from_value(value.clone())?;
             anyhow::ensure!(
@@ -2267,7 +2278,7 @@ impl FileArkretCryptoStore {
     /// Restore participant authority from an independently verified Snapshot
     /// cut. A replacement runtime starts scanning after its Welcome Add, so
     /// the lifetime binding Event can precede its receive checkpoint.
-    pub fn record_verified_direct_conversation_current_entries(
+    fn record_verified_direct_conversation_current_entries(
         &self,
         realm_id: &RealmId,
         actor: &ActorId,
@@ -2277,20 +2288,12 @@ impl FileArkretCryptoStore {
         for entry in entries {
             let CurrentState::Value {
                 selector: arkret::CurrentSelector::DirectConversationBinding { pair_key },
-                source_stream_ref,
                 value,
                 ..
             } = entry
             else {
                 continue;
             };
-            anyhow::ensure!(
-                source_stream_ref
-                    == &arkret::StreamRef::Realm {
-                        realm_id: realm_id.clone()
-                    },
-                "Direct binding current belongs to another stream"
-            );
             let binding: arkret::DirectConversationBindingCurrentValue =
                 serde_json::from_value(value.clone())?;
             binding.validate_shape()?;
@@ -3688,9 +3691,6 @@ mod tests {
         store.ensure_created().unwrap();
         let entry = CurrentState::Value {
             selector: arkret::CurrentSelector::RealmGenesis,
-            source_stream_ref: arkret::StreamRef::Realm {
-                realm_id: FIXTURE_REALM_B.clone(),
-            },
             revision: arkret::CurrentRevision {
                 commit_id: arkret::StreamCommitId::from_digest([70; 32]),
                 stream_position: 0,
@@ -3698,7 +3698,7 @@ mod tests {
             value: serde_json::json!({}),
         };
         let error = store
-            .record_verified_mls_current_entries(&FIXTURE_REALM, &[entry])
+            .record_verified_mls_current_entries(&FIXTURE_REALM, Some(&FIXTURE_REALM_B), &[entry])
             .unwrap_err();
         assert!(!error.is::<ArkretCryptoStorageFailure>());
     }
@@ -3847,11 +3847,8 @@ mod tests {
             committed_at: at,
             producer_signer_fact_digest: None,
             signature: arkret::DetachedObjectSignature {
-                context: arkret::DetachedSignatureContext::StreamCommit,
-                signature_algorithm: arkret::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret::DidUrl::new("did:web:station.example#authority")
                     .unwrap(),
-                signed_digest: Hash::new(format!("sha256:{}", "3".repeat(64))).unwrap(),
                 created_at: at,
                 signature: arkret::Base64UrlString::new(arkret::base64url_encode([0_u8; 64]))
                     .unwrap(),
@@ -3991,9 +3988,6 @@ mod tests {
         let entry = CurrentState::Value {
             selector: arkret::CurrentSelector::DirectConversationBinding {
                 pair_key: payload.pair_key,
-            },
-            source_stream_ref: arkret::StreamRef::Realm {
-                realm_id: FIXTURE_REALM_B.clone(),
             },
             revision: arkret::CurrentRevision {
                 commit_id: arkret::StreamCommitId::from_digest([3; 32]),
@@ -4984,10 +4978,9 @@ mod tests {
 
     fn accepted_add_roster_fixture(historical: bool) {
         use arkret::{
-            Base64UrlString, CommittedEventFullView, DetachedObjectSignature,
-            DetachedSignatureAlgorithm, DetachedSignatureContext, DidUrl, EndpointId, Event,
-            EventKind, Hash, MlsGovernanceBindingPayload, StreamCommit, StreamCommitAuthorityRef,
-            StreamCommitId, StreamRef,
+            Base64UrlString, CommittedEventFullView, DetachedObjectSignature, DidUrl, EndpointId,
+            Event, EventKind, Hash, MlsGovernanceBindingPayload, StreamCommit,
+            StreamCommitAuthorityRef, StreamCommitId, StreamRef,
         };
         use arkret_wire::{KeypackageClaimId, MlsWelcomeDeliveryId};
         // A real two-member RFC fixture. Structural Commit signatures here are
@@ -5137,11 +5130,8 @@ mod tests {
         let Value::Object(payload) = serde_json::to_value(payload).unwrap() else {
             unreachable!()
         };
-        let signature = |context| DetachedObjectSignature {
-            context,
-            signature_algorithm: DetachedSignatureAlgorithm::Ed25519,
+        let signature = || DetachedObjectSignature {
             verification_method: DidUrl::new("did:web:station.example#authority").unwrap(),
-            signed_digest: Hash::new(format!("sha256:{}", "3".repeat(64))).unwrap(),
             created_at: Utc::now(),
             signature: Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
         };
@@ -5174,7 +5164,7 @@ mod tests {
                 ),
                 committed_at: Utc::now(),
                 producer_signer_fact_digest: None,
-                signature: signature(DetachedSignatureContext::StreamCommit),
+                signature: signature(),
             },
         };
 
@@ -5384,7 +5374,7 @@ mod tests {
             },
             keypackage_claim_ref: add.welcome.keypackage_claim_ref.clone(),
             ciphertext_base64url: add.welcome.ciphertext_base64url,
-            producer_proof: signature(DetachedSignatureContext::MlsWelcomeDelivery),
+            producer_proof: signature(),
         };
         let mut bob_group =
             ArkretMlsGroup::join_from_verified_welcome_delivery(bob, &delivery, &accepted).unwrap();
@@ -6050,9 +6040,8 @@ mod tests {
     #[test]
     fn accepted_native_content_retries_after_reopen_preserve_authenticated_cache() {
         use arkret::{
-            Base64UrlString, CommittedEventFullView, DetachedObjectSignature,
-            DetachedSignatureAlgorithm, DetachedSignatureContext, DidUrl, EndpointId, Event,
-            EventKind, Hash, MlsGovernanceBindingPayload, StreamCommit, StreamCommitAuthorityRef,
+            Base64UrlString, CommittedEventFullView, DetachedObjectSignature, DidUrl, EndpointId,
+            Event, EventKind, MlsGovernanceBindingPayload, StreamCommit, StreamCommitAuthorityRef,
             StreamCommitId, StreamRef,
         };
         use arkret_wire::{KeypackageClaimId, MlsWelcomeDeliveryId};
@@ -6139,11 +6128,8 @@ mod tests {
         let Value::Object(payload) = serde_json::to_value(payload).unwrap() else {
             unreachable!()
         };
-        let signature = |context| DetachedObjectSignature {
-            context,
-            signature_algorithm: DetachedSignatureAlgorithm::Ed25519,
+        let signature = || DetachedObjectSignature {
             verification_method: DidUrl::new("did:web:station.example#authority").unwrap(),
-            signed_digest: Hash::new(format!("sha256:{}", "3".repeat(64))).unwrap(),
             created_at: Utc::now(),
             signature: Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
         };
@@ -6176,7 +6162,7 @@ mod tests {
                 ),
                 committed_at: Utc::now(),
                 producer_signer_fact_digest: None,
-                signature: signature(DetachedSignatureContext::StreamCommit),
+                signature: signature(),
             },
         };
         let delivery = MlsWelcomeDelivery {
@@ -6193,7 +6179,7 @@ mod tests {
             },
             keypackage_claim_ref: add.welcome.keypackage_claim_ref.clone(),
             ciphertext_base64url: add.welcome.ciphertext_base64url,
-            producer_proof: signature(DetachedSignatureContext::MlsWelcomeDelivery),
+            producer_proof: signature(),
         };
         let mut bob_group =
             ArkretMlsGroup::join_from_verified_welcome_delivery(bob, &delivery, &accepted).unwrap();
@@ -6764,9 +6750,6 @@ mod tests {
         .unwrap();
         let entry = CurrentState::Value {
             selector: arkret::CurrentSelector::RealmGenesis,
-            source_stream_ref: arkret::StreamRef::Realm {
-                realm_id: FIXTURE_REALM.clone(),
-            },
             revision: arkret::CurrentRevision {
                 commit_id: arkret::StreamCommitId::from_digest([3; 32]),
                 stream_position: 0,
@@ -6775,7 +6758,7 @@ mod tests {
         };
         assert!(
             store
-                .record_verified_mls_current_entries(&FIXTURE_REALM, &[entry])
+                .record_verified_mls_current_entries(&FIXTURE_REALM, Some(&FIXTURE_REALM), &[entry])
                 .is_err()
         );
     }
@@ -6797,11 +6780,8 @@ mod tests {
             None,
         )
         .unwrap();
-        let mut entry = CurrentState::Value {
+        let entry = CurrentState::Value {
             selector: arkret::CurrentSelector::RealmGenesis,
-            source_stream_ref: arkret::StreamRef::Realm {
-                realm_id: FIXTURE_REALM_B.clone(),
-            },
             revision: arkret::CurrentRevision {
                 commit_id: arkret::StreamCommitId::from_digest([3; 32]),
                 stream_position: 0,
@@ -6810,7 +6790,11 @@ mod tests {
         };
         assert!(
             store
-                .record_verified_mls_current_entries(&FIXTURE_REALM, &[entry.clone()])
+                .record_verified_mls_current_entries(
+                    &FIXTURE_REALM,
+                    Some(&FIXTURE_REALM_B),
+                    std::slice::from_ref(&entry)
+                )
                 .is_err()
         );
         assert!(
@@ -6818,14 +6802,8 @@ mod tests {
                 .realm_is_direct_conversation(FIXTURE_REALM.as_str())
                 .unwrap()
         );
-        let CurrentState::Value {
-            source_stream_ref, ..
-        } = &mut entry;
-        *source_stream_ref = arkret::StreamRef::Realm {
-            realm_id: FIXTURE_REALM.clone(),
-        };
         store
-            .record_verified_mls_current_entries(&FIXTURE_REALM, &[entry])
+            .record_verified_mls_current_entries(&FIXTURE_REALM, Some(&FIXTURE_REALM), &[entry])
             .unwrap();
         let reopened = FileArkretCryptoStore::for_account(&home, "c1", "agent");
         assert!(

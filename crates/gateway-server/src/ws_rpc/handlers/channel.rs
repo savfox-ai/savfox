@@ -3259,7 +3259,6 @@ mod tests {
         config.config["controllerAccountId"]["station_id"] = config.config["serviceId"].clone();
         config.config["signerResolutionEvidenceRef"] = json!(reference);
         config.config["currentSignerEvidence"] = json!(arkret::KeyStateCurrentSignerEvidence {
-            signer_resolution_evidence_ref: reference,
             authenticated_signer_evidence: evidence,
         });
         config

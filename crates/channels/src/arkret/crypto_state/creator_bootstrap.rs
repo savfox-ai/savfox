@@ -370,18 +370,17 @@ fn retain_creator_current(
         .filter_map(|row| match row {
             CurrentState::Value {
                 selector: arkret::CurrentSelector::MlsGroup { scope_ref },
-                source_stream_ref,
                 value,
                 ..
-            } if scope_ref == scope => Some((source_stream_ref, value)),
+            } if scope_ref == scope => Some(value),
             _ => None,
         });
-    let (stream, value) = matching
+    let value = matching
         .next()
         .context("creator accepted cut omits MLS current")?;
     anyhow::ensure!(matching.next().is_none(), "creator cut repeats MLS current");
     anyhow::ensure!(
-        stream == &arkret::StreamRef::from_scope(scope, None)?,
+        snapshot.realm_id.as_ref() == Some(scope.require_realm_id()?),
         "creator current has another source stream"
     );
     let current: arkret::MlsGroupValue = serde_json::from_value(value.clone())?;
@@ -1202,12 +1201,8 @@ mod tests {
             unreachable!()
         };
         let now = create.event.created_at;
-        let signature = |context| arkret::DetachedObjectSignature {
-            context,
-            signature_algorithm: arkret::DetachedSignatureAlgorithm::Ed25519,
+        let signature = || arkret::DetachedObjectSignature {
             verification_method: arkret::DidUrl::new("did:web:station.example#key").unwrap(),
-            signed_digest: arkret::Hash::new(arkret::canonical::sha256_digest(b"local-fixture"))
-                .unwrap(),
             created_at: now,
             signature: arkret::Base64UrlString::new("AA").unwrap(),
         };
@@ -1226,7 +1221,7 @@ mod tests {
             ),
             committed_at: now,
             producer_signer_fact_digest: None,
-            signature: signature(arkret::DetachedSignatureContext::StreamCommit),
+            signature: signature(),
         };
         let head = arkret::CommitStreamHead {
             stream_ref: commit.stream_ref.clone(),
@@ -1262,9 +1257,7 @@ mod tests {
                 realm_stream_head: head.clone(),
                 nonce: arkret::Base64UrlString::new(arkret::base64url_encode([0; 32])).unwrap(),
                 expires_at: now + chrono::TimeDelta::minutes(5),
-                signature: signature(
-                    arkret::DetachedSignatureContext::RealmAuthorityCurrentAssertion,
-                ),
+                signature: signature(),
             },
         };
         let accepted = MlsCreatorBootstrapAcceptedCreate::new(
@@ -1291,7 +1284,7 @@ mod tests {
                 }],
             },
             created_at: now,
-            signature: signature(arkret::DetachedSignatureContext::RealmSnapshot),
+            signature: signature(),
         };
         let authority = MlsCreatorBootstrapAgentAuthority::from_current_signer_query(
             intent,
@@ -1512,8 +1505,6 @@ mod tests {
                 selector: arkret::CurrentSelector::MlsGroup {
                     scope_ref: intent.effective_scope().clone(),
                 },
-                source_stream_ref: arkret::StreamRef::from_scope(intent.effective_scope(), None)
-                    .unwrap(),
                 revision: arkret::CurrentRevision {
                     commit_id: next
                         .accepted_genesis()

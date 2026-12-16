@@ -1244,9 +1244,8 @@ mod strict_tests {
         )
         .unwrap();
         let reference = evidence.signer_evidence_ref().unwrap();
-        account.signer_resolution_evidence_ref = Some(reference.clone());
+        account.signer_resolution_evidence_ref = Some(reference);
         account.current_signer_evidence = Some(arkret::KeyStateCurrentSignerEvidence {
-            signer_resolution_evidence_ref: reference,
             authenticated_signer_evidence: evidence,
         });
         account
@@ -1318,12 +1317,12 @@ mod strict_tests {
         let evidence = account.current_signer_evidence.as_mut().unwrap();
         evidence.authenticated_signer_evidence.authority_commit_id =
             arkret::StreamCommitId::from_digest([78; 32]);
-        evidence.signer_resolution_evidence_ref = evidence
-            .authenticated_signer_evidence
-            .signer_evidence_ref()
-            .unwrap();
-        account.signer_resolution_evidence_ref =
-            Some(evidence.signer_resolution_evidence_ref.clone());
+        account.signer_resolution_evidence_ref = Some(
+            evidence
+                .authenticated_signer_evidence
+                .signer_evidence_ref()
+                .unwrap(),
+        );
         assert!(account.validate().is_err());
     }
 

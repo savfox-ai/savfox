@@ -1472,11 +1472,7 @@ mod installed_scope_tests {
                 committed_at: Utc::now(),
                 producer_signer_fact_digest: None,
                 signature: arkret::DetachedObjectSignature {
-                    context: arkret::DetachedSignatureContext::StreamCommit,
-                    signature_algorithm: arkret::DetachedSignatureAlgorithm::Ed25519,
                     verification_method: arkret::DidUrl::new("did:web:station.example#notary")
-                        .unwrap(),
-                    signed_digest: arkret::Hash::new(format!("sha256:{}", "00".repeat(32)))
                         .unwrap(),
                     created_at: Utc::now(),
                     signature: arkret::Base64UrlString::new("AA").unwrap(),
@@ -1892,14 +1888,8 @@ async fn scan_installed_scopes(
                 own.check_session()?;
                 if let ReceiveCut::Realm(snapshot) = &cut {
                     let realm_id = stream_ref.require_realm_id()?.clone();
-                    let entries = &snapshot.value()?.current_state_entries;
                     crypto_store
-                        .record_verified_mls_current_entries(&realm_id, entries)
-                        .map_err(receive_crypto_error)?;
-                    crypto_store
-                        .record_verified_direct_conversation_current_entries(
-                            &realm_id, &actor, entries,
-                        )
+                        .record_verified_realm_snapshot(&realm_id, &actor, snapshot.value()?)
                         .map_err(receive_crypto_error)?;
                 }
                 let baseline_through = checkpoint
@@ -2070,10 +2060,7 @@ mod recovery_tests {
             committed_at: "2026-10-05T00:00:01.000Z".parse().unwrap(),
             producer_signer_fact_digest: None,
             signature: arkret::DetachedObjectSignature {
-                context: arkret::DetachedSignatureContext::StreamCommit,
-                signature_algorithm: arkret::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret::DidUrl::new("did:web:station.example#key-1").unwrap(),
-                signed_digest: arkret::Hash::new(format!("sha256:{}", "a".repeat(64))).unwrap(),
                 created_at: "2026-10-05T00:00:01.000Z".parse().unwrap(),
                 signature: arkret::Base64UrlString::new("AA").unwrap(),
             },

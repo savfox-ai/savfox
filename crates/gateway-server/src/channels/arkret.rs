@@ -1005,26 +1005,18 @@ fn owner_direct_main_strand(
     realm_id: &RealmId,
     account: &ArkretAccountConfig,
 ) -> anyhow::Result<Option<arkret::StrandId>> {
-    let expected_stream = arkret::StreamRef::Realm {
-        realm_id: realm_id.clone(),
-    };
     let agent = arkret::ActorId::account(account.actor_account_id.clone());
     let controller = arkret::ActorId::account(account.controller_account_id.clone());
     let mut matched = None;
     for entry in entries {
         let arkret::CurrentState::Value {
             selector: arkret::CurrentSelector::DirectConversationBinding { pair_key },
-            source_stream_ref,
             value,
             ..
         } = entry
         else {
             continue;
         };
-        anyhow::ensure!(
-            source_stream_ref == &expected_stream,
-            "Direct presence binding names another stream"
-        );
         let binding: arkret::DirectConversationBindingCurrentValue =
             serde_json::from_value(value.clone())?;
         binding.validate_shape()?;
@@ -1444,13 +1436,13 @@ async fn check_message_route(
     let entries = &snapshot.current_state_entries;
     let main = owner_direct_main_strand(entries, realm, account)?
         .context("Direct reply has no accepted owner pair")?;
-    let stream = arkret::StreamRef::Realm {
-        realm_id: realm.clone(),
-    };
-    anyhow::ensure!(&main == strand || entries.iter().any(|entry| matches!(entry,
-        arkret::CurrentState::Value { selector: arkret::CurrentSelector::Strand { strand_id }, source_stream_ref, .. }
-            if strand_id == strand && source_stream_ref == &stream)),
-        "Direct reply Chat is outside its accepted Realm");
+    // verified_scope_snapshot binds every current selector to this Realm.
+    anyhow::ensure!(
+        &main == strand || entries.iter().any(|entry| matches!(entry,
+            arkret::CurrentState::Value { selector: arkret::CurrentSelector::Strand { strand_id }, .. }
+                if strand_id == strand)),
+        "Direct reply Chat is outside its accepted Realm"
+    );
     Ok(())
 }
 
@@ -5493,9 +5485,8 @@ mod tests {
         .unwrap();
         let reference = root.signer_evidence_ref().unwrap();
         account.authority_commit_id = Some(root.authority_commit_id.clone());
-        account.signer_resolution_evidence_ref = Some(reference.clone());
+        account.signer_resolution_evidence_ref = Some(reference);
         account.current_signer_evidence = Some(arkret::KeyStateCurrentSignerEvidence {
-            signer_resolution_evidence_ref: reference,
             authenticated_signer_evidence: root,
         });
         let request = MessageCreateRequest {
@@ -5542,7 +5533,6 @@ mod tests {
             arkret::AgentInteractionExactCurrentSelector::new(account.actor_account_id.clone());
         let mut entry = arkret::CurrentAgentInteraction {
             selector: selector.clone(),
-            source_stream_ref: head.stream_ref.clone(),
             revision: arkret::CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: head.stream_position,
@@ -5631,7 +5621,6 @@ mod tests {
             selector: arkret::CurrentSelector::DirectConversationBinding {
                 pair_key: pair_key.clone(),
             },
-            source_stream_ref: head.stream_ref.clone(),
             revision: arkret::CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: head.stream_position,
@@ -5642,7 +5631,6 @@ mod tests {
             selector: arkret::CurrentSelector::AgentInteraction {
                 agent_account_id: account.actor_account_id.clone(),
             },
-            source_stream_ref: head.stream_ref.clone(),
             revision: arkret::CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: head.stream_position,
@@ -5904,12 +5892,12 @@ mod tests {
         let evidence = account.current_signer_evidence.as_mut().unwrap();
         evidence.authenticated_signer_evidence.public_key_jwk =
             serde_json::from_value(serde_json::to_value(jwk).unwrap()).unwrap();
-        evidence.signer_resolution_evidence_ref = evidence
-            .authenticated_signer_evidence
-            .signer_evidence_ref()
-            .unwrap();
-        account.signer_resolution_evidence_ref =
-            Some(evidence.signer_resolution_evidence_ref.clone());
+        account.signer_resolution_evidence_ref = Some(
+            evidence
+                .authenticated_signer_evidence
+                .signer_evidence_ref()
+                .unwrap(),
+        );
         assert!(!queued_message_matches_runtime(&event, &account, &crypto).unwrap());
     }
 

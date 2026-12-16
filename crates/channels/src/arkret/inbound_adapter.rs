@@ -581,10 +581,7 @@ mod tests {
             committed_at: chrono::Utc::now(),
             producer_signer_fact_digest: None,
             signature: arkret::DetachedObjectSignature {
-                context: arkret::DetachedSignatureContext::StreamCommit,
-                signature_algorithm: arkret::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret::DidUrl::new("did:web:station.example#key-1").unwrap(),
-                signed_digest: arkret::Hash::new(format!("sha256:{}", "11".repeat(32))).unwrap(),
                 created_at: chrono::Utc::now(),
                 signature: arkret::Base64UrlString::new("AQ").unwrap(),
             },
@@ -632,17 +629,18 @@ mod tests {
         };
         let digest = arkret::Hash::new(format!("sha256:{}", "00".repeat(32))).unwrap();
         event.producer_proof = Some(arkret_wire::ProducerEventProof {
-            kind: "detached_jws".to_owned(),
             verification_method: arkret::DidUrl::new(format!(
                 "{did}#ak:device:01904100-0000-7000-8000-000000000001"
             ))
             .unwrap(),
-            event_digest: digest.clone(),
             created_at: event.created_at,
             domain: Some("arkret-event-v1".to_owned()),
             audience: None,
             proof_purpose: None,
-            jws: arkret_wire::test_support::structural_only_detached_jws(&digest),
+            signature: None,
+            jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+                &digest,
+            )),
         });
         serde_json::to_value(event).unwrap()
     }
