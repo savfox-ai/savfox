@@ -66,15 +66,10 @@ Savfox pins their Salvo 2.0.0-rc.2 upgrade commits and uses the same SDK revisio
 all Git patches, keeping one Salvo/OpenAPI type graph without importing unrelated
 upstream protocol changes.
 
-## Matrix appservice security fork
+## Matrix appservice
 
-`matrix-bot-sdk` 0.2.4 still depends on Salvo 0.89, which retains vulnerable
-zstd 0.13 packages. Savfox uses Salvo 2.0.0-rc.2 and pins the maintenance fork
-`https://github.com/arkret-org/matrix-bot-sdk` at
-`c513ef0622d8d36951cca697189372e343e8e090` (`arkret/salvo2-rc2`).
-The fork imports only the public crates.io 0.2.4 source archive and preserves
-the Apache-2.0 license; it contains no private upstream Git history.
-All appservice/client functionality remains enabled.
+Savfox pins the upstream [Matrix bot SDK](https://github.com/palpo-im/matrix-bot-sdk/commit/d9c4637ba1cfed76ab4df49dbffcb452b85fd0de)
+to use Salvo 2.0.0-rc.2. The crates.io release 0.2.4 still uses Salvo 0.89.
 
 Savfox integration maintainers own upgrades and compatibility regressions.
 Return to crates.io when an upstream release supports the maintained Salvo

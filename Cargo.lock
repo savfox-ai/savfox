@@ -6146,7 +6146,7 @@ dependencies = [
 [[package]]
 name = "matrix-bot-sdk"
 version = "0.2.4"
-source = "git+https://github.com/arkret-org/matrix-bot-sdk?rev=c513ef0622d8d36951cca697189372e343e8e090#c513ef0622d8d36951cca697189372e343e8e090"
+source = "git+https://github.com/palpo-im/matrix-bot-sdk?rev=d9c4637ba1cfed76ab4df49dbffcb452b85fd0de#d9c4637ba1cfed76ab4df49dbffcb452b85fd0de"
 dependencies = [
  "aes 0.8.4",
  "anyhow",

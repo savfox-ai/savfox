@@ -181,7 +181,7 @@ lopdf = "0.48"
 lru = "0.19.0"
 maplit = "1.0.2"
 # Pin the reviewed Salvo 2.0.0-rc.2 appservice revision from Matrix Bot SDK main.
-matrix-bot-sdk = { version = "0.2.4", git = "https://github.com/arkret-org/matrix-bot-sdk", rev = "c513ef0622d8d36951cca697189372e343e8e090", default-features = false }
+matrix-bot-sdk = { version = "0.2.4", git = "https://github.com/palpo-im/matrix-bot-sdk", rev = "d9c4637ba1cfed76ab4df49dbffcb452b85fd0de", default-features = false }
 mime = "0.3"
 mime-infer = "4"
 mime_guess = "2.0.5"
