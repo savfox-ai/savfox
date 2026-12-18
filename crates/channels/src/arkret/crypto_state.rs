@@ -5019,8 +5019,8 @@ mod tests {
 
     fn signed_test_roster_pages(
         bundles: &[&arkret_wire::EndpointAuthBundleEntry],
-        records: &[arkret_models_collaboration::mls_roster_authority::MlsRosterRecord],
-        manifest: &arkret_models_collaboration::mls_roster_authority::MlsRosterAuthorityManifest,
+        records: &[arkret_models_kernel::mls_roster_authority::MlsRosterRecord],
+        manifest: &arkret_models_kernel::mls_roster_authority::MlsRosterAuthorityManifest,
         request: &arkret::MlsMemberRosterAuthorityReadRequestBody,
         resolution: &arkret::AuthenticatedServiceResolution,
         seed: &[u8; 32],
@@ -5376,7 +5376,7 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&accepted).unwrap()).unwrap();
 
         use arkret::DidResolver as _;
-        use arkret_models_collaboration::mls_roster_authority::{
+        use arkret_models_kernel::mls_roster_authority::{
             MlsRosterAuthorityManifest, MlsRosterRecord,
         };
         let mut tracker = arkret::mls::MlsPublicGroupTracker::from_external(

@@ -423,7 +423,7 @@ fn require_creator_current_private(
     genesis: &arkret::EventId,
 ) -> anyhow::Result<()> {
     let (_, tree) = group.public_group_state_bytes()?;
-    let digest = arkret_models_collaboration::mls_group_state_material::material_digest_from_ref(
+    let digest = arkret_models_kernel::mls_group_state_material::material_digest_from_ref(
         &current.public_tree_ref,
     )?;
     let expected_tree = format!(

@@ -1431,7 +1431,7 @@ impl ArkretHttpClient {
     pub fn open_response_route(
         &self,
         event: &arkret::Event,
-    ) -> anyhow::Result<Option<arkret_models_collaboration::sidecar::SidecarSourceTrackRef>> {
+    ) -> anyhow::Result<Option<super::sidecar::SidecarReplyRoute>> {
         self.private_exchanges
             .as_ref()
             .map(|store| store.open_response_route(event))
@@ -1442,7 +1442,7 @@ impl ArkretHttpClient {
     pub fn private_response_route(
         &self,
         event: &arkret::Event,
-    ) -> anyhow::Result<arkret_models_collaboration::sidecar::SidecarSourceTrackRef> {
+    ) -> anyhow::Result<super::sidecar::SidecarReplyRoute> {
         self.private_exchanges
             .as_ref()
             .context("private exchange evidence unavailable")?

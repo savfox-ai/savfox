@@ -36,9 +36,9 @@ use savfox_channels::arkret::{
     ArkretHttpClient, ArkretInboundEvent, ArkretInboundParseResult, ArkretInboundSkipReason,
     ArkretInboundSkippedEvent, ArkretKeyRef, ArkretMlsWelcomeConsumeBinding,
     ArkretRealmCryptoPolicy, FileArkretCryptoStore, MessageCreateRequest, SidecarExchangeAdmission,
-    SidecarExchangeContext, SidecarExchangeStore, SidecarRequestGate, SidecarTerminalAdmission,
-    UnableToDecryptReason, account_allows_event_read, build_message_create_event,
-    build_user_facing_response_metadata, encode_sidecar_reply_target,
+    SidecarExchangeContext, SidecarExchangeStore, SidecarReplyRoute, SidecarRequestGate,
+    SidecarTerminalAdmission, UnableToDecryptReason, account_allows_event_read,
+    build_message_create_event, build_user_facing_response_metadata, encode_sidecar_reply_target,
     gate_inbound_exchange_control, gate_inbound_request_binding, open_account_store,
     parse_event_values_for_account, resolve_arkret_outbound_account_for_binding,
     sidecar_binding_from_metadata_plaintext, structured_mention_account_ids,
@@ -4288,10 +4288,7 @@ enum SidecarConsumeOutcome {
     /// Every §5/§8 gate passed: dispatch the request with this verified
     /// exchange identity so the reply can carry the `user_facing_response`
     /// binding.
-    Execute(
-        SidecarExchangeContext,
-        arkret_models_collaboration::sidecar::SidecarSourceTrackRef,
-    ),
+    Execute(SidecarExchangeContext, SidecarReplyRoute),
 }
 
 fn refreshed_grant_matches_account(
@@ -4676,8 +4673,38 @@ async fn consume_sidecar_exchange_binding(
                 .request_context
                 .as_ref()
                 .expect("shape-checked request");
-            let private_strand_id = request_context.source_track_ref.strand_id.as_str();
             anyhow::ensure!(native_sidecar, "request requires verified private delivery");
+            let private_strand = message_strand(
+                &skipped
+                    .accepted_view
+                    .as_ref()
+                    .context("missing private message")?
+                    .event,
+            )?;
+            let service = ArkretHttpClient::from_provider(provider, crypto_store).await?;
+            let project = service.project_for_stream(&accepted_ref.stream_ref).await?;
+            let (route, native_project_id) = match &request_context.source_track_ref {
+                Some(track) => {
+                    anyhow::ensure!(
+                        track.realm_id == project,
+                        "Sidecar source differs from verified creation project"
+                    );
+                    (
+                        SidecarReplyRoute {
+                            realm_id: track.realm_id.clone(),
+                            strand_id: track.strand_id.clone(),
+                        },
+                        None,
+                    )
+                }
+                None => (
+                    SidecarReplyRoute {
+                        realm_id: project.clone(),
+                        strand_id: private_strand.clone(),
+                    },
+                    Some(project),
+                ),
+            };
             ensure_fresh_runtime_authorization(
                 &gateway_channel.config().savfox_home,
                 channel,
@@ -4693,19 +4720,14 @@ async fn consume_sidecar_exchange_binding(
             );
             match store.record_request_identity(
                 &account.controller_account_id,
-                private_strand_id,
+                route.strand_id.as_str(),
                 &context.exchange_id,
                 &context.request_event_id,
                 accepted_ref,
-                message_strand(
-                    &skipped
-                        .accepted_view
-                        .as_ref()
-                        .context("missing private message")?
-                        .event,
-                )?,
+                private_strand,
                 plaintext,
                 request_context,
+                native_project_id,
             )? {
                 SidecarExchangeAdmission::Recorded => {}
                 SidecarExchangeAdmission::AlreadyObserved => {
@@ -4741,10 +4763,7 @@ async fn consume_sidecar_exchange_binding(
                 }
             }
 
-            Ok(SidecarConsumeOutcome::Execute(
-                context,
-                request_context.source_track_ref.clone(),
-            ))
+            Ok(SidecarConsumeOutcome::Execute(context, route))
         }
     }
 }

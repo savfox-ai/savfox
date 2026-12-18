@@ -14,8 +14,7 @@ use anyhow::Context;
 use arkret::{
     AccountId, ActorId, CommittedEventRef, DidCoreId, EventId, EventPayloadExt as _,
     MessageMetadata, ScopeRef, SidecarEventExchangeBinding, SidecarExchangeAction,
-    SidecarExchangeControl, SidecarExchangeRequestContext, SidecarExchangeRole,
-    SidecarSourceTrackRef, StreamRef,
+    SidecarExchangeControl, SidecarExchangeRequestContext, SidecarExchangeRole, StreamRef,
 };
 use serde_json::Value;
 
@@ -256,6 +255,8 @@ struct SidecarExchangeRecord {
     /// The host verified this reference against the independent native stream.
     request_ref: CommittedEventRef,
     private_strand: arkret::StrandId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_project_id: Option<arkret::RealmId>,
     /// Retain the accepted representation. Never re-sign across activation.
     #[serde(default)]
     plaintext: bool,
@@ -280,6 +281,32 @@ struct SidecarExchangeFact {
     accepted_ref: CommittedEventRef,
     parents: BTreeSet<EventId>,
     user_facing_response: bool,
+}
+
+/// Runtime routing for a verified exchange; native requests use their actual private
+/// Strand and the separately verified project grant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidecarReplyRoute {
+    pub realm_id: arkret::RealmId,
+    pub strand_id: arkret::StrandId,
+}
+
+impl SidecarExchangeRecord {
+    fn reply_route(&self) -> anyhow::Result<SidecarReplyRoute> {
+        if let Some(source) = &self.request_context.source_track_ref {
+            return Ok(SidecarReplyRoute {
+                realm_id: source.realm_id.clone(),
+                strand_id: source.strand_id.clone(),
+            });
+        }
+        Ok(SidecarReplyRoute {
+            realm_id: self
+                .native_project_id
+                .clone()
+                .context("native exchange lacks verified project authority")?,
+            strand_id: self.private_strand.clone(),
+        })
+    }
 }
 
 fn native_scope(reference: &CommittedEventRef) -> anyhow::Result<ScopeRef> {
@@ -353,7 +380,7 @@ impl SidecarExchangeStore {
     pub fn accepted_response_route(
         &self,
         event: &arkret::Event,
-    ) -> anyhow::Result<SidecarSourceTrackRef> {
+    ) -> anyhow::Result<SidecarReplyRoute> {
         self.open_response_route(event)?
             .context("private response has no open request")
     }
@@ -361,14 +388,14 @@ impl SidecarExchangeStore {
     pub fn open_response_route(
         &self,
         event: &arkret::Event,
-    ) -> anyhow::Result<Option<SidecarSourceTrackRef>> {
+    ) -> anyhow::Result<Option<SidecarReplyRoute>> {
         Ok(self.response_source(event)?.map(|source| source.0))
     }
 
     pub(super) fn response_source(
         &self,
         event: &arkret::Event,
-    ) -> anyhow::Result<Option<(SidecarSourceTrackRef, CommittedEventRef, bool, String)>> {
+    ) -> anyhow::Result<Option<(SidecarReplyRoute, CommittedEventRef, bool, String)>> {
         let state = self.load()?;
         let mut selected = None;
         for (owner, scopes) in &state.controllers {
@@ -391,7 +418,7 @@ impl SidecarExchangeStore {
                     return Ok(None);
                 }
                 selected = Some((
-                    record.request_context.source_track_ref.clone(),
+                    record.reply_route()?,
                     record.request_ref.clone(),
                     record.plaintext,
                     owner.clone(),
@@ -413,22 +440,32 @@ impl SidecarExchangeStore {
         private_strand: arkret::StrandId,
         plaintext: bool,
         request_context: &SidecarExchangeRequestContext,
+        native_project_id: Option<arkret::RealmId>,
     ) -> anyhow::Result<SidecarExchangeAdmission> {
         controller_account_id.validate()?;
-        anyhow::ensure!(
-            native_scope(accepted_ref)?.realm_id()
-                != Some(&request_context.source_track_ref.realm_id)
-                && private_strand != request_context.source_track_ref.strand_id,
-            "private placement must be distinct from its source"
-        );
+        let private_scope = native_scope(accepted_ref)?;
+        if let Some(track) = &request_context.source_track_ref {
+            anyhow::ensure!(
+                native_project_id.is_none()
+                    && private_scope.realm_id() != Some(&track.realm_id)
+                    && private_strand != track.strand_id
+                    && track.strand_id.as_str() == source_strand_id,
+                "private placement must be distinct from its exact source"
+            );
+        } else {
+            anyhow::ensure!(
+                native_project_id
+                    .as_ref()
+                    .is_some_and(|project| private_scope.realm_id() != Some(project))
+                    && private_strand.as_str() == source_strand_id,
+                "native exchange requires verified project and exact private Strand"
+            );
+        }
         anyhow::ensure!(
             accepted_ref.event_id.as_str() == request_event_id,
             "Sidecar request does not match its accepted Event reference"
         );
-        anyhow::ensure!(
-            request_context.source_track_ref.strand_id.as_str() == source_strand_id,
-            "Sidecar source Strand differs from the controller-signed placement"
-        );
+
         let binding = SidecarEventExchangeBinding {
             schema: arkret::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
             exchange_id: exchange_id.to_owned(),
@@ -474,7 +511,8 @@ impl SidecarExchangeStore {
                     existing.request_ref == *accepted_ref
                         && existing.private_strand == private_strand
                         && existing.plaintext == plaintext
-                        && existing.request_context == *request_context,
+                        && existing.request_context == *request_context
+                        && existing.native_project_id == native_project_id,
                     "Sidecar request replay changed its accepted reference or context"
                 );
                 return Ok(SidecarExchangeAdmission::AlreadyObserved);
@@ -493,6 +531,7 @@ impl SidecarExchangeStore {
             SidecarExchangeRecord {
                 request_ref: accepted_ref.clone(),
                 private_strand,
+                native_project_id,
                 plaintext,
                 superseded_by: None,
                 request_context: request_context.clone(),
@@ -526,7 +565,7 @@ impl SidecarExchangeStore {
     ) -> anyhow::Result<
         Option<(
             ScopeRef,
-            SidecarSourceTrackRef,
+            SidecarReplyRoute,
             Option<String>,
             arkret::StrandId,
         )>,
@@ -545,7 +584,7 @@ impl SidecarExchangeStore {
                 continue;
             };
             if record.request_ref.event_id.as_str() != request_event_id
-                || record.request_context.source_track_ref.strand_id.as_str() != source_strand_id
+                || record.reply_route()?.strand_id.as_str() != source_strand_id
             {
                 continue;
             }
@@ -572,7 +611,7 @@ impl SidecarExchangeStore {
                 .then(|| record.coordinator_assignment_event_id.to_string());
             found = Some((
                 native_scope(&record.request_ref)?,
-                record.request_context.source_track_ref.clone(),
+                record.reply_route()?,
                 assignment,
                 record.private_strand.clone(),
             ));
@@ -1006,11 +1045,11 @@ mod tests {
 
     fn request_context(addressed: &[&str]) -> SidecarExchangeRequestContext {
         SidecarExchangeRequestContext {
-            source_track_ref: SidecarSourceTrackRef {
+            source_track_ref: Some(SidecarSourceTrackRef {
                 realm_id: RealmId::new(REALM_ID.as_str()).unwrap(),
                 strand_id: StrandId::new(STRAND_ID.as_str()).unwrap(),
                 track_name: "discussion".to_owned(),
-            },
+            }),
             source_hlc: Hlc::new("01970e589d21-0004-a13f9c2e").unwrap(),
             client_order_key: "device-1-1".to_owned(),
             addressed_agent_ids: addressed
@@ -1257,7 +1296,79 @@ mod tests {
             arkret::StrandId::from_event_id(&fixture_event_id(89)),
             false,
             &request_context(&[AGENT_DID]),
+            None,
         )
+    }
+
+    #[test]
+    fn native_exchange_routes_to_exact_private_strand_without_source() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SidecarExchangeStore::for_account(home.path(), "c1", "a1");
+        let reference = request_ref(&REQUEST_EVENT_ID, 7);
+        let mut context = request_context(&[AGENT_DID]);
+        let project = context.source_track_ref.take().unwrap().realm_id;
+        context.source_event_id = None;
+        let private_strand = arkret::StrandId::from_event_id(&fixture_event_id(89));
+        assert!(
+            store
+                .record_request_identity(
+                    &controller_account(),
+                    private_strand.as_str(),
+                    EXCHANGE_ID,
+                    REQUEST_EVENT_ID.as_str(),
+                    &reference,
+                    private_strand.clone(),
+                    false,
+                    &context,
+                    None
+                )
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .record_request_identity(
+                    &controller_account(),
+                    private_strand.as_str(),
+                    EXCHANGE_ID,
+                    REQUEST_EVENT_ID.as_str(),
+                    &reference,
+                    private_strand.clone(),
+                    false,
+                    &context,
+                    Some(project.clone())
+                )
+                .unwrap(),
+            SidecarExchangeAdmission::Recorded
+        );
+        let route = store
+            .response_context(
+                &controller_account(),
+                private_strand.as_str(),
+                EXCHANGE_ID,
+                REQUEST_EVENT_ID.as_str(),
+                AGENT_DID,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            route.1,
+            SidecarReplyRoute {
+                realm_id: project,
+                strand_id: private_strand
+            }
+        );
+        assert!(
+            store
+                .response_context(
+                    &controller_account(),
+                    STRAND_ID.as_str(),
+                    EXCHANGE_ID,
+                    REQUEST_EVENT_ID.as_str(),
+                    AGENT_DID
+                )
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -1276,6 +1387,7 @@ mod tests {
                 arkret::StrandId::from_event_id(&fixture_event_id(89)),
                 true,
                 &request_context(&[AGENT_DID]),
+                None,
             )
             .unwrap();
         let confirmation = request_ref(&CONTROL_EVENT_ID, 8);
@@ -1322,7 +1434,14 @@ mod tests {
             route.0,
             native_scope(&request_ref(&REQUEST_EVENT_ID, 7)).unwrap()
         );
-        assert_eq!(route.1, request_context(&[AGENT_DID]).source_track_ref);
+        let source = request_context(&[AGENT_DID]).source_track_ref.unwrap();
+        assert_eq!(
+            route.1,
+            SidecarReplyRoute {
+                realm_id: source.realm_id,
+                strand_id: source.strand_id
+            }
+        );
         assert_eq!(route.2.as_deref(), Some(REQUEST_EVENT_ID.as_str()));
         assert_eq!(
             admit_request(&reopened, &OTHER_EVENT_ID, 9).unwrap(),
@@ -1391,13 +1510,15 @@ mod tests {
                     &reference,
                     arkret::StrandId::from_event_id(&fixture_event_id(89)),
                     false,
-                    &request_context(&[AGENT_DID])
+                    &request_context(&[AGENT_DID]),
+                    None,
                 )
                 .is_err()
         );
         assert!(!store.path().exists());
         let mut context = request_context(&[AGENT_DID]);
-        context.source_track_ref.strand_id = StrandId::new(OTHER_STRAND_ID.as_str()).unwrap();
+        context.source_track_ref.as_mut().unwrap().strand_id =
+            StrandId::new(OTHER_STRAND_ID.as_str()).unwrap();
         assert!(
             store
                 .record_request_identity(
@@ -1408,7 +1529,8 @@ mod tests {
                     &request_ref(&REQUEST_EVENT_ID, 7),
                     arkret::StrandId::from_event_id(&fixture_event_id(89)),
                     false,
-                    &context
+                    &context,
+                    None,
                 )
                 .is_err()
         );
@@ -1445,7 +1567,8 @@ mod tests {
                     &independent,
                     arkret::StrandId::from_event_id(&fixture_event_id(89)),
                     false,
-                    &request_context(&[AGENT_DID])
+                    &request_context(&[AGENT_DID]),
+                    None,
                 )
                 .unwrap(),
             SidecarExchangeAdmission::Recorded
@@ -1555,6 +1678,7 @@ mod tests {
                 arkret::StrandId::from_event_id(&fixture_event_id(89)),
                 false,
                 &request_context(&[AGENT_DID, OTHER_DID]),
+                None,
             )
             .unwrap();
         let mut control = terminal_control(REQUEST_EVENT_ID.as_str());
