@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use tracing::info;
@@ -11,7 +11,7 @@ pub struct ConversationTurn {
     pub id: String,
     pub role: TurnRole,
     pub content: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub audio_url: Option<String>,
     pub duration_ms: Option<u64>,
 }
@@ -28,15 +28,15 @@ pub enum TurnRole {
 pub struct ConversationState {
     pub session_id: String,
     pub turns: Vec<ConversationTurn>,
-    pub created_at: DateTime<Utc>,
-    pub last_activity: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub last_activity: Timestamp,
     pub turn_count: usize,
 }
 
 impl ConversationState {
     #[must_use]
     pub fn new(session_id: &str) -> Self {
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         Self {
             session_id: session_id.to_owned(),
             turns: Vec::new(),
@@ -49,7 +49,7 @@ impl ConversationState {
     pub fn add_turn(&mut self, turn: ConversationTurn) {
         self.turns.push(turn);
         self.turn_count += 1;
-        self.last_activity = Utc::now();
+        self.last_activity = arkret_canonical::Timestamp::now();
     }
 
     #[must_use]
@@ -73,7 +73,7 @@ impl ConversationState {
     pub fn clear(&mut self) {
         self.turns.clear();
         self.turn_count = 0;
-        self.last_activity = Utc::now();
+        self.last_activity = arkret_canonical::Timestamp::now();
     }
 
     /// Get conversation as a list of messages for API requests.
@@ -227,7 +227,7 @@ impl ConversationTurnBuilder {
             id: uuid::Uuid::now_v7().to_string(),
             role: self.role,
             content: self.content,
-            timestamp: chrono::Utc::now(),
+            timestamp: arkret_canonical::Timestamp::now(),
             audio_url: self.audio_url,
             duration_ms: self.duration_ms,
         }

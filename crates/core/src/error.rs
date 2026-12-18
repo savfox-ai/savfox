@@ -1,7 +1,7 @@
 use std::io;
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, Local, Utc};
+use arkret_canonical::Timestamp;
 use reqwest::StatusCode;
 use savfox_async_utils::CancelErr;
 use savfox_protocol::SessionId;
@@ -389,7 +389,7 @@ impl std::fmt::Display for RetryLimitReachedError {
 #[derive(Debug)]
 pub struct UsageLimitReachedError {
     pub(crate) plan_type: Option<PlanType>,
-    pub(crate) resets_at: Option<DateTime<Utc>>,
+    pub(crate) resets_at: Option<Timestamp>,
     pub(crate) rate_limits: Option<RateLimitSnapshot>,
     pub(crate) promo_message: Option<String>,
 }
@@ -463,7 +463,7 @@ impl std::fmt::Display for ModelCapError {
     }
 }
 
-fn retry_suffix(resets_at: Option<&DateTime<Utc>>) -> String {
+fn retry_suffix(resets_at: Option<&Timestamp>) -> String {
     if let Some(resets_at) = resets_at {
         let formatted = format_retry_timestamp(resets_at);
         format!(" Try again at {formatted}.")
@@ -472,7 +472,7 @@ fn retry_suffix(resets_at: Option<&DateTime<Utc>>) -> String {
     }
 }
 
-fn retry_suffix_after_or(resets_at: Option<&DateTime<Utc>>) -> String {
+fn retry_suffix_after_or(resets_at: Option<&Timestamp>) -> String {
     if let Some(resets_at) = resets_at {
         let formatted = format_retry_timestamp(resets_at);
         format!(" or try again at {formatted}.")
@@ -481,15 +481,19 @@ fn retry_suffix_after_or(resets_at: Option<&DateTime<Utc>>) -> String {
     }
 }
 
-fn format_retry_timestamp(resets_at: &DateTime<Utc>) -> String {
-    let local_reset = resets_at.with_timezone(&Local);
-    let local_now = now_for_retry().with_timezone(&Local);
-    if local_reset.date_naive() == local_now.date_naive() {
-        local_reset.format("%-I:%M %p").to_string()
+fn format_retry_timestamp(resets_at: &Timestamp) -> String {
+    let local_reset = resets_at
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .expect("display timestamp in range");
+    let local_now = now_for_retry()
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .expect("display timestamp in range");
+    if local_reset.date() == local_now.date() {
+        local_reset.strftime("%-I:%M %p").to_string()
     } else {
-        let suffix = day_suffix(local_reset.day());
+        let suffix = day_suffix(local_reset.day() as u32);
         local_reset
-            .format(&format!("%b %-d{suffix}, %Y %-I:%M %p"))
+            .strftime(&format!("%b %-d{suffix}, %Y %-I:%M %p"))
             .to_string()
     }
 }
@@ -520,18 +524,18 @@ fn day_suffix(day: u32) -> &'static str {
 
 #[cfg(test)]
 thread_local! {
-    static NOW_OVERRIDE: std::cell::RefCell<Option<DateTime<Utc>>> =
+    static NOW_OVERRIDE: std::cell::RefCell<Option<Timestamp>> =
         const { std::cell::RefCell::new(None) };
 }
 
-fn now_for_retry() -> DateTime<Utc> {
+fn now_for_retry() -> Timestamp {
     #[cfg(test)]
     {
         if let Some(now) = NOW_OVERRIDE.with(|cell| *cell.borrow()) {
             return now;
         }
     }
-    Utc::now()
+    arkret_canonical::Timestamp::now()
 }
 
 #[derive(Debug)]
@@ -660,7 +664,8 @@ pub fn get_error_message_ui(e: &SavfoxError) -> String {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
+    use arkret_canonical::Timestamp;
+    use jiff::SignedDuration as ChronoDuration;
     use pretty_assertions::assert_eq;
     use reqwest::{Response, ResponseBuilderExt, StatusCode, Url};
     use savfox_protocol::protocol::RateLimitWindow;
@@ -669,14 +674,13 @@ mod tests {
     use crate::exec::StreamOutput;
 
     fn rate_limit_snapshot() -> RateLimitSnapshot {
-        let primary_reset_at = Utc
-            .with_ymd_and_hms(2024, 1, 1, 1, 0, 0)
+        let primary_reset_at = arkret_canonical::Timestamp::from_utc_calendar(2024, 1, 1, 1, 0, 0)
             .unwrap()
-            .timestamp();
-        let secondary_reset_at = Utc
-            .with_ymd_and_hms(2024, 1, 1, 2, 0, 0)
-            .unwrap()
-            .timestamp();
+            .as_second();
+        let secondary_reset_at =
+            arkret_canonical::Timestamp::from_utc_calendar(2024, 1, 1, 2, 0, 0)
+                .unwrap()
+                .as_second();
         RateLimitSnapshot {
             primary: Some(RateLimitWindow {
                 used_percent: 50.0,
@@ -693,7 +697,7 @@ mod tests {
         }
     }
 
-    fn with_now_override<T>(now: DateTime<Utc>, f: impl FnOnce() -> T) -> T {
+    fn with_now_override<T>(now: Timestamp, f: impl FnOnce() -> T) -> T {
         NOW_OVERRIDE.with(|cell| {
             *cell.borrow_mut() = Some(now);
             let result = f();
@@ -893,8 +897,8 @@ mod tests {
 
     #[test]
     fn usage_limit_reached_error_formats_team_plan() {
-        let base = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
-        let resets_at = base + ChronoDuration::hours(1);
+        let base = arkret_canonical::Timestamp::from_utc_calendar(2024, 1, 1, 0, 0, 0).unwrap();
+        let resets_at = base + ChronoDuration::from_hours(1);
         with_now_override(base, move || {
             let expected_time = format_retry_timestamp(&resets_at);
             let err = UsageLimitReachedError {
@@ -940,8 +944,8 @@ mod tests {
 
     #[test]
     fn usage_limit_reached_error_formats_pro_plan_with_reset() {
-        let base = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
-        let resets_at = base + ChronoDuration::hours(1);
+        let base = arkret_canonical::Timestamp::from_utc_calendar(2024, 1, 1, 0, 0, 0).unwrap();
+        let resets_at = base + ChronoDuration::from_hours(1);
         with_now_override(base, move || {
             let expected_time = format_retry_timestamp(&resets_at);
             let err = UsageLimitReachedError {
@@ -959,8 +963,8 @@ mod tests {
 
     #[test]
     fn usage_limit_reached_includes_minutes_when_available() {
-        let base = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
-        let resets_at = base + ChronoDuration::minutes(5);
+        let base = arkret_canonical::Timestamp::from_utc_calendar(2024, 1, 1, 0, 0, 0).unwrap();
+        let resets_at = base + ChronoDuration::from_mins(5);
         with_now_override(base, move || {
             let expected_time = format_retry_timestamp(&resets_at);
             let err = UsageLimitReachedError {
@@ -1011,8 +1015,8 @@ mod tests {
 
     #[test]
     fn usage_limit_reached_includes_hours_and_minutes() {
-        let base = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
-        let resets_at = base + ChronoDuration::hours(3) + ChronoDuration::minutes(32);
+        let base = arkret_canonical::Timestamp::from_utc_calendar(2024, 1, 1, 0, 0, 0).unwrap();
+        let resets_at = base + ChronoDuration::from_hours(3) + ChronoDuration::from_mins(32);
         with_now_override(base, move || {
             let expected_time = format_retry_timestamp(&resets_at);
             let err = UsageLimitReachedError {
@@ -1030,9 +1034,11 @@ mod tests {
 
     #[test]
     fn usage_limit_reached_includes_days_hours_minutes() {
-        let base = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
-        let resets_at =
-            base + ChronoDuration::days(2) + ChronoDuration::hours(3) + ChronoDuration::minutes(5);
+        let base = arkret_canonical::Timestamp::from_utc_calendar(2024, 1, 1, 0, 0, 0).unwrap();
+        let resets_at = base
+            + ChronoDuration::from_hours(24 * (2))
+            + ChronoDuration::from_hours(3)
+            + ChronoDuration::from_mins(5);
         with_now_override(base, move || {
             let expected_time = format_retry_timestamp(&resets_at);
             let err = UsageLimitReachedError {
@@ -1048,8 +1054,8 @@ mod tests {
 
     #[test]
     fn usage_limit_reached_less_than_minute() {
-        let base = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
-        let resets_at = base + ChronoDuration::seconds(30);
+        let base = arkret_canonical::Timestamp::from_utc_calendar(2024, 1, 1, 0, 0, 0).unwrap();
+        let resets_at = base + ChronoDuration::from_secs(30);
         with_now_override(base, move || {
             let expected_time = format_retry_timestamp(&resets_at);
             let err = UsageLimitReachedError {
@@ -1065,8 +1071,8 @@ mod tests {
 
     #[test]
     fn usage_limit_reached_with_promo_message() {
-        let base = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
-        let resets_at = base + ChronoDuration::seconds(30);
+        let base = arkret_canonical::Timestamp::from_utc_calendar(2024, 1, 1, 0, 0, 0).unwrap();
+        let resets_at = base + ChronoDuration::from_secs(30);
         with_now_override(base, move || {
             let expected_time = format_retry_timestamp(&resets_at);
             let err = UsageLimitReachedError {

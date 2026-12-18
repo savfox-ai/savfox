@@ -207,7 +207,7 @@ fn configure_rule(
 }
 
 fn log_line(log: &mut File, msg: &str) -> Result<()> {
-    let ts = chrono::Utc::now().to_rfc3339();
+    let ts = arkret_canonical::Timestamp::now().format_rfc3339(false);
     writeln!(log, "[{ts}] {msg}")?;
     Ok(())
 }

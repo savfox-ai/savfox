@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-pub use savfox_config::layers;
 use savfox_config::types::{
     DEFAULT_OTEL_ENVIRONMENT, History, McpServerConfig, McpServerDisabledReason,
     McpServerTransportConfig, Notice, NotificationMethod, Notifications, OtelConfig,
@@ -11,7 +10,7 @@ use savfox_config::types::{
 };
 pub use savfox_config::{
     CONFIG_JSON_FILE, CONFIG_TOML_FILE, CONFIG_YAML_FILE, CONFIG_YML_FILE, Constrained,
-    ConstraintError, ConstraintResult, channel_store, types,
+    ConstraintError, ConstraintResult, channel_store, layers, types,
 };
 use savfox_protocol::config_types::{
     AltScreenMode, ForcedLoginMethod, ModeKind, Personality, ReasoningSummary, SandboxMode,

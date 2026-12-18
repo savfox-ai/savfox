@@ -6,7 +6,6 @@ use app_test_support::{
     McpProcess, create_fake_rollout_with_text_elements,
     create_mock_responses_server_repeating_assistant, rollout_path, to_response,
 };
-use chrono::Utc;
 use core_test_support::{responses, skip_if_no_network};
 use pretty_assertions::assert_eq;
 use savfox_app_server_protocol::{
@@ -491,8 +490,8 @@ stream_max_retries = 0
 }
 
 fn set_rollout_mtime(path: &Path, updated_at_rfc3339: &str) -> Result<()> {
-    let parsed = chrono::DateTime::parse_from_rfc3339(updated_at_rfc3339)?.with_timezone(&Utc);
-    let times = FileTimes::new().set_modified(parsed.into());
+    let parsed = updated_at_rfc3339.parse::<arkret_canonical::Timestamp>()?;
+    let times = FileTimes::new().set_modified(parsed.to_jiff()?.try_into()?);
     std::fs::OpenOptions::new()
         .append(true)
         .open(path)?
@@ -526,9 +525,9 @@ fn setup_rollout_fixture(savfox_home: &Path, server_uri: &str) -> Result<Rollout
     let rollout_file_path = rollout_path(savfox_home, filename_ts, &conversation_id);
     set_rollout_mtime(rollout_file_path.as_path(), expected_updated_at_rfc3339)?;
     let before_modified = std::fs::metadata(&rollout_file_path)?.modified()?;
-    let expected_updated_at = chrono::DateTime::parse_from_rfc3339(expected_updated_at_rfc3339)?
-        .with_timezone(&Utc)
-        .timestamp();
+    let expected_updated_at = expected_updated_at_rfc3339
+        .parse::<arkret_canonical::Timestamp>()?
+        .as_second();
 
     Ok(RolloutFixture {
         conversation_id,

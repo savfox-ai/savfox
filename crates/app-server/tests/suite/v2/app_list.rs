@@ -317,7 +317,7 @@ async fn start_apps_server(
 
 #[handler]
 async fn list_directory_connectors(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    let state = depot.obtain::<Arc<AppsServerState>>().unwrap();
+    let state = depot.get_typed::<Arc<AppsServerState>>().unwrap();
     let headers = req.headers();
 
     let bearer_ok = headers

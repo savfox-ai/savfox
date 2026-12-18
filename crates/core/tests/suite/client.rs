@@ -125,7 +125,7 @@ fn write_chatgpt_provider_store_auth(
         "OPENAI_API_KEY": openai_api_key,
         "tokens": tokens,
         // RFC3339 datetime; value doesn't matter for these tests
-        "last_refresh": chrono::Utc::now(),
+        "last_refresh": arkret_canonical::Timestamp::now(),
     });
 
     let auth_dot_json: AuthDotJson = serde_json::from_value(auth_json).unwrap();

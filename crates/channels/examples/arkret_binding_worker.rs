@@ -166,7 +166,7 @@ async fn run() -> Result<()> {
             runtime,
             exchange,
             generation,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )?;
         std::fs::write(output, arkret::canonical::canonical_json_bytes(&proof)?)?;
         return Ok(());
@@ -181,13 +181,13 @@ async fn run() -> Result<()> {
             "owned key was not deleted"
         );
         ensure!(
-            build_arkret_runtime_key_claim(runtime, chrono::Utc::now()).is_err(),
+            build_arkret_runtime_key_claim(runtime, arkret_canonical::Timestamp::now()).is_err(),
             "runtime generated a replacement while the bound key was absent"
         );
         std::fs::write(output, b"{\"bound_key_missing_stopped_request\":true}")?;
         return Ok(());
     }
-    let claim = build_arkret_runtime_key_claim(runtime, chrono::Utc::now())?;
+    let claim = build_arkret_runtime_key_claim(runtime, arkret_canonical::Timestamp::now())?;
     std::fs::write(output, arkret::canonical::canonical_json_bytes(&claim)?)?;
     Ok(())
 }

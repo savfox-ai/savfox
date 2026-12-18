@@ -21,10 +21,14 @@ pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
                     let is_current = instance["is_current"].as_bool().unwrap_or(false);
                     if let Some(timestamp) = instance["connected_at"]
                         .as_str()
-                        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+                        .and_then(|value| value.parse::<arkret_canonical::Timestamp>().ok())
                     {
-                        instance["connected_at"] =
-                            json!(timestamp.format("%Y-%m-%d %H:%M:%S %:z").to_string());
+                        instance["connected_at"] = json!(
+                            timestamp
+                                .utc_datetime()
+                                .strftime("%Y-%m-%d %H:%M:%S +00:00")
+                                .to_string()
+                        );
                     }
                     let mut actions = vec![];
                     if is_current {

@@ -3,7 +3,6 @@ use std::fmt::Display;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use chrono::{SecondsFormat, Utc};
 use eventsource_stream::{Event as StreamEvent, EventStreamError as StreamError};
 use reqwest::{Error, Response};
 use savfox_api_client::{ApiError, ResponseEvent};
@@ -674,5 +673,8 @@ impl OtelManager {
 }
 
 fn timestamp() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+    arkret_canonical::Timestamp::now()
+        .utc_datetime()
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
 }

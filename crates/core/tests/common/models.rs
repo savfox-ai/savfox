@@ -70,7 +70,7 @@ pub fn write_test_catalog(home: &Path) -> std::io::Result<()> {
 
 fn write_model_cache(home: &Path, models: Vec<ModelInfo>) -> std::io::Result<()> {
     let cache = serde_json::json!({
-        "fetched_at": chrono::Utc::now(),
+        "fetched_at": arkret_canonical::Timestamp::now(),
         "etag": null,
         "client_version": savfox_core::models_manager::client_version_to_whole(),
         "models": models,

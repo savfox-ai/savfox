@@ -6,9 +6,9 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use globset::GlobSet;
+use jiff::Timestamp;
 use savfox_utils::absolute_path::AbsolutePathBuf;
 use serde::Serialize;
-use time::OffsetDateTime;
 use tokio::net::lookup_host;
 use tokio::sync::RwLock;
 use tokio::time::timeout;
@@ -545,7 +545,7 @@ fn is_explicit_local_allowlisted(allowed_domains: &[String], host: &Host) -> boo
 }
 
 fn unix_timestamp() -> i64 {
-    OffsetDateTime::now_utc().unix_timestamp()
+    Timestamp::now().as_second()
 }
 
 #[cfg(test)]

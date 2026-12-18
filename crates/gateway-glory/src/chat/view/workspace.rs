@@ -270,11 +270,13 @@ pub(super) fn render(
                                                 .last_activity
                                                 .as_deref()
                                                 .and_then(|value| {
-                                                    chrono::DateTime::parse_from_rfc3339(value).ok()
+                                                    value
+                                                        .parse::<arkret_canonical::Timestamp>()
+                                                        .ok()
                                                 })
                                                 .map(|time| {
                                                     crate::utils::time::format_relative_timestamp(
-                                                        time.timestamp(),
+                                                        time.as_second(),
                                                         locale.get(),
                                                     )
                                                 })

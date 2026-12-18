@@ -244,11 +244,12 @@ pub(crate) async fn handle_last_heartbeat(params: &Value) -> RpcResult {
     let state = heartbeat_runtime_store().lock().await;
     let snapshot = state.get(&agent_id).cloned().unwrap_or_default();
     let timestamp = if snapshot.last_delivered_ms == 0 {
-        chrono::Utc::now().to_rfc3339()
+        arkret_canonical::Timestamp::now().format_rfc3339(false)
     } else {
-        chrono::DateTime::from_timestamp_millis(snapshot.last_delivered_ms as i64)
-            .map(|dt| dt.to_rfc3339())
-            .unwrap_or_else(|| chrono::Utc::now().to_rfc3339())
+        arkret_canonical::Timestamp::from_millisecond(snapshot.last_delivered_ms as i64)
+            .ok()
+            .map(|dt| dt.format_rfc3339(false))
+            .unwrap_or_else(|| arkret_canonical::Timestamp::now().format_rfc3339(false))
     };
     Ok(json!({
         "agent": agent_id,
@@ -308,7 +309,7 @@ pub(crate) async fn handle_system_presence(
     session_mgr
         .broadcast_to_all(
             "system.presence",
-            json!({ "status": status, "timestamp": chrono::Utc::now().to_rfc3339() }),
+            json!({ "status": status, "timestamp": arkret_canonical::Timestamp::now().format_rfc3339(false) }),
         )
         .await;
 
@@ -340,7 +341,7 @@ pub(crate) async fn handle_system_event(
         }
 
         let now_ms = heartbeat_now_ms();
-        let timestamp = chrono::Utc::now().to_rfc3339();
+        let timestamp = arkret_canonical::Timestamp::now().format_rfc3339(false);
         let mut should_flush = false;
         let mut flush_delay_ms = settings.coalesce_window_ms;
         let mut coalesced = false;
@@ -409,7 +410,7 @@ pub(crate) async fn handle_system_event(
                 "type": event_type,
                 "text": text,
                 "heartbeat": heartbeat,
-                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "timestamp": arkret_canonical::Timestamp::now().format_rfc3339(false),
             }),
         )
         .await;

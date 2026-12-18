@@ -118,7 +118,9 @@ impl AuditStore {
             return Ok(());
         }
 
-        let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+        let timestamp = arkret_canonical::Timestamp::now()
+            .utc_datetime()
+            .strftime("%Y%m%d_%H%M%S");
         let rotated_path = self
             .log_path
             .with_file_name(format!("audit_{timestamp}.log"));
@@ -154,7 +156,8 @@ impl AuditStore {
             .ok_or_else(|| std::io::Error::other("audit log path has no parent directory"))?;
         let mut entries = tokio::fs::read_dir(logs_dir).await?;
         let mut pruned = 0;
-        let cutoff = chrono::Utc::now() - chrono::Duration::days(days_to_keep as i64);
+        let cutoff = arkret_canonical::Timestamp::now()
+            - jiff::SignedDuration::from_hours((days_to_keep as i64) * 24);
 
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
@@ -162,7 +165,10 @@ impl AuditStore {
                 && let Ok(metadata) = entry.metadata().await
                 && let Ok(modified) = metadata.modified()
             {
-                let modified: chrono::DateTime<chrono::Utc> = modified.into();
+                let Ok(modified) = jiff::Timestamp::try_from(modified) else {
+                    continue;
+                };
+                let modified = arkret_canonical::Timestamp::from_jiff(modified);
                 if modified < cutoff && path != self.log_path {
                     tokio::fs::remove_file(&path).await?;
                     pruned += 1;

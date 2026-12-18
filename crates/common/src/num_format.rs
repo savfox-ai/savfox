@@ -1,5 +1,6 @@
-use savfox_protocol::protocol::TokenUsage;
 use std::fmt;
+
+use savfox_protocol::protocol::TokenUsage;
 #[derive(Debug, Clone)]
 pub struct FinalOutput {
     pub token_usage: TokenUsage,

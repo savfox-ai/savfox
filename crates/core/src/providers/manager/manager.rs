@@ -381,8 +381,8 @@ impl ModelsManager {
         let mut files = list_provider_store_files(savfox_home);
         files.sort_by(|a, b| a.account_id().cmp(b.account_id()));
         let mut all_models = Vec::new();
-        let now = chrono::Utc::now();
-        let ttl = chrono::Duration::from_std(DEFAULT_MODEL_CACHE_TTL).unwrap_or_default();
+        let now = arkret_canonical::Timestamp::now();
+        let ttl = jiff::SignedDuration::try_from(DEFAULT_MODEL_CACHE_TTL).unwrap_or_default();
         let mut satisfied = fresh_account.is_none();
         for file in files {
             let before = all_models.len();
@@ -400,7 +400,7 @@ impl ModelsManager {
                     .is_some_and(|account| file.account_id().eq_ignore_ascii_case(account))
                 && file
                     .models_fetched_at
-                    .is_some_and(|time| now.signed_duration_since(time) <= ttl)
+                    .is_some_and(|time| now.duration_since(time) <= ttl)
             {
                 satisfied = true;
             }
@@ -649,7 +649,7 @@ impl ModelsManager {
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
+
     use core_test_support::responses::mount_models_once;
     use pretty_assertions::assert_eq;
     use savfox_protocol::openai_models::{
@@ -913,7 +913,8 @@ mod tests {
         manager
             .cache_manager
             .manipulate_cache_for_test(|fetched_at| {
-                *fetched_at = Utc::now() - chrono::Duration::hours(1);
+                *fetched_at =
+                    arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours(1);
             })
             .await
             .expect("cache manipulation succeeds");

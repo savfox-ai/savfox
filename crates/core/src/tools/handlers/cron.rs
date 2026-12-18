@@ -34,13 +34,13 @@ impl ToolHandler for CronHandler {
 
         let args: CronArgs = parse_arguments(&arguments)?;
 
-        let schedule = cron::Schedule::from_str(args.schedule.trim())
+        let schedule = jiff_cron::Schedule::from_str(args.schedule.trim())
             .or_else(|err| model_err(format!("invalid cron schedule: {err}")))?;
 
         let upcoming: Vec<String> = schedule
-            .upcoming(chrono::Utc)
+            .upcoming(jiff02::tz::TimeZone::UTC)
             .take(5)
-            .map(|dt| dt.to_rfc3339())
+            .map(|dt| dt.timestamp().to_string())
             .collect();
 
         Ok(ToolOutput::ok(

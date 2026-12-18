@@ -1,4 +1,5 @@
-use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
+use arkret_canonical::Timestamp;
+use jiff::SignedDuration as ChronoDuration;
 use savfox_core::protocol::{
     CreditsSnapshot as CoreCreditsSnapshot, RateLimitSnapshot, RateLimitWindow,
 };
@@ -43,11 +44,10 @@ pub(crate) struct RateLimitWindowDisplay {
 }
 
 impl RateLimitWindowDisplay {
-    fn from_window(window: &RateLimitWindow, captured_at: DateTime<Local>) -> Self {
+    fn from_window(window: &RateLimitWindow, captured_at: Timestamp) -> Self {
         let resets_at = window
             .resets_at
-            .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0))
-            .map(|dt| dt.with_timezone(&Local))
+            .and_then(|seconds| arkret_canonical::Timestamp::from_parts(seconds, 0))
             .map(|dt| format_reset_timestamp(dt, captured_at));
 
         Self {
@@ -60,7 +60,7 @@ impl RateLimitWindowDisplay {
 
 #[derive(Debug, Clone)]
 pub(crate) struct RateLimitSnapshotDisplay {
-    pub captured_at: DateTime<Local>,
+    pub captured_at: Timestamp,
     pub primary: Option<RateLimitWindowDisplay>,
     pub secondary: Option<RateLimitWindowDisplay>,
     pub credits: Option<CreditsSnapshotDisplay>,
@@ -75,7 +75,7 @@ pub(crate) struct CreditsSnapshotDisplay {
 
 pub(crate) fn rate_limit_snapshot_display(
     snapshot: &RateLimitSnapshot,
-    captured_at: DateTime<Local>,
+    captured_at: Timestamp,
 ) -> RateLimitSnapshotDisplay {
     RateLimitSnapshotDisplay {
         captured_at,
@@ -103,7 +103,7 @@ impl From<&CoreCreditsSnapshot> for CreditsSnapshotDisplay {
 
 pub(crate) fn compose_rate_limit_data(
     snapshot: Option<&RateLimitSnapshotDisplay>,
-    now: DateTime<Local>,
+    now: Timestamp,
 ) -> StatusRateLimitData {
     match snapshot {
         Some(snapshot) => {
@@ -145,8 +145,8 @@ pub(crate) fn compose_rate_limit_data(
                 rows.push(row);
             }
 
-            let is_stale = now.signed_duration_since(snapshot.captured_at)
-                > ChronoDuration::minutes(RATE_LIMIT_STALE_THRESHOLD_MINUTES);
+            let is_stale = now.duration_since(snapshot.captured_at)
+                > ChronoDuration::from_mins(RATE_LIMIT_STALE_THRESHOLD_MINUTES);
 
             if rows.is_empty() {
                 StatusRateLimitData::Available(vec![])

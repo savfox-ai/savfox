@@ -1,12 +1,12 @@
 use std::io;
 use std::time::Duration;
-use tokio::time::{Instant, sleep_until, timeout_at};
 
 use reqwest::StatusCode;
 use serde::de::{
     Deserializer, {self},
 };
 use serde::{Deserialize, Serialize};
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 use crate::pkce::PkceCodes;
 use crate::server::ServerOptions;

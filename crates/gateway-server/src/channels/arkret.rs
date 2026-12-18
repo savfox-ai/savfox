@@ -25,7 +25,6 @@ use arkret::{
     KeyPackagesConsumeResponseBody, KeyPackagesUploadRequestBody, MlsKeyPackageRecord, RealmId,
     ServiceOperationId,
 };
-use chrono::Utc;
 use garth::{
     ClientEvent, CursorStore, DurableInboxStore, EventCacheStore, OutboundEngine,
     OutboundEngineOutcome, OutboundQueueStore,
@@ -124,14 +123,14 @@ struct ArkretListenerDiagnostic {
     last_event_id: Option<String>,
     last_realm_id: Option<String>,
     last_local_agent_id: Option<String>,
-    last_presence_at: Option<chrono::DateTime<Utc>>,
+    last_presence_at: Option<arkret_canonical::Timestamp>,
     last_presence_error: Option<String>,
     presence_heartbeats: u64,
     received_events: u64,
     dispatched_events: u64,
     baselined_events: u64,
     skipped_events: u64,
-    updated_at: chrono::DateTime<Utc>,
+    updated_at: arkret_canonical::Timestamp,
 }
 
 impl ArkretListenerDiagnostic {
@@ -154,7 +153,7 @@ impl ArkretListenerDiagnostic {
             dispatched_events: 0,
             baselined_events: 0,
             skipped_events: 0,
-            updated_at: Utc::now(),
+            updated_at: arkret_canonical::Timestamp::now(),
         }
     }
 
@@ -224,7 +223,7 @@ fn update_listener_diagnostic(
     };
     if let Some(diagnostic) = state.diagnostics.get_mut(&key) {
         update(diagnostic);
-        diagnostic.updated_at = Utc::now();
+        diagnostic.updated_at = arkret_canonical::Timestamp::now();
     }
 }
 
@@ -443,7 +442,7 @@ pub(crate) fn stop_arkret_account_listeners(channel_id: &str) -> usize {
         }
         if let Some(diagnostic) = state.diagnostics.get_mut(&key) {
             diagnostic.phase = "stopped";
-            diagnostic.updated_at = Utc::now();
+            diagnostic.updated_at = arkret_canonical::Timestamp::now();
         }
     }
     stopped
@@ -644,7 +643,10 @@ async fn run_account_listener(
         }
     };
     let crypto_store = FileArkretCryptoStore::for_account(&savfox_home, &channel.id, &account.id);
-    if let Err(err) = crypto_store.expire_history_requests(Utc::now()).await {
+    if let Err(err) = crypto_store
+        .expire_history_requests(arkret_canonical::Timestamp::now())
+        .await
+    {
         record_listener_failure(&channel, &account, "history_custody_expiry_failed", &err);
         return;
     }
@@ -915,7 +917,7 @@ async fn refresh_account_presence(
             &authorization_ref,
             key_ref,
             &authority_head,
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         ) {
             Ok(envelope) => envelope,
             Err(error) => {
@@ -930,7 +932,7 @@ async fn refresh_account_presence(
         match client.inner().signal_send(&envelope).await {
             Ok(outcome) if outcome.accepted && outcome.scope_ref == envelope.scope_ref => {
                 update_listener_diagnostic(&channel.id, &account.id, |diagnostic| {
-                    diagnostic.last_presence_at = Some(Utc::now());
+                    diagnostic.last_presence_at = Some(arkret_canonical::Timestamp::now());
                     diagnostic.last_presence_error = None;
                     diagnostic.presence_heartbeats =
                         diagnostic.presence_heartbeats.saturating_add(1);
@@ -981,7 +983,7 @@ fn presence_observation_matches_runtime(
     observation: &arkret::AgentParticipationObservation,
     account: &ArkretAccountConfig,
 ) -> bool {
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     observation.agent_account == account.actor_account_id
         && observation.controller_account == account.controller_account_id
         && observation.observed_at <= now
@@ -1166,7 +1168,7 @@ async fn process_durable_account_work(
     session_store: &Arc<SessionStore>,
     last_auth_warning: &mut Option<tokio::time::Instant>,
 ) {
-    let now_ms = Utc::now().timestamp_millis();
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let inbox_due = match account_store.ready_inbox_heads(now_ms, &BTreeSet::new(), 1) {
         Ok(deliveries) => !deliveries.is_empty(),
         Err(error) => {
@@ -1348,7 +1350,7 @@ fn observed_message_selection(
     scope: &arkret::ScopeRef,
     strand: &arkret::StrandId,
 ) -> Option<bool> {
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if scope.realm_id() != Some(realm)
         || observation.agent_account != account.actor_account_id
         || observation.controller_account != account.controller_account_id
@@ -1567,7 +1569,7 @@ async fn refresh_queued_replies(
                     outbound
                         .store()
                         .mutate_outbound(move |queue| {
-                            queue.confirm_existing_event(&proof, Utc::now())
+                            queue.confirm_existing_event(&proof, arkret_canonical::Timestamp::now())
                         })
                         .await?;
                     anyhow::Ok(())
@@ -1600,7 +1602,7 @@ async fn refresh_queued_replies(
                     outbound
                         .store()
                         .mutate_outbound(move |queue| {
-                            queue.stop_revoked(&id, Utc::now());
+                            queue.stop_revoked(&id, arkret_canonical::Timestamp::now());
                             Ok(())
                         })
                         .await?;
@@ -1678,7 +1680,7 @@ async fn process_durable_account_inbox(
     let mut blocked_scopes = BTreeSet::new();
     loop {
         let deliveries = match account_store.ready_inbox_heads(
-            Utc::now().timestamp_millis(),
+            arkret_canonical::Timestamp::now().as_millisecond(),
             &blocked_scopes,
             32,
         ) {
@@ -1754,12 +1756,13 @@ async fn settle_account_delivery(
 ) -> anyhow::Result<bool> {
     if let Err(error) = processing {
         let delay_secs = 1_u64.checked_shl(attempts.min(6)).unwrap_or(60).min(60);
-        let next_at = Utc::now() + chrono::Duration::seconds(delay_secs as i64);
+        let next_at =
+            arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(delay_secs as i64);
         anyhow::ensure!(
             store
                 .retry(
                     id,
-                    Some(next_at.timestamp_millis()),
+                    Some(next_at.as_millisecond()),
                     garth::DeliveryErrorClass::Processing,
                     format!("{error:#}")
                 )
@@ -1820,7 +1823,7 @@ async fn handle_account_client_event(
                     encryption_profile: Some("mls_rfc9420".to_owned()),
                     mls_group_id: None,
                     source: "accepted_realm_create_direct_conversation".to_owned(),
-                    updated_at: Utc::now(),
+                    updated_at: arkret_canonical::Timestamp::now(),
                 })?;
             }
             crypto_store.record_committed_direct_conversation_binding(&delta)?;
@@ -1953,7 +1956,10 @@ async fn run_account_key_lifecycle_maintenance(
     crypto_store: &FileArkretCryptoStore,
     reason: &'static str,
 ) {
-    if let Err(error) = crypto_store.expire_history_requests(Utc::now()).await {
+    if let Err(error) = crypto_store
+        .expire_history_requests(arkret_canonical::Timestamp::now())
+        .await
+    {
         warn!(channel_id = %channel.id, account_id = %account.id, "arkret: history request expiry deferred: {error}");
         return;
     }
@@ -3424,7 +3430,7 @@ async fn handle_parsed_account_events(
                         "human".to_owned()
                     },
                     body: event.body.clone(),
-                    received_at: Utc::now(),
+                    received_at: arkret_canonical::Timestamp::now(),
                 },
             )
             .await?;
@@ -4189,7 +4195,7 @@ async fn handle_account_content(
                         "human".to_owned()
                     },
                     body,
-                    received_at: Utc::now(),
+                    received_at: arkret_canonical::Timestamp::now(),
                 },
             )
             .await?;
@@ -4297,7 +4303,7 @@ fn refreshed_grant_matches_account(
     required_operation: &str,
 ) -> bool {
     state.account_id == account.actor_account_id
-        && state.expires_at > Utc::now()
+        && state.expires_at > arkret_canonical::Timestamp::now()
         && savfox_gateway_shared::arkret::session_scope_matches_request(
             &account.requested_scope,
             &state.granted_scope,
@@ -4379,9 +4385,8 @@ async fn ensure_fresh_runtime_authorization(
         provider
             .session()
             .current_state()
-            .is_some_and(
-                |current| current.grant_ref == state.grant_ref && current.expires_at > Utc::now()
-            ),
+            .is_some_and(|current| current.grant_ref == state.grant_ref
+                && current.expires_at > arkret_canonical::Timestamp::now()),
         "Agent session changed during authorization"
     );
     savfox_channels::arkret::advance_runtime_owner_pins(
@@ -5036,7 +5041,7 @@ async fn construct_native_account_provider_inner(
                 .is_some_and(|state| state.grant_ref == granted.grant_ref
                     && state.account_id == account.actor_account_id
                     && state.audience_id == account.actor_account_id.station_id
-                    && state.expires_at > Utc::now()),
+                    && state.expires_at > arkret_canonical::Timestamp::now()),
         "Agent authorization or session changed during runtime_self"
     );
     provider.factory().bind_runtime_ceiling(&view)?;
@@ -5291,7 +5296,7 @@ pub(crate) async fn send_to_arkret_account(
                 // Preserve its original outcome, including withdrawn or read-only.
                 Ok(())
             } else {
-                queue.enqueue(queued, Utc::now())
+                queue.enqueue(queued, arkret_canonical::Timestamp::now())
             }
         })
         .await?;
@@ -5856,23 +5861,25 @@ mod tests {
             verification_method: arkret::DidUrl::new(account.verification_method.clone().unwrap())
                 .unwrap(),
             session_id: "presence-observation".to_owned(),
-            observed_at: Utc::now(),
-            expires_at: Utc::now() + chrono::Duration::minutes(5),
+            observed_at: arkret_canonical::Timestamp::now(),
+            expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5),
             entries: vec![],
         };
         assert!(presence_observation_matches_runtime(&observation, &account));
-        observation.expires_at = Utc::now();
+        observation.expires_at = arkret_canonical::Timestamp::now();
         assert!(!presence_observation_matches_runtime(
             &observation,
             &account
         ));
-        observation.expires_at = Utc::now() + chrono::Duration::minutes(5);
-        observation.observed_at = Utc::now() + chrono::Duration::minutes(1);
+        observation.expires_at =
+            arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5);
+        observation.observed_at =
+            arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(1);
         assert!(!presence_observation_matches_runtime(
             &observation,
             &account
         ));
-        observation.observed_at = Utc::now();
+        observation.observed_at = arkret_canonical::Timestamp::now();
         observation.controller_account.station_id =
             DidCoreId::new("ak:did_core:web:foreign.example").unwrap();
         assert!(!presence_observation_matches_runtime(
@@ -5909,8 +5916,8 @@ mod tests {
             verification_method: arkret::DidUrl::new(account.verification_method.clone().unwrap())
                 .unwrap(),
             session_id: "runtime-observation".to_owned(),
-            observed_at: Utc::now(),
-            expires_at: Utc::now() + chrono::Duration::minutes(5),
+            observed_at: arkret_canonical::Timestamp::now(),
+            expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5),
             entries: vec![arkret::AgentParticipationView {
                 target_scope: arkret::ParticipationScope::Realm {
                     realm_id: event.require_realm_id().unwrap().clone(),
@@ -5962,7 +5969,7 @@ mod tests {
         missing.entries.clear();
         assert!(!observed_reply_allowed(&event, &account, &missing));
         let mut expired = observation.clone();
-        expired.expires_at = Utc::now();
+        expired.expires_at = arkret_canonical::Timestamp::now();
         assert!(!observed_reply_allowed(&event, &account, &expired));
         observation.controller_account.station_id =
             DidCoreId::new("ak:did_core:web:other.example").unwrap();
@@ -6118,14 +6125,14 @@ mod tests {
                 )
                 .unwrap(),
                 welcome_digest: arkret::Hash::new(format!("sha256:{}", "11".repeat(32))).unwrap(),
-                durable_at: chrono::Utc::now(),
+                durable_at: arkret_canonical::Timestamp::now(),
                 signature: arkret::KeyOperationSignature {
                     kid: arkret::NonEmptyString::new(device_verification_method).unwrap(),
                     signature_algorithm: Some(arkret::NonEmptyString::new("Ed25519").unwrap()),
                     signature: arkret::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
                 },
             },
-            consumed_at: chrono::Utc::now(),
+            consumed_at: arkret_canonical::Timestamp::now(),
             signature: arkret::KeyOperationSignature {
                 kid: arkret::NonEmptyString::new(device_verification_method).unwrap(),
                 signature_algorithm: Some(arkret::NonEmptyString::new("Ed25519").unwrap()),
@@ -6585,7 +6592,7 @@ mod tests {
                 .unwrap(),
             ),
             session_grant: arkret::SessionGrantSecret::from_bytes([17; 32]),
-            expires_at: Utc::now() + chrono::Duration::minutes(5),
+            expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5),
             audience_id: DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap(),
             granted_scope: account
                 .requested_scope
@@ -6638,9 +6645,9 @@ mod tests {
             .retain(|action| action != ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1);
         assert!(!refreshed_grant_matches_account(&state, &account, read));
         state.granted_scope = granted_operations.clone();
-        state.expires_at = Utc::now() - chrono::Duration::seconds(1);
+        state.expires_at = arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1);
         assert!(!refreshed_grant_matches_account(&state, &account, read));
-        state.expires_at = Utc::now() + chrono::Duration::minutes(5);
+        state.expires_at = arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5);
 
         state.granted_scope.clear();
         assert!(!refreshed_grant_matches_account(&state, &account, read));
@@ -6718,7 +6725,7 @@ mod tests {
                 encryption_profile: Some("mls_rfc9420".to_owned()),
                 mls_group_id: None,
                 source: "accepted_realm_create_direct_conversation".to_owned(),
-                updated_at: Utc::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             })
             .unwrap();
         let (_, mut event) = queued_message_fixture();
@@ -6751,7 +6758,7 @@ mod tests {
                 encryption_profile: Some("mls_rfc9420".to_owned()),
                 mls_group_id: None,
                 source: "accepted_mls_welcome".to_owned(),
-                updated_at: Utc::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             })
             .unwrap();
         apply_direct_reply_authority(&store, realm.as_str(), &mut event).unwrap();
@@ -6917,7 +6924,7 @@ mod tests {
             capabilities: vec!["ak.mls.rfc9420".to_owned()],
             state: arkret::MlsKeyPackageState::Published,
             claim_id: None,
-            created_at: Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
             expires_at: None,
             last_resort,
         }

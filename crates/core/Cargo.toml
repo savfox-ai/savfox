@@ -19,15 +19,17 @@ path = "src/bin/config_schema.rs"
 workspace = true
 
 [dependencies]
+arkret-canonical = { workspace = true }
 anyhow = { workspace = true }
 arc-swap = { workspace = true }
 async-channel = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
 chardetng = { workspace = true }
-chrono = { workspace = true, features = ["serde"] }
+jiff = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
-cron = { workspace = true }
+jiff-cron = { workspace = true }
+jiff02 = { workspace = true }
 savfox-api-client = { workspace = true }
 savfox-config = { workspace = true }
 savfox-apply-patch = { workspace = true }
@@ -84,12 +86,6 @@ tempfile = { workspace = true }
 test-case = { workspace = true }
 test-log = { workspace = true }
 thiserror = { workspace = true }
-time = { workspace = true, features = [
-    "formatting",
-    "parsing",
-    "local-offset",
-    "macros",
-] }
 tokio = { workspace = true, features = [
     "io-std",
     "macros",

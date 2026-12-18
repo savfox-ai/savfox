@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use chrono::{DateTime, NaiveDateTime, Timelike, Utc};
+use arkret_canonical::Timestamp;
+use jiff::civil::DateTime as CivilDateTime;
 use savfox_otel::OtelManager;
 use savfox_protocol::SessionId;
 use savfox_protocol::dynamic_tools::DynamicToolSpec;
@@ -119,14 +120,18 @@ fn cursor_to_anchor(cursor: Option<&Cursor>) -> Option<savfox_state::Anchor> {
         return None;
     }
     let id = Uuid::parse_str(id_str).ok()?;
-    let ts = if let Ok(naive) = NaiveDateTime::parse_from_str(ts_str, "%Y-%m-%dT%H-%M-%S") {
-        DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc)
-    } else if let Ok(dt) = DateTime::parse_from_rfc3339(ts_str) {
-        dt.with_timezone(&Utc)
+    let ts = if let Ok(naive) = CivilDateTime::strptime("%Y-%m-%dT%H-%M-%S", ts_str) {
+        arkret_canonical::Timestamp::from_jiff(
+            jiff::tz::TimeZone::UTC
+                .to_timestamp(naive)
+                .expect("UTC date in range"),
+        )
+    } else if let Ok(dt) = ts_str.parse::<arkret_canonical::Timestamp>() {
+        dt
     } else {
         return None;
     }
-    .with_nanosecond(0)?;
+    .replace_nanosecond(0)?;
     Some(savfox_state::Anchor { ts, id })
 }
 
@@ -315,11 +320,14 @@ mod tests {
         let cursor = parse_cursor(token.as_str()).expect("cursor should parse");
         let anchor = cursor_to_anchor(Some(&cursor)).expect("anchor should parse");
 
-        let naive =
-            NaiveDateTime::parse_from_str(ts_str, "%Y-%m-%dT%H-%M-%S").expect("ts should parse");
-        let expected_ts = DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc)
-            .with_nanosecond(0)
-            .expect("nanosecond");
+        let naive = CivilDateTime::strptime("%Y-%m-%dT%H-%M-%S", ts_str).expect("ts should parse");
+        let expected_ts = arkret_canonical::Timestamp::from_jiff(
+            jiff::tz::TimeZone::UTC
+                .to_timestamp(naive)
+                .expect("UTC date in range"),
+        )
+        .replace_nanosecond(0)
+        .expect("nanosecond");
 
         assert_eq!(anchor.id, uuid);
         assert_eq!(anchor.ts, expected_ts);

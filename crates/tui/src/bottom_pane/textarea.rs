@@ -2036,12 +2036,13 @@ mod tests {
         // Seed the RNG based on the current day in Pacific Time (PST/PDT). This
         // keeps the fuzz test deterministic within a day while still varying
         // day-to-day to improve coverage.
-        let pst_today_seed: u64 = (chrono::Utc::now() - chrono::Duration::hours(8))
-            .date_naive()
-            .and_hms_opt(0, 0, 0)
+        let date = (arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours(8))
+            .utc_datetime()
+            .date();
+        let pst_today_seed = jiff::tz::TimeZone::UTC
+            .to_timestamp(date.at(0, 0, 0, 0))
             .unwrap()
-            .and_utc()
-            .timestamp() as u64;
+            .as_second() as u64;
         let mut rng = rand::rngs::StdRng::seed_from_u64(pst_today_seed);
 
         for _case in 0..500 {

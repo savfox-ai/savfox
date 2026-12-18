@@ -1811,7 +1811,7 @@ pub(crate) async fn handle_agents_create(
         "kind": kind,
         "description": description,
         "system_prompt": system_prompt,
-        "created_at": chrono::Utc::now().to_rfc3339(),
+        "created_at": arkret_canonical::Timestamp::now().format_rfc3339(false),
     });
 
     if kind == "terminal" {
@@ -2006,7 +2006,7 @@ pub(crate) async fn handle_agents_update(
     } else if let Some(is_default) = params.get("is_default").and_then(Value::as_bool) {
         config["is_default"] = json!(is_default);
     }
-    config["updated_at"] = json!(chrono::Utc::now().to_rfc3339());
+    config["updated_at"] = json!(arkret_canonical::Timestamp::now().format_rfc3339(false));
     normalize_agent_config(
         &mut config,
         &resolved_id,
@@ -2153,7 +2153,7 @@ pub(crate) async fn handle_agents_reset(
         })
     };
 
-    config["updated_at"] = json!(chrono::Utc::now().to_rfc3339());
+    config["updated_at"] = json!(arkret_canonical::Timestamp::now().format_rfc3339(false));
     normalize_agent_config(
         &mut config,
         &resolved_id,
@@ -2397,7 +2397,7 @@ pub(crate) async fn handle_agents_skills_set(
     }
 
     config["skills"] = json!(skills);
-    config["updated_at"] = json!(chrono::Utc::now().to_rfc3339());
+    config["updated_at"] = json!(arkret_canonical::Timestamp::now().format_rfc3339(false));
 
     let _ = tokio::fs::create_dir_all(&dir).await;
     if let Err(err) = write_agent_config(&path, &config).await {
@@ -2442,7 +2442,7 @@ pub(crate) async fn handle_agent_avatar_set(params: &Value, channel: &GatewayCha
     };
 
     config["avatar"] = json!(avatar);
-    config["updated_at"] = json!(chrono::Utc::now().to_rfc3339());
+    config["updated_at"] = json!(arkret_canonical::Timestamp::now().format_rfc3339(false));
 
     let json_str = serde_json::to_string_pretty(&config)
         .map_err(|e| (INTERNAL_ERROR, format!("serialize error: {e}")))?;

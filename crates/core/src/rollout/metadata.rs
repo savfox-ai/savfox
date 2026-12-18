@@ -1,7 +1,8 @@
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, NaiveDateTime, Timelike, Utc};
+use arkret_canonical::Timestamp;
+use jiff::civil::DateTime as CivilDateTime;
 use savfox_otel::OtelManager;
 use savfox_protocol::SessionId;
 use savfox_protocol::protocol::{
@@ -64,8 +65,8 @@ pub(crate) fn builder_from_items(
         return None;
     }
     let (created_ts, uuid) = parse_timestamp_uuid_from_filename(file_name)?;
-    let created_at =
-        DateTime::<Utc>::from_timestamp(created_ts.unix_timestamp(), 0)?.with_nanosecond(0)?;
+    let created_at = arkret_canonical::Timestamp::from_parts(created_ts.as_second(), 0)?
+        .replace_nanosecond(0)?;
     let id = SessionId::from_string(&uuid.to_string()).ok()?;
     Some(SessionMetadataBuilder::new(
         id,
@@ -165,7 +166,7 @@ pub(crate) async fn backfill_sessions(
             .file_name()
             .and_then(|name| name.to_str())
             .and_then(parse_timestamp_uuid_from_filename)
-            .unwrap_or((time::OffsetDateTime::UNIX_EPOCH, uuid::Uuid::nil()));
+            .unwrap_or((jiff::Timestamp::UNIX_EPOCH, uuid::Uuid::nil()));
         (Reverse(parsed.0), Reverse(parsed.1))
     });
     let mut stats = BackfillStats {
@@ -212,20 +213,24 @@ pub(crate) async fn backfill_sessions(
     }
 }
 
-async fn file_modified_time_utc(path: &Path) -> Option<DateTime<Utc>> {
+async fn file_modified_time_utc(path: &Path) -> Option<Timestamp> {
     let modified = tokio::fs::metadata(path).await.ok()?.modified().ok()?;
-    let updated_at: DateTime<Utc> = modified.into();
-    updated_at.with_nanosecond(0)
+    let updated_at = Timestamp::from_jiff(jiff::Timestamp::try_from(modified).ok()?);
+    updated_at.replace_nanosecond(0)
 }
 
-fn parse_timestamp_to_utc(ts: &str) -> Option<DateTime<Utc>> {
+fn parse_timestamp_to_utc(ts: &str) -> Option<Timestamp> {
     const FILENAME_TS_FORMAT: &str = "%Y-%m-%dT%H-%M-%S";
-    if let Ok(naive) = NaiveDateTime::parse_from_str(ts, FILENAME_TS_FORMAT) {
-        let dt = DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc);
-        return dt.with_nanosecond(0);
+    if let Ok(naive) = CivilDateTime::strptime(FILENAME_TS_FORMAT, ts) {
+        let dt = arkret_canonical::Timestamp::from_jiff(
+            jiff::tz::TimeZone::UTC
+                .to_timestamp(naive)
+                .expect("UTC date in range"),
+        );
+        return dt.replace_nanosecond(0);
     }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(ts) {
-        return dt.with_timezone(&Utc).with_nanosecond(0);
+    if let Ok(dt) = ts.parse::<arkret_canonical::Timestamp>() {
+        return dt.replace_nanosecond(0);
     }
     None
 }

@@ -576,11 +576,11 @@ mod tests {
             authority_ref: arkret::StreamCommitAuthorityRef::GenesisOrChangeEvent(
                 fixture_event_id(0x42),
             ),
-            committed_at: chrono::Utc::now(),
+            committed_at: arkret_canonical::Timestamp::now(),
             producer_signer_fact_digest: None,
             signature: arkret::DetachedObjectSignature {
                 verification_method: arkret::DidUrl::new("did:web:station.example#key-1").unwrap(),
-                created_at: chrono::Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
                 signature: arkret::Base64UrlString::new("AQ").unwrap(),
             },
         };

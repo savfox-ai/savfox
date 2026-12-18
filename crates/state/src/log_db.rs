@@ -18,7 +18,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chrono::{Duration as ChronoDuration, Utc};
+use jiff::SignedDuration as ChronoDuration;
 use tokio::sync::mpsc;
 use tracing::Event;
 use tracing::field::{Field, Visit};
@@ -102,7 +102,7 @@ where
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap_or_else(|_| Duration::from_secs(0));
+            .unwrap_or_else(|_| Duration::ZERO);
         let entry = LogEntry {
             ts: now.as_secs() as i64,
             ts_nanos: now.subsec_nanos() as i64,
@@ -223,11 +223,12 @@ async fn flush(state_db: &std::sync::Arc<StateRuntime>, buffer: &mut Vec<LogEntr
 }
 
 async fn run_retention_cleanup(state_db: std::sync::Arc<StateRuntime>) {
-    let Some(cutoff) = Utc::now().checked_sub_signed(ChronoDuration::days(LOG_RETENTION_DAYS))
+    let Some(cutoff) = arkret_canonical::Timestamp::now()
+        .checked_sub(ChronoDuration::from_hours(24 * (LOG_RETENTION_DAYS)))
     else {
         return;
     };
-    let _ = state_db.delete_logs_before(cutoff.timestamp()).await;
+    let _ = state_db.delete_logs_before(cutoff.as_second()).await;
 }
 
 #[derive(Default)]

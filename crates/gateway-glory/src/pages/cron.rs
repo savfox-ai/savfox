@@ -99,8 +99,9 @@ fn build_schedule(
         ScheduleType::At => {
             let at_datetime =
                 trimmed_or_none(at_datetime).ok_or_else(|| "Run time is required".to_string())?;
-            let at_ms = chrono::DateTime::parse_from_rfc3339(&at_datetime)
-                .map(|date| date.timestamp_millis() as f64)
+            let at_ms = &at_datetime
+                .parse::<arkret_canonical::Timestamp>()
+                .map(|date| date.as_millisecond() as f64)
                 .unwrap_or(f64::NAN);
             if !at_ms.is_finite() {
                 return Err("Invalid run time".to_string());

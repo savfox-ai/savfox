@@ -770,14 +770,14 @@ mod tests {
         std::fs::write(&key, [42u8; 32]).unwrap();
         let mut cfg = valid_channel_config();
         cfg.id = "completion-transport".into();
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let identity =
             arkret_test_kit::service_identity::ServiceIdentityFixture::webvh_applet_service(
                 &"https://savfox.example/service/".parse().unwrap(),
                 812,
                 [42u8; 32],
                 "key-1",
-                now - chrono::Duration::minutes(1),
+                now - jiff::SignedDuration::from_mins(1),
                 now,
             )
             .unwrap();

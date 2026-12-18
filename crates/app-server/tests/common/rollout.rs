@@ -183,8 +183,8 @@ fn build_rollout_lines(
 }
 
 fn set_rollout_mtime(file_path: &Path, meta_rfc3339: &str) -> Result<()> {
-    let parsed = chrono::DateTime::parse_from_rfc3339(meta_rfc3339)?.with_timezone(&chrono::Utc);
-    let times = FileTimes::new().set_modified(parsed.into());
+    let parsed = meta_rfc3339.parse::<arkret_canonical::Timestamp>()?;
+    let times = FileTimes::new().set_modified(parsed.to_jiff()?.try_into()?);
     std::fs::OpenOptions::new()
         .append(true)
         .open(file_path)?
@@ -193,10 +193,10 @@ fn set_rollout_mtime(file_path: &Path, meta_rfc3339: &str) -> Result<()> {
 }
 
 fn uuid_from_filename_ts(filename_ts: &str) -> Result<Uuid> {
-    let naive = chrono::NaiveDateTime::parse_from_str(filename_ts, "%Y-%m-%dT%H-%M-%S")?;
-    let dt = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(naive, chrono::Utc);
-    let seconds = dt.timestamp().max(0) as u64;
-    let nanos = dt.timestamp_subsec_nanos();
+    let naive = jiff::civil::DateTime::strptime("%Y-%m-%dT%H-%M-%S", filename_ts)?;
+    let dt = arkret_canonical::Timestamp::from_jiff(jiff::tz::TimeZone::UTC.to_timestamp(naive)?);
+    let seconds = dt.as_second().max(0) as u64;
+    let nanos = dt.subsec_nanosecond();
     let ts = Timestamp::from_unix(NoContext, seconds, nanos);
     Ok(Uuid::new_v7(ts))
 }

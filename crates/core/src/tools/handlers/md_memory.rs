@@ -223,7 +223,7 @@ async fn handle_create(args: &MdMemoryArgs) -> Result<ToolOutput, FunctionCallEr
     std::fs::create_dir_all(&dir)
         .or_else(|e| model_err(format!("failed to create directory: {e}")))?;
 
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let fm = MemoryFrontmatter {
         tags: args.tags.clone().unwrap_or_default(),
         priority: args.priority.unwrap_or(5),
@@ -259,7 +259,7 @@ async fn handle_update(args: &MdMemoryArgs) -> Result<ToolOutput, FunctionCallEr
 
     if let Some(ref content) = args.content {
         // Replace body with new content.
-        fm.updated_at = Some(chrono::Utc::now());
+        fm.updated_at = Some(arkret_canonical::Timestamp::now());
         if let Some(ref tags) = args.tags {
             fm.tags = tags.clone();
         }
@@ -282,7 +282,7 @@ async fn handle_update(args: &MdMemoryArgs) -> Result<ToolOutput, FunctionCallEr
             changed = true;
         }
         if changed {
-            fm.updated_at = Some(chrono::Utc::now());
+            fm.updated_at = Some(arkret_canonical::Timestamp::now());
             let rendered = render_md_file(&fm, &old_body);
             std::fs::write(&path, &rendered)
                 .or_else(|e| model_err(format!("failed to write {}: {e}", path.display())))?;

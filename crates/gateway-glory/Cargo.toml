@@ -10,6 +10,7 @@ documentation.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+arkret-canonical = { workspace = true }
 savfox-gateway-shared = { workspace = true, features = ["arkret"] }
 arkret-models-collaboration = { workspace = true }
 arkret-wire = { workspace = true }
@@ -20,7 +21,6 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
-chrono = { workspace = true, features = ["wasmbind"] }
 web-sys = { workspace = true, features = [
     "console",
     "Window",

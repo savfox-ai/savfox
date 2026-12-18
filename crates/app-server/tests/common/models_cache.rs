@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 use savfox_protocol::openai_models::{
     ModelInfo, ModelVisibility, ReasoningEffort, ReasoningEffortPreset,
 };
@@ -58,8 +58,8 @@ pub fn write_models_cache_with_models(
     models: Vec<ModelInfo>,
 ) -> std::io::Result<()> {
     let cache_path = savfox_home.join("models_cache.json");
-    // DateTime<Utc> serializes to RFC3339 format by default with serde
-    let fetched_at: DateTime<Utc> = Utc::now();
+    // Timestamp serializes to RFC3339 format by default with serde
+    let fetched_at: Timestamp = arkret_canonical::Timestamp::now();
     let client_version = savfox_core::models_manager::client_version_to_whole();
     let cache = json!({
         "fetched_at": fetched_at,

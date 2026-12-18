@@ -71,7 +71,7 @@ impl NormalizedMessage {
             thinking: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
-            timestamp: chrono::Utc::now().timestamp(),
+            timestamp: arkret_canonical::Timestamp::now().as_second(),
             attachments: Vec::new(),
         }
     }

@@ -24,12 +24,7 @@ pub async fn append_session_name(
     session_id: SessionId,
     name: &str,
 ) -> std::io::Result<()> {
-    use time::OffsetDateTime;
-    use time::format_description::well_known::Rfc3339;
-
-    let updated_at = OffsetDateTime::now_utc()
-        .format(&Rfc3339)
-        .unwrap_or_else(|_| "unknown".to_owned());
+    let updated_at = jiff::Timestamp::now().to_string();
     let entry = SessionIndexEntry {
         id: session_id,
         session_name: name.to_owned(),

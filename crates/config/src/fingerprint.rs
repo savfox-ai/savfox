@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 
-use crate::layers::ConfigLayerMetadata;
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 use toml::Value as TomlValue;
+
+use crate::layers::ConfigLayerMetadata;
 
 pub fn record_origins(
     value: &TomlValue,

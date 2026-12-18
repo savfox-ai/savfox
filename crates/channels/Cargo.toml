@@ -44,11 +44,12 @@ arkret = [
 ]
 
 [dependencies]
+arkret-canonical = { workspace = true }
 arkret-models-kernel = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 dingtalk-sdk = { workspace = true, optional = true }
 feishu-sdk = { workspace = true, optional = true }
 form_urlencoded = { workspace = true }

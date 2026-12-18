@@ -2,7 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Duration, Utc};
+use arkret_canonical::Timestamp;
+use jiff::SignedDuration;
 use savfox_core::config::Config;
 use savfox_core::default_client::create_client;
 use serde::{Deserialize, Serialize};
@@ -21,7 +22,10 @@ pub fn get_upgrade_version(config: &Config) -> Option<String> {
 
     if match &info {
         None => true,
-        Some(info) => info.last_checked_at < Utc::now() - Duration::hours(20),
+        Some(info) => {
+            info.last_checked_at
+                < arkret_canonical::Timestamp::now() - SignedDuration::from_hours(20)
+        }
     } {
         // Refresh the cached latest version in the background so TUI startup
         // isn’t blocked by a network call. The UI reads the previously cached
@@ -46,7 +50,7 @@ pub fn get_upgrade_version(config: &Config) -> Option<String> {
 struct VersionInfo {
     latest_version: String,
     // ISO-8601 timestamp (RFC3339)
-    last_checked_at: DateTime<Utc>,
+    last_checked_at: Timestamp,
     #[serde(default)]
     dismissed_version: Option<String>,
 }
@@ -102,7 +106,7 @@ async fn check_for_update(version_file: &Path) -> anyhow::Result<()> {
     let prev_info = read_version_info(version_file).ok();
     let info = VersionInfo {
         latest_version,
-        last_checked_at: Utc::now(),
+        last_checked_at: arkret_canonical::Timestamp::now(),
         dismissed_version: prev_info.and_then(|p| p.dismissed_version),
     };
 

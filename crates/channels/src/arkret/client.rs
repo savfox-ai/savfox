@@ -23,7 +23,6 @@ use arkret::{
     PeerKeyPackageRequesterAuthorization, RealmId, ServiceDescribe, SessionGrantRefreshRequestBody,
     StrandId, UnsignedAgentSessionRefreshProof,
 };
-use chrono::Utc;
 use ed25519_dalek::{Signer as _, SigningKey};
 use futures_util::Stream;
 use garth::session::BoxSessionFuture;
@@ -96,7 +95,7 @@ impl AgentSessionGrantTransport {
             &arkret::AccountId::new(request.principal_id.clone(), self.issuer_id.clone()),
             &request.proof.audience_id,
             &self.holder_public_key()?,
-            Utc::now(),
+            arkret_canonical::Timestamp::now(),
         )?;
         if outcome.device_id.is_some()
             || outcome.previous_session_grant_id.is_some()
@@ -132,7 +131,7 @@ impl AgentSessionGrantTransport {
         prior: &AcceptedAgentIssue,
         outcome: arkret::SessionGrantResponseBody,
     ) -> garth::Result<()> {
-        outcome.validate_refresh_binding(&prior.outcome, Utc::now())?;
+        outcome.validate_refresh_binding(&prior.outcome, arkret_canonical::Timestamp::now())?;
         let key = outcome.grant_ref();
         let predecessor = prior.outcome.grant_ref();
         let request_bytes = arkret::canonical::canonical_json_bytes(&prior.request)?;
@@ -361,8 +360,8 @@ fn mint_agent_session_refresh_proof(
         verification_method,
     )
     .map_err(|error| garth::Error::Protocol(error.to_string()))?;
-    let issued_at = Utc::now();
-    let expires_at = issued_at + chrono::Duration::seconds(60);
+    let issued_at = arkret_canonical::Timestamp::now();
+    let expires_at = issued_at + jiff::SignedDuration::from_secs(60);
     let unsigned = UnsignedAgentSessionRefreshProof {
         context: AgentSessionRefreshProofContext::V1,
         request_canonical_digest,
@@ -455,7 +454,7 @@ impl AgentAuthenticatedTransportFactory {
             &self.dpop_signing_key,
         )?;
         anyhow::ensure!(proof.jkt == self.dpop_jkt, "Agent content holder changed");
-        let issued_at = Utc::now();
+        let issued_at = arkret_canonical::Timestamp::now();
         let unsigned = AgentSessionGrantSigningInput::new(
             self.account_id.principal_id.clone(),
             self.requested_scope.clone(),
@@ -481,7 +480,7 @@ impl AgentAuthenticatedTransportFactory {
                 challenge: arkret::base64url_encode(rand::random::<[u8; 32]>()),
                 audience_id: self.account_id.station_id.clone(),
                 issued_at,
-                expires_at: issued_at + chrono::Duration::minutes(5),
+                expires_at: issued_at + jiff::SignedDuration::from_mins(5),
                 verification_method: self.verification_method.clone(),
             },
         )?;
@@ -578,7 +577,8 @@ impl AgentAuthenticatedTransportFactory {
         };
         if let Some(engine) = &entry.engine {
             if engine.current_state().is_some_and(|state| {
-                (state.expires_at > Utc::now() || state.pending_refresh.is_some())
+                (state.expires_at > arkret_canonical::Timestamp::now()
+                    || state.pending_refresh.is_some())
                     && content_actions_cover(&state.granted_scope, strand)
             }) {
                 return Ok(SessionTransportProvider::new(
@@ -638,7 +638,7 @@ impl AuthenticatedTransportFactory for AgentAuthenticatedTransportFactory {
         if !(self.runtime_fence)()
             || state.account_id != self.account_id
             || state.audience_id != self.account_id.station_id
-            || state.expires_at <= Utc::now()
+            || state.expires_at <= arkret_canonical::Timestamp::now()
             || !savfox_gateway_shared::arkret::session_scope_matches_request(
                 &self.requested_scope,
                 &state.granted_scope,
@@ -1652,8 +1652,8 @@ impl ArkretHttpClient {
             .build()
             .map_err(|err| anyhow::anyhow!("agent session bootstrap HTTP client: {err}"))?;
 
-        let issued_at = Utc::now();
-        let expires_at = issued_at + chrono::Duration::minutes(5);
+        let issued_at = arkret_canonical::Timestamp::now();
+        let expires_at = issued_at + jiff::SignedDuration::from_mins(5);
         let challenge = arkret::base64url_encode(rand::random::<[u8; 32]>());
         let agent_scope_request = arkret::RequestedAgentSessionGrantScope {
             realm_ids: realm_id
@@ -1728,7 +1728,7 @@ impl ArkretHttpClient {
         if let Some(state) = restored.session().current_state() {
             if state.account_id == account_id
                 && state.audience_id == audience
-                && state.expires_at > Utc::now()
+                && state.expires_at > arkret_canonical::Timestamp::now()
             {
                 factory
                     .build(&state)
@@ -1990,8 +1990,12 @@ impl garth::AuthorityTransport for ArkretHttpClient {
     ) -> garth::Result<arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody>
     {
         let event = match request.wire() {
-            arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(value) => Some(&value.event),
-            arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::MlsCommit(value) => Some(&value.commit_event),
+            arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+                value,
+            ) => Some(&value.event),
+            arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::MlsCommit(
+                value,
+            ) => Some(&value.commit_event),
             _ => None,
         };
         if let Some(event) = event {
@@ -2302,7 +2306,7 @@ impl ArkretNativeCredentialSource {
             &[],
             "sig1",
             &self.factory.dpop_jkt,
-            Utc::now().timestamp(),
+            arkret_canonical::Timestamp::now().as_second(),
             self.factory.dpop_signing_key.as_ref(),
         )?;
         headers.insert(
@@ -2460,7 +2464,7 @@ mod tests {
                     ),
                     session_grant: arkret::SessionGrantSecret::from_bytes([17; 32]),
                     expires_at: arkret::canonical::normalize_timestamp_canonical(
-                        Utc::now() + chrono::Duration::minutes(5),
+                        arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5),
                     ),
                     audience_id: issuer,
                     granted_scope,
@@ -2488,7 +2492,7 @@ mod tests {
             &transport.dpop_signing_key,
         )
         .unwrap();
-        let at = Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         let input = AgentSessionGrantSigningInput::new(
             state.account_id.principal_id.clone(),
             savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap(),
@@ -2508,7 +2512,7 @@ mod tests {
                 challenge: arkret::base64url_encode([37; 32]),
                 audience_id: state.audience_id.clone(),
                 issued_at: at,
-                expires_at: at + chrono::Duration::minutes(5),
+                expires_at: at + jiff::SignedDuration::from_mins(5),
                 verification_method: DidUrl::new("did:web:agent.example#runtime-1").unwrap(),
             },
         )
@@ -2665,7 +2669,7 @@ mod tests {
             assert!(factory.build(&state).is_err());
         }
         state.granted_scope = requested_scope;
-        state.expires_at = Utc::now() - chrono::Duration::seconds(1);
+        state.expires_at = arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1);
         assert!(factory.build(&state).is_err());
     }
 
@@ -2942,7 +2946,7 @@ mod tests {
     #[test]
     fn agent_issuance_signs_closed_proof_and_authorization_request_digest() {
         let state = agent_session_state();
-        let issued_at = Utc::now();
+        let issued_at = arkret_canonical::Timestamp::now();
         let unsigned = AgentSessionGrantSigningInput::new(
             state.account_id.principal_id.clone(),
             savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap(),
@@ -2961,7 +2965,7 @@ mod tests {
                 challenge: arkret::base64url_encode([37; 32]),
                 audience_id: state.audience_id.clone(),
                 issued_at,
-                expires_at: issued_at + chrono::Duration::minutes(5),
+                expires_at: issued_at + jiff::SignedDuration::from_mins(5),
                 verification_method: DidUrl::new("did:webvh:z6mkfixture#runtime-key-1").unwrap(),
             },
         )
@@ -3182,9 +3186,9 @@ mod tests {
                         htu: &expected_htu,
                         access_token: None,
                         expected_nonce: None,
-                        now: Utc::now(),
-                        max_age: chrono::Duration::seconds(300),
-                        max_future_skew: chrono::Duration::seconds(30),
+                        now: arkret_canonical::Timestamp::now(),
+                        max_age: jiff::SignedDuration::from_secs(300),
+                        max_future_skew: jiff::SignedDuration::from_secs(30),
                     })
                     .unwrap();
                 let length = headers
@@ -3265,7 +3269,7 @@ mod tests {
                     .retain(|action| action != "ak.event.read");
             } else if state_kind == "expired" {
                 state.expires_at = arkret::canonical::normalize_timestamp_canonical(
-                    Utc::now() - chrono::Duration::seconds(1),
+                    arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1),
                 );
             }
             if state_kind != "expired" {

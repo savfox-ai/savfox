@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use chrono::{DateTime, Timelike, Utc};
+use arkret_canonical::Timestamp;
 use savfox_protocol::SessionId;
 use savfox_protocol::protocol::{AskForApproval, SandboxPolicy, SessionSource};
 use sqlx::Row;
@@ -21,7 +21,7 @@ pub enum SortKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Anchor {
     /// The timestamp component of the anchor.
-    pub ts: DateTime<Utc>,
+    pub ts: Timestamp,
     /// The UUID component of the anchor.
     pub id: Uuid,
 }
@@ -56,9 +56,9 @@ pub struct SessionMetadata {
     /// The absolute rollout path on disk.
     pub rollout_path: PathBuf,
     /// The creation timestamp.
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// The last update timestamp.
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
     /// The session source (stringified enum).
     pub source: String,
     /// The model provider identifier.
@@ -76,7 +76,7 @@ pub struct SessionMetadata {
     /// Whether the session has observed a user message.
     pub has_user_event: bool,
     /// The archive timestamp, if the session is archived.
-    pub archived_at: Option<DateTime<Utc>>,
+    pub archived_at: Option<Timestamp>,
     /// The git commit SHA, if known.
     pub git_sha: Option<String>,
     /// The git branch name, if known.
@@ -93,9 +93,9 @@ pub struct SessionMetadataBuilder {
     /// The absolute rollout path on disk.
     pub rollout_path: PathBuf,
     /// The creation timestamp.
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// The last update timestamp, if known.
-    pub updated_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<Timestamp>,
     /// The session source.
     pub source: SessionSource,
     /// The model provider identifier, if known.
@@ -107,7 +107,7 @@ pub struct SessionMetadataBuilder {
     /// The approval mode.
     pub approval_mode: AskForApproval,
     /// The archive timestamp, if the session is archived.
-    pub archived_at: Option<DateTime<Utc>>,
+    pub archived_at: Option<Timestamp>,
     /// The git commit SHA, if known.
     pub git_sha: Option<String>,
     /// The git branch name, if known.
@@ -122,7 +122,7 @@ impl SessionMetadataBuilder {
     pub fn new(
         id: SessionId,
         rollout_path: PathBuf,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
         source: SessionSource,
     ) -> Self {
         Self {
@@ -233,8 +233,8 @@ impl SessionMetadata {
     }
 }
 
-fn canonicalize_datetime(dt: DateTime<Utc>) -> DateTime<Utc> {
-    dt.with_nanosecond(0).unwrap_or(dt)
+fn canonicalize_datetime(dt: Timestamp) -> Timestamp {
+    dt.replace_nanosecond(0).unwrap_or(dt)
 }
 
 #[derive(Debug)]
@@ -332,12 +332,12 @@ pub(crate) fn anchor_from_item(item: &SessionMetadata, sort_key: SortKey) -> Opt
     Some(Anchor { ts, id })
 }
 
-pub(crate) fn datetime_to_epoch_seconds(dt: DateTime<Utc>) -> i64 {
-    dt.timestamp()
+pub(crate) fn datetime_to_epoch_seconds(dt: Timestamp) -> i64 {
+    dt.as_second()
 }
 
-pub(crate) fn epoch_seconds_to_datetime(secs: i64) -> Result<DateTime<Utc>> {
-    DateTime::<Utc>::from_timestamp(secs, 0)
+pub(crate) fn epoch_seconds_to_datetime(secs: i64) -> Result<Timestamp> {
+    arkret_canonical::Timestamp::from_parts(secs, 0)
         .ok_or_else(|| anyhow::anyhow!("invalid unix timestamp: {secs}"))
 }
 

@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
-use crate::developer_instructions::{DeveloperInstructions, format_allow_prefixes};
 use async_channel::{Receiver, Sender};
 use futures::future::BoxFuture;
 use futures::prelude::*;
@@ -53,6 +52,7 @@ use crate::config::{
     Config, Constrained, ConstraintResult, GhostSnapshotConfig, resolve_web_search_mode_for_turn,
 };
 use crate::context_manager::ContextManager;
+use crate::developer_instructions::{DeveloperInstructions, format_allow_prefixes};
 use crate::environment_context::EnvironmentContext;
 use crate::error::{Result as SavfoxResult, SavfoxError};
 #[cfg(test)]
@@ -1000,10 +1000,10 @@ mod tests {
     use std::time::{Duration, Duration as StdDuration};
 
     use pretty_assertions::assert_eq;
-    use savfox_protocol::SessionId;
+    use savfox_protocol::account::AuthMode;
     use savfox_protocol::mcp::CallToolResult as McpCallToolResult;
     use savfox_protocol::models::{ContentItem, FunctionCallOutputPayload, ResponseItem};
-    use savfox_protocol::{AppInfo, account::AuthMode};
+    use savfox_protocol::{AppInfo, SessionId};
     use serde::Deserialize;
     use serde_json::json;
     use tokio::time::sleep;

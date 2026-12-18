@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use sha2::{Digest, Sha256};
 use tracing::info;
 use walkdir::WalkDir;
@@ -73,8 +72,8 @@ impl MemoryFileSync {
                     token_count: chunk.token_count,
                     hash: entry.hash.clone(),
                 },
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             })
             .collect()
     }
@@ -235,8 +234,8 @@ impl SessionFileSync {
                     token_count: chunk.token_count,
                     hash: entry.hash.clone(),
                 },
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             })
             .collect()
     }

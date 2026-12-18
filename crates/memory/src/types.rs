@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -8,8 +8,8 @@ pub struct MemoryChunk {
     pub content: String,
     pub embedding: Option<Vec<f32>>,
     pub metadata: MemoryMetadata,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,7 +116,7 @@ pub struct MemoryIndexMeta {
     pub chunk_tokens: usize,
     pub chunk_overlap: usize,
     pub vector_dims: usize,
-    pub indexed_at: DateTime<Utc>,
+    pub indexed_at: Timestamp,
 }
 
 pub const SNIPPET_MAX_CHARS: usize = 700;

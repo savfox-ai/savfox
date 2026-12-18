@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 use color_eyre::eyre::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -304,8 +304,8 @@ struct Row {
     preview: String,
     session_id: Option<SessionId>,
     session_name: Option<String>,
-    created_at: Option<DateTime<Utc>>,
-    updated_at: Option<DateTime<Utc>>,
+    created_at: Option<Timestamp>,
+    updated_at: Option<Timestamp>,
     cwd: Option<PathBuf>,
     git_branch: Option<String>,
 }
@@ -804,18 +804,16 @@ fn paths_match(a: &Path, b: &Path) -> bool {
     a == b
 }
 
-fn parse_timestamp_str(ts: &str) -> Option<DateTime<Utc>> {
-    chrono::DateTime::parse_from_rfc3339(ts)
-        .map(|dt| dt.with_timezone(&Utc))
-        .ok()
+fn parse_timestamp_str(ts: &str) -> Option<Timestamp> {
+    ts.parse::<arkret_canonical::Timestamp>().map(|dt| dt).ok()
 }
 
-fn extract_timestamp(value: &serde_json::Value) -> Option<DateTime<Utc>> {
+fn extract_timestamp(value: &serde_json::Value) -> Option<Timestamp> {
     value
         .get("timestamp")
         .and_then(|v| v.as_str())
-        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-        .map(|dt| dt.with_timezone(&Utc))
+        .and_then(|t| t.parse::<arkret_canonical::Timestamp>().ok())
+        .map(|dt| dt)
 }
 
 fn preview_from_head(head: &[serde_json::Value]) -> Option<String> {
@@ -1027,10 +1025,10 @@ fn render_empty_state_line(state: &PickerState) -> Line<'static> {
     vec!["No sessions yet".italic().dim()].into()
 }
 
-fn human_time_ago(ts: DateTime<Utc>) -> String {
-    let now = Utc::now();
+fn human_time_ago(ts: Timestamp) -> String {
+    let now = arkret_canonical::Timestamp::now();
     let delta = now - ts;
-    let secs = delta.num_seconds();
+    let secs = delta.as_secs();
     if secs < 60 {
         let n = secs.max(0);
         if n == 1 {
@@ -1180,9 +1178,9 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
-    use chrono::Duration;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use insta::assert_snapshot;
+    use jiff::SignedDuration;
     use serde_json::json;
 
     use super::*;
@@ -1299,12 +1297,12 @@ mod tests {
         };
 
         let row = head_to_row(&item);
-        let expected_created = chrono::DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let expected_updated = chrono::DateTime::parse_from_rfc3339("2025-01-01T01:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let expected_created = "2025-01-01T00:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
+        let expected_updated = "2025-01-01T01:00:00Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
 
         assert_eq!(row.created_at, Some(expected_created));
         assert_eq!(row.updated_at, Some(expected_updated));
@@ -1344,15 +1342,15 @@ mod tests {
             SessionPickerAction::Resume,
         );
 
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let rows = vec![
             Row {
                 path: PathBuf::from("/tmp/a.jsonl"),
                 preview: String::from("Fix resume picker timestamps"),
                 session_id: None,
                 session_name: None,
-                created_at: Some(now - Duration::minutes(16)),
-                updated_at: Some(now - Duration::seconds(42)),
+                created_at: Some(now - SignedDuration::from_mins(16)),
+                updated_at: Some(now - SignedDuration::from_secs(42)),
                 cwd: None,
                 git_branch: None,
             },
@@ -1361,8 +1359,8 @@ mod tests {
                 preview: String::from("Investigate lazy pagination cap"),
                 session_id: None,
                 session_name: None,
-                created_at: Some(now - Duration::hours(1)),
-                updated_at: Some(now - Duration::minutes(35)),
+                created_at: Some(now - SignedDuration::from_hours(1)),
+                updated_at: Some(now - SignedDuration::from_mins(35)),
                 cwd: None,
                 git_branch: None,
             },
@@ -1371,8 +1369,8 @@ mod tests {
                 preview: String::from("Explain the codebase"),
                 session_id: None,
                 session_name: None,
-                created_at: Some(now - Duration::hours(2)),
-                updated_at: Some(now - Duration::hours(2)),
+                created_at: Some(now - SignedDuration::from_hours(2)),
+                updated_at: Some(now - SignedDuration::from_hours(2)),
                 cwd: None,
                 git_branch: None,
             },
@@ -1418,28 +1416,28 @@ mod tests {
         let sessions_root = tempdir.path().join("sessions");
         std::fs::create_dir_all(&sessions_root).expect("mkdir sessions root");
 
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
 
         // Helper to write a rollout file with minimal meta + one user message.
-        let write_rollout = |ts: DateTime<Utc>, cwd: &str, branch: &str, preview: &str| {
+        let write_rollout = |ts: Timestamp, cwd: &str, branch: &str, preview: &str| {
             let dir = sessions_root
-                .join(ts.format("%Y").to_string())
-                .join(ts.format("%m").to_string())
-                .join(ts.format("%d").to_string());
+                .join(ts.utc_datetime().strftime("%Y").to_string())
+                .join(ts.utc_datetime().strftime("%m").to_string())
+                .join(ts.utc_datetime().strftime("%d").to_string());
             std::fs::create_dir_all(&dir).expect("mkdir date dirs");
             let filename = format!(
                 "rollout-{}-{}.jsonl",
-                ts.format("%Y-%m-%dT%H-%M-%S"),
+                ts.utc_datetime().strftime("%Y-%m-%dT%H-%M-%S"),
                 Uuid::new_v4()
             );
             let path = dir.join(filename);
             let meta = serde_json::json!({
-                "timestamp": ts.to_rfc3339(),
+                "timestamp": ts.format_rfc3339(false),
                 "item": {
                     "SessionMeta": {
                         "meta": {
                             "id": Uuid::new_v4(),
-                            "timestamp": ts.to_rfc3339(),
+                            "timestamp": ts.format_rfc3339(false),
                             "cwd": cwd,
                             "originator": "user",
                             "cli_version": "0.0.0",
@@ -1450,7 +1448,7 @@ mod tests {
                 }
             });
             let user = serde_json::json!({
-                "timestamp": ts.to_rfc3339(),
+                "timestamp": ts.format_rfc3339(false),
                 "item": {
                     "EventMsg": {
                         "UserMessage": {
@@ -1461,7 +1459,7 @@ mod tests {
                 }
             });
             let branch_meta = serde_json::json!({
-                "timestamp": ts.to_rfc3339(),
+                "timestamp": ts.format_rfc3339(false),
                 "item": {
                     "EventMsg": {
                         "SessionMeta": {
@@ -1477,13 +1475,13 @@ mod tests {
         };
 
         write_rollout(
-            now - Duration::seconds(42),
+            now - SignedDuration::from_secs(42),
             "/tmp/project",
             "feature/resume",
             "Fix resume picker timestamps",
         );
         write_rollout(
-            now - Duration::minutes(35),
+            now - SignedDuration::from_mins(35),
             "/tmp/other",
             "main",
             "Investigate lazy pagination cap",
@@ -1613,7 +1611,7 @@ mod tests {
             SessionPickerAction::Resume,
         );
 
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let rows = vec![
             Row {
                 path: PathBuf::from("/tmp/a.jsonl"),
@@ -1621,7 +1619,7 @@ mod tests {
                 session_id: Some(id1),
                 session_name: None,
                 created_at: None,
-                updated_at: Some(now - Duration::days(2)),
+                updated_at: Some(now - jiff::SignedDuration::from_hours((2) * 24)),
                 cwd: None,
                 git_branch: None,
             },
@@ -1631,7 +1629,7 @@ mod tests {
                 session_id: Some(id2),
                 session_name: None,
                 created_at: None,
-                updated_at: Some(now - Duration::days(3)),
+                updated_at: Some(now - jiff::SignedDuration::from_hours((3) * 24)),
                 cwd: None,
                 git_branch: None,
             },

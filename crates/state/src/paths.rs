@@ -1,9 +1,9 @@
 use std::path::Path;
 
-use chrono::{DateTime, Timelike, Utc};
+use arkret_canonical::Timestamp;
 
-pub(crate) async fn file_modified_time_utc(path: &Path) -> Option<DateTime<Utc>> {
+pub(crate) async fn file_modified_time_utc(path: &Path) -> Option<Timestamp> {
     let modified = tokio::fs::metadata(path).await.ok()?.modified().ok()?;
-    let updated_at: DateTime<Utc> = modified.into();
-    Some(updated_at.with_nanosecond(0).unwrap_or(updated_at))
+    let updated_at = Timestamp::from_jiff(jiff::Timestamp::try_from(modified).ok()?);
+    Some(updated_at.replace_nanosecond(0).unwrap_or(updated_at))
 }

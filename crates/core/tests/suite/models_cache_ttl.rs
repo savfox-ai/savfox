@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
-use chrono::{DateTime, TimeZone, Utc};
+use arkret_canonical::Timestamp;
 use core_test_support::responses::{
     ev_assistant_message, ev_completed, ev_response_created, sse, sse_response,
 };
@@ -64,7 +64,7 @@ async fn renews_cache_ttl_on_matching_models_etag() -> Result<()> {
         .await;
 
     let cache_path = config.savfox_home.join(CACHE_FILE);
-    let stale_time = Utc.timestamp_opt(0, 0).single().expect("valid epoch");
+    let stale_time = arkret_canonical::Timestamp::from_parts(0, 0).expect("valid epoch");
     rewrite_cache_timestamp(&cache_path, stale_time).await?;
 
     // Trigger responses with matching ETag, which should renew the cache TTL without another
@@ -144,7 +144,7 @@ async fn uses_cache_when_version_matches() -> Result<()> {
     builder = builder
         .with_pre_build_hook(move |home| {
             let cache = ModelsCache {
-                fetched_at: Utc::now(),
+                fetched_at: arkret_canonical::Timestamp::now(),
                 etag: None,
                 client_version: Some(savfox_core::models_manager::client_version_to_whole()),
                 models: vec![cached_model],
@@ -194,7 +194,7 @@ async fn refreshes_when_cache_version_missing() -> Result<()> {
     builder = builder
         .with_pre_build_hook(move |home| {
             let cache = ModelsCache {
-                fetched_at: Utc::now(),
+                fetched_at: arkret_canonical::Timestamp::now(),
                 etag: None,
                 client_version: None,
                 models: vec![cached_model],
@@ -245,7 +245,7 @@ async fn refreshes_when_cache_version_differs() -> Result<()> {
         .with_pre_build_hook(move |home| {
             let client_version = savfox_core::models_manager::client_version_to_whole();
             let cache = ModelsCache {
-                fetched_at: Utc::now(),
+                fetched_at: arkret_canonical::Timestamp::now(),
                 etag: None,
                 client_version: Some(format!("{client_version}-diff")),
                 models: vec![cached_model],
@@ -279,7 +279,7 @@ async fn refreshes_when_cache_version_differs() -> Result<()> {
     Ok(())
 }
 
-async fn rewrite_cache_timestamp(path: &Path, fetched_at: DateTime<Utc>) -> Result<()> {
+async fn rewrite_cache_timestamp(path: &Path, fetched_at: Timestamp) -> Result<()> {
     let mut cache = read_cache(path).await?;
     cache.fetched_at = fetched_at;
     write_cache(path, &cache).await?;
@@ -306,7 +306,7 @@ fn write_cache_sync(path: &Path, cache: &ModelsCache) -> Result<()> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ModelsCache {
-    fetched_at: DateTime<Utc>,
+    fetched_at: Timestamp,
     #[serde(default)]
     etag: Option<String>,
     #[serde(default)]

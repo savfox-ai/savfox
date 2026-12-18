@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use chrono::{DateTime, Local};
+use arkret_canonical::Timestamp;
 use ratatui::prelude::*;
 use ratatui::style::Stylize;
 use savfox_common::summarize_sandbox_policy;
@@ -79,7 +79,7 @@ pub(crate) fn new_status_output(
     forked_from: Option<SessionId>,
     rate_limits: Option<&RateLimitSnapshotDisplay>,
     plan_type: Option<PlanType>,
-    now: DateTime<Local>,
+    now: Timestamp,
     model_name: &str,
     collaboration_mode: Option<&str>,
     reasoning_effort_override: Option<Option<ReasoningEffort>>,
@@ -116,7 +116,7 @@ impl StatusHistoryCell {
         forked_from: Option<SessionId>,
         rate_limits: Option<&RateLimitSnapshotDisplay>,
         plan_type: Option<PlanType>,
-        now: DateTime<Local>,
+        now: Timestamp,
         model_name: &str,
         collaboration_mode: Option<&str>,
         reasoning_effort_override: Option<Option<ReasoningEffort>>,

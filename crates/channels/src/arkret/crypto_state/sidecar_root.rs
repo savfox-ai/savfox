@@ -129,7 +129,7 @@ impl FileArkretCryptoStore {
             root,
             producer,
             &account.controller_account_id,
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
             |bytes| Ok(signer.sign(bytes).to_bytes().to_vec()),
         )?;
         state

@@ -32,8 +32,9 @@ pub(crate) fn cron_param_job_id(params: &Value) -> Option<&str> {
 }
 
 fn cron_format_timestamp(timestamp_ms: u64) -> Option<String> {
-    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(timestamp_ms as i64)
-        .map(|dt| dt.to_rfc3339())
+    arkret_canonical::Timestamp::from_millisecond(timestamp_ms as i64)
+        .ok()
+        .map(|dt| dt.format_rfc3339(false))
 }
 
 fn cron_interval_label(interval_secs: u64) -> String {

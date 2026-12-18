@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
+pub use savfox_protocol::GitSha;
 use savfox_protocol::SessionId;
+pub use savfox_protocol::account::AuthMode;
 use savfox_protocol::protocol::SessionSource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -10,8 +12,6 @@ use ts_rs::TS;
 use crate::export::{GeneratedSchema, write_json_schema};
 use crate::protocol::v1;
 use crate::{JSONRPCNotification, JSONRPCRequest, RequestId};
-
-pub use savfox_protocol::{GitSha, account::AuthMode};
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]

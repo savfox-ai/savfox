@@ -8,6 +8,7 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::Result;
+use jiff::{SignedDuration, Timestamp};
 use pretty_assertions::assert_eq;
 use savfox_protocol::SessionId;
 use savfox_protocol::models::{ContentItem, ResponseItem};
@@ -16,9 +17,6 @@ use savfox_protocol::protocol::{
     UserMessageEvent,
 };
 use tempfile::TempDir;
-use time::format_description::FormatItem;
-use time::macros::format_description;
-use time::{Duration, OffsetDateTime, PrimitiveDateTime};
 use uuid::Uuid;
 
 use crate::rollout::list::{SessionSortKey, get_sessions};
@@ -50,7 +48,7 @@ fn write_session_file(
     uuid: Uuid,
     num_records: usize,
     source: Option<SessionSource>,
-) -> std::io::Result<(OffsetDateTime, Uuid)> {
+) -> std::io::Result<(Timestamp, Uuid)> {
     write_session_file_with_provider(
         root,
         ts_str,
@@ -68,12 +66,10 @@ fn write_session_file_with_provider(
     num_records: usize,
     source: Option<SessionSource>,
     model_provider: Option<&str>,
-) -> std::io::Result<(OffsetDateTime, Uuid)> {
-    let format: &[FormatItem] =
-        format_description!("[year]-[month]-[day]T[hour]-[minute]-[second]");
-    let dt = PrimitiveDateTime::parse(ts_str, format)
-        .unwrap()
-        .assume_utc();
+) -> std::io::Result<(Timestamp, Uuid)> {
+    let dt = jiff::tz::TimeZone::UTC
+        .to_timestamp(jiff::civil::DateTime::strptime("%Y-%m-%dT%H-%M-%S", ts_str).unwrap())
+        .unwrap();
     let dir = root.join("sessions");
     fs::create_dir_all(&dir)?;
 
@@ -123,7 +119,8 @@ fn write_session_file_with_provider(
         });
         writeln!(file, "{rec}")?;
     }
-    let times = FileTimes::new().set_modified(dt.into());
+    let times =
+        FileTimes::new().set_modified(dt.try_into().expect("fixture date is representable"));
     file.set_times(times)?;
     Ok((dt, uuid))
 }
@@ -134,11 +131,9 @@ fn write_session_file_with_delayed_user_event(
     uuid: Uuid,
     meta_lines_before_user: usize,
 ) -> std::io::Result<()> {
-    let format: &[FormatItem] =
-        format_description!("[year]-[month]-[day]T[hour]-[minute]-[second]");
-    let dt = PrimitiveDateTime::parse(ts_str, format)
-        .unwrap()
-        .assume_utc();
+    let dt = jiff::tz::TimeZone::UTC
+        .to_timestamp(jiff::civil::DateTime::strptime("%Y-%m-%dT%H-%M-%S", ts_str).unwrap())
+        .unwrap();
     let dir = root.join("sessions");
     fs::create_dir_all(&dir)?;
 
@@ -176,7 +171,8 @@ fn write_session_file_with_delayed_user_event(
     });
     writeln!(file, "{user_event}")?;
 
-    let times = FileTimes::new().set_modified(dt.into());
+    let times =
+        FileTimes::new().set_modified(dt.try_into().expect("fixture date is representable"));
     file.set_times(times)?;
     Ok(())
 }
@@ -187,11 +183,9 @@ fn write_session_file_with_meta_payload(
     uuid: Uuid,
     payload: serde_json::Value,
 ) -> std::io::Result<()> {
-    let format: &[FormatItem] =
-        format_description!("[year]-[month]-[day]T[hour]-[minute]-[second]");
-    let dt = PrimitiveDateTime::parse(ts_str, format)
-        .unwrap()
-        .assume_utc();
+    let dt = jiff::tz::TimeZone::UTC
+        .to_timestamp(jiff::civil::DateTime::strptime("%Y-%m-%dT%H-%M-%S", ts_str).unwrap())
+        .unwrap();
     let dir = root.join("sessions");
     fs::create_dir_all(&dir)?;
 
@@ -213,7 +207,8 @@ fn write_session_file_with_meta_payload(
     });
     writeln!(file, "{user_event}")?;
 
-    let times = FileTimes::new().set_modified(dt.into());
+    let times =
+        FileTimes::new().set_modified(dt.try_into().expect("fixture date is representable"));
     file.set_times(times)?;
 
     Ok(())
@@ -602,17 +597,15 @@ async fn test_created_at_sort_uses_file_mtime_for_updated_at() -> Result<()> {
     let uuid = Uuid::from_u128(43);
     write_session_file(home, ts, uuid, 0, Some(SessionSource::VSCode)).unwrap();
 
-    let created = PrimitiveDateTime::parse(
-        ts,
-        format_description!("[year]-[month]-[day]T[hour]-[minute]-[second]"),
-    )?
-    .assume_utc();
-    let updated = created + Duration::hours(2);
-    let expected_updated = updated.format(&time::format_description::well_known::Rfc3339)?;
+    let created = jiff::tz::TimeZone::UTC
+        .to_timestamp(jiff::civil::DateTime::strptime("%Y-%m-%dT%H-%M-%S", ts)?)?;
+    let updated = created + SignedDuration::from_hours(2);
+    let expected_updated = updated.to_string();
 
     let file_path = home.join("sessions").join(format!("{uuid}.jsonl"));
     let file = std::fs::OpenOptions::new().write(true).open(&file_path)?;
-    let times = FileTimes::new().set_modified(updated.into());
+    let times =
+        FileTimes::new().set_modified(updated.try_into().expect("fixture date is representable"));
     file.set_times(times)?;
 
     let provider_filter = provider_vec(&[TEST_PROVIDER]);
@@ -713,12 +706,12 @@ async fn test_updated_at_uses_file_mtime() -> Result<()> {
     let updated = item
         .updated_at
         .as_deref()
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| dt.with_timezone(&chrono::Utc))
+        .and_then(|s| s.parse::<arkret_canonical::Timestamp>().ok())
+        .map(|dt| dt)
         .expect("updated_at set from file mtime");
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let age = now - updated;
-    assert!(age.num_seconds().abs() < 30);
+    assert!(age.as_secs().abs() < 30);
 
     Ok(())
 }

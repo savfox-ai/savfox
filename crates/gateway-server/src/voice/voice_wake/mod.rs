@@ -171,7 +171,7 @@ impl VoiceWakeService {
                         info!("Wake word detected: {}", detected_keyword);
                         let _ = event_tx.send(WakeWordEvent::Detected {
                             keyword: detected_keyword,
-                            timestamp: chrono::Utc::now().to_rfc3339(),
+                            timestamp: arkret_canonical::Timestamp::now().format_rfc3339(false),
                         });
                     }
                     Ok(None) => {

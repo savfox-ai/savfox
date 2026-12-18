@@ -166,8 +166,10 @@ fn entry_timestamp_str(entry: &Value) -> String {
         .unwrap_or_default();
     let secs = ts_ms / 1_000;
     let millis = ts_ms % 1_000;
-    if let Some(dt) = chrono::DateTime::from_timestamp(secs as i64, (millis as u32) * 1_000_000) {
-        dt.to_rfc3339()
+    if let Some(dt) =
+        arkret_canonical::Timestamp::from_parts(secs as i64, (millis as u32) * 1_000_000)
+    {
+        dt.format_rfc3339(false)
     } else {
         format!("{ts_ms}")
     }

@@ -5,7 +5,8 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use super::handlers::{channel::*, channel_management::*};
+use super::handlers::channel::*;
+use super::handlers::channel_management::*;
 use super::types::RpcResult;
 use crate::auth::Scope;
 use crate::channel::GatewayChannel;

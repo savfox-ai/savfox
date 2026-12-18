@@ -121,7 +121,7 @@ pub(crate) fn enum_to_string<T: Serialize>(value: &T) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use chrono::{DateTime, Utc};
+    use arkret_canonical::Timestamp;
     use pretty_assertions::assert_eq;
     use savfox_protocol::SessionId;
     use savfox_protocol::models::{ContentItem, ResponseItem};
@@ -154,7 +154,8 @@ mod tests {
     #[test]
     fn diff_fields_detects_changes() {
         let id = SessionId::from_string(&Uuid::now_v7().to_string()).expect("session id");
-        let created_at = DateTime::<Utc>::from_timestamp(1_735_689_600, 0).expect("timestamp");
+        let created_at =
+            arkret_canonical::Timestamp::from_parts(1_735_689_600, 0).expect("timestamp");
         let base = SessionMetadata {
             id,
             rollout_path: PathBuf::from("/tmp/a.jsonl"),

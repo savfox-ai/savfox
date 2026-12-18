@@ -572,8 +572,8 @@ fn channel_card(
                     status.last_event_time
                 })
                 .and_then(|ms| i64::try_from(ms).ok())
-                .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
-                .map(|dt| dt.to_rfc3339())
+                .and_then(|ms| arkret_canonical::Timestamp::from_millisecond(ms).ok())
+                .map(|dt| dt.format_rfc3339(false))
                 .unwrap_or_else(|| "-".into()),
                 2 => status
                     .connection_uptime_ms

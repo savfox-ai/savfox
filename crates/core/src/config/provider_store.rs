@@ -1,7 +1,7 @@
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 use savfox_protocol::account::AuthMode;
 use savfox_utils::string::normalize_slug;
 pub use savfox_utils::string::slugify_account_id;
@@ -51,7 +51,7 @@ pub struct ProviderStoreFile {
     pub models: Vec<Value>,
     /// Timestamp of the last successful remote model fetch for this provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub models_fetched_at: Option<DateTime<Utc>>,
+    pub models_fetched_at: Option<Timestamp>,
 }
 
 impl ProviderStoreFile {
@@ -128,7 +128,7 @@ pub struct ProviderStoreAuth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<TokenData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_refresh: Option<DateTime<Utc>>,
+    pub last_refresh: Option<Timestamp>,
 }
 
 impl Default for ProviderStoreAuth {
@@ -377,7 +377,7 @@ pub fn update_provider_store_models(
     modify_provider_store_file(savfox_home, account_id, |account| {
         if let Some(file) = account {
             file.models = models.to_vec();
-            file.models_fetched_at = Some(Utc::now());
+            file.models_fetched_at = Some(arkret_canonical::Timestamp::now());
         }
         Ok(())
     })
@@ -413,7 +413,7 @@ pub fn persist_provider_connection(
         // slug = normalized(name), always derived from the effective name
         file.slug = normalize_slug(&file.name).unwrap_or_default();
         file.models = models.to_vec();
-        file.models_fetched_at = (!models.is_empty()).then(Utc::now);
+        file.models_fetched_at = (!models.is_empty()).then(arkret_canonical::Timestamp::now);
 
         if let Some(api_key) = api_key.and_then(trim_nonempty) {
             file.auth = Some(ProviderStoreAuth {

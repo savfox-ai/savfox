@@ -71,7 +71,10 @@ impl SessionLogger {
 
 fn now_ts() -> String {
     // RFC3339 for readability; consumers can parse as needed.
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    arkret_canonical::Timestamp::now()
+        .utc_datetime()
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
 }
 
 pub(crate) fn maybe_init(config: &Config) {
@@ -91,7 +94,9 @@ pub(crate) fn maybe_init(config: &Config) {
         };
         let filename = format!(
             "session-{}.jsonl",
-            chrono::Utc::now().format("%Y%m%dT%H%M%SZ")
+            arkret_canonical::Timestamp::now()
+                .utc_datetime()
+                .strftime("%Y%m%dT%H%M%SZ")
         );
         p.push(filename);
         p

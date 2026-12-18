@@ -183,7 +183,7 @@ impl ToolHandler for MemoryHandler {
                         "'content' is required for add action".to_owned(),
                     )
                 })?;
-                let now = chrono::Utc::now().to_rfc3339();
+                let now = arkret_canonical::Timestamp::now().format_rfc3339(false);
                 let mut store = MemoryStore::load();
 
                 // Update if the key already exists, otherwise insert a new entry.

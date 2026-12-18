@@ -6,6 +6,7 @@ use std::fs::{
 use std::io::Error as IoError;
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp as RolloutTimestamp;
 use savfox_protocol::SessionId;
 use savfox_protocol::dynamic_tools::DynamicToolSpec;
 use savfox_protocol::models::BaseInstructions;
@@ -15,9 +16,6 @@ use savfox_protocol::protocol::{
 };
 use savfox_state::SessionMetadataBuilder;
 use serde_json::Value;
-use time::OffsetDateTime;
-use time::format_description::FormatItem;
-use time::macros::format_description;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc::{
     Sender, {self},
@@ -263,13 +261,7 @@ impl RolloutRecorder {
                     timestamp,
                 } = create_log_file(config, conversation_id)?;
 
-                let timestamp_format: &[FormatItem] = format_description!(
-                    "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
-                );
-                let timestamp = timestamp
-                    .to_offset(time::UtcOffset::UTC)
-                    .format(timestamp_format)
-                    .map_err(|e| IoError::other(format!("failed to format timestamp: {e}")))?;
+                let timestamp = timestamp.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
 
                 (
                     tokio::fs::File::from_std(file),
@@ -495,13 +487,12 @@ struct LogFileInfo {
     conversation_id: SessionId,
 
     /// Timestamp for the start of the session.
-    timestamp: OffsetDateTime,
+    timestamp: RolloutTimestamp,
 }
 
 fn create_log_file(config: &Config, conversation_id: SessionId) -> std::io::Result<LogFileInfo> {
     // Resolve ~/.savfox/sessions and create it if missing.
-    let timestamp = OffsetDateTime::now_local()
-        .map_err(|e| IoError::other(format!("failed to get local time: {e}")))?;
+    let timestamp = RolloutTimestamp::now();
     let mut dir = config.savfox_home.clone();
     dir.push(SESSIONS_SUBDIR);
     fs::create_dir_all(&dir)?;
@@ -621,12 +612,9 @@ struct RolloutLineRef<'a> {
 
 impl JsonlWriter {
     async fn write_rollout_item(&mut self, rollout_item: &RolloutItem) -> std::io::Result<()> {
-        let timestamp_format: &[FormatItem] = format_description!(
-            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
-        );
-        let timestamp = OffsetDateTime::now_utc()
-            .format(timestamp_format)
-            .map_err(|e| IoError::other(format!("failed to format timestamp: {e}")))?;
+        let timestamp = RolloutTimestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string();
 
         let line = RolloutLineRef {
             timestamp,

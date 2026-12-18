@@ -139,7 +139,7 @@ use self::rate_limit_warning::{
     NUDGE_MODEL_SLUG, RATE_LIMIT_SWITCH_PROMPT_THRESHOLD, RateLimitWarningState,
 };
 mod skills;
-use chrono::Local;
+
 use savfox_common::permission_presets::{PermissionPreset, builtin_tui_presets};
 use savfox_core::protocol::{AskForApproval, SandboxPolicy};
 use savfox_core::{AuthManager, SavfoxAuth, SessionManager};
@@ -1129,7 +1129,10 @@ impl ChatScreen {
                 self.rate_limit_switch_prompt = RateLimitSwitchPromptState::Pending;
             }
 
-            let display = crate::status::rate_limit_snapshot_display(&snapshot, Local::now());
+            let display = crate::status::rate_limit_snapshot_display(
+                &snapshot,
+                arkret_canonical::Timestamp::now(),
+            );
             self.rate_limit_snapshot = Some(display);
 
             if !warnings.is_empty() {
@@ -3748,7 +3751,7 @@ impl ChatScreen {
             self.forked_from,
             self.rate_limit_snapshot.as_ref(),
             self.plan_type,
-            Local::now(),
+            arkret_canonical::Timestamp::now(),
             self.model_display_name(),
             collaboration_mode,
             reasoning_effort_override,

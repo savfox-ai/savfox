@@ -313,8 +313,8 @@ impl MemoryManager {
                 token_count: crate::sync::estimate_tokens(content),
                 hash: String::new(),
             }),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
+            updated_at: arkret_canonical::Timestamp::now(),
         };
 
         if self.storage.read().await.get_index_meta().await?.is_none() {
@@ -375,7 +375,7 @@ impl MemoryManager {
             chunk_tokens: self.config.chunk_tokens,
             chunk_overlap: self.config.chunk_overlap,
             vector_dims: self.provider.vector_dims(),
-            indexed_at: chrono::Utc::now(),
+            indexed_at: arkret_canonical::Timestamp::now(),
         }
     }
 
@@ -620,7 +620,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir(home.path().join("memory")).unwrap();
         std::fs::write(home.path().join("memory/file.md"), "source").unwrap();
-        let (first, _, _) = manager(home.path()).await;
+        let (first, ..) = manager(home.path()).await;
         first.sync_all().await.unwrap();
         let manual = first.add_memory("keep me", None).await.unwrap();
         drop(first);

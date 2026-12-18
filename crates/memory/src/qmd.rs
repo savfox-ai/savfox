@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -10,8 +10,8 @@ pub struct QmdFile {
     pub frontmatter: QmdFrontmatter,
     pub content: String,
     pub hash: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -76,16 +76,20 @@ impl QmdManager {
         let created_at = metadata
             .created()
             .ok()
-            .and_then(|t| DateTime::from_timestamp(t.elapsed().ok()?.as_secs() as i64, 0))
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or_else(Utc::now);
+            .and_then(|t| {
+                arkret_canonical::Timestamp::from_parts(t.elapsed().ok()?.as_secs() as i64, 0)
+            })
+            .map(|dt| dt)
+            .unwrap_or_else(arkret_canonical::Timestamp::now);
 
         let updated_at = metadata
             .modified()
             .ok()
-            .and_then(|t| DateTime::from_timestamp(t.elapsed().ok()?.as_secs() as i64, 0))
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or_else(Utc::now);
+            .and_then(|t| {
+                arkret_canonical::Timestamp::from_parts(t.elapsed().ok()?.as_secs() as i64, 0)
+            })
+            .map(|dt| dt)
+            .unwrap_or_else(arkret_canonical::Timestamp::now);
 
         Ok(QmdFile {
             path: path.to_path_buf(),

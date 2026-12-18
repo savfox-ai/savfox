@@ -372,7 +372,7 @@ pub async fn preview_merged_channel_config(
     let id = ChannelInstanceId::parse(patch.get("id").and_then(Value::as_str).unwrap_or_default())?;
     id.check_kind(&kind)?;
     let existing = load_instance(savfox_home, &id).await?;
-    let now = chrono::Utc::now().timestamp();
+    let now = arkret_canonical::Timestamp::now().as_second();
 
     let initial_name = resolve_name(channel_name);
     let initial_slug = resolve_slug(&initial_name);

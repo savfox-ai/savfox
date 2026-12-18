@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use chrono::Utc;
 use salvo::prelude::*;
 use serde_json::json;
 use tokio::sync::Mutex;
@@ -55,7 +54,10 @@ pub async fn record_usage(model: &str, tokens: u64, cost_usd: f64) {
     model_usage.requests += 1;
     model_usage.cost_usd += cost_usd;
 
-    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let today = arkret_canonical::Timestamp::now()
+        .utc_datetime()
+        .strftime("%Y-%m-%d")
+        .to_string();
     let daily = store.by_day.entry(today.clone()).or_insert(DailyUsage {
         date: today,
         tokens: 0,

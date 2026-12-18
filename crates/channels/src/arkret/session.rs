@@ -1,14 +1,14 @@
 //! Session grant state shared by Arkret client integrations.
 
 use arkret::{DeviceId, DidCoreId};
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 
 /// One-shot view of an active Arkret session grant.
 #[derive(Debug, Clone)]
 pub struct ArkretSession {
     pub session_grant: arkret::SessionGrantSecret,
     pub grant_ref: arkret::SessionGrantRef,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
     pub principal_did: DidCoreId,
     pub device_id: Option<DeviceId>,
 }
@@ -18,8 +18,8 @@ impl ArkretSession {
     /// expiring). Callers MUST re-login before the window closes.
     #[must_use]
     pub fn is_near_expiry(&self, skew_secs: i64) -> bool {
-        let now = Utc::now();
-        let threshold = self.expires_at - chrono::Duration::seconds(skew_secs);
+        let now = arkret_canonical::Timestamp::now();
+        let threshold = self.expires_at - jiff::SignedDuration::from_secs(skew_secs);
         now >= threshold
     }
 }
@@ -40,7 +40,7 @@ mod tests {
                 )
                 .expect("fixture SessionGrant id should parse"),
             ),
-            expires_at: Utc::now() + chrono::Duration::seconds(10),
+            expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(10),
             principal_did: DidCoreId::new("ak:did_core:web:alice.example".to_owned())
                 .expect("test DID should parse"),
             device_id: Some(
@@ -66,7 +66,7 @@ mod tests {
                 )
                 .expect("fixture SessionGrant id should parse"),
             ),
-            expires_at: Utc::now() - chrono::Duration::seconds(10),
+            expires_at: arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(10),
             principal_did: DidCoreId::new("ak:did_core:web:alice.example".to_owned())
                 .expect("test DID should parse"),
             device_id: Some(

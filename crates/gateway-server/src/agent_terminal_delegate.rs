@@ -1724,8 +1724,9 @@ fn terminal_supervisor_error_message(
 }
 
 fn rollout_timestamp() -> String {
-    chrono::Utc::now()
-        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+    arkret_canonical::Timestamp::now()
+        .utc_datetime()
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
         .to_string()
 }
 

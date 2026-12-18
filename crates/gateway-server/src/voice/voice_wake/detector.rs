@@ -171,7 +171,7 @@ impl WakeWordDetectorService {
         if let Some(keyword) = detector.check_text(text) {
             let event = WakeWordEvent::Detected {
                 keyword,
-                timestamp: chrono::Utc::now().to_rfc3339(),
+                timestamp: arkret_canonical::Timestamp::now().format_rfc3339(false),
             };
             let _ = self.event_tx.send(event.clone());
             Some(event)

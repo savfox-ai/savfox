@@ -60,15 +60,15 @@ pub(crate) struct MatrixPendingInvite {
     pub canonical_alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub membership_event_id: Option<String>,
-    pub received_at: chrono::DateTime<chrono::Utc>,
-    pub last_seen_at: chrono::DateTime<chrono::Utc>,
+    pub received_at: arkret_canonical::Timestamp,
+    pub last_seen_at: arkret_canonical::Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dismissed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub dismissed_at: Option<arkret_canonical::Timestamp>,
 }
 
 impl MatrixPendingInvite {
     pub(crate) fn from_event(config_id: &str, invite: &MatrixInviteEvent) -> Self {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         Self {
             config_id: config_id.to_owned(),
             room_id: invite.room_id.clone(),
@@ -197,7 +197,7 @@ impl MatrixInviteStore {
 
     pub(crate) async fn dismiss(&self, config_id: &str, room_id: &str) -> anyhow::Result<bool> {
         let mut data = self.load_data().await?;
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let mut updated = false;
         for invite in &mut data.invites {
             if invite.config_id == config_id && invite.room_id.eq_ignore_ascii_case(room_id) {

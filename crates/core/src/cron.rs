@@ -56,12 +56,14 @@ impl CronSchedule {
             Self::Cron { expression, .. } => {
                 use std::str::FromStr;
 
-                let schedule = cron::Schedule::from_str(expression).ok()?;
-                let after_dt = chrono::DateTime::from_timestamp_millis(after_ms as i64)?;
+                let schedule = jiff_cron::Schedule::from_str(expression).ok()?;
+                let after_dt = jiff02::Timestamp::from_millisecond(i64::try_from(after_ms).ok()?)
+                    .ok()?
+                    .to_zoned(jiff02::tz::TimeZone::UTC);
                 schedule
-                    .after(&after_dt)
+                    .after(after_dt)
                     .next()
-                    .map(|dt| dt.timestamp_millis() as u64)
+                    .and_then(|dt| u64::try_from(dt.timestamp().as_millisecond()).ok())
             }
         }
     }

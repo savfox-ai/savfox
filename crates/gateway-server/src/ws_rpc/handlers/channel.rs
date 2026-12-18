@@ -78,7 +78,9 @@ pub(crate) async fn handle_wake(parameters: &Value, channel: &Arc<GatewayChannel
 
     if heartbeat {
         // Heartbeat mode: just acknowledge without invoking agent.
-        return Ok(json!({ "status": "heartbeat", "timestamp": chrono::Utc::now().to_rfc3339() }));
+        return Ok(
+            json!({ "status": "heartbeat", "timestamp": arkret_canonical::Timestamp::now().format_rfc3339(false) }),
+        );
     }
 
     match channel.invoke_agent_text(message, agent).await {
@@ -1062,7 +1064,7 @@ pub(crate) async fn handle_channels_status(
         }
     }
 
-    let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    let now_ms = arkret_canonical::Timestamp::now().as_millisecond().max(0) as u64;
     if let Some(map) = channels.as_object_mut() {
         for (platform, info) in map.iter_mut() {
             let metrics = health_metrics.get(platform).cloned().unwrap_or_default();
@@ -1929,7 +1931,7 @@ pub(crate) async fn handle_channels_arkret_runtime_key_claim(
     )
     .await
     .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     if let Some(proposal) = parameters.get("endpoint_candidate") {
         let proposal = serde_json::from_value(proposal.clone()).map_err(|error| {
             (
@@ -2449,7 +2451,7 @@ pub(crate) async fn handle_channels_account_update(
     }
     root[platform]["accounts"][account] = json!({
         "enabled": enabled,
-        "updated_at": chrono::Utc::now().to_rfc3339(),
+        "updated_at": arkret_canonical::Timestamp::now().format_rfc3339(false),
     });
 
     let _ = crate::json_store::ensure_parent_dir(&path).await;

@@ -286,7 +286,7 @@ pub(crate) async fn remove_channel_report(reports: &ChannelRecoveryRegistry, cha
 }
 
 fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339()
+    arkret_canonical::Timestamp::now().format_rfc3339(false)
 }
 
 #[cfg(test)]

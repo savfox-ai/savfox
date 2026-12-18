@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use anyhow::Context;
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tracing::warn;
@@ -190,7 +190,7 @@ pub(crate) struct DeliveryCheckpoint {
     pub next_actions: Vec<String>,
     pub source_revision: u64,
     pub visibility: DeliveryVisibility,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -212,8 +212,8 @@ pub(crate) struct ArkretExecutionBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_published_event_id: Option<String>,
     pub public_summary_revision: u64,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,7 +223,7 @@ pub(crate) struct RemoteContextEvent {
     pub sender_did: String,
     pub sender_kind: String,
     pub body: String,
-    pub received_at: DateTime<Utc>,
+    pub received_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -266,8 +266,8 @@ struct DeliveryOutboxItem {
     #[serde(default = "default_initiated_by")]
     initiated_by: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    next_attempt_at: Option<DateTime<Utc>>,
-    updated_at: DateTime<Utc>,
+    next_attempt_at: Option<Timestamp>,
+    updated_at: Timestamp,
 }
 
 fn default_initiated_by() -> String {
@@ -1408,7 +1408,7 @@ impl ArkretExecutionBindingStore {
                 "Arkret conversation is already bound to another local execution session"
             );
             binding.last_ingested_event_id = Some(source_event_id.to_owned());
-            binding.updated_at = Utc::now();
+            binding.updated_at = arkret_canonical::Timestamp::now();
             let binding = binding.clone();
             self.save_unlocked(&state).await?;
             return Ok((binding, false));
@@ -1422,7 +1422,7 @@ impl ArkretExecutionBindingStore {
             }),
             "local execution session is already bound to another Arkret delivery target"
         );
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let binding = ArkretExecutionBinding {
             binding_id: Uuid::now_v7(),
             local_session_id: local_session_id.to_owned(),
@@ -1630,7 +1630,7 @@ impl ArkretExecutionBindingStore {
             next_actions,
             source_revision: binding.public_summary_revision.saturating_add(1),
             visibility: DeliveryVisibility::RemotePublic,
-            created_at: Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
         };
         let rendered = render_checkpoint(&checkpoint);
         anyhow::ensure!(
@@ -1641,7 +1641,7 @@ impl ArkretExecutionBindingStore {
         );
         binding.state = kind.state();
         binding.public_summary_revision = checkpoint.source_revision;
-        binding.updated_at = Utc::now();
+        binding.updated_at = arkret_canonical::Timestamp::now();
         state.outbox.insert(
             checkpoint.checkpoint_id,
             DeliveryOutboxItem {
@@ -1654,7 +1654,7 @@ impl ArkretExecutionBindingStore {
                 last_error: None,
                 initiated_by: initiated_by.to_owned(),
                 next_attempt_at: None,
-                updated_at: Utc::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             },
         );
         self.save_unlocked(&state).await?;
@@ -1757,13 +1757,13 @@ impl ArkretExecutionBindingStore {
             item.remote_event_id = Some(remote_event_id.to_owned());
             item.last_error = None;
             item.next_attempt_at = None;
-            item.updated_at = Utc::now();
+            item.updated_at = arkret_canonical::Timestamp::now();
             item.checkpoint.binding_id
         };
         if let Some(binding) = state.bindings.get_mut(&binding_id) {
             binding.last_published_checkpoint_id = Some(checkpoint_id);
             binding.last_published_event_id = Some(remote_event_id.to_owned());
-            binding.updated_at = Utc::now();
+            binding.updated_at = arkret_canonical::Timestamp::now();
         }
         self.save_unlocked(&state).await
     }
@@ -1782,9 +1782,10 @@ impl ArkretExecutionBindingStore {
         item.state = DeliveryOutboxState::Retryable;
         item.attempts = item.attempts.saturating_add(1);
         item.last_error = Some(error.chars().take(512).collect());
-        item.updated_at = Utc::now();
+        item.updated_at = arkret_canonical::Timestamp::now();
         let delay_seconds = 2_i64.saturating_pow(item.attempts.min(8)).clamp(2, 300);
-        item.next_attempt_at = Some(item.updated_at + chrono::Duration::seconds(delay_seconds));
+        item.next_attempt_at =
+            Some(item.updated_at + jiff::SignedDuration::from_secs(delay_seconds));
         self.save_unlocked(&state).await
     }
 
@@ -1795,7 +1796,7 @@ impl ArkretExecutionBindingStore {
     ) -> anyhow::Result<Vec<PendingDelivery>> {
         let (_guard, _file_lock) = self.lock().await?;
         let state = self.load_unlocked().await?;
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let mut pending = state
             .outbox
             .values()
@@ -1831,7 +1832,7 @@ impl ArkretExecutionBindingStore {
         };
         if let Some(item) = state.outbox.get_mut(&checkpoint_id) {
             item.state = DeliveryOutboxState::Published;
-            item.updated_at = Utc::now();
+            item.updated_at = arkret_canonical::Timestamp::now();
         }
         self.save_unlocked(&state).await?;
         Ok(true)
@@ -2194,7 +2195,7 @@ mod tests {
         )
         .unwrap()
         .author_with_digest_suite(
-            DateTime::from_timestamp(seconds, 0).unwrap(),
+            arkret_canonical::Timestamp::from_parts(seconds, 0).unwrap(),
             arkret::canonical::DigestSuite::Sha256,
         )
         .unwrap();
@@ -2969,7 +2970,7 @@ mod tests {
         // fixture. Production's original verified receiver owns that check.
         let key = ed25519_dalek::SigningKey::from_bytes(&[79; 32]);
         let method = arkret::DidUrl::new("did:web:station.example#authority").unwrap();
-        let at = DateTime::from_timestamp(1_735_689_602, 0).unwrap();
+        let at = arkret_canonical::Timestamp::from_parts(1_735_689_602, 0).unwrap();
         let event = &submission.request().submission.event;
         let mut commit = arkret::StreamCommit {
             commit_id: arkret::StreamCommitId::from_digest([0; 32]),
@@ -3288,7 +3289,7 @@ mod tests {
                         sender_did: "controller".to_owned(),
                         sender_kind: "human".to_owned(),
                         body: body.to_owned(),
-                        received_at: Utc::now(),
+                        received_at: arkret_canonical::Timestamp::now(),
                     },
                 )
                 .await

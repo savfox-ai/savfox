@@ -7,7 +7,7 @@ use anyhow::Result;
 use app_test_support::{
     McpProcess, create_fake_rollout, create_fake_rollout_with_source, rollout_path, to_response,
 };
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 use pretty_assertions::assert_eq;
 use savfox_app_server_protocol::{
     GitInfo as ApiGitInfo, JSONRPCError, JSONRPCResponse, RequestId, SessionListResponse,
@@ -109,8 +109,8 @@ fn timestamp_at(
 }
 
 fn set_rollout_mtime(path: &Path, updated_at_rfc3339: &str) -> Result<()> {
-    let parsed = DateTime::parse_from_rfc3339(updated_at_rfc3339)?.with_timezone(&Utc);
-    let times = FileTimes::new().set_modified(parsed.into());
+    let parsed = updated_at_rfc3339.parse::<arkret_canonical::Timestamp>()?;
+    let times = FileTimes::new().set_modified(parsed.to_jiff()?.try_into()?);
     OpenOptions::new()
         .append(true)
         .open(path)?
@@ -283,7 +283,9 @@ async fn session_list_respects_provider_filter() -> Result<()> {
     let session = &data[0];
     assert_eq!(session.preview, "X");
     assert_eq!(session.model_provider, "other_provider");
-    let expected_ts = chrono::DateTime::parse_from_rfc3339("2025-01-02T11:00:00Z")?.timestamp();
+    let expected_ts = "2025-01-02T11:00:00Z"
+        .parse::<arkret_canonical::Timestamp>()?
+        .as_second();
     assert_eq!(session.created_at, expected_ts);
     assert_eq!(session.updated_at, expected_ts);
     assert_eq!(session.cwd, PathBuf::from("/"));
@@ -1023,10 +1025,12 @@ async fn session_list_updated_at_uses_mtime() -> Result<()> {
         .iter()
         .find(|item| item.id == session_id)
         .expect("expected session for created rollout");
-    let expected_created =
-        chrono::DateTime::parse_from_rfc3339("2025-02-01T10:00:00Z")?.timestamp();
-    let expected_updated =
-        chrono::DateTime::parse_from_rfc3339("2025-02-05T00:00:00Z")?.timestamp();
+    let expected_created = "2025-02-01T10:00:00Z"
+        .parse::<arkret_canonical::Timestamp>()?
+        .as_second();
+    let expected_updated = "2025-02-05T00:00:00Z"
+        .parse::<arkret_canonical::Timestamp>()?
+        .as_second();
     assert_eq!(session.created_at, expected_created);
     assert_eq!(session.updated_at, expected_updated);
 

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 use savfox_api_client::error::ApiError;
 use savfox_api_client::rate_limits::{parse_promo_message, parse_rate_limit};
 use savfox_api_client::{AuthProvider as ApiAuthProvider, TransportError};
@@ -69,10 +69,9 @@ pub(crate) fn map_api_error(err: ApiError) -> SavfoxError {
                         if err.error.error_type.as_deref() == Some("usage_limit_reached") {
                             let rate_limits = headers.as_ref().and_then(parse_rate_limit);
                             let promo_message = headers.as_ref().and_then(parse_promo_message);
-                            let resets_at = err
-                                .error
-                                .resets_at
-                                .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0));
+                            let resets_at = err.error.resets_at.and_then(|seconds| {
+                                arkret_canonical::Timestamp::from_parts(seconds, 0)
+                            });
                             return SavfoxError::UsageLimitReached(UsageLimitReachedError {
                                 plan_type: err.error.plan_type,
                                 resets_at,

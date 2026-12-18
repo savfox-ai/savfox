@@ -152,7 +152,7 @@ pub async fn reconfirm_offline_runtime(
         sign_exchange(
             owner.clone(),
             subject.clone(),
-            chrono::Utc::now(),
+            arkret_canonical::Timestamp::now(),
             arkret::base64url_encode(rand::random::<[u8; 32]>()),
             proof,
             &key.to_bytes(),
@@ -167,7 +167,7 @@ pub async fn reconfirm_offline_runtime(
         endpoint_auth_bundle_id: bundle.content_id()?,
         bundle,
     };
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let anchor = &entry
         .bundle
         .generation_entries

@@ -191,9 +191,10 @@ impl SessionReceiver {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::protocol::AgentMessageDeltaEvent;
-    use std::time::Duration;
 
     fn delta(id: &str, text: &str) -> Event {
         Event {

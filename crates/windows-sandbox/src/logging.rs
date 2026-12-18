@@ -71,7 +71,7 @@ pub fn debug_log(msg: &str, base_dir: Option<&Path>) {
 
 // Unconditional note logging to sandbox.log
 pub fn log_note(msg: &str, base_dir: Option<&Path>) {
-    let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+    let ts = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S%.3f");
     append_line(&format!("[{ts} {}] {}", exe_label(), msg), base_dir);
 }
 

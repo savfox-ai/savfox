@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use chrono::{DateTime, Local};
+use arkret_canonical::Timestamp;
 use savfox_core::config::Config;
 use savfox_core::project_doc::discover_project_doc_paths;
 use savfox_core::{AuthManager, SavfoxAuth};
@@ -165,12 +165,18 @@ pub(crate) fn format_directory_display(directory: &Path, max_width: Option<usize
     formatted
 }
 
-pub(crate) fn format_reset_timestamp(dt: DateTime<Local>, captured_at: DateTime<Local>) -> String {
-    let time = dt.format("%H:%M").to_string();
-    if dt.date_naive() == captured_at.date_naive() {
+pub(crate) fn format_reset_timestamp(dt: Timestamp, captured_at: Timestamp) -> String {
+    let local = dt
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .expect("display timestamp in range");
+    let captured = captured_at
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .expect("display timestamp in range");
+    let time = local.strftime("%H:%M").to_string();
+    if local.date() == captured.date() {
         time
     } else {
-        format!("{time} on {}", dt.format("%-d %b"))
+        format!("{time} on {}", local.strftime("%-d %b"))
     }
 }
 

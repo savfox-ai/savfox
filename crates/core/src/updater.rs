@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
@@ -50,7 +50,7 @@ pub struct UpdateInfo {
     /// Markdown release notes (body) from the GitHub release.
     pub release_notes: Option<String>,
     /// Timestamp when the release was published.
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<Timestamp>,
 }
 
 // ---------------------------------------------------------------------------
@@ -62,7 +62,7 @@ struct GitHubRelease {
     tag_name: String,
     prerelease: bool,
     body: Option<String>,
-    published_at: Option<DateTime<Utc>>,
+    published_at: Option<Timestamp>,
     assets: Vec<GitHubAsset>,
 }
 

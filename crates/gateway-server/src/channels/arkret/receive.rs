@@ -1537,12 +1537,12 @@ mod installed_scope_tests {
                 event_ref: event.clone(),
                 governance_generation: 1,
                 authority_ref: arkret::StreamCommitAuthorityRef::GenesisOrChangeEvent(event),
-                committed_at: Utc::now(),
+                committed_at: arkret_canonical::Timestamp::now(),
                 producer_signer_fact_digest: None,
                 signature: arkret::DetachedObjectSignature {
                     verification_method: arkret::DidUrl::new("did:web:station.example#notary")
                         .unwrap(),
-                    created_at: Utc::now(),
+                    created_at: arkret_canonical::Timestamp::now(),
                     signature: arkret::Base64UrlString::new("AA").unwrap(),
                 },
             },
@@ -1622,7 +1622,7 @@ mod installed_scope_tests {
                     endpoint: endpoint.clone(),
                     epoch: 1,
                     serialized_state: Vec::new(),
-                    updated_at: Utc::now(),
+                    updated_at: arkret_canonical::Timestamp::now(),
                 },
             );
         }
@@ -2740,7 +2740,7 @@ mod recovery_tests {
         assert!(
             authorization.committed_at
                 <= "2026-10-05T00:00:01.000Z"
-                    .parse::<chrono::DateTime<chrono::Utc>>()
+                    .parse::<arkret_canonical::Timestamp>()
                     .unwrap()
         );
         let original_fact =

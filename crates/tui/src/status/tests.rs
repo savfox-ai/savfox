@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use insta::assert_snapshot;
+use jiff::SignedDuration as ChronoDuration;
 use ratatui::prelude::*;
 use savfox_core::AuthManager;
 use savfox_core::config::{Config, ConfigBuilder};
@@ -78,10 +78,8 @@ fn sanitize_directory(lines: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-fn reset_at_from(captured_at: &chrono::DateTime<chrono::Local>, seconds: i64) -> i64 {
-    (*captured_at + ChronoDuration::seconds(seconds))
-        .with_timezone(&Utc)
-        .timestamp()
+fn reset_at_from(captured_at: &arkret_canonical::Timestamp, seconds: i64) -> i64 {
+    (*captured_at + ChronoDuration::from_secs(seconds)).as_second()
 }
 
 #[tokio::test]
@@ -112,10 +110,11 @@ async fn status_snapshot_includes_reasoning_details() {
         total_tokens: 2_250,
     };
 
-    let captured_at = chrono::Local
-        .with_ymd_and_hms(2024, 1, 2, 3, 4, 5)
-        .single()
-        .expect("timestamp");
+    let captured_at = arkret_canonical::Timestamp::from_jiff(
+        jiff::tz::TimeZone::system()
+            .to_timestamp(jiff::civil::datetime(2024, 1, 2, 3, 4, 5, 0))
+            .expect("timestamp"),
+    );
     let snapshot = RateLimitSnapshot {
         primary: Some(RateLimitWindow {
             used_percent: 72.5,
@@ -178,10 +177,11 @@ async fn status_snapshot_includes_forked_from() {
         total_tokens: 1_200,
     };
 
-    let captured_at = chrono::Local
-        .with_ymd_and_hms(2024, 8, 9, 10, 11, 12)
-        .single()
-        .expect("valid time");
+    let captured_at = arkret_canonical::Timestamp::from_jiff(
+        jiff::tz::TimeZone::system()
+            .to_timestamp(jiff::civil::datetime(2024, 8, 9, 10, 11, 12, 0))
+            .expect("valid time"),
+    );
 
     let model_slug = ModelsManager::get_model_offline(config.model.as_deref());
     let token_info = token_info_for(&model_slug, &config, &usage);
@@ -232,10 +232,11 @@ async fn status_snapshot_includes_monthly_limit() {
         total_tokens: 1_200,
     };
 
-    let captured_at = chrono::Local
-        .with_ymd_and_hms(2024, 5, 6, 7, 8, 9)
-        .single()
-        .expect("timestamp");
+    let captured_at = arkret_canonical::Timestamp::from_jiff(
+        jiff::tz::TimeZone::system()
+            .to_timestamp(jiff::civil::datetime(2024, 5, 6, 7, 8, 9, 0))
+            .expect("timestamp"),
+    );
     let snapshot = RateLimitSnapshot {
         primary: Some(RateLimitWindow {
             used_percent: 12.0,
@@ -281,10 +282,11 @@ async fn status_snapshot_shows_unlimited_credits() {
     let config = test_config(&temp_home).await;
     let auth_manager = test_auth_manager(&config);
     let usage = TokenUsage::default();
-    let captured_at = chrono::Local
-        .with_ymd_and_hms(2024, 2, 3, 4, 5, 6)
-        .single()
-        .expect("timestamp");
+    let captured_at = arkret_canonical::Timestamp::from_jiff(
+        jiff::tz::TimeZone::system()
+            .to_timestamp(jiff::civil::datetime(2024, 2, 3, 4, 5, 6, 0))
+            .expect("timestamp"),
+    );
     let snapshot = RateLimitSnapshot {
         primary: None,
         secondary: None,
@@ -328,10 +330,11 @@ async fn status_snapshot_shows_positive_credits() {
     let config = test_config(&temp_home).await;
     let auth_manager = test_auth_manager(&config);
     let usage = TokenUsage::default();
-    let captured_at = chrono::Local
-        .with_ymd_and_hms(2024, 3, 4, 5, 6, 7)
-        .single()
-        .expect("timestamp");
+    let captured_at = arkret_canonical::Timestamp::from_jiff(
+        jiff::tz::TimeZone::system()
+            .to_timestamp(jiff::civil::datetime(2024, 3, 4, 5, 6, 7, 0))
+            .expect("timestamp"),
+    );
     let snapshot = RateLimitSnapshot {
         primary: None,
         secondary: None,
@@ -375,10 +378,11 @@ async fn status_snapshot_hides_zero_credits() {
     let config = test_config(&temp_home).await;
     let auth_manager = test_auth_manager(&config);
     let usage = TokenUsage::default();
-    let captured_at = chrono::Local
-        .with_ymd_and_hms(2024, 4, 5, 6, 7, 8)
-        .single()
-        .expect("timestamp");
+    let captured_at = arkret_canonical::Timestamp::from_jiff(
+        jiff::tz::TimeZone::system()
+            .to_timestamp(jiff::civil::datetime(2024, 4, 5, 6, 7, 8, 0))
+            .expect("timestamp"),
+    );
     let snapshot = RateLimitSnapshot {
         primary: None,
         secondary: None,
@@ -420,10 +424,11 @@ async fn status_snapshot_hides_when_has_no_credits_flag() {
     let config = test_config(&temp_home).await;
     let auth_manager = test_auth_manager(&config);
     let usage = TokenUsage::default();
-    let captured_at = chrono::Local
-        .with_ymd_and_hms(2024, 5, 6, 7, 8, 9)
-        .single()
-        .expect("timestamp");
+    let captured_at = arkret_canonical::Timestamp::from_jiff(
+        jiff::tz::TimeZone::system()
+            .to_timestamp(jiff::civil::datetime(2024, 5, 6, 7, 8, 9, 0))
+            .expect("timestamp"),
+    );
     let snapshot = RateLimitSnapshot {
         primary: None,
         secondary: None,
@@ -475,10 +480,11 @@ async fn status_card_token_usage_excludes_cached_tokens() {
         total_tokens: 2_100,
     };
 
-    let now = chrono::Local
-        .with_ymd_and_hms(2024, 1, 1, 0, 0, 0)
-        .single()
-        .expect("timestamp");
+    let now = arkret_canonical::Timestamp::from_jiff(
+        jiff::tz::TimeZone::system()
+            .to_timestamp(jiff::civil::datetime(2024, 1, 1, 0, 0, 0, 0))
+            .expect("timestamp"),
+    );
 
     let model_slug = ModelsManager::get_model_offline(config.model.as_deref());
     let token_info = token_info_for(&model_slug, &config, &usage);
@@ -523,10 +529,11 @@ async fn status_snapshot_truncates_in_narrow_terminal() {
         total_tokens: 2_250,
     };
 
-    let captured_at = chrono::Local
-        .with_ymd_and_hms(2024, 1, 2, 3, 4, 5)
-        .single()
-        .expect("timestamp");
+    let captured_at = arkret_canonical::Timestamp::from_jiff(
+        jiff::tz::TimeZone::system()
+            .to_timestamp(jiff::civil::datetime(2024, 1, 2, 3, 4, 5, 0))
+            .expect("timestamp"),
+    );
     let snapshot = RateLimitSnapshot {
         primary: Some(RateLimitWindow {
             used_percent: 72.5,
@@ -584,10 +591,11 @@ async fn status_snapshot_shows_missing_limits_message() {
         total_tokens: 750,
     };
 
-    let now = chrono::Local
-        .with_ymd_and_hms(2024, 2, 3, 4, 5, 6)
-        .single()
-        .expect("timestamp");
+    let now = arkret_canonical::Timestamp::from_jiff(
+        jiff::tz::TimeZone::system()
+            .to_timestamp(jiff::civil::datetime(2024, 2, 3, 4, 5, 6, 0))
+            .expect("timestamp"),
+    );
 
     let model_slug = ModelsManager::get_model_offline(config.model.as_deref());
     let token_info = token_info_for(&model_slug, &config, &usage);
@@ -632,10 +640,11 @@ async fn status_snapshot_includes_credits_and_limits() {
         total_tokens: 2_200,
     };
 
-    let captured_at = chrono::Local
-        .with_ymd_and_hms(2024, 7, 8, 9, 10, 11)
-        .single()
-        .expect("timestamp");
+    let captured_at = arkret_canonical::Timestamp::from_jiff(
+        jiff::tz::TimeZone::system()
+            .to_timestamp(jiff::civil::datetime(2024, 7, 8, 9, 10, 11, 0))
+            .expect("timestamp"),
+    );
     let snapshot = RateLimitSnapshot {
         primary: Some(RateLimitWindow {
             used_percent: 45.0,
@@ -705,10 +714,11 @@ async fn status_snapshot_shows_empty_limits_message() {
         credits: None,
         plan_type: None,
     };
-    let captured_at = chrono::Local
-        .with_ymd_and_hms(2024, 6, 7, 8, 9, 10)
-        .single()
-        .expect("timestamp");
+    let captured_at = arkret_canonical::Timestamp::from_jiff(
+        jiff::tz::TimeZone::system()
+            .to_timestamp(jiff::civil::datetime(2024, 6, 7, 8, 9, 10, 0))
+            .expect("timestamp"),
+    );
     let rate_display = rate_limit_snapshot_display(&snapshot, captured_at);
 
     let model_slug = ModelsManager::get_model_offline(config.model.as_deref());
@@ -754,10 +764,11 @@ async fn status_snapshot_shows_stale_limits_message() {
         total_tokens: 2_250,
     };
 
-    let captured_at = chrono::Local
-        .with_ymd_and_hms(2024, 1, 2, 3, 4, 5)
-        .single()
-        .expect("timestamp");
+    let captured_at = arkret_canonical::Timestamp::from_jiff(
+        jiff::tz::TimeZone::system()
+            .to_timestamp(jiff::civil::datetime(2024, 1, 2, 3, 4, 5, 0))
+            .expect("timestamp"),
+    );
     let snapshot = RateLimitSnapshot {
         primary: Some(RateLimitWindow {
             used_percent: 72.5,
@@ -773,7 +784,7 @@ async fn status_snapshot_shows_stale_limits_message() {
         plan_type: None,
     };
     let rate_display = rate_limit_snapshot_display(&snapshot, captured_at);
-    let now = captured_at + ChronoDuration::minutes(20);
+    let now = captured_at + ChronoDuration::from_mins(20);
 
     let model_slug = ModelsManager::get_model_offline(config.model.as_deref());
     let token_info = token_info_for(&model_slug, &config, &usage);
@@ -818,10 +829,11 @@ async fn status_snapshot_cached_limits_hide_credits_without_flag() {
         total_tokens: 1_450,
     };
 
-    let captured_at = chrono::Local
-        .with_ymd_and_hms(2024, 9, 10, 11, 12, 13)
-        .single()
-        .expect("timestamp");
+    let captured_at = arkret_canonical::Timestamp::from_jiff(
+        jiff::tz::TimeZone::system()
+            .to_timestamp(jiff::civil::datetime(2024, 9, 10, 11, 12, 13, 0))
+            .expect("timestamp"),
+    );
     let snapshot = RateLimitSnapshot {
         primary: Some(RateLimitWindow {
             used_percent: 60.0,
@@ -841,7 +853,7 @@ async fn status_snapshot_cached_limits_hide_credits_without_flag() {
         plan_type: None,
     };
     let rate_display = rate_limit_snapshot_display(&snapshot, captured_at);
-    let now = captured_at + ChronoDuration::minutes(20);
+    let now = captured_at + ChronoDuration::from_mins(20);
 
     let model_slug = ModelsManager::get_model_offline(config.model.as_deref());
     let token_info = token_info_for(&model_slug, &config, &usage);
@@ -892,10 +904,11 @@ async fn status_context_window_uses_last_usage() {
         total_tokens: 13_679,
     };
 
-    let now = chrono::Local
-        .with_ymd_and_hms(2024, 6, 1, 12, 0, 0)
-        .single()
-        .expect("timestamp");
+    let now = arkret_canonical::Timestamp::from_jiff(
+        jiff::tz::TimeZone::system()
+            .to_timestamp(jiff::civil::datetime(2024, 6, 1, 12, 0, 0, 0))
+            .expect("timestamp"),
+    );
 
     let model_slug = ModelsManager::get_model_offline(config.model.as_deref());
     let token_info = TokenUsageInfo {

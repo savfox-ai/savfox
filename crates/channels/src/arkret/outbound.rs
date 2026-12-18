@@ -65,7 +65,7 @@ pub fn build_message_create_event(req: &MessageCreateRequest) -> anyhow::Result<
         payload,
     )?
     .author_with_digest_suite(
-        chrono::Utc::now(),
+        arkret_canonical::Timestamp::now(),
         match &req.scope_ref {
             ScopeRef::Realm { realm_id } => realm_id.digest_suite_code().digest_suite(),
             _ => anyhow::bail!("Message requires a live scope"),

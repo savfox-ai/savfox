@@ -176,7 +176,7 @@ async fn emit_typing_heartbeat(
                 "session_id": session_id,
                 "agent_id": agent_id,
                 "heartbeat": true,
-                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "timestamp": arkret_canonical::Timestamp::now().format_rfc3339(false),
             }),
         )
         .await;
@@ -195,7 +195,7 @@ async fn emit_typing_stop(
                 "request_id": request_id,
                 "session_id": session_id,
                 "agent_id": agent_id,
-                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "timestamp": arkret_canonical::Timestamp::now().format_rfc3339(false),
             }),
         )
         .await;
@@ -1643,10 +1643,10 @@ pub(crate) async fn handle_sessions_list(
                 derive_session_label_from_history(&entry.session_id, session_store, channel).await;
         }
 
-        let last_activity =
-            chrono::DateTime::<chrono::Utc>::from_timestamp_millis(entry.updated_at as i64)
-                .map(|dt| dt.to_rfc3339())
-                .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+        let last_activity = arkret_canonical::Timestamp::from_millisecond(entry.updated_at as i64)
+            .ok()
+            .map(|dt| dt.format_rfc3339(false))
+            .unwrap_or_else(|| arkret_canonical::Timestamp::now().format_rfc3339(false));
 
         // Resolve the session's bound agent: explicit `agent_id` (web UI
         // sessions) takes precedence, falling back to the agent encoded in
@@ -1900,7 +1900,7 @@ pub(crate) async fn handle_sessions_arkret_delivery_preview(
             .map_err(|error| (INVALID_REQUEST, error.to_string()))?,
         source_revision: binding.public_summary_revision.saturating_add(1),
         visibility: crate::arkret_delivery::DeliveryVisibility::RemotePublic,
-        created_at: chrono::Utc::now(),
+        created_at: arkret_canonical::Timestamp::now(),
     };
     let previous_rendered = store
         .last_published_rendered(binding.binding_id)
@@ -2578,7 +2578,7 @@ pub(crate) async fn handle_typing_start(
             json!({
                 "session_id": session_id,
                 "agent_id": agent_id,
-                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "timestamp": arkret_canonical::Timestamp::now().format_rfc3339(false),
             }),
         )
         .await;
@@ -2606,7 +2606,7 @@ pub(crate) async fn handle_typing_stop(
             json!({
                 "session_id": session_id,
                 "agent_id": agent_id,
-                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "timestamp": arkret_canonical::Timestamp::now().format_rfc3339(false),
             }),
         )
         .await;

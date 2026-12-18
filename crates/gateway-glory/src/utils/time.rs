@@ -1,5 +1,3 @@
-use chrono::{TimeZone, Utc};
-
 use crate::i18n::{Locale, t, t_args};
 
 pub fn format_relative_timestamp(ts: i64, locale: Locale) -> String {
@@ -7,15 +5,15 @@ pub fn format_relative_timestamp(ts: i64, locale: Locale) -> String {
         return "N/A".to_string();
     }
 
-    let dt = match Utc.timestamp_opt(ts, 0) {
-        chrono::LocalResult::Single(dt) => dt,
+    let dt = match arkret_canonical::Timestamp::from_parts(ts, 0) {
+        Some(dt) => dt,
         _ => return "Invalid".to_string(),
     };
 
-    let now = Utc::now();
-    let diff = now.signed_duration_since(dt);
+    let now = arkret_canonical::Timestamp::now();
+    let diff = now.duration_since(dt);
 
-    let total_secs = diff.num_seconds();
+    let total_secs = diff.as_secs();
     if total_secs < 0 {
         return t(locale, "time.just_now");
     }
@@ -47,7 +45,7 @@ pub fn format_relative_timestamp(ts: i64, locale: Locale) -> String {
             &[("count", &(total_secs / 604800).to_string())],
         )
     } else {
-        dt.format("%Y-%m-%d").to_string()
+        dt.utc_datetime().strftime("%Y-%m-%d").to_string()
     }
 }
 
@@ -95,8 +93,8 @@ pub fn format_timestamp(ts: i64) -> String {
         return "N/A".to_string();
     }
 
-    match Utc.timestamp_opt(ts, 0) {
-        chrono::LocalResult::Single(dt) => dt.format("%Y-%m-%d %H:%M:%S").to_string(),
+    match arkret_canonical::Timestamp::from_parts(ts, 0) {
+        Some(dt) => dt.utc_datetime().strftime("%Y-%m-%d %H:%M:%S").to_string(),
         _ => "Invalid".to_string(),
     }
 }
@@ -106,8 +104,8 @@ pub fn format_timestamp_short(ts: i64) -> String {
         return "N/A".to_string();
     }
 
-    match Utc.timestamp_opt(ts, 0) {
-        chrono::LocalResult::Single(dt) => dt.format("%m/%d %H:%M").to_string(),
+    match arkret_canonical::Timestamp::from_parts(ts, 0) {
+        Some(dt) => dt.utc_datetime().strftime("%m/%d %H:%M").to_string(),
         _ => "Invalid".to_string(),
     }
 }
@@ -117,8 +115,8 @@ pub fn format_date(ts: i64) -> String {
         return "N/A".to_string();
     }
 
-    match Utc.timestamp_opt(ts, 0) {
-        chrono::LocalResult::Single(dt) => dt.format("%Y-%m-%d").to_string(),
+    match arkret_canonical::Timestamp::from_parts(ts, 0) {
+        Some(dt) => dt.utc_datetime().strftime("%Y-%m-%d").to_string(),
         _ => "Invalid".to_string(),
     }
 }
@@ -128,16 +126,16 @@ pub fn format_time(ts: i64) -> String {
         return "N/A".to_string();
     }
 
-    match Utc.timestamp_opt(ts, 0) {
-        chrono::LocalResult::Single(dt) => dt.format("%H:%M:%S").to_string(),
+    match arkret_canonical::Timestamp::from_parts(ts, 0) {
+        Some(dt) => dt.utc_datetime().strftime("%H:%M:%S").to_string(),
         _ => "Invalid".to_string(),
     }
 }
 
 pub fn now_ts() -> i64 {
-    Utc::now().timestamp()
+    arkret_canonical::Timestamp::now().as_second()
 }
 
 pub fn now_ts_ms() -> i64 {
-    Utc::now().timestamp_millis()
+    arkret_canonical::Timestamp::now().as_millisecond()
 }

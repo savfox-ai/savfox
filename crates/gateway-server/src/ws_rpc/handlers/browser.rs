@@ -712,7 +712,7 @@ pub(crate) async fn handle_update_run(_channel: &Arc<GatewayChannel>) -> RpcResu
     Ok(json!({
         "status": "checking",
         "current_version": env!("CARGO_PKG_VERSION"),
-        "checked_at": chrono::Utc::now().to_rfc3339(),
+        "checked_at": arkret_canonical::Timestamp::now().format_rfc3339(false),
     }))
 }
 
@@ -864,7 +864,7 @@ pub(crate) async fn handle_memory_create(
         .unwrap_or_default();
     let priority = opt_u64(params, "priority", 5) as u32;
 
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let fm = savfox_core::md_memory::MemoryFrontmatter {
         tags,
         priority,
@@ -929,7 +929,7 @@ pub(crate) async fn handle_memory_update(
     if let Some(p) = params.get("priority").and_then(|v| v.as_u64()) {
         fm.priority = p as u32;
     }
-    fm.updated_at = Some(chrono::Utc::now());
+    fm.updated_at = Some(arkret_canonical::Timestamp::now());
 
     let rendered = savfox_core::md_memory::render_md_file(&fm, new_body);
     tokio::fs::write(&path, &rendered)

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use arkret::{AccountId, DeviceId, DidCoreId, DidUrl, RealmId, ServiceOperationId};
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 pub use savfox_gateway_shared::arkret::default_agent_runtime_scope;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -46,7 +46,7 @@ pub struct VerifiedArkretRuntimeScope {
     pub authorization_ref: String,
     pub runtime_public_key_digest: String,
     pub actions: Vec<String>,
-    pub verified_at: DateTime<Utc>,
+    pub verified_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -892,7 +892,7 @@ pub async fn save_verified_runtime_scope(
         authorization_ref,
         runtime_public_key_digest,
         actions: granted_actions.to_vec(),
-        verified_at: Utc::now(),
+        verified_at: arkret_canonical::Timestamp::now(),
     };
     let path = verified_scope_path(savfox_home, channel_id, &account.id);
     let bytes = serde_json::to_vec_pretty(&state).context("serialize verified Arkret scope")?;
@@ -1112,7 +1112,7 @@ pub async fn resolve_arkret_outbound_account_for_binding(
 /// runtime key without attaching a recovery HPKE attestation.
 pub fn build_arkret_runtime_key_claim(
     account: &ArkretAccountConfig,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> anyhow::Result<arkret_wire::AgentRuntimeKeyClaim> {
     build_runtime_key_claim(account, now, None)
 }
@@ -1121,7 +1121,7 @@ pub fn build_arkret_runtime_key_claim(
 /// local HPKE recovery recipient key from `savfox_home`.
 pub fn build_arkret_recoverable_runtime_key_claim(
     account: &ArkretAccountConfig,
-    now: DateTime<Utc>,
+    now: Timestamp,
     savfox_home: &std::path::Path,
 ) -> anyhow::Result<arkret_wire::AgentRuntimeKeyClaim> {
     build_runtime_key_claim(account, now, Some(savfox_home))
@@ -1133,7 +1133,7 @@ pub fn sign_arkret_runtime_candidate(
     account: &ArkretAccountConfig,
     exchange: arkret_signatures::endpoint_auth::candidate::EndpointAgentCandidate,
     min_generation: u64,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> anyhow::Result<arkret_signatures::endpoint_auth::candidate::EndpointCapabilityCandidateProof> {
     exchange.validate_exchange(now, min_generation)?;
     anyhow::ensure!(
@@ -1182,7 +1182,7 @@ pub fn sign_arkret_runtime_candidate(
 
 fn build_runtime_key_claim(
     account: &ArkretAccountConfig,
-    now: DateTime<Utc>,
+    now: Timestamp,
     savfox_home: Option<&std::path::Path>,
 ) -> anyhow::Result<arkret_wire::AgentRuntimeKeyClaim> {
     let key_ref = account.key_ref.as_ref().ok_or_else(|| {
@@ -1329,7 +1329,7 @@ mod strict_tests {
             EndpointAgentCandidate, EndpointCapabilityProposal,
         };
         let account = account_with_retained_signer_evidence();
-        let now = "2026-09-16T00:00:00.000Z".parse::<DateTime<Utc>>().unwrap();
+        let now = "2026-09-16T00:00:00.000Z".parse::<Timestamp>().unwrap();
         let key = ed25519_dalek::SigningKey::from_bytes(&[37; 32]);
         let candidate_for = |action: &str| {
             let scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope =
@@ -1363,7 +1363,7 @@ mod strict_tests {
                         .unwrap(),
                     },
                     not_before: now,
-                    expires_at: now + chrono::Duration::days(30),
+                    expires_at: now + jiff::SignedDuration::from_hours((30) * 24),
                 },
                 agent_key_scope: scope,
             }
@@ -1378,7 +1378,7 @@ mod strict_tests {
                 &account,
                 exchange.clone(),
                 3,
-                now + chrono::Duration::seconds(901)
+                now + jiff::SignedDuration::from_secs(901)
             )
             .is_err()
         );
@@ -1923,7 +1923,7 @@ mod strict_tests {
         });
         let parsed = ArkretChannelConfig::from_channel_config(&config).expect("agent config");
         let now = "2026-07-25T08:55:35.700Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("now");
 
         let claim =
@@ -1951,7 +1951,7 @@ mod strict_tests {
         let parsed = ArkretChannelConfig::from_channel_config(&config).expect("agent config");
         let account = &parsed.accounts[0];
         let now = "2026-07-25T08:55:35.700Z"
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .expect("now");
 
         let claim = build_arkret_runtime_key_claim(account, now).expect("claim");
@@ -2616,9 +2616,9 @@ mod tests {
         let parsed = ArkretChannelConfig::from_channel_config(&cfg).expect("parse");
         let request = build_arkret_runtime_key_request_json(
             &parsed.accounts[0],
-            DateTime::parse_from_rfc3339("2026-07-06T11:50:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            "2026-07-06T11:50:00Z"
+                .parse::<arkret_canonical::Timestamp>()
+                .unwrap(),
         )
         .expect("request");
 
@@ -2688,12 +2688,14 @@ mod tests {
         }));
         let parsed = ArkretChannelConfig::from_channel_config(&cfg).expect("parse");
         let account = &parsed.accounts[0];
-        let request = build_arkret_runtime_key_request_json(account, Utc::now()).expect("request");
+        let request =
+            build_arkret_runtime_key_request_json(account, arkret_canonical::Timestamp::now())
+                .expect("request");
         let proof = request["proof_of_possession"].as_object().unwrap();
         let expires_at = proof["expires_at"]
             .as_str()
             .unwrap()
-            .parse::<DateTime<Utc>>()
+            .parse::<Timestamp>()
             .unwrap();
         // Verify through the typed proof DTO, so a wire-shape change in the
         // SDK breaks this test at compile time instead of silently checking a
@@ -2751,9 +2753,9 @@ mod tests {
         // equal.
         let submit = build_arkret_runtime_key_request_json(
             &parsed.accounts[0],
-            DateTime::parse_from_rfc3339("2026-07-06T11:50:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            "2026-07-06T11:50:00Z"
+                .parse::<arkret_canonical::Timestamp>()
+                .unwrap(),
         )
         .expect("submit request");
         let validated = arkret_signatures::agent::validate_agent_runtime_public_key(

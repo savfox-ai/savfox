@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,7 +100,7 @@ pub enum AuditSeverity {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEvent {
     pub id: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub event_type: AuditEventType,
     pub severity: AuditSeverity,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -118,7 +118,7 @@ impl AuditEvent {
     pub fn new(event_type: AuditEventType, severity: AuditSeverity) -> Self {
         Self {
             id: uuid::Uuid::new_v7(uuid::Timestamp::now(uuid::NoContext)).to_string(),
-            timestamp: Utc::now(),
+            timestamp: arkret_canonical::Timestamp::now(),
             event_type,
             severity,
             session_id: None,

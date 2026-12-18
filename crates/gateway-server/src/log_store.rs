@@ -33,7 +33,10 @@ pub(crate) async fn append_log(level: &str, source: &str, message: impl Into<Str
         lock.pop_front();
     }
     lock.push_back(GatewayLogEntry {
-        timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        timestamp: arkret_canonical::Timestamp::now()
+            .utc_datetime()
+            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string(),
         level: level.to_owned(),
         source: source.to_owned(),
         message: safe_message,
@@ -43,7 +46,10 @@ pub(crate) async fn append_log(level: &str, source: &str, message: impl Into<Str
 /// Synchronous version for use inside tracing layer (non-async context).
 pub(crate) fn append_log_sync(level: &str, source: &str, message: String) {
     let safe_message = crate::redaction::redact_text(&message);
-    let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let timestamp = arkret_canonical::Timestamp::now()
+        .utc_datetime()
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
 
     // Use try_lock to avoid blocking; drop the entry if the lock is held.
     if let Ok(mut lock) = store().try_lock() {

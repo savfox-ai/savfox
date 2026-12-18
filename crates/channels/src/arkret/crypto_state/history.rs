@@ -110,7 +110,7 @@ impl FileArkretCryptoStore {
     /// Expiry removes private request custody even when a conversation stays
     /// hot and no new history request is needed. CAS preserves a concurrent
     /// replacement request and retains the original public metadata.
-    pub async fn expire_history_requests(&self, now: DateTime<Utc>) -> anyhow::Result<()> {
+    pub async fn expire_history_requests(&self, now: Timestamp) -> anyhow::Result<()> {
         for key in self.list_secret_keys(Some("history-request/v1/"))? {
             let Some(bytes) = self.read_secret_bytes_durable(&key).await? else {
                 continue;
@@ -299,7 +299,7 @@ mod tests {
         };
         let signing = ed25519_dalek::SigningKey::from_bytes(&[81; 32]);
         let hpke = arkret_crypto::hpke::generate_x25519_keypair().unwrap();
-        let at: DateTime<Utc> = "2026-12-05T00:00:00Z".parse().unwrap();
+        let at: Timestamp = "2026-12-05T00:00:00Z".parse().unwrap();
         let request = arkret_models_crypto::HistoryRequest {
             recipient: arkret_models_crypto::ContentEndpoint {
                 actor_id: actor.clone(),
@@ -316,7 +316,7 @@ mod tests {
                 stream_ref: arkret::StreamRef::from_scope(&scope, None).unwrap(),
                 stream_position: 0,
             },
-            expires_at: at + chrono::Duration::seconds(600),
+            expires_at: at + jiff::SignedDuration::from_secs(600),
             current_list_space_ids: None,
         };
         let mut authored = arkret::TypedEventDraft::<arkret::event_spec::MlsHistoryRequest>::new(
@@ -338,7 +338,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .expire_history_requests(at + chrono::Duration::seconds(599))
+            .expire_history_requests(at + jiff::SignedDuration::from_secs(599))
             .await
             .unwrap();
         assert!(
@@ -350,7 +350,7 @@ mod tests {
                 .has_private_key()
         );
         open()
-            .expire_history_requests(at + chrono::Duration::seconds(600))
+            .expire_history_requests(at + jiff::SignedDuration::from_secs(600))
             .await
             .unwrap();
         let reopened = open();

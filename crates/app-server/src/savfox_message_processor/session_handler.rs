@@ -1395,7 +1395,11 @@ impl SavfoxMessageProcessor {
             tokio::fs::rename(&canonical_rollout_path, &archived_path).await?;
             if let Some(ctx) = state_db_ctx {
                 let _ = ctx
-                    .mark_archived(session_id, archived_path.as_path(), chrono::Utc::now())
+                    .mark_archived(
+                        session_id,
+                        archived_path.as_path(),
+                        arkret_canonical::Timestamp::now(),
+                    )
                     .await;
             }
             Ok(())

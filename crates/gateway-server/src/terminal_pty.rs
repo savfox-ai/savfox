@@ -7,7 +7,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -1105,7 +1104,7 @@ fn is_completion_line(line: &str) -> bool {
 }
 
 fn now_timestamp() -> String {
-    Utc::now().to_rfc3339()
+    arkret_canonical::Timestamp::now().format_rfc3339(false)
 }
 
 #[cfg(test)]

@@ -120,7 +120,7 @@ pub async fn discover_md_memories(
 
             // Skip expired entries.
             if let Some(expires) = frontmatter.expires_at
-                && expires < chrono::Utc::now()
+                && expires < arkret_canonical::Timestamp::now()
             {
                 continue;
             }

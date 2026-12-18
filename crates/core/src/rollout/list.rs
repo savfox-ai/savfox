@@ -4,13 +4,10 @@ use std::io::{self};
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
 use savfox_file_search as file_search;
 use savfox_protocol::SessionId;
 use savfox_protocol::protocol::{RolloutItem, RolloutLine, SessionMetaLine, SessionSource};
-use time::format_description::FormatItem;
-use time::format_description::well_known::Rfc3339;
-use time::macros::format_description;
-use time::{OffsetDateTime, PrimitiveDateTime};
 use uuid::Uuid;
 
 use super::{ARCHIVED_SESSIONS_SUBDIR, SESSIONS_SUBDIR};
@@ -76,12 +73,12 @@ pub(crate) struct SessionListConfig<'a> {
 /// Pagination cursor identifying a file by timestamp and UUID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
-    ts: OffsetDateTime,
+    ts: Timestamp,
     id: Uuid,
 }
 
 impl Cursor {
-    fn new(ts: OffsetDateTime, id: Uuid) -> Self {
+    fn new(ts: Timestamp, id: Uuid) -> Self {
         Self { ts, id }
     }
 }
@@ -91,7 +88,7 @@ impl Cursor {
 /// starts returning results after that. This makes paging stable even if new files show up during
 /// pagination.
 struct AnchorState {
-    ts: OffsetDateTime,
+    ts: Timestamp,
     id: Uuid,
     passed: bool,
 }
@@ -105,14 +102,14 @@ impl AnchorState {
                 passed: false,
             },
             None => Self {
-                ts: OffsetDateTime::UNIX_EPOCH,
+                ts: Timestamp::UNIX_EPOCH,
                 id: Uuid::nil(),
                 passed: true,
             },
         }
     }
 
-    fn should_skip(&mut self, ts: OffsetDateTime, id: Uuid) -> bool {
+    fn should_skip(&mut self, ts: Timestamp, id: Uuid) -> bool {
         if self.passed {
             return false;
         }
@@ -130,10 +127,7 @@ impl serde::Serialize for Cursor {
     where
         S: serde::Serializer,
     {
-        let ts_str = self
-            .ts
-            .format(&Rfc3339)
-            .map_err(|e| serde::ser::Error::custom(format!("format error: {e}")))?;
+        let ts_str = self.ts.to_string();
         serializer.serialize_str(&format!("{ts_str}|{}", self.id))
     }
 }
@@ -287,12 +281,12 @@ async fn traverse_flat_paths_updated(
     let candidates = collect_flat_files_by_updated_at(&root, &mut scanned_files).await?;
     let mut candidates = candidates;
     candidates.sort_by_key(|candidate| {
-        let ts = candidate.updated_at.unwrap_or(OffsetDateTime::UNIX_EPOCH);
+        let ts = candidate.updated_at.unwrap_or(Timestamp::UNIX_EPOCH);
         (Reverse(ts), Reverse(candidate.id))
     });
 
     for candidate in candidates.into_iter() {
-        let ts = candidate.updated_at.unwrap_or(OffsetDateTime::UNIX_EPOCH);
+        let ts = candidate.updated_at.unwrap_or(Timestamp::UNIX_EPOCH);
         if anchor_state.should_skip(ts, candidate.id) {
             continue;
         }
@@ -343,12 +337,10 @@ pub fn parse_cursor(token: &str) -> Option<Cursor> {
         return None;
     };
 
-    let ts = OffsetDateTime::parse(file_ts, &Rfc3339).ok().or_else(|| {
-        let format: &[FormatItem] =
-            format_description!("[year]-[month]-[day]T[hour]-[minute]-[second]");
-        PrimitiveDateTime::parse(file_ts, format)
+    let ts = file_ts.parse::<Timestamp>().ok().or_else(|| {
+        jiff::civil::DateTime::strptime("%Y-%m-%dT%H-%M-%S", file_ts)
             .ok()
-            .map(PrimitiveDateTime::assume_utc)
+            .and_then(|civil| jiff::tz::TimeZone::UTC.to_timestamp(civil).ok())
     })?;
 
     Some(Cursor::new(ts, uuid))
@@ -362,7 +354,7 @@ fn build_next_cursor(items: &[SessionItem], sort_key: SessionSortKey) -> Option<
         SessionSortKey::CreatedAt => created_ts,
         SessionSortKey::UpdatedAt => {
             let updated_at = last.updated_at.as_deref()?;
-            OffsetDateTime::parse(updated_at, &Rfc3339).ok()?
+            updated_at.parse::<Timestamp>().ok()?
         }
     };
     Some(Cursor::new(ts, id))
@@ -456,7 +448,7 @@ where
 async fn collect_flat_rollout_files(
     root: &Path,
     scanned_files: &mut usize,
-) -> io::Result<Vec<(OffsetDateTime, Uuid, PathBuf)>> {
+) -> io::Result<Vec<(Timestamp, Uuid, PathBuf)>> {
     let mut dir = tokio::fs::read_dir(root).await?;
     let mut collected = Vec::new();
     while let Some(entry) = dir.next_entry().await? {
@@ -492,9 +484,7 @@ async fn collect_flat_rollout_files(
 }
 
 #[allow(dead_code)]
-async fn collect_rollout_day_files(
-    day_path: &Path,
-) -> io::Result<Vec<(OffsetDateTime, Uuid, PathBuf)>> {
+async fn collect_rollout_day_files(day_path: &Path) -> io::Result<Vec<(Timestamp, Uuid, PathBuf)>> {
     let mut day_files = collect_files(day_path, |name_str, path| {
         if !name_str.ends_with(".jsonl") {
             return None;
@@ -508,7 +498,7 @@ async fn collect_rollout_day_files(
     Ok(day_files)
 }
 
-pub(crate) fn parse_timestamp_uuid_from_filename(name: &str) -> Option<(OffsetDateTime, Uuid)> {
+pub(crate) fn parse_timestamp_uuid_from_filename(name: &str) -> Option<(Timestamp, Uuid)> {
     // Expected: <uuid>.jsonl (UUID v7)
     let core = name.strip_suffix(".jsonl")?;
 
@@ -528,9 +518,9 @@ pub(crate) fn parse_timestamp_uuid_from_filename(name: &str) -> Option<(OffsetDa
         uuid_bytes[5],
     ]);
 
-    // Convert milliseconds to seconds for OffsetDateTime
+    // Convert milliseconds to seconds for Timestamp
     let timestamp_secs = timestamp_ms / 1000;
-    let ts = OffsetDateTime::from_unix_timestamp(timestamp_secs as i64).ok()?;
+    let ts = Timestamp::from_second(timestamp_secs as i64).ok()?;
 
     Some((ts, uuid))
 }
@@ -538,7 +528,7 @@ pub(crate) fn parse_timestamp_uuid_from_filename(name: &str) -> Option<(OffsetDa
 struct SessionCandidate {
     path: PathBuf,
     id: Uuid,
-    updated_at: Option<OffsetDateTime>,
+    updated_at: Option<Timestamp>,
 }
 
 async fn collect_flat_files_by_updated_at(
@@ -745,24 +735,26 @@ pub async fn read_session_meta_line(path: &Path) -> io::Result<SessionMetaLine> 
     })
 }
 
-async fn file_modified_time(path: &Path) -> io::Result<Option<OffsetDateTime>> {
+async fn file_modified_time(path: &Path) -> io::Result<Option<Timestamp>> {
     let meta = tokio::fs::metadata(path).await?;
     let modified = meta.modified().ok();
     let Some(modified) = modified else {
         return Ok(None);
     };
-    let dt = OffsetDateTime::from(modified);
+    let Ok(dt) = Timestamp::try_from(modified) else {
+        return Ok(None);
+    };
     // Truncate to seconds so ordering and cursor comparisons align with the
     // cursor timestamp format (which exposes seconds), keeping pagination stable.
     Ok(truncate_to_seconds(dt))
 }
 
-fn format_rfc3339(dt: OffsetDateTime) -> Option<String> {
-    dt.format(&Rfc3339).ok()
+fn format_rfc3339(dt: Timestamp) -> Option<String> {
+    Some(dt.to_string())
 }
 
-fn truncate_to_seconds(dt: OffsetDateTime) -> Option<OffsetDateTime> {
-    dt.replace_nanosecond(0).ok()
+fn truncate_to_seconds(dt: Timestamp) -> Option<Timestamp> {
+    Timestamp::from_second(i64::try_from(dt.as_nanosecond().div_euclid(1_000_000_000)).ok()?).ok()
 }
 
 async fn find_session_path_by_id_str_in_subdir(
@@ -865,10 +857,11 @@ pub fn rollout_date_parts(file_name: &OsStr) -> Option<(String, String, String)>
 
     // Convert to DateTime and extract year, month, day
     let timestamp_secs = timestamp_ms / 1000;
-    let dt = OffsetDateTime::from_unix_timestamp(timestamp_secs as i64).ok()?;
-    let year = dt.year().to_string();
-    let month = format!("{:02}", u8::from(dt.month()));
-    let day = format!("{:02}", dt.day());
+    let dt = Timestamp::from_second(timestamp_secs as i64).ok()?;
+    let date = dt.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
+    let year = date.year().to_string();
+    let month = format!("{:02}", date.month());
+    let day = format!("{:02}", date.day());
     Some((year, month, day))
 }
 

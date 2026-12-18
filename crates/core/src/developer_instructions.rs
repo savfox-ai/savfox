@@ -1,4 +1,6 @@
 //! Assemble the developer turn from the session policy and collaboration mode.
+use std::path::Path;
+
 use savfox_exec_policy::Policy;
 use savfox_protocol::config_types::{CollaborationMode, SandboxMode};
 use savfox_protocol::models::{ContentItem, ResponseItem};
@@ -6,7 +8,6 @@ use savfox_protocol::protocol::{
     AskForApproval, COLLABORATION_MODE_CLOSE_TAG, COLLABORATION_MODE_OPEN_TAG, NetworkAccess,
     SandboxPolicy, WritableRoot,
 };
-use std::path::Path;
 
 /// Developer-provided guidance that is injected into a turn as a developer role
 /// message.
@@ -276,9 +277,11 @@ impl From<SandboxMode> for DeveloperInstructions {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use pretty_assertions::assert_eq;
     use std::path::PathBuf;
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
     #[test]
     fn converts_sandbox_mode_into_developer_instructions() {
         let workspace_write: DeveloperInstructions = SandboxMode::WorkspaceWrite.into();

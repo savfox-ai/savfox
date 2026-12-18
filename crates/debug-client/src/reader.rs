@@ -1,6 +1,5 @@
 use std::io::{BufRead, Write};
-use std::sync::mpsc::Sender;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::thread::JoinHandle;
@@ -385,9 +384,11 @@ fn send_response<T: Serialize>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use savfox_app_server_protocol::RequestId;
     use std::time::Duration;
+
+    use savfox_app_server_protocol::RequestId;
+
+    use super::*;
 
     #[test]
     fn matching_initialize_error_does_not_require_eof() {

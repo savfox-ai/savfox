@@ -40,7 +40,7 @@ impl ClientSession {
     pub fn new(id: SessionId, token_info: TokenInfo, sender: mpsc::Sender<GatewayMessage>) -> Self {
         Self {
             id,
-            connected_at: chrono::Utc::now().to_rfc3339(),
+            connected_at: arkret_canonical::Timestamp::now().format_rfc3339(false),
             token_info,
             principal: id.to_string(),
             subscriptions: HashSet::new(),
@@ -162,7 +162,7 @@ impl GatewaySessionManager {
                         "level": level,
                         "source": source,
                         "message": message,
-                        "timestamp": chrono::Utc::now().to_rfc3339(),
+                        "timestamp": arkret_canonical::Timestamp::now().format_rfc3339(false),
                     }),
                     seq: Some(seq),
                 };

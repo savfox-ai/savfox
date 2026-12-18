@@ -1,9 +1,9 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use arkret_canonical::Timestamp;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Utc};
 use savfox_app_server_protocol::AuthMode;
 use savfox_core::auth::{AuthCredentialsStoreMode, AuthDotJson, save_auth};
 use savfox_core::token_data::{TokenData, parse_id_token};
@@ -16,7 +16,7 @@ pub struct ChatGptAuthFixture {
     refresh_token: String,
     account_id: Option<String>,
     claims: ChatGptIdTokenClaims,
-    last_refresh: Option<Option<DateTime<Utc>>>,
+    last_refresh: Option<Option<Timestamp>>,
 }
 
 impl ChatGptAuthFixture {
@@ -60,7 +60,7 @@ impl ChatGptAuthFixture {
         self
     }
 
-    pub fn last_refresh(mut self, last_refresh: Option<DateTime<Utc>>) -> Self {
+    pub fn last_refresh(mut self, last_refresh: Option<Timestamp>) -> Self {
         self.last_refresh = Some(last_refresh);
         self
     }
@@ -151,7 +151,9 @@ pub fn write_chatgpt_auth(
         account_id: fixture.account_id,
     };
 
-    let last_refresh = fixture.last_refresh.unwrap_or_else(|| Some(Utc::now()));
+    let last_refresh = fixture
+        .last_refresh
+        .unwrap_or_else(|| Some(arkret_canonical::Timestamp::now()));
 
     let auth = AuthDotJson {
         auth_mode: Some(AuthMode::Chatgpt),

@@ -3,7 +3,7 @@ use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 use once_cell::sync::Lazy;
 use savfox_keyring_store::{DefaultKeyringStore, KeyringStore};
 use savfox_protocol::account::AuthMode;
@@ -46,7 +46,7 @@ pub struct AuthDotJson {
     pub tokens: Option<TokenData>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_refresh: Option<DateTime<Utc>>,
+    pub last_refresh: Option<Timestamp>,
 }
 
 const AUTH_PROVIDER_ID: &str = "openai";
@@ -417,7 +417,7 @@ mod tests {
             auth_mode: Some(AuthMode::ApiKey),
             openai_api_key: Some("test-key".to_owned()),
             tokens: None,
-            last_refresh: Some(Utc::now()),
+            last_refresh: Some(arkret_canonical::Timestamp::now()),
         };
 
         storage
@@ -437,7 +437,7 @@ mod tests {
             auth_mode: Some(AuthMode::ApiKey),
             openai_api_key: Some("test-key".to_owned()),
             tokens: None,
-            last_refresh: Some(Utc::now()),
+            last_refresh: Some(arkret_canonical::Timestamp::now()),
         };
 
         let file = get_auth_file(savfox_home.path());
@@ -525,7 +525,7 @@ mod tests {
             auth_mode: Some(AuthMode::ApiKey),
             openai_api_key: Some("sk-ephemeral".to_owned()),
             tokens: None,
-            last_refresh: Some(Utc::now()),
+            last_refresh: Some(arkret_canonical::Timestamp::now()),
         };
 
         storage.save(&auth_dot_json)?;
@@ -694,7 +694,7 @@ mod tests {
                 refresh_token: "refresh".to_owned(),
                 account_id: Some("account".to_owned()),
             }),
-            last_refresh: Some(Utc::now()),
+            last_refresh: Some(arkret_canonical::Timestamp::now()),
         };
 
         storage.save(&auth)?;

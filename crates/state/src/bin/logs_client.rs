@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Context;
-use chrono::DateTime;
+use arkret_canonical::Timestamp;
 use clap::Parser;
 use dirs::home_dir;
 use owo_colors::OwoColorize;
@@ -161,9 +161,10 @@ fn parse_timestamp(value: &str) -> anyhow::Result<i64> {
         return Ok(secs);
     }
 
-    let dt = DateTime::parse_from_rfc3339(value)
+    let dt = value
+        .parse::<arkret_canonical::Timestamp>()
         .with_context(|| format!("expected RFC3339 or unix seconds, got {value}"))?;
-    Ok(dt.timestamp())
+    Ok(dt.as_second())
 }
 
 async fn print_backfill(
@@ -269,7 +270,7 @@ mod matcher {
 }
 
 mod formatter {
-    use chrono::{DateTime, SecondsFormat, Utc};
+    use arkret_canonical::Timestamp;
     use owo_colors::OwoColorize;
 
     pub(super) fn apply_patch(message: &str) -> String {
@@ -290,8 +291,11 @@ mod formatter {
 
     pub(super) fn ts(ts: i64, ts_nanos: i64) -> String {
         let nanos = u32::try_from(ts_nanos).unwrap_or(0);
-        match DateTime::<Utc>::from_timestamp(ts, nanos) {
-            Some(dt) => dt.to_rfc3339_opts(SecondsFormat::Millis, true),
+        match arkret_canonical::Timestamp::from_parts(ts, nanos) {
+            Some(dt) => dt
+                .utc_datetime()
+                .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+                .to_string(),
             None => format!("{ts}.{ts_nanos:09}Z"),
         }
     }

@@ -24,7 +24,7 @@ use arkret::{
     CapabilityGrantPayload, CapabilitySubject, Did, Event, GrantConstraint, GrantConstraintKind,
     project_did_to_core_id,
 };
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 
 /// Loaded capability grant ready for use as `authorization_ref` on
 /// outbound writes.
@@ -45,16 +45,16 @@ pub struct ArkretGrant {
     /// more than the precomputed validity window.
     pub constraints: Vec<GrantConstraint>,
     /// Effective activation time: the latest `not_before` across temporal constraints.
-    pub not_before: Option<DateTime<Utc>>,
+    pub not_before: Option<Timestamp>,
     /// Effective expiry: the earliest `expires_at` across temporal constraints.
-    pub expires_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<Timestamp>,
 }
 
 impl ArkretGrant {
     /// True if the grant's effective temporal window contains the current time.
     #[must_use]
     pub fn is_active(&self) -> bool {
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         self.not_before.is_none_or(|start| now >= start)
             && self.expires_at.is_none_or(|end| now < end)
     }
@@ -201,7 +201,7 @@ pub async fn load_and_verify_grant(
     }
 
     if let Some(start) = not_before
-        && Utc::now() < start
+        && arkret_canonical::Timestamp::now() < start
     {
         anyhow::bail!(
             "capability grant {}: not active until {}",
@@ -210,7 +210,7 @@ pub async fn load_and_verify_grant(
         );
     }
     if let Some(exp) = expires_at
-        && Utc::now() >= exp
+        && arkret_canonical::Timestamp::now() >= exp
     {
         anyhow::bail!("capability grant {}: expired at {}", path.display(), exp);
     }
@@ -263,7 +263,7 @@ mod tests {
         subject: &str,
         realm: Option<&str>,
         action: &str,
-        expires: Option<DateTime<Utc>>,
+        expires: Option<Timestamp>,
     ) -> serde_json::Value {
         let realm_id = arkret::RealmId::new(realm.unwrap_or(DEFAULT_REALM)).expect("realm id");
         let issuer_account = arkret::AccountId::new(
@@ -301,7 +301,9 @@ mod tests {
                     ),
                     authority_generation: 1,
                 }],
-                issued_at: DateTime::from_timestamp_millis(0).expect("epoch timestamp"),
+                issued_at: arkret_canonical::Timestamp::from_millisecond(0)
+                    .ok()
+                    .expect("epoch timestamp"),
             },
         };
         let intent: arkret::EventIntent = serde_json::from_value(json!({
@@ -331,8 +333,11 @@ mod tests {
     #[tokio::test]
     async fn loads_valid_grant() {
         let path = unique_path("valid");
-        let expires_at = DateTime::from_timestamp_millis(Utc::now().timestamp_millis() + 60_000)
-            .expect("future timestamp should be valid");
+        let expires_at = arkret_canonical::Timestamp::from_millisecond(
+            arkret_canonical::Timestamp::now().as_millisecond() + 60_000,
+        )
+        .ok()
+        .expect("future timestamp should be valid");
         let ev = make_grant_event(
             "ak:did_core:webvh:z6mksupportfixture",
             Some("ak:realm:AY789mrKRCQEVlbVgiTgLdjVO5oCMJiUCrF-D-JlRNxI"),
@@ -389,7 +394,7 @@ mod tests {
             "ak:did_core:webvh:z6mksupportfixture",
             None,
             "ak.message.create",
-            Some(Utc::now() - chrono::Duration::seconds(60)),
+            Some(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(60)),
         );
         tokio::fs::write(
             &path,
@@ -487,7 +492,9 @@ mod tests {
             actions: vec!["ak.message.create".into()],
             constraints: Vec::new(),
             not_before: None,
-            expires_at: Some(Utc::now() + chrono::Duration::seconds(60)),
+            expires_at: Some(
+                arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(60),
+            ),
         };
         assert!(g.covers_action("ak.message.create"));
         assert!(!g.covers_action("ak.message.redact"));

@@ -97,7 +97,8 @@ impl ArkretHttpClient {
         let key = load_ed25519_signing_key(key_ref)?;
         // Native admission independently checks the original current runtime.
         let hpke = arkret_crypto::hpke::generate_x25519_keypair()?;
-        let at = arkret::canonical::normalize_timestamp_canonical(Utc::now());
+        let at =
+            arkret::canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let mut authored = arkret::TypedEventDraft::<arkret::event_spec::MlsHistoryRequest>::new(
             scope.clone(),
             actor.clone(),
@@ -107,7 +108,7 @@ impl ArkretHttpClient {
                     hpke.public_key(),
                 ),
                 history_cut: cut.clone(),
-                expires_at: at + chrono::Duration::seconds(600),
+                expires_at: at + jiff::SignedDuration::from_secs(600),
                 current_list_space_ids: None,
             },
         )?
@@ -215,7 +216,8 @@ impl ArkretHttpClient {
                     let material = historical
                         .content_material_for_verified_original(&full.event, &slot.envelope)
                         .map_err(anyhow::Error::msg)?;
-                    let secret = pending.open_entry(&grant, entry, Utc::now())?;
+                    let secret =
+                        pending.open_entry(&grant, entry, arkret_canonical::Timestamp::now())?;
                     let content = crate::arkret::ArkretEventContent::from_original(
                         &full.event,
                         &slot.envelope,

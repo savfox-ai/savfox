@@ -19,12 +19,12 @@ use arkret::{
     MlsKeyPackageState, MlsPayloadType, MlsWelcomeDelivery, PresencePlaintext, PresenceState,
     RealmId, ScopeRef, SignalSequenceDomain, SignalSequenceEndpoint, seal_signal_plaintext,
 };
+use arkret_canonical::Timestamp;
 use arkret_models_crypto::MlsGroupStateRecord as CurrentMlsGroupStateRecord;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use chrono::{DateTime, Utc};
 use parking_lot::ReentrantMutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -75,7 +75,7 @@ pub struct UnableToDecryptRecord {
     pub sender: DidCoreId,
     pub reason: UnableToDecryptReason,
     pub encrypted_content: super::ArkretEventContent,
-    pub first_seen_at: DateTime<Utc>,
+    pub first_seen_at: Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,7 +100,7 @@ pub struct ArkretRealmCryptoPolicy {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mls_group_id: Option<String>,
     pub source: String,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 impl ArkretRealmCryptoPolicy {
@@ -132,7 +132,7 @@ pub struct ArkretBootstrapRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_state_ref: Option<String>,
     pub action: MlsRecoveryAction,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,7 +141,7 @@ pub struct ArkretKeyBackupState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_needed_for_group_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_needed_at: Option<DateTime<Utc>>,
+    pub last_needed_at: Option<Timestamp>,
     #[serde(default)]
     pub restored_secret_count: usize,
 }
@@ -153,7 +153,7 @@ pub struct ArkretMlsIdentityStateRecord {
     pub private_state: Vec<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keypackage_id: Option<String>,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 impl std::fmt::Debug for ArkretMlsIdentityStateRecord {
@@ -950,7 +950,7 @@ impl FileArkretCryptoStore {
         authorization_ref: &EventId,
         key_ref: &ArkretKeyRef,
         authority_head: &arkret::CommitStreamHead,
-        sent_at: DateTime<Utc>,
+        sent_at: Timestamp,
     ) -> anyhow::Result<arkret_wire::SignalEnvelope> {
         let realm_id = RealmId::new(realm_id.to_owned())?;
         let scope_ref = ScopeRef::Realm {
@@ -1001,7 +1001,7 @@ impl FileArkretCryptoStore {
                     if method.as_str() == verification_method),
             "presence runtime authority differs from the accepted Agent MLS endpoint"
         );
-        let expires_at = sent_at + chrono::Duration::seconds(30);
+        let expires_at = sent_at + jiff::SignedDuration::from_secs(30);
         let signing_key = load_ed25519_signing_key(key_ref)?;
         let public_key_digest = arkret_signatures::PublicKeyMaterial::Ed25519Raw {
             bytes: signing_key.verifying_key().to_bytes().to_vec(),
@@ -1251,7 +1251,7 @@ impl FileArkretCryptoStore {
                 endpoint: expected_endpoint,
                 private_state,
                 keypackage_id: records.last().map(|record| record.keypackage_id.clone()),
-                updated_at: Utc::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             },
         );
         self.save(&mut state)?;
@@ -1357,7 +1357,7 @@ impl FileArkretCryptoStore {
                 endpoint,
                 private_state,
                 keypackage_id: Some(record.keypackage_id.clone()),
-                updated_at: Utc::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             },
         );
         self.save(&mut state)?;
@@ -1468,7 +1468,7 @@ impl FileArkretCryptoStore {
         low_water: usize,
     ) -> anyhow::Result<usize> {
         let state = self.load()?;
-        let now = Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let usable = state
             .mls_key_packages
             .values()
@@ -1611,7 +1611,7 @@ impl FileArkretCryptoStore {
                     encryption_profile: Some("mls_rfc9420".to_owned()),
                     mls_group_id: None,
                     source: "accepted_realm_create_direct_conversation".to_owned(),
-                    updated_at: Utc::now(),
+                    updated_at: arkret_canonical::Timestamp::now(),
                 },
             );
         }
@@ -1925,7 +1925,7 @@ impl FileArkretCryptoStore {
                 local_epoch: Some(updated.epoch),
                 group_state_ref: Some(accepted.event.event_id.to_string()),
                 action: MlsRecoveryAction::UseLocalState,
-                updated_at: Utc::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             },
         );
         state.mls_replay_continuations.remove(group_id.as_str());
@@ -1999,7 +1999,7 @@ impl FileArkretCryptoStore {
                 local_epoch: Some(updated.epoch),
                 group_state_ref: Some(accepted.event.event_id.to_string()),
                 action: MlsRecoveryAction::UseLocalState,
-                updated_at: Utc::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             },
         );
         state.mls_replay_continuations.remove(group_id.as_str());
@@ -2202,7 +2202,7 @@ impl FileArkretCryptoStore {
                     local_epoch: Some(updated.epoch),
                     group_state_ref: Some(accepted_commit.event.event_id.to_string()),
                     action: MlsRecoveryAction::ConsumeWelcome,
-                    updated_at: Utc::now(),
+                    updated_at: arkret_canonical::Timestamp::now(),
                 },
             );
             state.mls_accepted_bases.insert(
@@ -2269,7 +2269,7 @@ impl FileArkretCryptoStore {
             mls_epoch: payload.next_epoch(),
             welcome_ref: delivery.welcome_id.clone(),
             welcome_digest: delivery.durable_receipt_digest()?,
-            durable_at: Utc::now(),
+            durable_at: arkret_canonical::Timestamp::now(),
             signature: arkret::KeyOperationSignature {
                 kid: arkret::NonEmptyString::new(verification_method.as_str())
                     .map_err(anyhow::Error::msg)?,
@@ -2519,7 +2519,7 @@ impl FileArkretCryptoStore {
             local_epoch,
             group_state_ref,
             action,
-            updated_at: Utc::now(),
+            updated_at: arkret_canonical::Timestamp::now(),
         };
         if matches!(
             record.action,
@@ -2555,7 +2555,7 @@ impl FileArkretCryptoStore {
                 .with_context(|| format!("invalid Arkret sender DID '{sender}'"))?,
             reason,
             encrypted_content,
-            first_seen_at: Utc::now(),
+            first_seen_at: arkret_canonical::Timestamp::now(),
         };
         state
             .unable_to_decrypt
@@ -2684,7 +2684,7 @@ impl FileArkretCryptoStore {
                 local_epoch: Some(updated.epoch),
                 group_state_ref,
                 action: MlsRecoveryAction::UseLocalState,
-                updated_at: Utc::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             },
         );
         let consume_bindings = state
@@ -3035,7 +3035,7 @@ impl FileArkretCryptoStore {
                 local_epoch: Some(updated.epoch),
                 group_state_ref: Some(group_state_ref.to_string()),
                 action: MlsRecoveryAction::UseLocalState,
-                updated_at: Utc::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             },
         );
         self.save(&mut state)?;
@@ -3627,7 +3627,7 @@ fn extract_realm_crypto_policy(
             // scope; the projection does not need to restate it.
             mls_group_id: None,
             source: "account_subscribe_direct_conversation".to_owned(),
-            updated_at: Utc::now(),
+            updated_at: arkret_canonical::Timestamp::now(),
         });
     }
     let candidate = first_policy_candidate(realm_value)?;
@@ -3654,7 +3654,7 @@ fn extract_realm_crypto_policy(
         encryption_profile,
         mls_group_id,
         source: "account_subscribe".to_owned(),
-        updated_at: Utc::now(),
+        updated_at: arkret_canonical::Timestamp::now(),
     })
 }
 
@@ -3943,7 +3943,8 @@ mod tests {
         realm: &RealmId,
         payload: Value,
     ) -> garth::CommittedDelta {
-        let at = arkret::canonical::normalize_timestamp_canonical(Utc::now());
+        let at =
+            arkret::canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let actor = serde_json::from_value(
             direct_conversation_bound_payload(FIXTURE_STRAND.as_str())["unordered_participant_ids"]
                 [0]
@@ -4938,8 +4939,9 @@ mod tests {
         seed: &[u8; 32],
         method: &str,
     ) -> arkret_wire::KeyPackageClaimAttestation {
-        let now = arkret::canonical::normalize_timestamp_canonical(Utc::now());
-        let expires = now + chrono::Duration::minutes(10);
+        let now =
+            arkret::canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        let expires = now + jiff::SignedDuration::from_mins(10);
         let request_id = arkret::base64url_encode(rand::random::<[u8; 16]>());
         let mut request = json!({
             "claim_request_id":request_id, "requester_account_id":requester.as_account_id(),
@@ -5027,7 +5029,8 @@ mod tests {
         method: &str,
     ) -> Vec<arkret::MlsSelfRosterAuthorityReadResponseBody> {
         let mut manifest = manifest.clone();
-        manifest.issued_at = arkret::canonical::normalize_timestamp_canonical(Utc::now());
+        manifest.issued_at =
+            arkret::canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         manifest.total_record_count = records.len() as u64;
         manifest.page_count = records.len() as u64;
         manifest.records_digest =
@@ -5100,7 +5103,7 @@ mod tests {
             authorization_ref: None,
             applet_id: None,
             external_ref: None,
-            created_at: Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
             semantic_refs: Vec::new(),
             payload: serde_json::from_value(json!({"object":genesis})).unwrap(),
             producer_proof: None,
@@ -5122,7 +5125,7 @@ mod tests {
             device_id,
             genesis_salt: arkret_wire::GenesisSalt::new(arkret::base64url_encode([7; 32])).unwrap(),
             created_at: arkret::canonical::normalize_timestamp_canonical(
-                Utc::now() - chrono::Duration::minutes(1),
+                arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_mins(1),
             ),
         })
         .unwrap()
@@ -5171,7 +5174,7 @@ mod tests {
                 .unwrap(),
             },
             not_before: anchor.issued_at,
-            expires_at: anchor.issued_at + chrono::Duration::days(7),
+            expires_at: anchor.issued_at + jiff::SignedDuration::from_hours((7) * 24),
             candidate_pop_signature: placeholder.clone(),
             issuer_signature: placeholder,
         };
@@ -5333,7 +5336,7 @@ mod tests {
         };
         let signature = || DetachedObjectSignature {
             verification_method: DidUrl::new("did:web:station.example#authority").unwrap(),
-            created_at: Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
             signature: Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
         };
         let accepted = CommittedEventFullView {
@@ -5347,7 +5350,7 @@ mod tests {
                 authorization_ref: None,
                 applet_id: None,
                 external_ref: None,
-                created_at: Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
                 semantic_refs: Vec::new(),
                 payload: payload.into_iter().collect(),
                 producer_proof: None,
@@ -5363,7 +5366,7 @@ mod tests {
                 authority_ref: StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     FIXTURE_EVENT_1.clone(),
                 ),
-                committed_at: Utc::now(),
+                committed_at: arkret_canonical::Timestamp::now(),
                 producer_signer_fact_digest: None,
                 signature: signature(),
             },
@@ -5447,7 +5450,7 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&resolution).unwrap()).unwrap();
         assert_eq!(round_trip.service_id, station);
         let placeholder = json!({"verification_method":method,"signature":"AQ"});
-        let at = Utc::now();
+        let at = arkret_canonical::Timestamp::now();
         assert_eq!(leaf.signature_key, attestation.leaf_signature_key_base64url);
         let records = vec![
             MlsRosterRecord::Genesis {
@@ -5836,7 +5839,8 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let committed_at = arkret::canonical::normalize_timestamp_canonical(Utc::now());
+        let committed_at =
+            arkret::canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         next_accepted.event.created_at = committed_at;
         next_accepted.commit.committed_at = committed_at;
         next_accepted.commit.signature.created_at = committed_at;
@@ -6075,7 +6079,7 @@ mod tests {
                     .is_none()
             );
             other_target = continued_target.clone();
-            other_target.event.created_at += chrono::Duration::milliseconds(1);
+            other_target.event.created_at += jiff::SignedDuration::from_millis(1);
             assert!(
                 progress
                     .mls_replay_continuation(&scope, &other_target)
@@ -6322,7 +6326,7 @@ mod tests {
         };
         let signature = || DetachedObjectSignature {
             verification_method: DidUrl::new("did:web:station.example#authority").unwrap(),
-            created_at: Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
             signature: Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
         };
         let accepted = CommittedEventFullView {
@@ -6336,7 +6340,7 @@ mod tests {
                 authorization_ref: None,
                 applet_id: None,
                 external_ref: None,
-                created_at: Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
                 semantic_refs: Vec::new(),
                 payload: payload.into_iter().collect(),
                 producer_proof: None,
@@ -6352,7 +6356,7 @@ mod tests {
                 authority_ref: StreamCommitAuthorityRef::GenesisOrChangeEvent(
                     FIXTURE_EVENT_1.clone(),
                 ),
-                committed_at: Utc::now(),
+                committed_at: arkret_canonical::Timestamp::now(),
                 producer_signer_fact_digest: None,
                 signature: signature(),
             },
@@ -6632,7 +6636,7 @@ mod tests {
                 local_epoch: Some(0),
                 group_state_ref: Some(FIXTURE_EVENT_1.to_string()),
                 action: MlsRecoveryAction::UseLocalState,
-                updated_at: Utc::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             },
         );
         let material = crate::arkret::crypto_fixture::local_material(
@@ -6909,7 +6913,7 @@ mod tests {
             encryption_profile: Some("mls_rfc9420".to_owned()),
             mls_group_id: None,
             source: "account_subscribe_direct_conversation".to_owned(),
-            updated_at: Utc::now(),
+            updated_at: arkret_canonical::Timestamp::now(),
         };
         assert_eq!(
             policy.group_id_for_realm().unwrap(),
@@ -7015,7 +7019,7 @@ mod tests {
             encryption_profile: Some("mls_rfc9420".to_owned()),
             mls_group_id: Some("group1".to_owned()),
             source: "test".to_owned(),
-            updated_at: Utc::now(),
+            updated_at: arkret_canonical::Timestamp::now(),
         };
         assert!(policy.group_id_for_realm().is_err());
         assert!(store.upsert_realm_policy(policy).is_err());
@@ -7040,7 +7044,7 @@ mod tests {
                 encryption_profile: Some("mls".to_owned()),
                 mls_group_id: None,
                 source: "test".to_owned(),
-                updated_at: Utc::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             })
             .expect("policy should persist");
         let outcome = store
@@ -7108,7 +7112,7 @@ mod tests {
                     &FIXTURE_EVENT_9,
                     &key_ref,
                     &head,
-                    Utc::now(),
+                    arkret_canonical::Timestamp::now(),
                 )
                 .unwrap_err();
             assert!(error.to_string().contains("another independent stream"));
@@ -7149,7 +7153,7 @@ mod tests {
                 encryption_profile: Some("mls_rfc9420".into()),
                 mls_group_id: Some(record.group_id.to_string()),
                 source: "accepted-native-fixture".into(),
-                updated_at: Utc::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             },
         );
         state.bootstrap.insert(
@@ -7160,7 +7164,7 @@ mod tests {
                 local_epoch: Some(0),
                 group_state_ref: Some(FIXTURE_EVENT_1.to_string()),
                 action: MlsRecoveryAction::UseLocalState,
-                updated_at: Utc::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             },
         );
         store.save(&mut state).unwrap();
@@ -7182,7 +7186,7 @@ mod tests {
                 &FIXTURE_EVENT_9,
                 &key_ref,
                 &head,
-                Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .unwrap();
         let reopened = FileArkretCryptoStore::for_account(home.path(), "signal", "agent");
@@ -7194,7 +7198,7 @@ mod tests {
                 &FIXTURE_EVENT_9,
                 &key_ref,
                 &head,
-                Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .unwrap();
         assert_ne!(
@@ -7242,7 +7246,7 @@ mod tests {
                         authorization,
                         &key_ref,
                         &head,
-                        Utc::now()
+                        arkret_canonical::Timestamp::now()
                     )
                     .is_err()
             );
@@ -7260,7 +7264,7 @@ mod tests {
                     &FIXTURE_EVENT_9,
                     &key_ref,
                     &head,
-                    Utc::now()
+                    arkret_canonical::Timestamp::now()
                 )
                 .is_err()
         );
@@ -7369,7 +7373,8 @@ mod tests {
                 EventId::new(FIXTURE_EVENT_9.as_str().to_owned()).unwrap(),
             ),
             agent_key_authorize_event_id: None,
-            expires_at: Utc::now() + chrono::Duration::days(1),
+            expires_at: arkret_canonical::Timestamp::now()
+                + jiff::SignedDuration::from_hours((1) * 24),
             revocation_status: Some("active".to_owned()),
             last_resort: Some(false),
         };

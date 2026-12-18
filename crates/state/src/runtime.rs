@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 use log::LevelFilter;
 use savfox_otel::OtelManager;
 use savfox_protocol::SessionId;
@@ -534,7 +534,7 @@ INSERT INTO session_dynamic_tools (
         &self,
         session_id: SessionId,
         rollout_path: &Path,
-        archived_at: DateTime<Utc>,
+        archived_at: Timestamp,
     ) -> anyhow::Result<()> {
         self.move_rollout(session_id, rollout_path, Some(archived_at))
             .await
@@ -552,7 +552,7 @@ INSERT INTO session_dynamic_tools (
         &self,
         id: SessionId,
         path: &Path,
-        archived_at: Option<DateTime<Utc>>,
+        archived_at: Option<Timestamp>,
     ) -> anyhow::Result<()> {
         let updated = file_modified_time_utc(path)
             .await
@@ -743,8 +743,13 @@ mod tests {
             })
             .collect();
         let mut outcome = crate::ExtractionOutcome {
-            metadata: SessionMetadataBuilder::new(id, path.clone(), Utc::now(), Default::default())
-                .build("test"),
+            metadata: SessionMetadataBuilder::new(
+                id,
+                path.clone(),
+                arkret_canonical::Timestamp::now(),
+                Default::default(),
+            )
+            .build("test"),
             dynamic_tools: Some(tools.clone()),
             parse_errors: 0,
         };

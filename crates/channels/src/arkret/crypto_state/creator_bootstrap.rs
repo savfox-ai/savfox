@@ -1,8 +1,8 @@
 //! Durable Agent creator transactions; Sidecar retains its independent handshake.
 
 use arkret::http_client::own_station_results::OwnStationStateClient;
-use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
 use arkret_models_collaboration::mls_creator_bootstrap::*;
+use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
 
 use super::super::client::ArkretHttpClient;
 use super::*;
@@ -112,7 +112,9 @@ impl FileArkretCryptoStore {
                     MlsCreatorBootstrapInvariant::RecordBinding,
                     error.to_string(),
                     None,
-                    arkret::canonical::normalize_timestamp_canonical(Utc::now()),
+                    arkret::canonical::normalize_timestamp_canonical(
+                        arkret_canonical::Timestamp::now(),
+                    ),
                 )?;
                 anyhow::ensure!(
                     record.intent().effective_scope() == scope,
@@ -198,7 +200,7 @@ impl FileArkretCryptoStore {
                         local_epoch: Some(0),
                         group_state_ref: Some(accepted.event.event_id.to_string()),
                         action: MlsRecoveryAction::UseLocalState,
-                        updated_at: Utc::now(),
+                        updated_at: arkret_canonical::Timestamp::now(),
                     },
                 );
             }
@@ -211,7 +213,7 @@ impl FileArkretCryptoStore {
                         encryption_profile: Some("mls_rfc9420".into()),
                         mls_group_id: Some(expected.intent().mls_group_id().to_string()),
                         source: "accepted_mls_genesis".into(),
-                        updated_at: Utc::now(),
+                        updated_at: arkret_canonical::Timestamp::now(),
                     },
                 );
             }
@@ -276,7 +278,7 @@ impl FileArkretCryptoStore {
             invariant,
             detail,
             known,
-            arkret::canonical::normalize_timestamp_canonical(Utc::now()),
+            arkret::canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         )?;
         self.commit_creator_step(record, &next, client, None)?;
         Ok(())
@@ -733,7 +735,7 @@ impl ArkretHttpClient {
                     let authority = MlsCreatorBootstrapAgentAuthority::from_current_signer_query(
                         record.intent(),
                         outcome.clone(),
-                        Utc::now(),
+                        arkret_canonical::Timestamp::now(),
                     )?;
                     anyhow::ensure!(
                         response.value()?.endpoint_auth_bundles.as_slice()
@@ -766,7 +768,7 @@ impl ArkretHttpClient {
                             MlsCreatorBootstrapAgentAuthority::from_current_signer_query(
                                 record.intent(),
                                 outcome,
-                                Utc::now(),
+                                arkret_canonical::Timestamp::now(),
                             )?;
                         next.pin_governance(
                             MlsCreatorBootstrapGovernanceEvidence::new_with_endpoint_authority(
@@ -809,7 +811,9 @@ impl ArkretHttpClient {
                             arkret::canonical::sha256_digest(bytes)
                         ))
                     };
-                    let now = arkret::canonical::normalize_timestamp_canonical(Utc::now());
+                    let now = arkret::canonical::normalize_timestamp_canonical(
+                        arkret_canonical::Timestamp::now(),
+                    );
                     let payload = arkret::MlsGenesisPayload {
                         cipher_suite: arkret::NonEmptyString::new(checks.cipher_suite)
                             .map_err(anyhow::Error::msg)?,
@@ -1115,7 +1119,7 @@ mod tests {
             ScopeRef::RealmGenesis,
             actor.clone(),
             payload,
-            arkret::canonical::normalize_timestamp_canonical(Utc::now()),
+            arkret::canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         )
         .unwrap();
         let mut authored =
@@ -1201,7 +1205,7 @@ mod tests {
         intent: &MlsCreatorBootstrapIntent,
     ) -> arkret_wire::EndpointAuthBundleEntry {
         let at = arkret::canonical::normalize_timestamp_canonical(
-            Utc::now() - chrono::Duration::minutes(5),
+            arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_mins(5),
         );
         let account = intent.owner_actor_id().as_account_id().unwrap();
         let station = &account.station_id;
@@ -1222,7 +1226,7 @@ mod tests {
                 [61; 32],
             ))
             .unwrap(),
-            created_at: at - chrono::Duration::minutes(5),
+            created_at: at - jiff::SignedDuration::from_mins(5),
         })
         .unwrap();
         let signer = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
@@ -1248,8 +1252,8 @@ mod tests {
                 )
                 .unwrap(),
             },
-            not_before: at - chrono::Duration::minutes(2),
-            expires_at: at + chrono::Duration::hours(2),
+            not_before: at - jiff::SignedDuration::from_mins(2),
+            expires_at: at + jiff::SignedDuration::from_hours(2),
         };
         let proof = proposal
             .clone()
@@ -1334,7 +1338,7 @@ mod tests {
                 last_handoff_ref: None,
                 realm_stream_head: head.clone(),
                 nonce: arkret::Base64UrlString::new(arkret::base64url_encode([0; 32])).unwrap(),
-                expires_at: now + chrono::TimeDelta::minutes(5),
+                expires_at: now + jiff::SignedDuration::from_mins(5),
                 signature: signature(),
             },
         };

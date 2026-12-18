@@ -395,7 +395,9 @@ impl Runtime {
         };
         let summary =
             crate::exec_approval::sanitized_approval_text(&format!("{tool}: {input}"), 2048);
-        let created_at_ms = chrono::Utc::now().timestamp_millis().unsigned_abs();
+        let created_at_ms = arkret_canonical::Timestamp::now()
+            .as_millisecond()
+            .unsigned_abs();
         let request = ExecApprovalRequest {
             id: request_id.clone(),
             command: summary.clone(),

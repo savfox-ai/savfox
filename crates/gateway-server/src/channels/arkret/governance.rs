@@ -315,7 +315,7 @@ async fn welcome_roster(
                     .to_string(),
             ),
             source: "accepted_mls_welcome".to_owned(),
-            updated_at: chrono::Utc::now(),
+            updated_at: arkret_canonical::Timestamp::now(),
         })?;
     }
 

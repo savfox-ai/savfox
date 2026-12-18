@@ -27,8 +27,8 @@ pub struct PollResult {
     pub question: String,
     pub options: Vec<PollOption>,
     pub total_votes: usize,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub ends_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub ends_at: Option<arkret_canonical::Timestamp>,
     pub is_active: bool,
 }
 
@@ -43,8 +43,8 @@ pub struct PollOption {
 pub struct ActivePoll {
     pub poll: NormalizedPollInput,
     pub votes: HashMap<String, Vec<String>>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub ends_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: arkret_canonical::Timestamp,
+    pub ends_at: Option<arkret_canonical::Timestamp>,
 }
 
 pub struct Polls {
@@ -113,16 +113,16 @@ impl Polls {
         let normalized = self.normalize(input)?;
         let poll_id = uuid::Uuid::new_v7(uuid::Timestamp::now(uuid::NoContext)).to_string();
 
-        let ends_at = normalized
-            .duration_hours
-            .map(|hours| chrono::Utc::now() + chrono::Duration::hours(hours as i64));
+        let ends_at = normalized.duration_hours.map(|hours| {
+            arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours(hours as i64)
+        });
 
         self.polls.insert(
             poll_id.clone(),
             ActivePoll {
                 poll: normalized,
                 votes: HashMap::new(),
-                created_at: chrono::Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
                 ends_at,
             },
         );
@@ -142,7 +142,7 @@ impl Polls {
             .ok_or_else(|| format!("Poll not found: {poll_id}"))?;
 
         if let Some(ends_at) = poll.ends_at
-            && chrono::Utc::now() > ends_at
+            && arkret_canonical::Timestamp::now() > ends_at
         {
             return Err("Poll has ended".to_owned());
         }
@@ -176,7 +176,7 @@ impl Polls {
         let poll = self.polls.get(poll_id)?;
 
         let is_active = match poll.ends_at {
-            Some(ends_at) => chrono::Utc::now() < ends_at,
+            Some(ends_at) => arkret_canonical::Timestamp::now() < ends_at,
             None => true,
         };
 
@@ -226,7 +226,7 @@ impl Polls {
 
     pub fn close(&mut self, poll_id: &str) -> Option<PollResult> {
         let poll = self.polls.get_mut(poll_id)?;
-        poll.ends_at = Some(chrono::Utc::now());
+        poll.ends_at = Some(arkret_canonical::Timestamp::now());
         self.get_result(poll_id)
     }
 
@@ -239,14 +239,14 @@ impl Polls {
         self.polls
             .values()
             .filter(|p| match p.ends_at {
-                Some(ends_at) => chrono::Utc::now() < ends_at,
+                Some(ends_at) => arkret_canonical::Timestamp::now() < ends_at,
                 None => true,
             })
             .collect()
     }
 
     pub fn prune_expired(&mut self) -> usize {
-        let now = chrono::Utc::now();
+        let now = arkret_canonical::Timestamp::now();
         let before = self.polls.len();
         self.polls.retain(|_, p| match p.ends_at {
             Some(ends_at) => now < ends_at,

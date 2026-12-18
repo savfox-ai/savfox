@@ -419,7 +419,7 @@ mod tests {
             )
             .unwrap(),
             welcome_digest: arkret::Hash::new(format!("sha256:{}", "11".repeat(32))).unwrap(),
-            durable_at: chrono::Utc::now(),
+            durable_at: arkret_canonical::Timestamp::now(),
             signature: arkret::KeyOperationSignature {
                 kid: arkret::NonEmptyString::new(TEST_VM).unwrap(),
                 signature_algorithm: Some(arkret::NonEmptyString::new("Ed25519").unwrap()),

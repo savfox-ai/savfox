@@ -57,7 +57,9 @@ fn sign_webhook_url(url: &str, webhook_secret: Option<&str>) -> anyhow::Result<S
     let Some(secret) = webhook_secret.map(str::trim).filter(|v| !v.is_empty()) else {
         return Ok(url.to_owned());
     };
-    let timestamp = chrono::Utc::now().timestamp_millis().to_string();
+    let timestamp = arkret_canonical::Timestamp::now()
+        .as_millisecond()
+        .to_string();
     let sign_content = format!("{timestamp}\n{secret}");
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())?;
     mac.update(sign_content.as_bytes());

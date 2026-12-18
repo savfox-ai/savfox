@@ -1,8 +1,8 @@
+use arkret_canonical::Timestamp;
 use arkret_wire::{
     EndpointId, KeyOperationSignature, MlsJoinAdmissionReceipt, MlsJoinCommitment,
     MlsJoinReservation, MlsJoinSigner, MlsLeafAllocation, StreamCommitId,
 };
-use chrono::DateTime;
 
 use super::*;
 
@@ -12,7 +12,7 @@ struct ClaimFixture {
     target: MlsJoinSigner,
     committer: MlsJoinSigner,
     generation: StreamCommitId,
-    now: DateTime<Utc>,
+    now: Timestamp,
 }
 
 fn signature(signer: &str, seed: u8, bytes: &[u8]) -> KeyOperationSignature {
@@ -51,7 +51,7 @@ fn fixture() -> ClaimFixture {
         7,
     );
     let generation = StreamCommitId::from_digest([15; 32]);
-    let now = arkret::canonical::normalize_timestamp_canonical(Utc::now());
+    let now = arkret::canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let EndpointId::Device { device_id } = &target.endpoint else {
         unreachable!()
     };
@@ -65,7 +65,7 @@ fn fixture() -> ClaimFixture {
         "intended_scope": scope,
         "mls_group_id": scope.canonical_mls_group_id().unwrap(),
         "required_capabilities": ["ak.content.v1", "mimi.content.v1"],
-        "expires_at": arkret::canonical::format_timestamp_canonical(now + chrono::Duration::minutes(5)),
+        "expires_at": arkret::canonical::format_timestamp_canonical(now + jiff::SignedDuration::from_mins(5)),
     })).unwrap();
     ClaimFixture {
         fields,

@@ -8,7 +8,6 @@ use std::thread;
 use std::time::Duration;
 
 use base64::Engine;
-use chrono::Utc;
 use rand::Rng;
 use savfox_app_server_protocol::AuthMode;
 use savfox_core::auth::{AuthCredentialsStoreMode, AuthDotJson, save_auth};
@@ -555,7 +554,7 @@ pub(crate) async fn persist_tokens_async(
             auth_mode: Some(AuthMode::Chatgpt),
             openai_api_key: api_key,
             tokens: Some(tokens),
-            last_refresh: Some(Utc::now()),
+            last_refresh: Some(arkret_canonical::Timestamp::now()),
         };
         save_auth(&savfox_home, &auth, auth_credentials_store_mode)
     })

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use arkret_canonical::Timestamp;
 use savfox_app_server_protocol::{
     ClientRequest, ConversationGitInfo, ConversationSummary, DynamicToolSpec as ApiDynamicToolSpec,
     JSONRPCErrorError, RequestId, ReviewTarget as ApiReviewTarget, SandboxMode, Session, TurnError,
@@ -666,12 +666,8 @@ fn map_git_info(git_info: &CoreGitInfo) -> ConversationGitInfo {
     }
 }
 
-fn parse_datetime(timestamp: Option<&str>) -> Option<DateTime<Utc>> {
-    timestamp.and_then(|ts| {
-        chrono::DateTime::parse_from_rfc3339(ts)
-            .ok()
-            .map(|dt| dt.with_timezone(&chrono::Utc))
-    })
+fn parse_datetime(timestamp: Option<&str>) -> Option<Timestamp> {
+    timestamp.and_then(|ts| ts.parse::<arkret_canonical::Timestamp>().ok().map(|dt| dt))
 }
 
 async fn read_updated_at(path: &Path, created_at: Option<&str>) -> Option<String> {
@@ -679,10 +675,8 @@ async fn read_updated_at(path: &Path, created_at: Option<&str>) -> Option<String
         .await
         .ok()
         .and_then(|meta| meta.modified().ok())
-        .map(|modified| {
-            let updated_at: DateTime<Utc> = modified.into();
-            updated_at.to_rfc3339_opts(SecondsFormat::Secs, true)
-        });
+        .and_then(|modified| jiff::Timestamp::try_from(modified).ok())
+        .map(|updated_at| updated_at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string());
     updated_at.or_else(|| created_at.map(str::to_owned))
 }
 
@@ -690,7 +684,7 @@ fn build_ephemeral_session(
     session_id: SessionId,
     config_snapshot: &SessionConfigSnapshot,
 ) -> Session {
-    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let now = jiff::Timestamp::now().as_second();
     Session {
         id: session_id.to_string(),
         preview: String::new(),
@@ -732,8 +726,8 @@ pub(crate) fn summary_to_session(summary: ConversationSummary) -> Session {
         id: conversation_id.to_string(),
         preview,
         model_provider,
-        created_at: created_at.map(|dt| dt.timestamp()).unwrap_or(0),
-        updated_at: updated_at.map(|dt| dt.timestamp()).unwrap_or(0),
+        created_at: created_at.map(|dt| dt.as_second()).unwrap_or(0),
+        updated_at: updated_at.map(|dt| dt.as_second()).unwrap_or(0),
         path: Some(path),
         cwd,
         cli_version,
@@ -1069,8 +1063,8 @@ mod tests {
         };
 
         fs::write(&path, format!("{}\n", serde_json::to_string(&line)?))?;
-        let parsed = chrono::DateTime::parse_from_rfc3339(&timestamp)?.with_timezone(&Utc);
-        let times = FileTimes::new().set_modified(parsed.into());
+        let parsed = timestamp.parse::<arkret_canonical::Timestamp>()?;
+        let times = FileTimes::new().set_modified(parsed.to_jiff()?.try_into()?);
         std::fs::OpenOptions::new()
             .append(true)
             .open(&path)?

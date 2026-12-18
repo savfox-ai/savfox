@@ -123,11 +123,12 @@ mod tests {
 
     #[tokio::test]
     async fn full_pipe_drains_long_jsonl_and_one_interrupt_terminal() {
-        use crate::event_processor::EventProcessor;
-        use crate::event_processor_with_jsonl_output::EventProcessorWithJsonOutput;
         use savfox_core::protocol::{
             AgentMessageEvent, Event, EventMsg, TurnAbortReason, TurnAbortedEvent,
         };
+
+        use crate::event_processor::EventProcessor;
+        use crate::event_processor_with_jsonl_output::EventProcessorWithJsonOutput;
         struct Slow {
             gate: Option<std::sync::mpsc::Receiver<()>>,
             output: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,

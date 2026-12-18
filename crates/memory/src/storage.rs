@@ -200,8 +200,8 @@ impl VectorStorage {
         .bind(chunk.metadata.line_end as i32)
         .bind(chunk.metadata.token_count as i32)
         .bind(&chunk.metadata.hash)
-        .bind(chunk.created_at.to_rfc3339())
-        .bind(chunk.updated_at.to_rfc3339())
+        .bind(chunk.created_at.format_rfc3339(false))
+        .bind(chunk.updated_at.format_rfc3339(false))
         .execute(&mut *connection)
         .await?;
 
@@ -608,12 +608,16 @@ impl ChunkRow {
                 token_count: self.token_count as usize,
                 hash: self.hash,
             },
-            created_at: chrono::DateTime::parse_from_rfc3339(&self.created_at)
-                .map(|dt| dt.with_timezone(&chrono::Utc))
-                .unwrap_or_else(|_| chrono::Utc::now()),
-            updated_at: chrono::DateTime::parse_from_rfc3339(&self.updated_at)
-                .map(|dt| dt.with_timezone(&chrono::Utc))
-                .unwrap_or_else(|_| chrono::Utc::now()),
+            created_at: self
+                .created_at
+                .parse::<arkret_canonical::Timestamp>()
+                .map(|dt| dt)
+                .unwrap_or_else(|_| arkret_canonical::Timestamp::now()),
+            updated_at: self
+                .updated_at
+                .parse::<arkret_canonical::Timestamp>()
+                .map(|dt| dt)
+                .unwrap_or_else(|_| arkret_canonical::Timestamp::now()),
         }
     }
 }
@@ -656,12 +660,16 @@ impl ChunkWithEmbeddingRow {
                 token_count: self.token_count as usize,
                 hash: self.hash,
             },
-            created_at: chrono::DateTime::parse_from_rfc3339(&self.created_at)
-                .map(|dt| dt.with_timezone(&chrono::Utc))
-                .unwrap_or_else(|_| chrono::Utc::now()),
-            updated_at: chrono::DateTime::parse_from_rfc3339(&self.updated_at)
-                .map(|dt| dt.with_timezone(&chrono::Utc))
-                .unwrap_or_else(|_| chrono::Utc::now()),
+            created_at: self
+                .created_at
+                .parse::<arkret_canonical::Timestamp>()
+                .map(|dt| dt)
+                .unwrap_or_else(|_| arkret_canonical::Timestamp::now()),
+            updated_at: self
+                .updated_at
+                .parse::<arkret_canonical::Timestamp>()
+                .map(|dt| dt)
+                .unwrap_or_else(|_| arkret_canonical::Timestamp::now()),
         }
     }
 }
@@ -699,8 +707,8 @@ mod sync_tests {
                 token_count: 1,
                 hash: content.to_owned(),
             },
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: arkret_canonical::Timestamp::now(),
+            updated_at: arkret_canonical::Timestamp::now(),
         }
     }
 
@@ -718,7 +726,7 @@ mod sync_tests {
             chunk_tokens: 10,
             chunk_overlap: 1,
             vector_dims: 2,
-            indexed_at: chrono::Utc::now(),
+            indexed_at: arkret_canonical::Timestamp::now(),
         };
         for id in ["old1", "old2"] {
             storage.insert_chunk(&chunk(id, "old")).await.unwrap();
@@ -917,8 +925,8 @@ mod search_tests {
                     token_count: 2,
                     hash: String::new(),
                 },
-                created_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
+                created_at: arkret_canonical::Timestamp::now(),
+                updated_at: arkret_canonical::Timestamp::now(),
             };
             storage.insert_chunk(&chunk).await.unwrap();
             reference.push((chunk.id, cosine_similarity(&[1.0, 0.0], &embedding)));

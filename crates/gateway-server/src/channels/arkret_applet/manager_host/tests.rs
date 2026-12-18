@@ -3,7 +3,7 @@ use super::*;
 async fn edge(home: &Path, seed: u8) -> Arc<ArkretEdge> {
     let mut config = super::super::tests::valid_channel_config();
     config.id = format!("manager-host-{seed}");
-    let now = chrono::Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let identity = arkret_test_kit::service_identity::ServiceIdentityFixture::webvh_applet_service(
         &format!("https://host-{seed}.example/service/")
             .parse()
@@ -11,7 +11,7 @@ async fn edge(home: &Path, seed: u8) -> Arc<ArkretEdge> {
         812,
         [seed; 32],
         "key-1",
-        now - chrono::Duration::minutes(1),
+        now - jiff::SignedDuration::from_mins(1),
         now,
     )
     .unwrap();

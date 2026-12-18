@@ -434,7 +434,7 @@ fn write_secrets(
         version: SETUP_VERSION,
         offline_username: offline_user.to_string(),
         online_username: online_user.to_string(),
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: arkret_canonical::Timestamp::now().format_rfc3339(false),
         read_roots: Vec::new(),
         write_roots: Vec::new(),
     };

@@ -6,11 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use async_trait::async_trait;
-use chrono::Utc;
 use reqwest::StatusCode;
 use savfox_http_client::HttpClient;
-use savfox_protocol::account::AuthMode as ApiAuthMode;
-use savfox_protocol::account::PlanType as AccountPlanType;
+use savfox_protocol::account::{AuthMode as ApiAuthMode, PlanType as AccountPlanType};
 use savfox_protocol::config_types::ForcedLoginMethod;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -315,7 +313,7 @@ impl SavfoxAuth {
                 refresh_token: "test".to_owned(),
                 account_id: Some("account_id".to_owned()),
             }),
-            last_refresh: Some(Utc::now()),
+            last_refresh: Some(arkret_canonical::Timestamp::now()),
         };
 
         let client = crate::default_client::create_client();
@@ -598,7 +596,7 @@ fn update_tokens(
     if let Some(refresh_token) = refresh_token {
         tokens.refresh_token = refresh_token;
     }
-    auth_dot_json.last_refresh = Some(Utc::now());
+    auth_dot_json.last_refresh = Some(arkret_canonical::Timestamp::now());
     storage.save(&auth_dot_json)?;
     Ok(auth_dot_json)
 }
@@ -751,14 +749,13 @@ fn access_token_seconds_until_expiry(access_token: &str) -> Option<i64> {
         .ok()?;
     let claims: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
     let exp = claims.get("exp")?.as_i64()?;
-    let now = Utc::now().timestamp();
+    let now = arkret_canonical::Timestamp::now().as_second();
     Some(exp.saturating_sub(now))
 }
 
 #[cfg(test)]
 mod jwt_exp_tests {
     use base64::Engine as _;
-    use chrono::Utc;
 
     use super::access_token_seconds_until_expiry;
 
@@ -772,7 +769,7 @@ mod jwt_exp_tests {
 
     #[test]
     fn parses_future_exp() {
-        let in_one_hour = Utc::now().timestamp() + 3600;
+        let in_one_hour = arkret_canonical::Timestamp::now().as_second() + 3600;
         let token = jwt_with_exp(in_one_hour);
         let seconds = access_token_seconds_until_expiry(&token).expect("exp parsed");
         assert!(
@@ -783,7 +780,7 @@ mod jwt_exp_tests {
 
     #[test]
     fn parses_past_exp_as_negative() {
-        let an_hour_ago = Utc::now().timestamp() - 3600;
+        let an_hour_ago = arkret_canonical::Timestamp::now().as_second() - 3600;
         let seconds =
             access_token_seconds_until_expiry(&jwt_with_exp(an_hour_ago)).expect("exp parsed");
         assert!(seconds < 0, "past exp should be negative, got {seconds}");
@@ -829,7 +826,7 @@ impl AuthDotJson {
             auth_mode: Some(ApiAuthMode::ChatgptAuthTokens),
             openai_api_key: None,
             tokens: Some(tokens),
-            last_refresh: Some(Utc::now()),
+            last_refresh: Some(arkret_canonical::Timestamp::now()),
         }
     }
 
@@ -1305,7 +1302,9 @@ impl AuthManager {
         // staleness bound so we don't refresh on every call when the
         // primary signal is unavailable.
         if access_token_seconds_until_expiry(&tokens.access_token).is_none()
-            && last_refresh >= Utc::now() - chrono::Duration::days(TOKEN_REFRESH_INTERVAL)
+            && last_refresh
+                >= arkret_canonical::Timestamp::now()
+                    - jiff::SignedDuration::from_hours((TOKEN_REFRESH_INTERVAL) * 24)
         {
             return Ok(false);
         }
@@ -1580,7 +1579,7 @@ mod tests {
             auth_mode: None,
             openai_api_key: params.openai_api_key,
             tokens: Some(token_data),
-            last_refresh: Some(Utc::now()),
+            last_refresh: Some(arkret_canonical::Timestamp::now()),
         };
         super::save_auth(savfox_home, &auth_dot_json, AuthCredentialsStoreMode::File)?;
         Ok(fake_jwt)

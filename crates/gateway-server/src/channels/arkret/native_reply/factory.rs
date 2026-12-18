@@ -260,8 +260,11 @@ impl NativeReceiver {
     ) -> anyhow::Result<()> {
         let mut blocked = BTreeSet::new();
         loop {
-            let deliveries =
-                store.ready_inbox_heads(Utc::now().timestamp_millis(), &blocked, 32)?;
+            let deliveries = store.ready_inbox_heads(
+                arkret_canonical::Timestamp::now().as_millisecond(),
+                &blocked,
+                32,
+            )?;
             if deliveries.is_empty() {
                 return Ok(());
             }

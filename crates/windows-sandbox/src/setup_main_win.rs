@@ -67,7 +67,7 @@ enum SetupMode {
 }
 
 fn log_line(log: &mut File, msg: &str) -> Result<()> {
-    let ts = chrono::Utc::now().to_rfc3339();
+    let ts = arkret_canonical::Timestamp::now().format_rfc3339(false);
     writeln!(log, "[{ts}] {msg}").map_err(|err| {
         anyhow::Error::new(SetupFailure::new(
             SetupErrorCode::HelperLogFailed,
@@ -321,7 +321,7 @@ pub fn main() -> Result<()> {
                 let _ = writeln!(
                     f,
                     "[{}] top-level error: {}",
-                    chrono::Utc::now().to_rfc3339(),
+                    arkret_canonical::Timestamp::now().format_rfc3339(false),
                     e
                 );
             }

@@ -79,7 +79,7 @@ fn update_stream_state(channel_id: &str, running: bool, phase: &str, last_error:
                 previous_attempts
             },
             last_error,
-            updated_at_ms: chrono::Utc::now().timestamp_millis(),
+            updated_at_ms: arkret_canonical::Timestamp::now().as_millisecond(),
         },
     );
 }
