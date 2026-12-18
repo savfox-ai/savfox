@@ -243,11 +243,14 @@ impl InventoryDiscovery {
             }
             Err(error) => {
                 let now = tokio::time::Instant::now();
-                self.next = Some(
-                    now + self
-                        .retries
-                        .next_delay_with_hint(scope_retry_hint(&error, now)),
-                );
+                self.next = match scope_retry_hint(&error, now) {
+                    Ok(hint) => Some(now + self.retries.next_delay_with_hint(hint)),
+                    Err(()) => {
+                        // Keep the original error for diagnostics, not a pending auto timer.
+                        let _ = self.retries.next_delay_with_hint(None);
+                        None
+                    }
+                };
                 let stage = error
                     .chain()
                     .map(ToString::to_string)
@@ -270,6 +273,7 @@ impl InventoryDiscovery {
 
 #[derive(Default)]
 struct ScopeMaintenanceRetries {
+    held: std::collections::BTreeSet<garth::CursorScope>,
     failures: std::collections::BTreeMap<
         garth::CursorScope,
         (arkret::RetrySchedule, tokio::time::Instant),
@@ -283,10 +287,8 @@ impl ScopeMaintenanceRetries {
         now: tokio::time::Instant,
         work: impl std::future::Future<Output = anyhow::Result<()>>,
     ) -> anyhow::Result<Option<anyhow::Error>> {
-        if self
-            .failures
-            .get(&scope)
-            .is_some_and(|(_, next)| now < *next)
+        if self.held.contains(&scope)
+            || self.failures.get(&scope).is_some_and(|(_, next)| now < *next)
         {
             return Ok(None);
         }
@@ -300,14 +302,20 @@ impl ScopeMaintenanceRetries {
             Err(error) => {
                 let now = now.max(tokio::time::Instant::now());
                 let hint = scope_retry_hint(&error, now);
-                let state = self.failures.entry(scope).or_insert_with(|| {
+                let state = self.failures.entry(scope.clone()).or_insert_with(|| {
                     (
                         arkret::RetrySchedule::arkret_default()
                             .with_jitter(arkret::SPEC_JITTER_RATIO, rand::random()),
                         now,
                     )
                 });
-                state.1 = now + state.0.next_delay_with_hint(hint);
+                match hint {
+                    Ok(hint) => state.1 = now + state.0.next_delay_with_hint(hint),
+                    Err(()) => {
+                        let _ = state.0.next_delay_with_hint(None);
+                        self.held.insert(scope);
+                    }
+                }
                 Ok(Some(error))
             }
         }
@@ -336,31 +344,48 @@ impl std::fmt::Display for ScopeReadDeferred {
 
 impl std::error::Error for ScopeReadDeferred {}
 
-fn scope_retry_hint(error: &anyhow::Error, now: tokio::time::Instant) -> Option<Duration> {
+// A valid long hint can defer the next maintenance poll; it never sleeps
+// inside the failed call. An unusable explicit header must not fall back to
+// a shorter body/local hint and blindly restart the operation.
+fn scope_retry_hint(
+    error: &anyhow::Error,
+    now: tokio::time::Instant,
+) -> Result<Option<Duration>, ()> {
     if let Some(deferred) = error.downcast_ref::<ScopeReadDeferred>() {
-        return Some(deferred.0.saturating_duration_since(now));
+        return Ok(Some(deferred.0.saturating_duration_since(now)));
     }
-    let millis = match error.downcast_ref::<arkret::http_client::Error>() {
-        Some(arkret::http_client::Error::Api {
-            error, retry_after, ..
-        }) => error
-            .retry_after_ms()
-            .max(retry_after.as_ref().and_then(|hint| hint.delay_ms())),
-        Some(arkret::http_client::Error::HeadStatus {
-            retry_after_ms,
-            retry_after,
-            ..
-        }) => (*retry_after_ms).max(retry_after.as_ref().and_then(|hint| hint.delay_ms())),
-        _ => match error.downcast_ref::<garth::Error>() {
-            Some(garth::Error::Api {
-                error, retry_after, ..
-            }) => error
-                .retry_after_ms()
-                .max(retry_after.as_ref().and_then(|hint| hint.delay_ms())),
+    if let Some(error) = error.downcast_ref::<arkret::http_client::Error>() {
+        let body = match error {
+            arkret::http_client::Error::Api { error, .. } => error.retry_after_ms(),
+            arkret::http_client::Error::HeadStatus { retry_after_ms, .. } => *retry_after_ms,
             _ => None,
-        },
+        };
+        return select_scope_retry_hint(error.retry_after_hint().map(|hint| hint.delay_ms()), body);
+    }
+    if let Some(error) = error.downcast_ref::<garth::Error>() {
+        let body = match error {
+            garth::Error::Api { error, .. } => error.retry_after_ms(),
+            _ => None,
+        };
+        return select_scope_retry_hint(error.retry_after_hint().map(|hint| hint.delay_ms()), body);
+    }
+    Ok(None)
+}
+
+fn select_scope_retry_hint(
+    explicit_header: Option<Option<u64>>,
+    body: Option<u64>,
+) -> Result<Option<Duration>, ()> {
+    const MAX_HINT_MS: u64 = 24 * 60 * 60 * 1_000;
+    let millis = match explicit_header {
+        Some(Some(valid)) => Some(valid),
+        Some(None) => return Err(()),
+        None => body,
     };
-    millis.map(Duration::from_millis)
+    match millis {
+        Some(value) if value > MAX_HINT_MS => Err(()),
+        value => Ok(value.map(Duration::from_millis)),
+    }
 }
 
 fn scope_service(scope: &garth::CursorScope) -> Option<arkret::DidCoreId> {
@@ -1156,6 +1181,31 @@ mod installed_scope_tests {
             .await
             .unwrap();
         assert_eq!(budget.attempts[&(service, endpoint)].len(), 1);
+    }
+
+    #[test]
+    fn scope_retry_uses_canonical_transport_hint_and_never_shortens_it() {
+        assert_eq!(
+            select_scope_retry_hint(Some(Some(2_000)), Some(4_000)),
+            Ok(Some(Duration::from_secs(2))),
+        );
+        assert_eq!(
+            select_scope_retry_hint(Some(Some(0)), Some(2_000)),
+            Ok(Some(Duration::ZERO)),
+        );
+        assert_eq!(select_scope_retry_hint(Some(None), Some(1_000)), Err(()));
+        assert_eq!(
+            select_scope_retry_hint(Some(Some(86_400_000)), None),
+            Ok(Some(Duration::from_secs(86_400))),
+        );
+        assert_eq!(
+            select_scope_retry_hint(Some(Some(86_400_001)), Some(1_000)),
+            Err(()),
+        );
+        assert_eq!(
+            select_scope_retry_hint(None, Some(3_000)),
+            Ok(Some(Duration::from_secs(3))),
+        );
     }
 
     #[tokio::test]
