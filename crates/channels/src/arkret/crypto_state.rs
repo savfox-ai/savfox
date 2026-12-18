@@ -1545,7 +1545,7 @@ impl FileArkretCryptoStore {
         snapshot: &arkret::RealmStateSnapshot,
     ) -> anyhow::Result<()> {
         let entries = &snapshot.current_state_entries;
-        self.record_verified_mls_current_entries(realm_id, snapshot.realm_id.as_ref(), entries)?;
+        self.record_verified_mls_current_entries(realm_id, Some(&snapshot.realm_id), entries)?;
         self.record_verified_direct_conversation_current_entries(realm_id, actor, entries)?;
         Ok(())
     }

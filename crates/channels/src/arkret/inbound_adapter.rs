@@ -196,7 +196,7 @@ fn classify_sdk_message_create(
         );
     }
     let body = content.body.as_str();
-    let strand_id = payload.strand_id.as_ref().map(ToString::to_string);
+    let strand_id = Some(payload.strand_id.to_string());
     let Ok(scope_key) = event.scope_ref.effective_scope_key() else {
         return skip_sdk_event(
             event,
@@ -481,7 +481,7 @@ fn defer_message(event: &arkret::Event, account_id: &str) -> ArkretInboundEventO
         sender_actor_id: Some(event.actor_id.clone()),
         strand_id: message
             .as_ref()
-            .and_then(|payload| payload.strand_id.as_ref().map(ToString::to_string)),
+            .map(|payload| payload.strand_id.to_string()),
         reply_to: message
             .as_ref()
             .and_then(|payload| payload.reply_to_id.clone()),
@@ -489,9 +489,7 @@ fn defer_message(event: &arkret::Event, account_id: &str) -> ArkretInboundEventO
         encrypted_metadata_payload: extract_encrypted_metadata_payload_from_message_content(event),
         accepted_ref: None,
         accepted_view: None,
-        source_track_name: message
-            .as_ref()
-            .and_then(|payload| payload.track_name.clone()),
+        source_track_name: message.as_ref().map(|payload| payload.track_name.clone()),
         causal_after_event_ids: Vec::new(),
         reason: if event
             .payload

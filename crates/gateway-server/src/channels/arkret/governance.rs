@@ -281,7 +281,7 @@ pub(super) async fn verified_scope_snapshot(
     replica.install_bound_snapshot(&response)?;
     let snapshot = response.into_value()?;
     anyhow::ensure!(
-        snapshot.realm_id.as_ref() == Some(realm_id),
+        &snapshot.realm_id == realm_id,
         "own-Station snapshot differs from requested Realm"
     );
     let (controller, _) = snapshot

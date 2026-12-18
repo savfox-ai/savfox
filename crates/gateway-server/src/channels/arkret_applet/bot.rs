@@ -220,14 +220,8 @@ impl NativeRealmBotReplies {
             .message()
             .context("retained Bot source is not a message")?;
         let mut reply = MessageCreatePayload::with_content(
-            message
-                .strand_id
-                .clone()
-                .context("shared bot requires a Strand")?,
-            message
-                .track_name
-                .clone()
-                .context("shared bot requires a track")?,
+            message.strand_id.clone(),
+            message.track_name.clone(),
             ContentBlock::text(text),
         );
         reply.reply_to_id =

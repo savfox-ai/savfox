@@ -288,7 +288,10 @@ impl ScopeMaintenanceRetries {
         work: impl std::future::Future<Output = anyhow::Result<()>>,
     ) -> anyhow::Result<Option<anyhow::Error>> {
         if self.held.contains(&scope)
-            || self.failures.get(&scope).is_some_and(|(_, next)| now < *next)
+            || self
+                .failures
+                .get(&scope)
+                .is_some_and(|(_, next)| now < *next)
         {
             return Ok(None);
         }
@@ -2349,7 +2352,7 @@ mod recovery_tests {
             purpose: arkret::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
             snapshot_id: arkret::RealmSnapshotId::from_digest([1; 32]),
-            realm_id: Some(realm.clone()),
+            realm_id: realm.clone(),
             governance_generation: 0,
             retention_and_history_floor: arkret::RetentionAndHistoryFloor {
                 history_access: arkret::HistoryAccess::SinceJoin,

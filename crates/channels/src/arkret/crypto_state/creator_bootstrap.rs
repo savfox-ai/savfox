@@ -380,7 +380,7 @@ fn retain_creator_current(
         .context("creator accepted cut omits MLS current")?;
     anyhow::ensure!(matching.next().is_none(), "creator cut repeats MLS current");
     anyhow::ensure!(
-        snapshot.realm_id.as_ref() == Some(scope.require_realm_id()?),
+        &snapshot.realm_id == scope.require_realm_id()?,
         "creator current has another source stream"
     );
     let current: arkret::MlsGroupValue = serde_json::from_value(value.clone())?;
@@ -1350,7 +1350,7 @@ mod tests {
             purpose: arkret::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
             snapshot_id: arkret::RealmSnapshotId::from_digest([3; 32]),
-            realm_id: Some(commit.require_realm_id().unwrap().clone()),
+            realm_id: commit.require_realm_id().unwrap().clone(),
             governance_generation: 0,
             visible_stream_heads: vec![head],
             current_state_entries: Vec::new(),

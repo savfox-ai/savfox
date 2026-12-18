@@ -692,8 +692,8 @@ impl SidecarExchangeStore {
             .context("Sidecar response is not Account authored")?;
         anyhow::ensure!(
             record.request_ref.event_id.as_str() == context.request_event_id
-                && message.strand_id.as_ref() == Some(&record.private_strand)
-                && message.track_name.as_deref() == Some("discussion")
+                && message.strand_id == record.private_strand
+                && message.track_name == "discussion"
                 && actor.station_id == controller_account_id.station_id
                 && record
                     .request_context
