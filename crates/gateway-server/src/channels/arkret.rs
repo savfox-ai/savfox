@@ -1518,7 +1518,9 @@ async fn check_queued_publication(
         // problem codes. Never expose the signed request or private body.
         let problem = error.chain().find_map(|cause| {
             match cause.downcast_ref::<arkret::http_client::Error>() {
-                Some(arkret::http_client::Error::Api { status, error }) => Some((*status, error)),
+                Some(arkret::http_client::Error::Api { status, error, .. }) => {
+                    Some((*status, error))
+                }
                 _ => None,
             }
         });
@@ -2412,7 +2414,7 @@ async fn recipient_page_with_content_session(
         Ok(page) => return Ok((service.clone(), page)),
         Err(error) => error,
     };
-    if !matches!(&refusal, arkret::http_client::Error::Api { status: 403, error } if error.code() == "capability_denied")
+    if !matches!(&refusal, arkret::http_client::Error::Api { status: 403, error, .. } if error.code() == "capability_denied")
     {
         return Err(refusal.into());
     }
@@ -6446,6 +6448,7 @@ mod tests {
         ] {
             let api_error = garth::Error::Api {
                 status: 412,
+                retry_after: None,
                 error: Box::new(
                     arkret::Problem::from_code("failed_precondition", "rejected")
                         .with_extension("reason_code", json!(reason)),
@@ -6466,6 +6469,7 @@ mod tests {
             );
             let message_encoded_error = garth::Error::Api {
                 status: 412,
+                retry_after: None,
                 error: Box::new(arkret::Problem::from_code(
                     "failed_precondition",
                     format!("reason_code={reason}; rejected"),
@@ -6516,6 +6520,7 @@ mod tests {
         }
         let details_win = garth::Error::Api {
             status: 412,
+            retry_after: None,
             error: Box::new(
                 arkret::Problem::from_code(
                     "failed_precondition",

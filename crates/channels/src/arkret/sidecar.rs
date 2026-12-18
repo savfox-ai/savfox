@@ -1019,7 +1019,7 @@ mod tests {
                 .collect(),
             coordinator_agent_id: (addressed.len() > 1)
                 .then(|| DidCoreId::new(addressed[0].to_owned()).unwrap()),
-            source_checkpoint_anchor_id: None,
+            source_event_id: None,
         }
     }
 

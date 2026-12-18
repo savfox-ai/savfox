@@ -3758,6 +3758,7 @@ mod tests {
                 .with_extension("reason_code", serde_json::json!(reason));
             let error = agent_session_exchange_error(garth::Error::Api {
                 status: 412,
+                retry_after: None,
                 error: Box::new(envelope),
             });
             assert_eq!(agent_session_exchange_reason(&error), Some(reason));
@@ -3783,6 +3784,7 @@ mod tests {
                 .with_extension("reason_code", serde_json::json!(reason));
             let error = agent_session_exchange_error(garth::Error::Api {
                 status: 412,
+                retry_after: None,
                 error: Box::new(envelope),
             });
             let actual = agent_session_exchange_reason(&error).unwrap();
@@ -3802,6 +3804,7 @@ mod tests {
         );
         let error = agent_session_exchange_error(garth::Error::Api {
             status: 403,
+            retry_after: None,
             error: Box::new(envelope),
         });
 

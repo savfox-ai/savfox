@@ -341,9 +341,22 @@ fn scope_retry_hint(error: &anyhow::Error, now: tokio::time::Instant) -> Option<
         return Some(deferred.0.saturating_duration_since(now));
     }
     let millis = match error.downcast_ref::<arkret::http_client::Error>() {
-        Some(arkret::http_client::Error::Api { error, .. }) => error.retry_after_ms(),
+        Some(arkret::http_client::Error::Api {
+            error, retry_after, ..
+        }) => error
+            .retry_after_ms()
+            .max(retry_after.as_ref().and_then(|hint| hint.delay_ms())),
+        Some(arkret::http_client::Error::HeadStatus {
+            retry_after_ms,
+            retry_after,
+            ..
+        }) => (*retry_after_ms).max(retry_after.as_ref().and_then(|hint| hint.delay_ms())),
         _ => match error.downcast_ref::<garth::Error>() {
-            Some(garth::Error::Api { error, .. }) => error.retry_after_ms(),
+            Some(garth::Error::Api {
+                error, retry_after, ..
+            }) => error
+                .retry_after_ms()
+                .max(retry_after.as_ref().and_then(|hint| hint.delay_ms())),
             _ => None,
         },
     };
@@ -1152,6 +1165,7 @@ mod installed_scope_tests {
         let mut retries = ScopeMaintenanceRetries::default();
         let error = arkret::http_client::Error::Api {
             status: 503,
+            retry_after: None,
             error: Box::new(
                 arkret::Problem::new("temporarily_unavailable", 503, "scope is unavailable")
                     .with_retry_after_ms(Some(600_000)),
@@ -1171,6 +1185,7 @@ mod installed_scope_tests {
                 .run(scope.clone(), next, async {
                     Err(arkret::http_client::Error::Api {
                         status: 503,
+                        retry_after: None,
                         error: Box::new(
                             arkret::Problem::new(
                                 "temporarily_unavailable",
