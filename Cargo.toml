@@ -169,7 +169,7 @@ indexmap = "2"
 indoc = "2.0"
 insta = "1.49.0"
 inventory = "0.3.25"
-itertools = "0.15.0"
+itertools = "0.16.0"
 jsonwebtoken = "11"
 keyring = { package = "keyring-core", version = "1.0.1" }
 apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
@@ -185,7 +185,7 @@ maplit = "1.0.2"
 # Pin the reviewed Salvo 2.0.0-rc.2 appservice revision from Matrix Bot SDK main.
 matrix-bot-sdk = { version = "=0.2.4", default-features = false }
 mime = "0.3"
-mime-infer = "4"
+mime-infer = "6"
 mime_guess = "2.0.5"
 moka = "0.12"
 multer = "3"
@@ -214,16 +214,16 @@ percent-encoding = "2"
 pin-project = "1"
 portable-pty = "0.9.0"
 predicates = "3"
-rama-core = { version = "=0.4.0" }
-rama-dns = "0.4.0"
-rama-http = { version = "=0.4.0" }
+rama-core = { version = "=0.5.0" }
+rama-dns = "0.5.0"
+rama-http = { version = "=0.5.0" }
 rama-http-backend = { version = "=0.4.0" }
 rama-net = { version = "=0.4.0" }
-rama-socks5 = { version = "=0.4.0" }
-rama-tcp = { version = "=0.4.0" }
+rama-socks5 = { version = "=0.5.0" }
+rama-tcp = { version = "=0.5.0" }
 rama-tls-boring = { version = "=0.4.0" }
 rama-tls = { version = "0.4.0" }
-rama-unix = { version = "=0.4.0" }
+rama-unix = { version = "=0.5.0" }
 pretty_assertions = "1.4.1"
 proc-macro-crate = { version = ">= 2, <= 4" }
 proc-macro2 = "1"
