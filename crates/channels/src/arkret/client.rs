@@ -3216,6 +3216,8 @@ mod tests {
             factory.session_transport = AgentSessionGrantTransport {
                 grant_base_url: base.clone(),
                 bootstrap: ClientBuilder::new(base.clone())
+                    // Only this test uses the isolated HTTPS loopback fixture.
+                    .allow_insecure_localhost()
                     .http_client_without_redirects(http.clone())
                     .auth(Auth::Dpop(DpopAuth::proof_only({
                         let expected_htu = joined_htu(&base, SESSION_GRANT_PATH).unwrap();
