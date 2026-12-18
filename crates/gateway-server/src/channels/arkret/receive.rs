@@ -2744,7 +2744,7 @@ mod recovery_tests {
                     .unwrap()
         );
         let original_fact =
-            arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
+            arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
                 endpoint_auth_bundle_id: historical_device()
                     .endpoint_auth_bundle
                     .endpoint_auth_bundle_id,

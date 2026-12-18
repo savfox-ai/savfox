@@ -5413,7 +5413,7 @@ mod tests {
         let mut resolution = arkret::AuthenticatedServiceResolution {
             service_id: station.clone(),
             service_kind: "station".to_owned(),
-            normalized_did_document: document,
+            normalized_did_document: document.try_into().unwrap(),
             method_history_evidence: arkret::ResolutionMethodHistoryEvidence::DidKeyExpansion {
                 boundary: arkret::ResolutionMethodEvidenceBoundary {
                     from_method_history_head: digest.clone(),
@@ -5430,7 +5430,7 @@ mod tests {
             },
         };
         // AuthenticatedServiceResolution owns the canonical normalized DID
-        // projection serializer; raw DidDocument serialization is a different
+        // projection serializer; raw W3cDidDocument serialization is a different
         // carrier and must not be parsed as that projection.
         let projection = serde_json::to_value(&resolution).unwrap();
         let document_digest = Hash::new(

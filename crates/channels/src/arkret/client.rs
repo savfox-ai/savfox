@@ -1286,7 +1286,7 @@ impl ArkretHttpClient {
             );
         }
         let plaintext = payload.encryption_mode
-            == arkret_models_collaboration::sidecar::SidecarEncryptionMode::PlaintextAllowed
+            == arkret_models_kernel::sidecar_types::SidecarEncryptionMode::PlaintextAllowed
             && !cut.current_state_entries.iter().any(|row| {
                 matches!(
                     row,
@@ -1984,14 +1984,14 @@ impl garth::AuthorityTransport for ArkretHttpClient {
     async fn submit_self(
         &self,
         request: &arkret::VerifiedSubmission<
-            arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
+            arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
         >,
         options: &arkret::http_client::ClientRequestOptions,
-    ) -> garth::Result<arkret_models_collaboration::authority_commit::SelfAuthoritySubmitResponseBody>
+    ) -> garth::Result<arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody>
     {
         let event = match request.wire() {
-            arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(value) => Some(&value.event),
-            arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::MlsCommit(value) => Some(&value.commit_event),
+            arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(value) => Some(&value.event),
+            arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::MlsCommit(value) => Some(&value.commit_event),
             _ => None,
         };
         if let Some(event) = event {

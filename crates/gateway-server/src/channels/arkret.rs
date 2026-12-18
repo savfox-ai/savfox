@@ -1300,11 +1300,11 @@ fn queued_message_matches_runtime(
 }
 
 fn verify_runtime_publication(
-    request: arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
+    request: arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
     account: &ArkretAccountConfig,
 ) -> anyhow::Result<
     arkret::VerifiedSubmission<
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
+        arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
     >,
 > {
     let evidence = account
@@ -1456,20 +1456,20 @@ fn queued_message_target(
 }
 
 async fn check_queued_publication(
-    request: arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
+    request: arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
     account: &ArkretAccountConfig,
     store: &FileArkretCryptoStore,
     service: &ArkretHttpClient,
 ) -> Result<
     arkret::VerifiedSubmission<
-        arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody,
+        arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
     >,
     String,
 > {
     let mut stage = "verify_original";
     let result = async {
         let verified = verify_runtime_publication(request, account)?;
-        let arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody::Event(
+        let arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
             submission,
         ) = verified.wire()
         else {

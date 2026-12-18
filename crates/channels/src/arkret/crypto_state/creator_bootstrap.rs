@@ -1,7 +1,7 @@
 //! Durable Agent creator transactions; Sidecar retains its independent handshake.
 
 use arkret::http_client::own_station_results::OwnStationStateClient;
-use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
 use arkret_models_collaboration::mls_creator_bootstrap::*;
 
 use super::super::client::ArkretHttpClient;
@@ -1085,7 +1085,7 @@ impl FileArkretCryptoStore {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use arkret_models_collaboration::authority_commit::SelfAuthoritySubmitRequestBody;
+    use arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody;
 
     use super::*;
 
@@ -1321,7 +1321,7 @@ mod tests {
             genesis_commit: commit.clone(),
             producer_signer_fact: None,
             authority_transitions: Vec::new(),
-            current_route_record: serde_json::json!({}),
+            current_route_record: arkret_wire::test_support::structural_service_resolution(),
             current_assertion: arkret::RealmAuthorityCurrentAssertion {
                 realm_id: commit.require_realm_id().unwrap().clone(),
                 current_generation: 0,
