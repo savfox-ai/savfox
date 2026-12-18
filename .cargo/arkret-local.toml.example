@@ -23,7 +23,7 @@ arkret-models-discovery = { path = "../../arkret-org/arkret-rust-sdk/crates/mode
 arkret-models-identity = { path = "../../arkret-org/arkret-rust-sdk/crates/models-identity" }
 arkret-models-integration = { path = "../../arkret-org/arkret-rust-sdk/crates/models-integration" }
 arkret-policy = { path = "../../arkret-org/arkret-rust-sdk/crates/policy" }
-arkret-push-policy = { path = "../../arkret-org/arkret-rust-sdk/crates/push-policy" }
+arkret-push = { path = "../../arkret-org/arkret-rust-sdk/crates/push" }
 arkret-retry = { path = "../../arkret-org/arkret-rust-sdk/crates/retry" }
 arkret-schema = { path = "../../arkret-org/arkret-rust-sdk/crates/schema" }
 arkret-signatures = { path = "../../arkret-org/arkret-rust-sdk/crates/signatures" }
