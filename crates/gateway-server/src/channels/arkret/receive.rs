@@ -1783,7 +1783,7 @@ async fn receive_cut(
         return Err(ScopeVisibilityPending.into());
     };
     let commit = last.commit();
-    commit.verify_commit_id_matches_content()?;
+    commit.validate_content_address()?;
     anyhow::ensure!(
         value.readable_floor.is_some()
             && commit.governance_generation == 0
