@@ -226,14 +226,32 @@ impl MemoryManager {
         Ok(chunks)
     }
 
+    async fn query_embedding(&self, query: &str) -> Result<Vec<f32>, MemoryError> {
+        // Reject stale indexes before calling the provider. Release the read
+        // guard during network IO and recheck the index before searching.
+        {
+            let storage = self.storage.read().await;
+            self.check_index(&storage).await?;
+        }
+        self.embed_texts_cached(&[query.to_owned()])
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| MemoryError::EmbeddingError("empty embedding response".to_owned()))
+    }
+
     pub async fn search(&self, query: &str) -> Result<Vec<MemorySearchResult>, MemoryError> {
+        if self.config.max_results == 0 {
+            return Ok(Vec::new());
+        }
+        let query_embedding = self.query_embedding(query).await?;
         let storage = self.storage.read().await;
         self.check_index(&storage).await?;
         let results = self
             .search
             .search(
                 &storage.for_index(self.index_meta()),
-                self.provider.as_ref(),
+                &query_embedding,
                 query,
                 self.config.max_results,
             )
@@ -244,12 +262,10 @@ impl MemoryManager {
     }
 
     pub async fn search_vector(&self, query: &str) -> Result<Vec<MemorySearchResult>, MemoryError> {
-        let query_embedding = self
-            .embed_texts_cached(&[query.to_owned()])
-            .await?
-            .into_iter()
-            .next()
-            .ok_or_else(|| MemoryError::EmbeddingError("empty embedding response".to_owned()))?;
+        if self.config.max_results == 0 {
+            return Ok(Vec::new());
+        }
+        let query_embedding = self.query_embedding(query).await?;
 
         let storage = self.storage.read().await;
         self.check_index(&storage).await?;
@@ -542,6 +558,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hybrid_and_vector_queries_share_embeddings_and_skip_zero_limits() {
+        let home = tempfile::tempdir().unwrap();
+        let (mut manager, _, calls) = manager(home.path()).await;
+        manager.search("cached").await.unwrap();
+        manager.search_vector("cached").await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        manager.config.max_results = 0;
+        assert!(manager.search("another").await.unwrap().is_empty());
+        assert!(manager.search_vector("another").await.unwrap().is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn sync_replaces_revisions_skips_unchanged_and_prunes_removed_sources() {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir(home.path().join("memory")).unwrap();
@@ -613,6 +642,8 @@ mod tests {
             next.config.chunk_overlap = overlap;
             next.file_sync = MemoryFileSync::new(home.path().join("memory"), 500, overlap);
             assert!(next.search("source").await.is_err());
+            assert!(next.search_vector("source").await.is_err());
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
             let result = next.sync_all().await;
             let db = next.storage.read().await;
             let meta = db.get_index_meta().await.unwrap().unwrap();

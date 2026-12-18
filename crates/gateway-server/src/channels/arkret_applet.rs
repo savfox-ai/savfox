@@ -5,7 +5,7 @@
 //! Device; management transactions never dispatch them to a model.
 //! Managed Principal custody and authoring use the shared bridge runtime.
 //!
-//! Routes use the canonical `/_arkret/edge/applet/...` paths.
+//! Routes use the canonical `/_arkret/edge/applets/...` paths.
 //! The signed destination Service header selects the configured Applet.
 
 use std::collections::HashMap;
@@ -559,7 +559,7 @@ pub(crate) fn arkret_principal_router() -> Router {
 }
 
 pub(crate) fn arkret_applet_router() -> Router {
-    Router::with_path("_arkret/edge/applet/{**operation}")
+    Router::with_path("_arkret/edge/applets/{**operation}")
         .get(applet_request)
         .post(applet_request)
 }
@@ -826,21 +826,21 @@ mod tests {
                 .push(arkret_applet_router())
                 .push(arkret_principal_router()),
         );
-        let mut response = TestClient::post("https://savfox.example/_arkret/edge/applet/unknown")
+        let mut response = TestClient::post("https://savfox.example/_arkret/edge/applets/unknown")
             .send(&service)
             .await;
         assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
         let problem: arkret::Problem = response.take_json().await.unwrap();
         assert_eq!(problem.code(), "unrecognized_endpoint");
         let mut response =
-            TestClient::get("https://savfox.example/_arkret/edge/applet/transactions")
+            TestClient::get("https://savfox.example/_arkret/edge/applets/transactions")
                 .send(&service)
                 .await;
         assert_eq!(response.status_code, Some(StatusCode::METHOD_NOT_ALLOWED));
         let problem: arkret::Problem = response.take_json().await.unwrap();
         assert_eq!(problem.code(), "method_not_allowed");
         let mut response =
-            TestClient::post("https://savfox.example/_arkret/edge/applet/transactions")
+            TestClient::post("https://savfox.example/_arkret/edge/applets/transactions")
                 .add_header("Destination-Service-Id", &applet.service_id, true)
                 .body("not-json")
                 .send(&service)
@@ -848,7 +848,7 @@ mod tests {
         assert_eq!(response.status_code, Some(StatusCode::BAD_REQUEST));
         let problem: arkret::Problem = response.take_json().await.unwrap();
         assert_eq!(problem.code(), "schema_violation");
-        let response = TestClient::post("https://savfox.example/_arkret/edge/applet/transactions")
+        let response = TestClient::post("https://savfox.example/_arkret/edge/applets/transactions")
             .add_header("Destination-Service-Id", &applet.service_id, true)
             .body(vec![
                 b' ';
@@ -858,20 +858,27 @@ mod tests {
             .send(&service)
             .await;
         assert_eq!(response.status_code, Some(StatusCode::PAYLOAD_TOO_LARGE));
-        for path in ["configuration", "managed-actors/author"] {
-            let mut response =
-                TestClient::post(format!("https://savfox.example/_arkret/edge/applet/{path}"))
-                    .add_header("Destination-Service-Id", &applet.service_id, true)
-                    .body("not-json")
-                    .send(&service)
-                    .await;
-            assert_eq!(
-                response.status_code,
-                Some(StatusCode::BAD_REQUEST),
-                "{path}"
-            );
+        // Managed authoring is not a public edge operation. The configuration
+        // command must still validate both its idempotency key and its body.
+        let retired =
+            TestClient::post("https://savfox.example/_arkret/edge/applets/managed-actors/author")
+                .add_header("Destination-Service-Id", &applet.service_id, true)
+                .body("not-json")
+                .send(&service)
+                .await;
+        assert_eq!(retired.status_code, Some(StatusCode::NOT_FOUND));
+        for key in [None, Some("invalid-configuration-body")] {
+            let mut request = TestClient::post(
+                "https://savfox.example/_arkret/edge/applets/configurations/execute",
+            )
+            .add_header("Destination-Service-Id", &applet.service_id, true);
+            if let Some(key) = key {
+                request = request.add_header("Idempotency-Key", key, true);
+            }
+            let mut response = request.body("not-json").send(&service).await;
+            assert_eq!(response.status_code, Some(StatusCode::BAD_REQUEST));
             let problem: arkret::Problem = response.take_json().await.unwrap();
-            assert_eq!(problem.code(), "schema_violation", "{path}");
+            assert_eq!(problem.code(), "schema_violation");
         }
         let mut response = TestClient::get("https://savfox.example/_arkret/describe")
             .add_header("Destination-Service-Id", &applet.service_id, true)

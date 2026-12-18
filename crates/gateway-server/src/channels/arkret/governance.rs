@@ -350,7 +350,6 @@ pub(super) async fn accepted_commit_roster(
         installation_nonce: None,
         full_manifest_digest: None,
         effective_scope: accepted.event.scope_ref.clone(),
-        mls_group_id: payload.mls_group_id()?,
         target_commit_event_ref: accepted.event.event_id.clone(),
         target_epoch: payload.next_epoch(),
         caller_actor_id: arkret::ActorId::account(account.actor_account_id.clone()),
@@ -390,14 +389,10 @@ pub(super) async fn accepted_commit_roster(
         .self_mls_group_state_material(&material_request)
         .await?
         .into_value()?;
-    let sidecar_origin = if let arkret::ScopeRef::Sidecar { sidecar_id } = &accepted.event.scope_ref
-    {
-        let (owner, creation) = http
-            .sidecar_creation(&arkret::StreamRef::Sidecar {
-                sidecar_id: sidecar_id.clone(),
-            })
-            .await?;
-        Some((owner, creation.encryption_mode))
+    let stream = accepted.event.stream_ref()?;
+    let project = http.project_for_stream(&stream).await?;
+    let sidecar_origin = if stream.realm_id() != Some(&project) {
+        Some(http.sidecar_roster_origin(&stream, &project).await?)
     } else {
         None
     };

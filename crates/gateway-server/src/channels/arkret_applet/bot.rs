@@ -105,7 +105,10 @@ impl NativeRealmBotReplies {
                 return Ok(());
             }
             NativeReplyPreparation::InFlight => anyhow::bail!("native Bot request still in flight"),
-            NativeReplyPreparation::OutputRetained(text) => text,
+            // The worker flushes retained output before draining the input.
+            // Do not retry it twice in one tick. Acknowledging the exact
+            // durable input lets the receive loop install the next MLS epoch.
+            NativeReplyPreparation::OutputRetained(_) => return Ok(()),
             NativeReplyPreparation::Ready => {
                 recipient.validate_current().await?;
                 self.check_active()?;

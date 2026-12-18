@@ -50,6 +50,8 @@ model IDs retain their namespaces. Mobile navigation also uses a Sapid drawer.
 Configuration secondary actions are grouped
 under “More actions”; phones use a section picker and a bottom save bar.
 
+The installer lists packages by their full relative name, such as `github.com/org/repo`. A namespace directory cannot be uninstalled as a package. Bundled skills belong to the containing package unless they have their own installation manifest. Nested SKILL.md files belong to the parent skill unless independently registered. The installer skips the legacy skills/registry checkout and packages whose manifests are unreadable or disagree with their installation path.
+
 ## Starting the Gateway
 
 ```bash
@@ -112,7 +114,6 @@ curl -X POST http://localhost:18881/api/token/validate \
 | `/api/exec/approval/*` | GET/POST | Execution approval management |
 | `/v1/chat/completions` | POST | OpenAI-compatible chat API |
 | `/v1/responses` | POST | OpenResponses API |
-| `/tools/invoke` | POST | Tool invocation endpoint |
 
 ### Chat completion streaming limits
 
@@ -295,8 +296,8 @@ Schedule recurring tasks via the WebSocket API:
   "method": "cron.add",
   "params": {
     "name": "daily-report",
-    "schedule": { "type": "cron", "expr": "0 9 * * *" },
-    "payload": { "type": "agentTurn", "prompt": "Generate the daily status report" }
+    "schedule": { "kind": "cron", "expression": "0 0 9 * * *" },
+    "payload": { "type": "agent_turn", "message": "Generate the daily status report" }
   }
 }
 ```
@@ -306,6 +307,17 @@ Schedule types:
 - `every` — Repeat at a fixed interval
 - `cron` — Standard cron expression
 
+The gateway reports a successful cron add, update or removal after replacing
+`$SAVFOX_HOME/cron/jobs.json` atomically. A storage failure returns JSON-RPC
+error `-32603` or HTTP `500` and leaves the last committed jobs in memory.
+If the file cannot be loaded, repair it before retrying. If the file changed
+outside the running scheduler, verify its contents and restart the gateway.
+A repeated trigger for a running job returns an error (HTTP `409`).
+
 ## Rate Limiting
 
 The gateway includes a token-bucket rate limiter to prevent abuse. Rate limits are applied per-token and can be configured as needed.
+
+## Tool invocation
+
+The gateway no longer exposes `POST /tools/invoke` or `tools.invoke`. Use `POST /api/agent` to delegate work. An agent reply does not confirm that a particular tool executed.

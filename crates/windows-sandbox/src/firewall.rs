@@ -194,7 +194,7 @@ fn configure_rule(
             format!("LocalUserAuthorizedList (read-back) failed: {err:?}"),
         ))
     })?;
-    let actual_str = actual.to_string();
+    let actual_str = String::from_utf16_lossy(&actual);
     if !actual_str.contains(offline_sid) {
         return Err(anyhow::Error::new(SetupFailure::new(
             SetupErrorCode::HelperFirewallRuleVerifyFailed,

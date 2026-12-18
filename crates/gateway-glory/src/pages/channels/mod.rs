@@ -835,10 +835,10 @@ fn build_channel_types() -> Vec<ChannelTypeInfo> {
                     key: "verificationMethod".into(),
                     label: "Runtime key DID URL".into(),
                     field_type: FieldType::Text,
-                    placeholder: "did:web:agent.example#key-1".into(),
+                    placeholder: "did:key:z6Mk…#runtime-1".into(),
                     secret: false,
                     required: false,
-                    help: "Complete did:*#fragment for this runtime key. Its DID controller must project to the stable Agent ID shown by the Inkson pairing; Savfox never constructs it from an Agent ID or device ID.",
+                    help: "Use the complete did:key URL from the approved connection. The runtime fragment must differ from the birth key.",
                 },
                 ConfigField {
                     key: "authorizedEventRef".into(),
@@ -859,13 +859,40 @@ fn build_channel_types() -> Vec<ChannelTypeInfo> {
                     help: "Savfox generates the local runtime key when needed and builds the internal approval payload for Inkson.",
                 },
                 ConfigField {
-                    key: "authorizationResult".into(),
-                    label: "Approval result (internal)".into(),
+                    key: "runtimeTarget".into(),
+                    label: "Trusted Agent target".into(),
                     field_type: FieldType::Textarea,
                     placeholder: String::new(),
                     secret: false,
                     required: false,
-                    help: "Internal compatibility slot for an authorization event returned by Inkson after approval.",
+                    help: "Paste the five-field provision receipt from the controller after independently selecting the Station URL and service ID.",
+                },
+                ConfigField {
+                    key: "authBaseUrl".into(),
+                    label: "Account Authority deployment URL".into(),
+                    field_type: FieldType::Text,
+                    placeholder: "https://auth.example.org/tenant/".into(),
+                    secret: false,
+                    required: false,
+                    help: "The Account Authority base from the accepted target, including its deployment path.",
+                },
+                ConfigField {
+                    key: "authorityCommitId".into(),
+                    label: "Authorization Commit".into(),
+                    field_type: FieldType::Text,
+                    placeholder: "ak:stream_commit:...".into(),
+                    secret: false,
+                    required: false,
+                    help: "The Commit covering the approved authorization Event.",
+                },
+                ConfigField {
+                    key: "authorizationResult".into(),
+                    label: "Approved connection".into(),
+                    field_type: FieldType::Textarea,
+                    placeholder: String::new(),
+                    secret: false,
+                    required: false,
+                    help: "Paste the eight-field connection from the controller. It must exactly match the previously selected target.",
                 },
                 ConfigField {
                     key: "unbind".into(),
@@ -1509,6 +1536,27 @@ fn remember_arkret_scope_candidate(
             }
         }
     }
+    // Keep the target that produced the local claim distinct from the
+    // editable text fields and the later controller connection.
+    let target_key = field_value_key(channel_id, "__claimTarget");
+    let target = json!([
+        patch["baseUrl"],
+        patch["authBaseUrl"],
+        patch["serviceId"],
+        patch["agentId"],
+        patch["controllerAccountId"],
+        patch["principalControlRealmId"],
+        patch["keyRef"]
+    ])
+    .to_string();
+    if snapshot
+        .get(&target_key)
+        .is_some_and(|prior| prior != &target)
+    {
+        return Err("The selected target or runtime key changed after the claim.".into());
+    }
+    snapshot.insert(target_key.clone(), target.clone());
+    values.insert(target_key, target);
     let serialized = scope.to_string();
     snapshot.insert(key.clone(), serialized.clone());
     values.insert(key, serialized);
@@ -1531,6 +1579,15 @@ fn channel_form_id(
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| compute_channel_id(channel_name, channel_id))
+}
+
+fn arkret_form_instance(values: &std::collections::HashMap<String, String>) -> String {
+    let name = values
+        .get(&channel_name_key("arkret"))
+        .map(String::as_str)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("default");
+    channel_form_id("arkret", name, values)
 }
 
 fn router_mode_key(channel_id: &str) -> String {
@@ -2171,7 +2228,11 @@ fn field_display_required(
         }
         if matches!(
             field.key.as_str(),
-            "serviceId" | "agentId" | "principalControlRealmId" | "controllerAccountId"
+            "serviceId"
+                | "agentId"
+                | "principalControlRealmId"
+                | "controllerAccountId"
+                | "authBaseUrl"
         ) {
             return mode != "applet";
         }
@@ -2193,6 +2254,9 @@ fn is_arkret_account_only_field(field_key: &str) -> bool {
             | "send"
             | "requestedScope"
             | "authorizedEventRef"
+            | "authBaseUrl"
+            | "authorityCommitId"
+            | "runtimeTarget"
             | "authorizationResult"
             | "runtimeKeyRequest"
             | "deliveryMode"
@@ -2244,6 +2308,7 @@ fn is_arkret_helper_field(field_key: &str) -> bool {
         "advanced"
             | "namespaceRealms"
             | "namespaceHandles"
+            | "runtimeTarget"
             | "authorizationResult"
             | "runtimeKeyRequest"
             | "unbind"
@@ -2303,9 +2368,6 @@ fn field_is_visible(
         if is_arkret_applet_only_field(&field.key) && arkret_mode != "applet" {
             return false;
         }
-        if field.key == "authorizationResult" && arkret_mode != "applet" {
-            return false;
-        }
         if is_arkret_advanced_field(&field.key, &arkret_mode) {
             return arkret_advanced_enabled(channel_id, values);
         }
@@ -2355,6 +2417,11 @@ fn build_arkret_channel_patch(
 ) -> Result<Value, String> {
     let mut patch = json!({});
     let mode = current_arkret_mode(channel_id, values);
+    let mut normalized = values.clone();
+    if mode == "agent" {
+        import_arkret_runtime_delivery(channel_id, &mut normalized)?;
+    }
+    let values = &normalized;
     patch["mode"] = json!(mode);
 
     for field in fields {
@@ -2525,19 +2592,6 @@ fn apply_arkret_hidden_agent_runtime_values(
         patch["verificationMethod"] = json!(value);
     }
 
-    let authorized_event_ref = values
-        .get(&field_value_key(channel_id, "authorizedEventRef"))
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            values
-                .get(&field_value_key(channel_id, "authorizationResult"))
-                .and_then(|value| extract_arkret_authorized_event_ref(value))
-        });
-    if let Some(authorized_event_ref) = authorized_event_ref {
-        patch["authorizedEventRef"] = json!(authorized_event_ref);
-    }
     if let Some(value) = values
         .get(&field_value_key(channel_id, "signerResolutionEvidenceRef"))
         .map(|value| value.trim())
@@ -2704,60 +2758,104 @@ fn patch_value_empty(value: Option<&Value>) -> bool {
     }
 }
 
-fn extract_arkret_authorized_event_ref(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Ok(value) = serde_json::from_str::<Value>(trimmed)
-        && let Some(event_ref) = find_arkret_authorized_event_ref_in_value(&value)
-    {
-        return Some(event_ref);
-    }
-    find_arkret_event_ref_in_text(trimmed)
-}
-
-fn find_arkret_authorized_event_ref_in_value(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) => find_arkret_event_ref_in_text(text),
-        Value::Array(items) => items
-            .iter()
-            .find_map(find_arkret_authorized_event_ref_in_value),
-        Value::Object(map) => {
-            for key in [
-                "authorized_event_ref",
-                "authorizedEventRef",
-                "authorization_event_ref",
-                "authorizationEventRef",
-                "event_id",
-                "eventId",
-                "ref",
-            ] {
-                if let Some(value) = map.get(key)
-                    && let Some(event_ref) = find_arkret_authorized_event_ref_in_value(value)
+/// Strict, typed local deliveries. Do not search pasted text or nested JSON
+/// for an authorization; an approved connection cannot choose its own target.
+fn import_arkret_runtime_delivery(
+    id: &str,
+    values: &mut std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    use arkret_models_collaboration::agent_operations::{
+        AgentRuntimeConnectionConfig, AgentRuntimeTargetConfig,
+    };
+    let read = |fields: &std::collections::HashMap<String, String>, name: &str| {
+        fields
+            .get(&field_value_key(id, name))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(raw) = read(values, "runtimeTarget") {
+        let target: AgentRuntimeTargetConfig =
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid controller target: {e}"))?;
+        if read(values, "baseUrl").as_deref() != Some(&target.station_base_url)
+            || read(values, "serviceId").as_deref()
+                != Some(target.agent_account_id.station_id.as_str())
+            || target.agent_account_id.station_id != target.controller_account_id.station_id
+            || !target
+                .agent_account_id
+                .principal_id
+                .as_str()
+                .starts_with("ak:did_core:key:")
+        {
+            return Err("Select the matching trusted Station base and service ID before importing a target.".into());
+        }
+        for (name, value) in [
+            ("agentId", target.agent_account_id.principal_id.to_string()),
+            ("authBaseUrl", target.auth_base_url),
+            (
+                "principalControlRealmId",
+                target.principal_control_realm_id.to_string(),
+            ),
+            (
+                "controllerAccountId",
+                json!(target.controller_account_id).to_string(),
+            ),
+        ] {
+            if let Some(existing) = read(values, name) {
+                if existing != value
+                    && !(name == "controllerAccountId"
+                        && serde_json::from_str::<arkret_wire::AccountId>(&existing)
+                            .ok()
+                            .as_ref()
+                            == Some(&target.controller_account_id))
                 {
-                    return Some(event_ref);
+                    return Err(format!("Target does not match the selected {name}."));
                 }
+            } else {
+                values.insert(field_value_key(id, name), value);
             }
-            map.values()
-                .find_map(find_arkret_authorized_event_ref_in_value)
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => None,
-    }
-}
-
-fn find_arkret_event_ref_in_text(text: &str) -> Option<String> {
-    for (start, _) in text.match_indices("ak:event:") {
-        let rest = &text[start..];
-        let end = rest
-            .find(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, ':' | '-' | '_')))
-            .unwrap_or(rest.len());
-        let candidate = rest[..end].trim();
-        if candidate.len() > "ak:event:".len() {
-            return Some(candidate.to_owned());
         }
     }
-    None
+    if let Some(raw) = read(values, "authorizationResult") {
+        let approved: AgentRuntimeConnectionConfig = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid controller connection: {e}"))?;
+        let controller = read(values, "controllerAccountId")
+            .and_then(|s| serde_json::from_str::<arkret_wire::AccountId>(&s).ok())
+            .ok_or("Select an exact controller Account before importing approval.")?;
+        let target: AgentRuntimeTargetConfig = serde_json::from_value(json!({
+            "station_base_url": read(values, "baseUrl"),
+            "auth_base_url": read(values, "authBaseUrl"),
+            "agent_account_id": {
+                "station_id": read(values, "serviceId"),
+                "principal_id": read(values, "agentId"),
+            },
+            "controller_account_id": controller,
+            "principal_control_realm_id": read(values, "principalControlRealmId"),
+        }))
+        .map_err(|e| format!("Incomplete trusted Agent target: {e}"))?;
+        approved
+            .require_target(&target)
+            .map_err(|e| e.to_string())?;
+        for (name, value) in [
+            (
+                "verificationMethod",
+                approved.verification_method.to_string(),
+            ),
+            (
+                "authorizedEventRef",
+                approved.authorized_event_ref.to_string(),
+            ),
+            (
+                "authorityCommitId",
+                approved.authority_commit_id.to_string(),
+            ),
+        ] {
+            if read(values, name).is_some_and(|known| known != value) {
+                return Err(format!("Approved connection conflicts with {name}."));
+            }
+            values.insert(field_value_key(id, name), value);
+        }
+    }
+    Ok(())
 }
 
 fn default_channel_values(
@@ -2808,14 +2906,57 @@ fn arkret_agent_is_bound(
     let finalization_incomplete = values
         .get(&arkret_pairing_state_key(channel_id))
         .is_some_and(|state| matches!(state.as_str(), "finalizing" | "save_failed"));
-    has_authorization && !finalization_incomplete
+    // A pasted event ref is a candidate until runtime_self has been verified
+    // and the gateway has acknowledged persistence of the complete binding.
+    has_authorization
+        && !finalization_incomplete
+        && values
+            .get(&saved_arkret_binding_key(channel_id))
+            .is_some_and(|saved| saved == "true")
 }
 
 fn arkret_runtime_key_claim_can_sign(
     channel_id: &str,
     values: &std::collections::HashMap<String, String>,
 ) -> bool {
-    ["baseUrl", "serviceId", "agentId", "principalControlRealmId", "controllerAccountId"]
+    let mut fields = values.clone();
+    if import_arkret_runtime_delivery(channel_id, &mut fields).is_err() {
+        return false;
+    }
+    let values = &fields;
+    [
+        "baseUrl",
+        "authBaseUrl",
+        "serviceId",
+        "agentId",
+        "principalControlRealmId",
+        "controllerAccountId",
+    ]
+    .into_iter()
+    .all(|field| {
+        values
+            .get(&field_value_key(channel_id, field))
+            .map(|value| value.trim())
+            .is_some_and(|value| !value.is_empty())
+    })
+}
+
+fn arkret_runtime_self_can_verify(
+    channel_id: &str,
+    values: &std::collections::HashMap<String, String>,
+) -> bool {
+    let mut fields = values.clone();
+    if import_arkret_runtime_delivery(channel_id, &mut fields).is_err() {
+        return false;
+    }
+    let values = &fields;
+    arkret_runtime_key_claim_can_sign(channel_id, values)
+        && [
+            "keyRef",
+            "verificationMethod",
+            "authorizedEventRef",
+            "authorityCommitId",
+        ]
         .into_iter()
         .all(|field| {
             values
@@ -2823,21 +2964,6 @@ fn arkret_runtime_key_claim_can_sign(
                 .map(|value| value.trim())
                 .is_some_and(|value| !value.is_empty())
         })
-}
-
-fn arkret_runtime_self_can_verify(
-    channel_id: &str,
-    values: &std::collections::HashMap<String, String>,
-) -> bool {
-    arkret_runtime_key_claim_can_sign(channel_id, values)
-        && ["keyRef", "verificationMethod", "authorizedEventRef"]
-            .into_iter()
-            .all(|field| {
-                values
-                    .get(&field_value_key(channel_id, field))
-                    .map(|value| value.trim())
-                    .is_some_and(|value| !value.is_empty())
-            })
 }
 
 /// Build local keyring generation parameters from the configured target identity.
@@ -2973,8 +3099,10 @@ mod tests {
         let (fields, mut values) = agent_scope_form();
         let mut scope = savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap();
         scope.reverse();
-        assert!(!scope.iter().any(|action| action == arkret_wire::ServiceOperationId::SELF_REALM_READ_STREAMS_V1));
-        scope.push(arkret_wire::ServiceOperationId::SELF_REALM_READ_STREAMS_V1.to_owned());
+        assert!(!scope.iter().any(
+            |action| action == arkret_wire::ServiceOperationId::SELF_REALM_STREAM_READ_LIST_V1
+        ));
+        scope.push(arkret_wire::ServiceOperationId::SELF_REALM_STREAM_READ_LIST_V1.to_owned());
         values.insert(saved_channel_id_key("arkret"), "saved-agent".to_owned());
         values.insert(
             field_value_key("arkret", "requestedScope"),
@@ -3058,6 +3186,25 @@ mod tests {
     }
 
     #[test]
+    fn approved_connection_cannot_change_the_claim_target_or_vault_reference() {
+        let (fields, mut values) = agent_scope_form();
+        let mut snapshot = values.clone();
+        let mut request = build_channel_patch("arkret", &fields, &snapshot).unwrap();
+        remember_arkret_scope_candidate("arkret", &request, &mut snapshot, &mut values).unwrap();
+        request["authBaseUrl"] = json!("https://account.example.org/new");
+        assert!(
+            remember_arkret_scope_candidate("arkret", &request, &mut snapshot, &mut values)
+                .is_err()
+        );
+        request["authBaseUrl"] = Value::Null;
+        request["keyRef"]["account"] = json!("other-runtime");
+        assert!(
+            remember_arkret_scope_candidate("arkret", &request, &mut snapshot, &mut values)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn arkret_agent_scope_approval_finalizes_the_exact_original_candidate() {
         let (fields, mut values) = agent_scope_form();
         let mut snapshot = values.clone();
@@ -3135,6 +3282,8 @@ mod tests {
             field_value_key("arkret", "deliveryMode"),
             "interactive_chat".to_owned(),
         );
+        assert!(build_channel_patch("arkret", &fields, &values).is_err());
+        values.insert(saved_arkret_binding_key("arkret"), "true".into());
         let patch = build_channel_patch("arkret", &fields, &values).unwrap();
         assert_eq!(patch["deliveryMode"], "interactive_chat");
         assert_eq!(patch["requestedScope"], json!(scope));
@@ -3321,6 +3470,8 @@ mod tests {
                 .to_string(),
         );
 
+        assert!(!arkret_agent_is_bound("arkret", &values));
+        values.insert(saved_arkret_binding_key("arkret"), "true".to_owned());
         assert!(arkret_agent_is_bound("arkret", &values));
 
         values.insert(arkret_pairing_state_key("arkret"), "finalizing".to_owned());
@@ -3352,7 +3503,8 @@ mod tests {
         assert!(visible("verificationMethod"));
         assert!(visible("authorizedEventRef"));
         assert!(visible("runtimeKeyRequest"));
-        assert!(!visible("authorizationResult"));
+        assert!(visible("authorizationResult"));
+        assert!(visible("runtimeTarget"));
         assert!(!visible("keyRef"));
         assert!(!visible("advanced"));
         assert!(!visible("arkretServerDid"));
@@ -3391,7 +3543,46 @@ mod tests {
     }
 
     #[test]
-    fn arkret_agent_hides_approval_result_internal_field() {
+    fn typed_agent_import_keeps_the_pinned_target_and_rejects_nested_or_duplicate_fields() {
+        let mut values = std::collections::HashMap::new();
+        let id = "arkret";
+        let station = "ak:did_core:web:station.example";
+        values.insert(
+            field_value_key(id, "baseUrl"),
+            "https://station.example/a/".into(),
+        );
+        values.insert(field_value_key(id, "serviceId"), station.into());
+        let mut approved = json!({
+            "station_base_url": "https://station.example/a/",
+            "auth_base_url": "https://auth.example/b/",
+            "agent_account_id": {"principal_id":"ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG","station_id":station},
+            "controller_account_id": {"principal_id":"ak:did_core:web:owner.example","station_id":station},
+            "principal_control_realm_id":"ak:realm:Ac1aCK8aQdnkYImvdH3DFjq4jDCP198pXYWCGzGuVyj5"
+        });
+        values.insert(field_value_key(id, "runtimeTarget"), approved.to_string());
+        import_arkret_runtime_delivery(id, &mut values).unwrap();
+        approved["authorized_event_ref"] =
+            json!("ak:event:ARTzU1T6HTPffn8VGBicK6XWx4KIC4PXvv0NX-EMSj4G");
+        approved["authority_commit_id"] = json!(arkret_wire::StreamCommitId::from_digest([9; 32]));
+        approved["verification_method"] =
+            json!("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime");
+        let key = field_value_key(id, "authorizationResult");
+        values.insert(key.clone(), approved.to_string());
+        import_arkret_runtime_delivery(id, &mut values).unwrap();
+        for invalid in [
+            json!({"nested":approved}).to_string(),
+            approved
+                .to_string()
+                .replacen('{', r#"{"auth_base_url":"https://auth.example/b/","#, 1),
+            approved.to_string().replace("/b/", "/c/"),
+        ] {
+            values.insert(key.clone(), invalid);
+            assert!(import_arkret_runtime_delivery(id, &mut values).is_err());
+        }
+    }
+
+    #[test]
+    fn arkret_agent_accepts_typed_controller_connection() {
         let fields = arkret_fields();
         let mut values = default_channel_values("arkret", &fields);
         insert_controller_account(&mut values);
@@ -3400,14 +3591,14 @@ mod tests {
             .find(|field| field.key == "authorizationResult")
             .expect("authorizationResult");
 
-        assert!(!field_is_visible("arkret", field, &values));
+        assert!(field_is_visible("arkret", field, &values));
 
         values.insert(
             field_value_key("arkret", "runtimeKeyRequest"),
             r#"{"pairing_request_id":"pair-123"}"#.to_owned(),
         );
 
-        assert!(!field_is_visible("arkret", field, &values));
+        assert!(field_is_visible("arkret", field, &values));
     }
 
     #[test]
@@ -3511,6 +3702,11 @@ mod tests {
             field_value_key("arkret", "principalControlRealmId"),
             "ak:realm:01904100-0000-7000-8000-000000000001".to_owned(),
         );
+        assert!(!arkret_runtime_key_claim_can_sign("arkret", &values));
+        values.insert(
+            field_value_key("arkret", "authBaseUrl"),
+            "https://auth.example/".into(),
+        );
         assert!(arkret_runtime_key_claim_can_sign("arkret", &values));
         assert!(!arkret_runtime_self_can_verify("arkret", &values));
         values.insert(
@@ -3530,6 +3726,11 @@ mod tests {
             field_value_key("arkret", "requestedScope"),
             json!(savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap())
                 .to_string(),
+        );
+        assert!(!arkret_runtime_self_can_verify("arkret", &values));
+        values.insert(
+            field_value_key("arkret", "authorityCommitId"),
+            arkret_wire::StreamCommitId::from_digest([9; 32]).to_string(),
         );
         assert!(arkret_runtime_self_can_verify("arkret", &values));
     }
@@ -3613,9 +3814,8 @@ mod tests {
                 .to_owned(),
         );
         values.insert(
-            field_value_key("arkret", "authorizationResult"),
-            r#"{"authorized_event_ref":"ak:event:01904100-0000-8000-8000-000000000099"}"#
-                .to_owned(),
+            field_value_key("arkret", "authorizedEventRef"),
+            "ak:event:01904100-0000-8000-8000-000000000099".to_owned(),
         );
         values.insert(
             field_value_key("arkret", "requestedScope"),
@@ -3658,7 +3858,10 @@ mod tests {
             json!(savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap())
         );
         assert_eq!(patch["baseUrl"], json!("https://arkret.example.org"));
-        assert_eq!(patch["serviceId"], json!("ak:did_core:web:arkret.example.org"));
+        assert_eq!(
+            patch["serviceId"],
+            json!("ak:did_core:web:arkret.example.org")
+        );
         assert_eq!(patch["agentId"], json!("ak:did_core:web:agent.example"));
         assert_eq!(
             patch["principalControlRealmId"],

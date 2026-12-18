@@ -115,6 +115,11 @@ async fn arkret_inbound_routing_scope(
         "Arkret inbound event is missing its trusted sender"
     );
     let conversation = crate::arkret_delivery::RemoteConversationKey {
+        private_exchange: meta.reply_target.as_deref().is_some_and(|target| {
+            savfox_channels::arkret::split_sidecar_reply_target(target)
+                .1
+                .is_some()
+        }),
         channel_config_id: config_id.to_owned(),
         account_id: account_id.to_owned(),
         realm_id: realm_id.to_owned(),
@@ -482,7 +487,7 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
         start_meta.remote_stream_ref.as_ref(),
     ) {
         (Some(config), Some(account), Some(realm), Some(stream)) => {
-            matches!(stream, arkret::StreamRef::Sidecar { .. })
+            stream.realm_id().is_none_or(|id| id.as_str() != realm)
                 || savfox_channels::arkret::FileArkretCryptoStore::for_account(
                     &gateway_channel.config().savfox_home,
                     config,
@@ -566,6 +571,13 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
                 .ensure_binding(
                     &tracked.session_id,
                     crate::arkret_delivery::RemoteConversationKey {
+                        private_exchange: start_meta.reply_target.as_deref().is_some_and(
+                            |target| {
+                                savfox_channels::arkret::split_sidecar_reply_target(target)
+                                    .1
+                                    .is_some()
+                            },
+                        ),
                         channel_config_id: config_id.to_owned(),
                         account_id: account_id.to_owned(),
                         realm_id: realm_id.to_owned(),
@@ -1492,6 +1504,7 @@ mod tests {
         let event = arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [17; 32]);
         let realm = arkret::RealmId::from_event_id(&event);
         let conversation = RemoteConversationKey {
+            private_exchange: false,
             channel_config_id: "support".to_owned(),
             account_id: "agent-account".to_owned(),
             realm_id: realm.to_string(),

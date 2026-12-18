@@ -89,14 +89,14 @@ async fn end_to_end_login_flow_persists_openai_provider_store_file() -> Result<(
     // Seed the ChatGPT provider auth file with stale credentials that should be overwritten.
     let stale_auth = serde_json::json!({
         "version": 2,
-        "provider_id": "chatgpt",
-        "name": "ChatGPT",
+        "provider_id": "openai",
+        "name": "OpenAI",
         "auth": {
             "type": "chatgpt_oauth",
             "env_key": "OPENAI_API_KEY",
             "api_key": "sk-stale",
             "tokens": {
-                "id_token": "stale.header.payload",
+                "id_token": "e30.e30.c2ln",
                 "access_token": "stale-access",
                 "refresh_token": "stale-refresh",
                 "account_id": "stale-acc"

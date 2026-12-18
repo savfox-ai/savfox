@@ -181,6 +181,12 @@ fn get_or_generate_ed25519_key_ref_in_store(
     Ok(ArkretKeyRef::Keyring { service, account })
 }
 
+pub fn runtime_verifying_key_bytes(key_ref: &ArkretKeyRef) -> anyhow::Result<[u8; 32]> {
+    Ok(load_ed25519_signing_key(key_ref)?
+        .verifying_key()
+        .to_bytes())
+}
+
 pub(crate) fn load_ed25519_signing_key(key_ref: &ArkretKeyRef) -> anyhow::Result<SigningKey> {
     let mut seed = load_seed_array(key_ref)?;
     let signing_key = SigningKey::from_bytes(&seed);
@@ -188,55 +194,33 @@ pub(crate) fn load_ed25519_signing_key(key_ref: &ArkretKeyRef) -> anyhow::Result
     Ok(signing_key)
 }
 
-/// Sign the canonical typed MLS KeyPackage upload request with the runtime key.
-pub fn sign_keypackages_upload_request(
+/// Verify the frozen signed receipt before sending it, including after a restart.
+pub fn verify_keypackages_consume_request(
     key_ref: &ArkretKeyRef,
     verification_method: &str,
-    unsigned: &arkret::KeyPackagesUploadFields,
-) -> anyhow::Result<arkret::KeyOperationSignature> {
-    let mut seed = load_seed_array(key_ref)?;
-    let result = arkret::sign_keypackages_upload_request(unsigned, verification_method, &seed);
-    seed.zeroize();
-    result.context("arkret signer: sign canonical KeyPackage upload request")
-}
-
-/// Sign the canonical typed MLS KeyPackage consume request with the runtime key.
-pub fn sign_keypackages_consume_request(
-    key_ref: &ArkretKeyRef,
-    verification_method: &str,
-    unsigned: &arkret::KeyPackagesConsumeFields,
-) -> anyhow::Result<arkret::KeyOperationSignature> {
-    let mut seed = load_seed_array(key_ref)?;
-    let result = arkret::sign_keypackages_consume_request(unsigned, verification_method, &seed);
-    seed.zeroize();
-    result.context("arkret signer: sign canonical KeyPackage consume request")
-}
-
-/// Sign the canonical typed MLS KeyPackage revoke request with the runtime key.
-///
-/// Used when an Agent runtime is unbound: the still-current authorization signs
-/// the revoke so the old pool fails closed before the binding is replaced.
-pub fn sign_keypackages_revoke_request(
-    key_ref: &ArkretKeyRef,
-    verification_method: &str,
-    unsigned: &arkret::KeyPackagesRevokeFields,
-) -> anyhow::Result<arkret::KeyOperationSignature> {
-    let mut seed = load_seed_array(key_ref)?;
-    let result = arkret::sign_keypackages_revoke_request(unsigned, verification_method, &seed);
-    seed.zeroize();
-    result.context("arkret signer: sign canonical KeyPackage revoke request")
+    receipt: &arkret::RecipientMlsDurableReceipt,
+) -> anyhow::Result<()> {
+    receipt.validate_shape().map_err(anyhow::Error::msg)?;
+    let key = load_ed25519_signing_key(key_ref)?;
+    arkret::verify_keypackage_signing_input(
+        &key.verifying_key().to_bytes(),
+        verification_method,
+        &receipt.canonical_signing_bytes()?,
+        &receipt.signature,
+    )
+    .context("arkret signer: verify frozen KeyPackage receipt")
 }
 
 /// Build the canonical Agent runtime public-key DTO for this runtime key.
 ///
-/// The DTO is the SDK type [`arkret::PublicKey`], never a hand-written JSON
-/// object: its field names are part of the digest preimage, so an ad-hoc
+/// The DTO is the SDK type [`arkret_models_collaboration::agent_scope::AgentRuntimePublicKey`],
+/// never a hand-written JSON object: its field names are part of the digest preimage, so an ad-hoc
 /// `json!` here silently diverges from every peer that speaks the same
 /// profile (the SDK's own `algorithm` field, for instance, is not `alg`).
 pub fn ed25519_runtime_public_key(
     key_ref: &ArkretKeyRef,
     verification_method: &str,
-) -> anyhow::Result<arkret::PublicKey> {
+) -> anyhow::Result<arkret_models_collaboration::agent_scope::AgentRuntimePublicKey> {
     let signing_key = load_ed25519_signing_key(key_ref)?;
     runtime_public_key_from_signing_key(&signing_key, verification_method)
 }
@@ -244,20 +228,23 @@ pub fn ed25519_runtime_public_key(
 pub(super) fn runtime_public_key_from_signing_key(
     signing_key: &SigningKey,
     verification_method: &str,
-) -> anyhow::Result<arkret::PublicKey> {
-    Ok(arkret::PublicKey {
-        kty: arkret::NonEmptyString::new("OKP")
-            .map_err(|reason| anyhow::anyhow!("arkret signer: public_key.kty: {reason}"))?,
-        kid: arkret::NonEmptyString::new(verification_method.to_owned())
-            .map_err(|reason| anyhow::anyhow!("arkret signer: public_key.kid: {reason}"))?,
-        algorithm: arkret::NonEmptyString::new("Ed25519")
-            .map_err(|reason| anyhow::anyhow!("arkret signer: public_key.algorithm: {reason}"))?,
-        key: arkret::Base64UrlString::new(arkret::base64url_encode(
-            signing_key.verifying_key().to_bytes(),
-        ))
-        .map_err(|reason| anyhow::anyhow!("arkret signer: public_key.key: {reason}"))?,
-        key_digest: None,
-    })
+) -> anyhow::Result<arkret_models_collaboration::agent_scope::AgentRuntimePublicKey> {
+    Ok(
+        arkret_models_collaboration::agent_scope::AgentRuntimePublicKey {
+            kty: arkret::NonEmptyString::new("OKP")
+                .map_err(|reason| anyhow::anyhow!("arkret signer: public_key.kty: {reason}"))?,
+            verification_method: arkret::DidUrl::new(verification_method.to_owned()).map_err(
+                |reason| anyhow::anyhow!("arkret signer: public_key.verification_method: {reason}"),
+            )?,
+            algorithm: arkret::NonEmptyString::new("Ed25519").map_err(|reason| {
+                anyhow::anyhow!("arkret signer: public_key.algorithm: {reason}")
+            })?,
+            key: arkret::Base64UrlString::new(arkret::base64url_encode(
+                signing_key.verifying_key().to_bytes(),
+            ))
+            .map_err(|reason| anyhow::anyhow!("arkret signer: public_key.key: {reason}"))?,
+        },
+    )
 }
 
 /// Return the canonical public-key digest for diagnostics and authorization
@@ -398,11 +385,15 @@ mod tests {
 
     fn test_recipient_durable_receipt() -> arkret::RecipientMlsDurableReceipt {
         arkret::RecipientMlsDurableReceipt {
-            domain: arkret::NonEmptyString::new("ak.recipient-mls-durable-receipt.v1").unwrap(),
-            claim_request_id: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
-            keypackage_ref: arkret::NonEmptyString::new(
-                "ak:mls:kp:01904100-0000-7000-8000-000000000001",
+            claim_id: arkret::identifiers::KeypackageClaimId::new(
+                "ak:keypackage_claim:01904100-0000-7000-8000-000000000001",
             )
+            .unwrap(),
+            domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1").unwrap(),
+            claim_request_id: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
+            keypackage_ref: arkret::NonEmptyString::new(arkret::canonical::sha256_digest(
+                b"recipient-keypackage",
+            ))
             .unwrap(),
             recipient: arkret::RecipientMlsDurableSigner::Device {
                 recipient_account_id: arkret::AccountId::new(
@@ -422,14 +413,6 @@ mod tests {
                 )
                 .unwrap(),
             },
-            mls_group_id: arkret::ScopeRef::Realm {
-                realm_id: arkret::RealmId::new(
-                    "ak:realm:AY789mrKRCQEVlbVgiTgLdjVO5oCMJiUCrF-D-JlRNxI",
-                )
-                .unwrap(),
-            }
-            .canonical_mls_group_id()
-            .unwrap(),
             mls_epoch: 3,
             welcome_ref: arkret::identifiers::MlsWelcomeDeliveryId::new(
                 "ak:mls_welcome_delivery:01904100-0000-7000-8000-000000000001",
@@ -553,20 +536,19 @@ mod tests {
     #[test]
     fn keypackage_consume_signer_uses_sdk_canonical_input() {
         let key_ref = ArkretKeyRef::InlineSeedBase64 { value: seed_b64() };
-        let unsigned = arkret::KeyPackagesConsumeFields {
-            claim_id: arkret::identifiers::KeypackageClaimId::new(
-                "ak:keypackage_claim:01904100-0000-7000-8000-000000000001",
-            )
-            .unwrap(),
-            recipient_durable_receipt: test_recipient_durable_receipt(),
-        };
-
-        let signature = sign_keypackages_consume_request(&key_ref, TEST_VM, &unsigned).unwrap();
-        let input = arkret::keypackages_consume_signing_input(&unsigned).unwrap();
-        let public_key = SigningKey::from_bytes(&TEST_SEED)
-            .verifying_key()
-            .to_bytes();
-        arkret::verify_keypackage_signing_input(&public_key, TEST_VM, &input, &signature).unwrap();
+        let mut receipt = test_recipient_durable_receipt();
+        let mut malformed = receipt.clone();
+        malformed.keypackage_ref =
+            arkret::NonEmptyString::new("ak:mls:kp:01904100-0000-7000-8000-000000000001").unwrap();
+        assert!(arkret::sign_keypackages_consume_request(&malformed, TEST_VM, &TEST_SEED).is_err());
+        receipt.signature =
+            arkret::sign_keypackages_consume_request(&receipt, TEST_VM, &TEST_SEED).unwrap();
+        verify_keypackages_consume_request(&key_ref, TEST_VM, &receipt).unwrap();
+        receipt.claim_id = arkret::identifiers::KeypackageClaimId::new(
+            "ak:keypackage_claim:01904100-0000-7000-8000-000000000002",
+        )
+        .unwrap();
+        assert!(verify_keypackages_consume_request(&key_ref, TEST_VM, &receipt).is_err());
     }
 
     #[test]

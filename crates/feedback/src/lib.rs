@@ -1,14 +1,12 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::io::{
-    Write, {self},
-};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use savfox_protocol::SessionId;
 use savfox_protocol::protocol::SessionSource;
 use tracing::field::Visit;
@@ -224,13 +222,15 @@ impl SavfoxLogSnapshot {
         session_source: Option<SessionSource>,
     ) -> Result<()> {
         use std::collections::BTreeMap;
-        use std::fs;
         use std::str::FromStr;
 
         use sentry::protocol::{Attachment, Envelope, EnvelopeItem, Event, Level};
         use sentry::transports::DefaultTransportFactory;
         use sentry::types::Dsn;
         use sentry::{Client, ClientOptions};
+
+        // Resolve requested attachments before creating a transport.
+        let rollout = rollout_attachment(include_logs, rollout_path)?;
 
         // Build Sentry client
         let mut client_options = ClientOptions::new().transport(DefaultTransportFactory {});
@@ -305,24 +305,64 @@ impl SavfoxLogSnapshot {
             }));
         }
 
-        if let Some((path, data)) = rollout_path.and_then(|p| fs::read(p).ok().map(|d| (p, d))) {
-            let fname = path
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "rollout.jsonl".to_string());
-            let content_type = "text/plain".to_string();
-            envelope.add_item(EnvelopeItem::Attachment(Attachment {
-                buffer: data,
-                filename: fname,
-                content_type: Some(content_type),
-                ty: None,
-            }));
+        if let Some(attachment) = rollout {
+            envelope.add_item(EnvelopeItem::Attachment(attachment));
         }
 
         client.send_envelope(envelope);
-        client.flush(Some(Duration::from_secs(UPLOAD_TIMEOUT_SECS)));
+        anyhow::ensure!(
+            client.flush(Some(Duration::from_secs(UPLOAD_TIMEOUT_SECS))),
+            "feedback queue did not flush in time, delivery is unconfirmed"
+        );
         Ok(())
     }
+}
+
+fn rollout_attachment(
+    include_logs: bool,
+    path: Option<&std::path::Path>,
+) -> Result<Option<sentry::protocol::Attachment>> {
+    let Some(path) = path.filter(|_| include_logs) else {
+        return Ok(None);
+    };
+    let file = fs::File::open(path).context("open requested feedback rollout")?;
+    let (mut buffer, truncated) =
+        rollout_tail(file, DEFAULT_MAX_BYTES as u64).context("read requested feedback rollout")?;
+    let filename = if truncated && buffer.is_empty() {
+        buffer = b"Rollout omitted because the last record exceeds the attachment limit.".to_vec();
+        "rollout.omitted.txt".to_owned()
+    } else if truncated {
+        "rollout.truncated.jsonl".to_owned()
+    } else {
+        path.file_name().map_or_else(
+            || "rollout.jsonl".to_owned(),
+            |s| s.to_string_lossy().into_owned(),
+        )
+    };
+    Ok(Some(sentry::protocol::Attachment {
+        buffer,
+        filename,
+        content_type: Some("text/plain".to_owned()),
+        ty: None,
+    }))
+}
+
+// Take a snapshot of the current extent even if the session is still appending.
+// Inspect the preceding byte so an exact line boundary keeps the entire record.
+fn rollout_tail(mut input: impl Read + Seek, limit: u64) -> io::Result<(Vec<u8>, bool)> {
+    let end = input.seek(SeekFrom::End(0))?;
+    let start = end.saturating_sub(limit.saturating_add(1));
+    input.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    input.take(end - start).read_to_end(&mut bytes)?;
+    if end > limit {
+        let skip = bytes
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(bytes.len(), |i| i + 1);
+        bytes.drain(..skip);
+    }
+    Ok((bytes, end > limit))
 }
 
 fn display_classification(classification: &str) -> String {
@@ -409,6 +449,32 @@ mod tests {
     use tracing_subscriber::util::SubscriberInitExt;
 
     use super::*;
+
+    #[test]
+    fn rollout_tail_respects_record_boundaries() {
+        let data = "one\n\u{4e8c}\nlast\n".as_bytes();
+        let read = |limit| rollout_tail(io::Cursor::new(data), limit);
+        assert_eq!(read(13).unwrap(), (data.to_vec(), false));
+        assert_eq!(
+            read(9).unwrap(),
+            ("\u{4e8c}\nlast\n".as_bytes().to_vec(), true)
+        );
+        assert_eq!(read(8).unwrap(), (b"last\n".to_vec(), true));
+        assert_eq!(read(4).unwrap(), (Vec::new(), true));
+        assert_eq!(read(u64::MAX).unwrap(), (data.to_vec(), false));
+        assert_eq!(
+            rollout_tail(io::Cursor::new(b"oversized"), 4).unwrap(),
+            (Vec::new(), true)
+        );
+    }
+
+    #[test]
+    fn rollout_is_never_opened_without_consent() {
+        let missing = std::env::temp_dir().join(SessionId::new().to_string());
+        assert!(rollout_attachment(false, Some(&missing)).unwrap().is_none());
+        assert!(rollout_attachment(true, Some(&missing)).is_err());
+        assert!(rollout_attachment(true, None).unwrap().is_none());
+    }
 
     #[test]
     fn ring_buffer_drops_front_when_full() {

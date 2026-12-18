@@ -15,13 +15,13 @@ use anyhow::Context;
 use arkret::http_client::{Auth, Client, ClientBuilder, DpopAuth};
 use arkret::sync::{AccountSubscribeFrame, AccountSubscribeParameters};
 use arkret::{
-    AgentSessionGrantRefreshRequestBody, AgentSessionGrantSigningInput, AgentSessionRefreshProof,
-    AgentSessionRefreshProofContext, AuthoredEvent, AuthoritySubmitRequestBody,
-    AuthoritySubmitResponseBody, Base64UrlString, DidCoreId, DidUrl, EventAdmissionSubmission,
-    EventId, KeyPackagesClaimRequestBody, KeyPackagesClaimResponseBody,
+    AgentSessionGrantRefreshRequestBody, AgentSessionGrantSigningInput, AgentSessionGrantTarget,
+    AgentSessionRefreshProof, AgentSessionRefreshProofContext, AuthoredEvent,
+    AuthoritySubmitRequestBody, AuthoritySubmitResponseBody, Base64UrlString, DidCoreId, DidUrl,
+    EventAdmissionSubmission, EventId, KeyPackagesClaimRequestBody, KeyPackagesClaimResponseBody,
     KeyPackagesClaimServiceBinding, NonEmptyString, PeerKeyPackageClaimPurpose,
-    PeerKeyPackageRequesterAuthorization, RealmId, ServiceDescribe, SessionGrantDpopBindingProof,
-    SessionGrantRefreshRequestBody, StrandId, UnsignedAgentSessionRefreshProof,
+    PeerKeyPackageRequesterAuthorization, RealmId, ServiceDescribe, SessionGrantRefreshRequestBody,
+    StrandId, UnsignedAgentSessionRefreshProof,
 };
 use chrono::Utc;
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -246,30 +246,37 @@ impl SessionGrantTransport for AgentSessionGrantTransport {
         request: arkret::SessionGrantRefreshRequestBody,
     ) -> BoxSessionFuture<'a, arkret::SessionGrantResponseBody> {
         Box::pin(async move {
-            request.validate()?;
             let SessionGrantRefreshRequestBody::Agent(intent) = &request else {
                 return Err(garth::Error::Protocol(
                     "Agent transport requires an Agent refresh proof".into(),
                 ));
             };
-            let session_grant = &intent.session_grant;
-            let client = build_dpop_client(
-                self.grant_base_url.clone(),
-                Arc::clone(&self.dpop_signing_key),
-                session_grant.as_str().to_owned(),
-            )?;
-            let prior = self
-                .issued
-                .lock()
-                .map_err(|_| garth::Error::Protocol("Agent issuance source lock poisoned".into()))?
-                .values()
-                .find(|source| &source.outcome.session_grant == session_grant)
-                .cloned()
-                .ok_or_else(|| {
+            // Match the signed digest to exactly one locally accepted predecessor.
+            // Its secret travels only in the DPoP-bound Authorization field.
+            let prior = {
+                let issued = self.issued.lock().map_err(|_| {
+                    garth::Error::Protocol("Agent issuance source lock poisoned".into())
+                })?;
+                let mut matches = issued
+                    .values()
+                    .filter(|source| intent.validate(&source.outcome.session_grant).is_ok());
+                let prior = matches.next().cloned().ok_or_else(|| {
                     garth::Error::Protocol(
                         "Agent refresh has no authenticated predecessor issuance".into(),
                     )
                 })?;
+                if matches.next().is_some() {
+                    return Err(garth::Error::Protocol(
+                        "Ambiguous Agent refresh predecessor".into(),
+                    ));
+                }
+                prior
+            };
+            let client = build_dpop_client(
+                self.grant_base_url.clone(),
+                Arc::clone(&self.dpop_signing_key),
+                prior.outcome.session_grant.as_str().to_owned(),
+            )?;
             if intent.principal_id != prior.request.principal_id
                 || intent.agent_key_authorization_ref != prior.request.agent_key_authorization_ref
                 || intent.agent_session_refresh_proof.verification_method
@@ -306,6 +313,9 @@ pub struct AgentAuthenticatedTransportFactory {
     content_realm: Option<RealmId>,
     reply_strand: Option<StrandId>,
     content_sessions: Option<Arc<AgentContentSessions>>,
+    key_scope: Arc<
+        std::sync::OnceLock<arkret_models_collaboration::events_payloads::agent::AgentKeyScope>,
+    >,
 }
 
 #[derive(Default)]
@@ -383,6 +393,12 @@ fn sign_agent_session_request(
 ) -> anyhow::Result<arkret::SessionGrantRequestBody> {
     let proof = arkret::AgentSessionGrantProof {
         proof_kind: arkret::AgentSessionGrantProofKind::AgentKeyProof,
+        holder_jkt: request.target.holder_jkt.clone(),
+        issuer_id: request.target.issuer_id.clone(),
+        operation_id: arkret_wire::ServiceOperationId::GATE_ACCOUNT_SESSION_GRANT_COMMAND_ISSUE_V1
+            .to_owned(),
+        http_method: "POST".into(),
+        canonical_target_uri: request.target.canonical_target_uri.clone(),
         challenge: request.proof.challenge.clone(),
         request_canonical_digest: request.canonical_request_digest()?,
         audience_id: request.proof.audience_id.clone(),
@@ -400,6 +416,11 @@ fn sign_agent_session_request(
 }
 
 impl AgentAuthenticatedTransportFactory {
+    /// Exact Agent key used for this holder-bound login, independent of DPoP.
+    pub fn runtime_verifying_key(&self) -> [u8; 32] {
+        self.runtime_signing_key.verifying_key().to_bytes()
+    }
+
     /// Validate the retained public grant and the already accepted runtime identity.
     pub fn require_runtime_binding(
         &self,
@@ -448,8 +469,13 @@ impl AgentAuthenticatedTransportFactory {
                 strand_ids: strand.cloned().into_iter().collect(),
                 track_names: Vec::new(),
             },
-            SessionGrantDpopBindingProof {
-                proof_jwt: proof.header_value,
+            AgentSessionGrantTarget {
+                holder_jkt: proof.jkt,
+                issuer_id: self.session_transport.issuer_id.clone(),
+                canonical_target_uri: joined_htu(
+                    &self.session_transport.grant_base_url,
+                    SESSION_GRANT_PATH,
+                )?,
             },
             arkret::AgentSessionGrantProofInput {
                 challenge: arkret::base64url_encode(rand::random::<[u8; 32]>()),
@@ -462,12 +488,66 @@ impl AgentAuthenticatedTransportFactory {
         sign_agent_session_request(unsigned, &self.runtime_signing_key)
     }
 
+    /// Install the immutable scope only from the verified Event bound to this factory.
+    pub fn bind_runtime_ceiling(&self, view: &arkret::AgentRuntimeSelfView) -> anyhow::Result<()> {
+        use arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload;
+        let event = view
+            .current_key_authorization
+            .reducer_input()
+            .context("withheld runtime authority")?;
+        let payload = AgentKeyAuthorizePayload::try_from(event)?;
+        anyhow::ensure!(
+            view.agent_account_id == self.account_id
+                && view.verification_method == self.verification_method
+                && event.event_id == self.agent_key_authorization_ref
+                && view.authorized_event_ref == event.event_id
+                && payload.agent_key_scope.constraints.is_empty()
+                && payload
+                    .audience
+                    .iter()
+                    .any(|id| id == self.account_id.station_id.as_str()),
+            "Agent authorization does not match this transport or requires unsupported constraints"
+        );
+        let scope = payload.agent_key_scope;
+        anyhow::ensure!(
+            self.key_scope.get_or_init(|| scope.clone()) == &scope,
+            "Agent key ceiling changed within an authorization"
+        );
+        Ok(())
+    }
+
+    fn require_runtime_resource(
+        &self,
+        realm: &RealmId,
+        strand: Option<&StrandId>,
+    ) -> anyhow::Result<()> {
+        use arkret_models_collaboration::agent_scope::agent_session_scope_within_key;
+        use arkret_models_collaboration::events_payloads::agent::AgentKeyScope;
+        let ceiling = self
+            .key_scope
+            .get()
+            .context("No verified runtime scope for content")?;
+        let resource = match strand {
+            Some(id) => serde_json::json!({"kind":"strand","realm_id":realm,"resource_ref":id}),
+            None => serde_json::json!({"kind":"realm","realm_id":realm}),
+        };
+        let selected: AgentKeyScope = serde_json::from_value(
+            serde_json::json!({"actions":self.requested_scope,"resources":[resource]}),
+        )?;
+        anyhow::ensure!(
+            agent_session_scope_within_key(ceiling, &selected),
+            "Resource or action exceeds the signed Agent key scope"
+        );
+        Ok(())
+    }
+
     async fn content_provider(
         &self,
         realm: &RealmId,
         strand: Option<&StrandId>,
     ) -> anyhow::Result<ArkretAgentSessionProvider> {
         anyhow::ensure!((self.runtime_fence)(), "Agent runtime was replaced");
+        self.require_runtime_resource(realm, strand)?;
         let sessions = self
             .content_sessions
             .as_ref()
@@ -627,7 +707,6 @@ impl AuthenticatedTransportFactory for AgentAuthenticatedTransportFactory {
         Ok(SessionRefreshOptions {
             request: Some(SessionGrantRefreshRequestBody::Agent(
                 AgentSessionGrantRefreshRequestBody {
-                    session_grant: state.session_grant.clone(),
                     audience_id: Some(state.audience_id.clone()),
                     principal_id: self.account_id.principal_id.clone(),
                     agent_key_authorization_ref: self.agent_key_authorization_ref.clone(),
@@ -713,22 +792,6 @@ pub fn build_mls_key_packages_claim_request(
         ArkretMlsClaimEvidence::LeafAllocation(value) => (None, Some(value)),
         ArkretMlsClaimEvidence::Independent => (None, None),
     };
-    let receipt_digest = receipt.as_deref().map(claim_original_digest).transpose()?;
-    let allocation_digest = allocation
-        .as_deref()
-        .map(claim_original_digest)
-        .transpose()?;
-    anyhow::ensure!(
-        fields
-            .join_admission_receipt_digest
-            .as_ref()
-            .is_none_or(|d| Some(d) == receipt_digest.as_ref())
-            && fields
-                .leaf_allocation_digest
-                .as_ref()
-                .is_none_or(|d| Some(d) == allocation_digest.as_ref()),
-        "MLS claim digest differs from its private original"
-    );
     let mut request = KeyPackagesClaimRequestBody {
         claim_request_id: fields.claim_request_id,
         target_account_id: fields.target_account_id,
@@ -754,9 +817,7 @@ pub fn build_mls_key_packages_claim_request(
         service_binding,
         requester_authorization,
         mls_join_admission_receipt: receipt,
-        join_admission_receipt_digest: receipt_digest,
         leaf_allocation: allocation,
-        leaf_allocation_digest: allocation_digest,
     };
     validate_mls_claim_request(&request)?;
     let input = arkret::keypackage_claim_authorization_signing_bytes(
@@ -1093,21 +1154,41 @@ impl ArkretHttpClient {
 
     /// Content grants retain their exact project selector. A private stream
     /// derives it from the admitted creation, never from caller routing hints.
-    pub async fn project_for_stream(&self, stream: &arkret::StreamRef) -> anyhow::Result<RealmId> {
-        if let Some(realm) = stream.realm_id() {
-            return Ok(realm.clone());
-        }
-        // A service grant can list project locators, but cannot read a
-        // private history snapshot. Verify creation under a scoped grant.
-        if let Some(realm) = self
-            .session_provider
+    pub fn content_project(&self) -> anyhow::Result<&RealmId> {
+        self.session_provider
             .as_ref()
             .and_then(|provider| provider.factory().content_realm.as_ref())
-        {
-            let content = self.for_realm(realm).await?;
-            let source = content.sidecar_creation(stream).await?.1.source_realm_id;
-            anyhow::ensure!(&source == realm, "private stream has another project");
+            .context("missing project grant")
+    }
+
+    pub async fn project_for_stream(&self, stream: &arkret::StreamRef) -> anyhow::Result<RealmId> {
+        let arkret::StreamRef::Realm { realm_id } = stream else {
+            return Ok(stream.require_realm_id()?.clone());
+        };
+        // A private Realm shares the Realm stream shape. Only joined project
+        // locators or verified home-Station genesis evidence can select P.
+        if let Ok(project) = self.content_project() {
+            if project == realm_id {
+                garth::own_station_results::read_collaboration_realm_genesis(
+                    self.own_station()?,
+                    project,
+                )
+                .await?;
+                return Ok(project.clone());
+            }
+            let source = self.sidecar_creation(stream).await?.1.source_realm_id;
+            anyhow::ensure!(&source == project, "private stream has another project");
             return Ok(source);
+        }
+        let joined = self.joined_realm_locators().await?;
+        if joined.contains(realm_id) {
+            let content = self.for_realm(realm_id).await?;
+            garth::own_station_results::read_collaboration_realm_genesis(
+                content.own_station()?,
+                realm_id,
+            )
+            .await?;
+            return Ok(realm_id.clone());
         }
         let cached = self.cached_content_realms()?;
         for realm in &cached {
@@ -1115,7 +1196,7 @@ impl ArkretHttpClient {
                 return Ok(realm.clone());
             }
         }
-        for realm in self.joined_realm_locators().await? {
+        for realm in joined {
             if !cached.contains(&realm) && self.matches_private_project(stream, &realm).await {
                 return Ok(realm);
             }
@@ -1138,10 +1219,23 @@ impl ArkretHttpClient {
         stream: &arkret::StreamRef,
     ) -> anyhow::Result<(
         arkret::AccountId,
-        arkret_models_collaboration::events_payloads::SidecarCreatePayload,
+        arkret_models_collaboration::sidecar::Sidecar,
     )> {
-        let (owner, payload, _) = self.sidecar_protection(stream, None).await?;
+        let (owner, payload, ..) = self.sidecar_protection(stream, None).await?;
         Ok((owner, payload))
+    }
+
+    pub async fn sidecar_roster_origin(
+        &self,
+        stream: &arkret::StreamRef,
+        project: &RealmId,
+    ) -> anyhow::Result<arkret::Event> {
+        let (_, creation, _, event) = self.sidecar_protection(stream, None).await?;
+        anyhow::ensure!(
+            &creation.source_realm_id == project,
+            "foreign private genesis"
+        );
+        Ok(event)
     }
 
     async fn sidecar_protection(
@@ -1150,20 +1244,21 @@ impl ArkretHttpClient {
         request: Option<&arkret::CommittedEventRef>,
     ) -> anyhow::Result<(
         arkret::AccountId,
-        arkret_models_collaboration::events_payloads::SidecarCreatePayload,
+        arkret_models_collaboration::sidecar::Sidecar,
         bool,
+        arkret::Event,
     )> {
         let own = self.own_station()?;
         let snapshot = own.snapshot_head(stream).await?;
         garth::own_station_results::consume_bound_snapshot(&snapshot, stream)?;
-        let (reference, _) = snapshot.value()?.sidecar_history_definition()?;
+        let (reference, definition) = snapshot.value()?.sidecar_history_definition()?;
         let create =
             garth::own_station_results::read_sidecar_history_create(own, &snapshot, &reference)
                 .await?;
         let full = create.full()?;
-        let payload: arkret_models_collaboration::events_payloads::SidecarCreatePayload =
-            serde_json::from_value(serde_json::to_value(&full.event.payload)?)?;
-        payload.validate()?;
+        let payload: arkret_models_collaboration::sidecar::Sidecar =
+            serde_json::from_value(definition.clone())?;
+        payload.validate_shape()?;
         create.session()?;
         let owner = full
             .event
@@ -1201,7 +1296,7 @@ impl ArkretHttpClient {
                     }
                 )
             });
-        Ok((owner.clone(), payload, plaintext))
+        Ok((owner.clone(), payload, plaintext, full.event.clone()))
     }
 
     /// Only previously admitted endpoints have a durable stream checkpoint.
@@ -1212,7 +1307,7 @@ impl ArkretHttpClient {
         controller: &arkret::AccountId,
         request: Option<&arkret::CommittedEventRef>,
     ) -> anyhow::Result<()> {
-        let (owner, _, plaintext) = self.sidecar_protection(stream, request).await?;
+        let (owner, _, plaintext, _) = self.sidecar_protection(stream, request).await?;
         anyhow::ensure!(
             &owner == controller && plaintext,
             "private plaintext authority is not current"
@@ -1228,7 +1323,7 @@ impl ArkretHttpClient {
             .response_source(event)?
             .context("private request is no longer open")?;
         let reader = self.for_realm(&route.realm_id).await?;
-        let (owner, creation, current) = reader
+        let (owner, creation, current, _) = reader
             .sidecar_protection(&event.stream_ref()?, Some(&request))
             .await?;
         anyhow::ensure!(
@@ -1262,7 +1357,7 @@ impl ArkretHttpClient {
                 == realm,
             "message scope has a different project"
         );
-        let reply_strand = matches!(scope, arkret::ScopeRef::Sidecar { .. }).then_some(strand);
+        let reply_strand = (scope.realm_id() != Some(realm)).then_some(strand);
         self.for_content(realm, reply_strand).await
     }
 
@@ -1333,10 +1428,21 @@ impl ArkretHttpClient {
         Ok(realms.keys().cloned().collect())
     }
 
+    pub fn open_response_route(
+        &self,
+        event: &arkret::Event,
+    ) -> anyhow::Result<Option<super::sidecar::SidecarReplyRoute>> {
+        self.private_exchanges
+            .as_ref()
+            .map(|store| store.open_response_route(event))
+            .transpose()
+            .map(Option::flatten)
+    }
+
     pub fn private_response_route(
         &self,
         event: &arkret::Event,
-    ) -> anyhow::Result<arkret_models_collaboration::sidecar::SidecarSourceTrackRef> {
+    ) -> anyhow::Result<super::sidecar::SidecarReplyRoute> {
         self.private_exchanges
             .as_ref()
             .context("private exchange evidence unavailable")?
@@ -1344,9 +1450,7 @@ impl ArkretHttpClient {
     }
 
     async fn for_event_submission(&self, event: &arkret::Event) -> anyhow::Result<Self> {
-        if event.kind == "ak.message.create"
-            && matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
-        {
+        if event.kind == "ak.message.create" && self.open_response_route(event)?.is_some() {
             let route = self.private_response_route(event)?;
             let scoped = self
                 .for_message_route(&event.scope_ref, &route.realm_id, &route.strand_id)
@@ -1358,7 +1462,14 @@ impl ArkretHttpClient {
             );
             return Ok(scoped);
         }
-        self.for_stream(&event.stream_ref()?).await
+        let scoped = self.for_stream(&event.stream_ref()?).await?;
+        if event.kind == "ak.message.create" {
+            anyhow::ensure!(
+                scoped.content_project()? == &event.require_realm_id()?,
+                "private message requires an open verified request"
+            );
+        }
+        Ok(scoped)
     }
 
     /// Read only already-disclosed membership coordinates. Every candidate
@@ -1375,6 +1486,7 @@ impl ArkretHttpClient {
                 "Agent session changed during Realm-list paging"
             );
             let request=AccountSubscribeParameters {
+                include_authority_signatures:Some(true),
                 after:account_after.clone(),catchup:Some(false),
                 filter:Some(arkret_models_collaboration::sync_frames::account_subscribe::AccountFilter {realm_ids:Some(Vec::new()),..Default::default()}),
                 realm_list_parameters:Some(arkret_models_collaboration::sync_frames::account_subscribe::RealmListParameters {
@@ -1492,22 +1604,19 @@ impl ArkretHttpClient {
             Url::parse(base_url).with_context(|| format!("invalid Arkret base_url: {base_url}"))?;
         anyhow::ensure!(
             resource_url.as_str() == accepted_binding.base_url
-                && account_id.station_id == accepted_binding.service_id
-                && audience == accepted_binding.service_id,
-            "Agent configured Account, audience and accepted Station differ"
+                && account_id.station_id == accepted_binding.service_id,
+            "Agent configured Account and accepted Station differ"
         );
+        verify_agent_service_audience(&audience, &accepted_binding.service_id)?;
         let authority = accepted_binding
             .authentication_metadata
             .account_authority
             .as_ref()
             .context("accepted Station omitted Account Authority")?;
-        let grant_base_url = Url::parse(authority.origin.as_str())?;
-        let discovered_grant_base_url =
-            discover_account_authority_base_url(&resource_url, &audience).await?;
-        anyhow::ensure!(
-            discovered_grant_base_url == grant_base_url,
-            "current Account Authority differs from accepted Station binding"
-        );
+        let grant_base_url = account_authority_base_url(
+            authority.origin.as_str(),
+            &authority.gate_account_base_url,
+        )?;
         let runtime_signing_key = Arc::new(load_ed25519_signing_key(key_ref)?);
         // The grant-binding key is an ephemeral session credential.  It MUST
         // not reuse the long-lived Agent runtime key that signs Agent proofs,
@@ -1519,7 +1628,6 @@ impl ArkretHttpClient {
             dpop_signing_key.as_ref(),
         )?;
         let dpop_jkt = binding_proof.jkt.clone();
-        let binding_proof = binding_proof.header_value;
         let bootstrap = agent_client_builder(grant_base_url.clone())?
             .auth(Auth::Dpop(DpopAuth::proof_only({
                 let expected_htu = grant_htu.clone();
@@ -1560,15 +1668,17 @@ impl ArkretHttpClient {
             strand_ids: Vec::new(),
             track_names: Vec::new(),
         };
-        let dpop_binding_proof = SessionGrantDpopBindingProof {
-            proof_jwt: binding_proof,
+        let grant_target = AgentSessionGrantTarget {
+            holder_jkt: dpop_jkt.clone(),
+            issuer_id: accepted_binding.service_id.clone(),
+            canonical_target_uri: grant_htu,
         };
         let unsigned_request = AgentSessionGrantSigningInput::new(
             principal_did.clone(),
             requested_scope,
             agent_key_authorization_ref.clone(),
             agent_scope_request,
-            dpop_binding_proof,
+            grant_target,
             arkret::AgentSessionGrantProofInput {
                 challenge,
                 audience_id: audience.clone(),
@@ -1601,6 +1711,7 @@ impl ArkretHttpClient {
             content_realm: realm_id
                 .map(|value| RealmId::new(value.to_owned()))
                 .transpose()?,
+            key_scope: Default::default(),
             content_sessions: Some(Arc::new(AgentContentSessions::default())),
         };
         let refresh_options = SessionRefreshOptions {
@@ -1668,17 +1779,9 @@ impl ArkretHttpClient {
     /// server and pin the service DID.
     pub async fn server_describe(&self) -> anyhow::Result<ServiceDescribe> {
         self.inner
-            .describe()
+            .describe_for_role(arkret::ServiceKind::Station)
             .await
             .map_err(|err| anyhow::anyhow!(err.to_string()))
-    }
-
-    /// `GET /_arkret/self/agents/{agent_id}` (`ak.self.agent.resource.get.v1`).
-    pub async fn agent_get(&self, agent_id: &str) -> anyhow::Result<arkret::AgentView> {
-        self.inner
-            .agent_get(agent_id)
-            .await
-            .map_err(|err| anyhow::anyhow!("arkret agent_get: {err}"))
     }
 
     /// `GET /_arkret/self/account/subscribe` — returns a user-scoped account
@@ -1690,6 +1793,7 @@ impl ArkretHttpClient {
         after: Option<&str>,
     ) -> anyhow::Result<ArkretAccountFrameStream> {
         let request = AccountSubscribeParameters {
+            include_authority_signatures: Some(true),
             after: after.map(str::to_owned),
             catchup: None,
             filter: None,
@@ -1807,7 +1911,7 @@ impl ArkretHttpClient {
         }
         let receipt = &outcome.claim_receipt;
         anyhow::ensure!(
-            receipt.request == request.unsigned_request()
+            receipt.claim_request_id == request.claim_request_id
                 && receipt.source_id == request.service_binding.source_id
                 && receipt.destination_id == request.service_binding.destination_id
                 && receipt.request_digest == claim_original_digest(request)?,
@@ -2254,45 +2358,27 @@ fn verify_agent_service_audience(expected: &DidCoreId, observed: &DidCoreId) -> 
     Ok(())
 }
 
-async fn discover_account_authority_base_url(
-    resource_url: &Url,
-    audience: &DidCoreId,
-) -> anyhow::Result<Url> {
-    let discovery = agent_client_builder(resource_url.clone())?
-        .build()
-        .map_err(|error| anyhow::anyhow!("Arkret service discovery client: {error}"))?;
-    let description = discovery
-        .describe()
-        .await
-        .map_err(|error| anyhow::anyhow!("Arkret service discovery: {error}"))?;
-    // A database reset can reincarnate the same URL as a different Station.
-    // Never send the old Agent's proof to that Station's Account Authority.
-    verify_agent_service_audience(audience, &description.service_id)?;
-    let authority = description
-        .authentication_metadata
-        .account_authority
-        .context("Arkret service description omitted authentication_metadata.account_authority")?;
-    let authority_url = Url::parse(authority.origin.as_str()).with_context(|| {
-        format!(
-            "invalid Arkret account authority origin: {}",
-            authority.origin
-        )
-    })?;
-    let advertised_gate = Url::parse(&authority.gate_account_base_url).with_context(|| {
-        format!(
-            "invalid Arkret account authority gate_account_base_url: {}",
-            authority.gate_account_base_url
-        )
-    })?;
-    let expected_gate = joined_htu(&authority_url, "/_arkret/gate/account")?;
-    if advertised_gate.as_str().trim_end_matches('/') != expected_gate.trim_end_matches('/') {
-        anyhow::bail!(
-            "Arkret account authority metadata mismatch: origin '{}' does not own              gate_account_base_url '{}'",
-            authority.origin,
-            authority.gate_account_base_url
-        );
-    }
-    Ok(authority_url)
+fn account_authority_base_url(origin: &str, gate: &str) -> anyhow::Result<Url> {
+    let gate_url = Url::parse(gate)?;
+    anyhow::ensure!(
+        gate_url.origin().ascii_serialization() == origin
+            && gate_url.query().is_none()
+            && gate_url.fragment().is_none()
+            && gate_url.username().is_empty()
+            && gate_url.password().is_none(),
+        "Account Authority gate changed its accepted origin"
+    );
+    let deployment = gate
+        .strip_suffix('/')
+        .unwrap_or(gate)
+        .strip_suffix("/_arkret/gate/account")
+        .context("Account Authority gate omitted the registered path")?;
+    let base = Url::parse(&format!("{deployment}/"))?;
+    anyhow::ensure!(
+        joined_htu(&base, "/_arkret/gate/account")? == gate.strip_suffix('/').unwrap_or(gate),
+        "Account Authority gate changed the deployment mount"
+    );
+    Ok(base)
 }
 
 fn agent_client_builder(base_url: Url) -> anyhow::Result<ClientBuilder> {
@@ -2300,11 +2386,11 @@ fn agent_client_builder(base_url: Url) -> anyhow::Result<ClientBuilder> {
     // on loopback. The SDK keeps plaintext HTTP rejected for every non-loopback
     // host, including when this opt-in is enabled.
     let http = savfox_http_client::custom_ca::build_reqwest_client_with_custom_ca(
-        reqwest::Client::builder(),
+        reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
     )
     .context("build Arkret Agent HTTP transport")?;
     Ok(ClientBuilder::new(base_url)
-        .http_client(http)
+        .http_client_without_redirects(http)
         .allow_insecure_localhost())
 }
 
@@ -2412,8 +2498,11 @@ mod tests {
                 strand_ids: strands,
                 track_names: Vec::new(),
             },
-            SessionGrantDpopBindingProof {
-                proof_jwt: proof.header_value,
+            AgentSessionGrantTarget {
+                holder_jkt: proof.jkt,
+                issuer_id: transport.issuer_id.clone(),
+                canonical_target_uri: joined_htu(&transport.grant_base_url, SESSION_GRANT_PATH)
+                    .unwrap(),
             },
             arkret::AgentSessionGrantProofInput {
                 challenge: arkret::base64url_encode([37; 32]),
@@ -2484,6 +2573,7 @@ mod tests {
             session_transport: test_session_transport(),
             content_realm: None,
             reply_strand: None,
+            key_scope: Default::default(),
             content_sessions: None,
         }
     }
@@ -2506,6 +2596,7 @@ mod tests {
             session_transport: test_session_transport(),
             content_realm: None,
             reply_strand: None,
+            key_scope: Default::default(),
             content_sessions: None,
         };
         let mut state = agent_session_state();
@@ -2644,7 +2735,10 @@ mod tests {
     #[tokio::test]
     async fn late_transport_refresh_cannot_remove_the_current_public_issuance_source() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        async fn receive(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+        async fn receive(
+            listener: &tokio::net::TcpListener,
+            predecessor: &arkret::SessionGrantSecret,
+        ) -> tokio::net::TcpStream {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut bytes = Vec::new();
             let mut chunk = [0_u8; 4096];
@@ -2660,6 +2754,22 @@ mod tests {
             assert!(
                 headers.starts_with("POST /_arkret/gate/account/session-grants/refresh HTTP/1.1")
             );
+            let mut presentations = headers.lines().filter_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("authorization")
+                    .then_some(value.trim())
+            });
+            let secret = arkret::SessionGrantSecret::new(
+                presentations
+                    .next()
+                    .unwrap()
+                    .strip_prefix("DPoP ")
+                    .unwrap()
+                    .to_owned(),
+            )
+            .unwrap();
+            assert!(presentations.next().is_none());
+            assert!(secret.as_str() == predecessor.as_str());
             let length = headers
                 .lines()
                 .find_map(|line| {
@@ -2675,7 +2785,18 @@ mod tests {
             }
             let request: SessionGrantRefreshRequestBody =
                 serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap();
-            request.validate().unwrap();
+            request.validate(&secret).unwrap();
+            assert!(
+                !std::str::from_utf8(&bytes[header_end..header_end + length])
+                    .unwrap()
+                    .contains(predecessor.as_str())
+            );
+            assert!(
+                serde_json::to_value(&request)
+                    .unwrap()
+                    .get("session_grant")
+                    .is_none()
+            );
             socket
         }
         async fn reply(
@@ -2735,11 +2856,11 @@ mod tests {
                     async move { late_transport.refresh_session_grant(late_request).await },
                 );
             // This is an actual pending HTTP response, not a reordered helper call.
-            let pending = receive(&listener).await;
+            let pending = receive(&listener, &g0.session_grant).await;
             let early_transport = transport.clone();
             let early =
                 tokio::spawn(async move { early_transport.refresh_session_grant(request0).await });
-            reply(receive(&listener).await, &g1).await;
+            reply(receive(&listener, &g0.session_grant).await, &g1).await;
             assert_eq!(early.await.unwrap().unwrap(), g1);
             let state1 = state_from(&g1);
             let request1 = factory
@@ -2750,7 +2871,7 @@ mod tests {
             let next_transport = transport.clone();
             let next =
                 tokio::spawn(async move { next_transport.refresh_session_grant(request1).await });
-            reply(receive(&listener).await, &g2).await;
+            reply(receive(&listener, &g1.session_grant).await, &g2).await;
             assert_eq!(next.await.unwrap().unwrap(), g2);
             let state2 = state_from(&g2);
             factory.build(&state2).unwrap();
@@ -2831,8 +2952,10 @@ mod tests {
                 strand_ids: Vec::new(),
                 track_names: Vec::new(),
             },
-            SessionGrantDpopBindingProof {
-                proof_jwt: "unit-only-dpop-binding".to_owned(),
+            AgentSessionGrantTarget {
+                holder_jkt: state.dpop_jkt.clone().unwrap(),
+                issuer_id: state.grant_ref.issuer_id.clone(),
+                canonical_target_uri: format!("https://arkret.example.org{SESSION_GRANT_PATH}"),
             },
             arkret::AgentSessionGrantProofInput {
                 challenge: arkret::base64url_encode([37; 32]),
@@ -2860,6 +2983,11 @@ mod tests {
         let wire = serde_json::to_value(&request).unwrap();
         assert!(wire.get("device_id").is_none());
         assert_eq!(request.agent_key_authorization_ref, authorization_event());
+        assert!(wire.get("dpop_binding_proof").is_none());
+        assert_eq!(
+            request.proof.holder_jkt.as_str(),
+            state.dpop_jkt.as_deref().unwrap()
+        );
         let mut tampered = request.proof;
         tampered.request_canonical_digest =
             arkret::Hash::new(arkret::canonical::canonical_sha256(&"changed request").unwrap())
@@ -2888,6 +3016,7 @@ mod tests {
             session_transport: test_session_transport(),
             content_realm: None,
             reply_strand: None,
+            key_scope: Default::default(),
             content_sessions: None,
         };
         let fallback = SessionRefreshOptions {
@@ -2898,9 +3027,21 @@ mod tests {
         let Some(SessionGrantRefreshRequestBody::Agent(request)) = options.request else {
             panic!("Agent refresh expected")
         };
-        request.validate().unwrap();
+        request.validate(&state.session_grant).unwrap();
+        assert!(
+            serde_json::to_value(&request)
+                .unwrap()
+                .get("session_grant")
+                .is_none()
+        );
         assert_eq!(request.principal_id, state.account_id.principal_id);
         assert_eq!(request.agent_key_authorization_ref, authorization_event());
+        let wire = serde_json::to_value(&request).unwrap();
+        assert!(wire.get("dpop_binding_proof").is_none());
+        assert_eq!(
+            request.agent_session_refresh_proof.audience_id,
+            state.account_id.station_id
+        );
         assert!(
             serde_json::to_value(&request)
                 .unwrap()
@@ -2979,6 +3120,25 @@ mod tests {
     #[tokio::test]
     async fn content_session_reissues_unusable_grants_and_preserves_unknown_intent() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_rustls::{TlsAcceptor, rustls};
+        let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![identity.cert.der().clone()], key.into())
+        .unwrap();
+        let tls = TlsAcceptor::from(Arc::new(config));
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .tls_certs_only([reqwest::Certificate::from_der(identity.cert.der()).unwrap()])
+            .build()
+            .unwrap();
         for state_kind in [
             "fresh",
             "strand_reply",
@@ -2987,11 +3147,14 @@ mod tests {
             "expired",
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let base = Url::parse(&format!("https://{}/", listener.local_addr().unwrap())).unwrap();
             let issued = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let observed_issue = Arc::clone(&issued);
+            let acceptor = tls.clone();
+            let expected_htu = joined_htu(&base, SESSION_GRANT_PATH).unwrap();
             let server = tokio::spawn(async move {
-                let (mut socket, _) = listener.accept().await.unwrap();
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = acceptor.accept(socket).await.unwrap();
                 observed_issue.store(true, std::sync::atomic::Ordering::SeqCst);
                 let mut bytes = Vec::new();
                 let mut chunk = [0_u8; 4096];
@@ -3005,6 +3168,25 @@ mod tests {
                 };
                 let headers = std::str::from_utf8(&bytes[..header_end]).unwrap();
                 assert!(headers.starts_with("POST /_arkret/gate/account/session-grants HTTP/1.1"));
+                let proof_jwt = headers
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("dpop"))
+                    .expect("issuer requires the holder proof")
+                    .1
+                    .trim();
+                let proof =
+                    arkret::dpop::verify_dpop_proof(&arkret::dpop::DpopVerificationRequest {
+                        proof_jwt,
+                        method: "POST",
+                        htu: &expected_htu,
+                        access_token: None,
+                        expected_nonce: None,
+                        now: Utc::now(),
+                        max_age: chrono::Duration::seconds(300),
+                        max_future_skew: chrono::Duration::seconds(30),
+                    })
+                    .unwrap();
                 let length = headers
                     .lines()
                     .find_map(|line| {
@@ -3020,6 +3202,11 @@ mod tests {
                 }
                 let request: arkret::SessionGrantRequestBody =
                     serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap();
+                let arkret::SessionGrantRequestBody::Agent(agent) = &request else {
+                    panic!("expected an Agent grant");
+                };
+                assert_eq!(agent.proof.holder_jkt, proof.jkt);
+                assert_eq!(agent.proof.canonical_target_uri, expected_htu);
                 // An unusable transient response establishes no issuance outcome.
                 socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
                 socket.shutdown().await.unwrap();
@@ -3028,8 +3215,30 @@ mod tests {
             let mut factory = content_test_factory();
             factory.session_transport = AgentSessionGrantTransport {
                 grant_base_url: base.clone(),
-                bootstrap: agent_client_builder(base)
-                    .unwrap()
+                bootstrap: ClientBuilder::new(base.clone())
+                    .http_client_without_redirects(http.clone())
+                    .auth(Auth::Dpop(DpopAuth::proof_only({
+                        let expected_htu = joined_htu(&base, SESSION_GRANT_PATH).unwrap();
+                        let holder_key = Arc::clone(&factory.dpop_signing_key);
+                        move |request| {
+                            if request.method != "POST"
+                                || request.htu != expected_htu
+                                || request.access_token.is_some()
+                            {
+                                return Err(arkret::http_client::Error::Protocol(
+                                    "unexpected DPoP kickoff request shape".to_owned(),
+                                ));
+                            }
+                            arkret::dpop::build_dpop_proof(
+                                &arkret::dpop::DpopProofRequest::new("POST", expected_htu.clone()),
+                                holder_key.as_ref(),
+                            )
+                            .map(|proof| proof.header_value)
+                            .map_err(|error| {
+                                arkret::http_client::Error::Protocol(error.to_string())
+                            })
+                        }
+                    })))
                     .retry(arkret::http_client::RetryConfig::disabled())
                     .build()
                     .unwrap(),
@@ -3041,6 +3250,12 @@ mod tests {
             factory.content_sessions = Some(Arc::clone(&sessions));
             let realm =
                 RealmId::new("ak:realm:AY789mrKRCQEVlbVgiTgLdjVO5oCMJiUCrF-D-JlRNxI").unwrap();
+            assert!(factory.require_runtime_resource(&realm, None).is_err());
+            factory.key_scope.set(serde_json::from_value(serde_json::json!({"actions":factory.requested_scope,"resources":[{"kind":"realm","realm_id":realm}]})).unwrap()).unwrap();
+            let outside =
+                RealmId::new("ak:realm:ASOv-EoZPg5yuM1Pv__u1K8vD3Q9342GxwoWmkKwjqOn").unwrap();
+            assert!(factory.require_runtime_resource(&outside, None).is_err());
+            factory.require_runtime_resource(&realm, None).unwrap();
             let mut state = agent_session_state();
             if matches!(state_kind, "narrowed" | "invalidated") {
                 state
@@ -3215,6 +3430,7 @@ mod tests {
                     default_strand_id: None,
                 })
                 .collect(),
+            has_more: next.is_some(),
             next_cursor: next.map(|value| format!("ak:cursor:{value}")),
         }
     }
@@ -3261,6 +3477,7 @@ mod tests {
                         .query_pairs()
                         .collect::<std::collections::BTreeMap<_, _>>();
                     AccountSubscribeParameters {
+                        include_authority_signatures: Some(true),
                         after: query.get("after").map(|value| value.to_string()),
                         catchup: Some(false),
                         filter: Some(serde_json::from_str(query.get("filter").unwrap()).unwrap()),
@@ -3541,6 +3758,7 @@ mod tests {
                 .with_extension("reason_code", serde_json::json!(reason));
             let error = agent_session_exchange_error(garth::Error::Api {
                 status: 412,
+                retry_after: None,
                 error: Box::new(envelope),
             });
             assert_eq!(agent_session_exchange_reason(&error), Some(reason));
@@ -3566,6 +3784,7 @@ mod tests {
                 .with_extension("reason_code", serde_json::json!(reason));
             let error = agent_session_exchange_error(garth::Error::Api {
                 status: 412,
+                retry_after: None,
                 error: Box::new(envelope),
             });
             let actual = agent_session_exchange_reason(&error).unwrap();
@@ -3585,6 +3804,7 @@ mod tests {
         );
         let error = agent_session_exchange_error(garth::Error::Api {
             status: 403,
+            retry_after: None,
             error: Box::new(envelope),
         });
 
@@ -3609,6 +3829,16 @@ mod tests {
         }
         for reason in ["agent_paused", "proof_invalid", "unknown"] {
             assert!(!agent_session_reason_is_irreversibly_terminal(reason));
+        }
+    }
+
+    #[test]
+    fn account_authority_keeps_the_exact_deployment_mount() {
+        for suffix in ["", "/"] {
+            let gate = format!("https://issuer.example/path/_arkret/gate/account{suffix}");
+            let base = account_authority_base_url("https://issuer.example", &gate).unwrap();
+            assert_eq!(base.as_str(), "https://issuer.example/path/");
+            assert!(account_authority_base_url("https://other.example", &gate).is_err());
         }
     }
 }

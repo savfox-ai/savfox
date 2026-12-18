@@ -194,12 +194,8 @@ fn validate_existing_arkret_scope_edit(previous: &Value, candidate: &Value) -> R
     {
         return Ok(());
     }
-    let previous_agent = previous
-        .pointer("/inksonBootstrap/agent_id")
-        .and_then(Value::as_str);
-    let candidate_agent = candidate
-        .pointer("/inksonBootstrap/agent_id")
-        .and_then(Value::as_str);
+    let previous_agent = arkret_patch_agent_id(previous);
+    let candidate_agent = arkret_patch_agent_id(candidate);
     if previous_agent.is_none() || candidate_agent.is_none() {
         return Err(
             "Existing Agent identity is unavailable; recover or unbind it before changing scope."
@@ -766,14 +762,7 @@ pub(in crate::ws_rpc) async fn handle_channels_config_delete(
 #[cfg(feature = "arkret")]
 fn arkret_patch_agent_id(patch: &Value) -> Option<String> {
     patch
-        .get("inksonBootstrap")
-        .and_then(|bootstrap| {
-            bootstrap
-                .get("agent_id")
-                .or_else(|| bootstrap.get("agentId"))
-        })
-        .or_else(|| patch.get("principalId"))
-        .or_else(|| patch.get("principal_id"))
+        .get("agentId")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -972,7 +961,13 @@ mod credential_redaction_tests {
     #[test]
     fn agent_scope_saved_edits_cannot_expand_without_current_authority() {
         let scope = savfox_channels::arkret::default_agent_runtime_scope().unwrap();
-        let previous = json!({"mode":"agent", "inksonBootstrap":{"agent_id":"ak:did_core:web:agent.example"}, "authorizedEventRef":"accepted-key-authorization", "requestedScope":scope});
+        let previous = json!({
+            "mode":"agent",
+            "agentId":"ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+            "authorizedEventRef":"accepted-key-authorization", "requestedScope":scope
+        });
+        let obsolete = json!({"inksonBootstrap":{"agent_id":previous["agentId"]}});
+        assert!(arkret_patch_agent_id(&obsolete).is_none());
         let mut candidate = previous.clone();
         assert!(validate_existing_arkret_scope_edit(&previous, &candidate).is_ok());
         let unrequested = arkret::ServiceOperationId::ALL
@@ -987,7 +982,8 @@ mod credential_redaction_tests {
         assert!(validate_existing_arkret_scope_edit(&previous, &candidate).is_err());
         candidate["authorizedEventRef"] = json!("replacement-authorization");
         assert!(validate_existing_arkret_scope_edit(&previous, &candidate).is_err());
-        candidate["inksonBootstrap"]["agent_id"] = json!("ak:did_core:web:another.example");
+        candidate = previous.clone();
+        candidate["agentId"] = json!("ak:did_core:web:another.example");
         assert!(validate_existing_arkret_scope_edit(&previous, &candidate).is_err());
         let mut missing = previous.clone();
         missing.as_object_mut().unwrap().remove("requestedScope");

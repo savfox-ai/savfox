@@ -25,7 +25,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthMode;
-use crate::config::provider_store::{ProviderStoreFile, provider_models_store_dir};
+use crate::config::provider_store::list_provider_store_files;
 use crate::error::EnvVarError;
 
 const DEFAULT_STREAM_IDLE_TIMEOUT_MS: u64 = 300_000;
@@ -126,11 +126,6 @@ pub fn get_bearer_token_override(provider_id: &str) -> Option<String> {
 /// nondeterministic since dir iteration order would decide which token wins.
 /// Callers that want a specific account must query by the full account id.
 pub fn inject_provider_auth_overrides_from_store(savfox_home: &Path) {
-    let models_dir = provider_models_store_dir(savfox_home);
-    let Ok(entries) = std::fs::read_dir(models_dir) else {
-        return;
-    };
-
     // First pass: parse all files and count accounts per bare provider_id.
     struct Loaded {
         account_id: String,
@@ -141,30 +136,8 @@ pub fn inject_provider_auth_overrides_from_store(savfox_home: &Path) {
     let mut loaded: Vec<Loaded> = Vec::new();
     let mut accounts_per_provider: HashMap<String, usize> = HashMap::new();
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-            continue;
-        }
-
-        let id_from_filename = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .map(str::trim)
-            .unwrap_or("");
-        if id_from_filename.is_empty() {
-            continue;
-        }
-
-        let Ok(data) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(file) = serde_json::from_str::<ProviderStoreFile>(&data) else {
-            // Ignore legacy bare-array model files (no auth payload).
-            continue;
-        };
-
-        let file_account_id = file.account_id().to_owned();
+    for file in list_provider_store_files(savfox_home) {
+        let account_id = file.account_id().to_owned();
         let file_provider_id = file.provider_id.trim().to_owned();
 
         let Some(auth) = file.auth else {
@@ -180,11 +153,6 @@ pub fn inject_provider_auth_overrides_from_store(savfox_home: &Path) {
             continue;
         };
 
-        let account_id = if file_account_id.is_empty() {
-            id_from_filename.to_owned()
-        } else {
-            file_account_id
-        };
         let provider_id = if file_provider_id.is_empty() {
             account_id.clone()
         } else {

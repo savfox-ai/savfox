@@ -13,6 +13,10 @@ fn render_cron_error(res: &mut Response, err: CronError) {
             res.status_code(StatusCode::NOT_FOUND);
             err.to_string()
         }
+        CronError::AlreadyRunning(_) => {
+            res.status_code(StatusCode::CONFLICT);
+            err.to_string()
+        }
         CronError::Storage(_) => {
             tracing::error!("{err}");
             res.status_code(StatusCode::INTERNAL_SERVER_ERROR);

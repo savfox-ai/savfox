@@ -4,8 +4,8 @@
 //! * **agent** — Agent runtime configuration seeded from an Inkson bootstrap. Runtime keys use
 //!   `agent_key_proof` to mint short-lived DPoP-bound `ak.session.grant` credentials for protected
 //!   self endpoints.
-//! * **applet** — register this node as an Arkret Applet Service with managed Bot Devices
-//!   and Ed25519 event signing (see the [`applet`] and [`signer`] submodules).
+//! * **applet** — register this node as an Arkret Applet Service with managed Bot Devices and
+//!   Ed25519 event signing (see the [`applet`] and [`signer`] submodules).
 //!
 //! Principal provisioning is performed by Inkson/Arkret; this adapter consumes the resulting
 //! bootstrap and runtime-key authorization. Agent MLS identities reuse that authorized
@@ -15,9 +15,9 @@
 //!
 //! * [`config`] — typed wrapper for the saved `ChannelConfig` JSON, plus
 //!   `load_arkret_channel_configs` + `resolve_arkret_outbound_account_for_config`.
-//! * [`inbound_adapter`] — adapt Arkret SDK-decoded inbound Events and account notification deltas
-//!   into a savfox `ArkretInboundEvent` ready for the agent pipeline. Frame parsing itself lives in
-//!   the Arkret SDK (`AccountSubscribeFrame::from_ndjson_line`).
+//! * [`inbound_adapter`] — adapt Arkret SDK-decoded inbound Events into a savfox
+//!   `ArkretInboundEvent` ready for the agent pipeline. Frame parsing itself lives in the Arkret
+//!   SDK (`AccountSubscribeFrame::from_ndjson_line`).
 //! * [`client`] — thin wrapper around [`arkret::http_client::Client`]. Agent mode must use a
 //!   DPoP-bound client.
 //! * [`outbound`] — build a `ak.message.create` Event from `(realm_id, strand_id, body, actor)`.
@@ -31,6 +31,10 @@ mod config;
 mod content_material;
 pub use content_material::ArkretEventContent;
 mod crypto_state;
+mod endpoint_auth;
+pub use endpoint_auth::{
+    advance_runtime_owner_pins, reconfirm_offline_runtime, runtime_owner_pins,
+};
 mod grant;
 mod inbound_adapter;
 mod key_store;
@@ -49,6 +53,7 @@ pub use crypto_state::UnableToDecryptReason;
 
 pub(crate) const DIGEST_SUITE: arkret::canonical::DigestSuite =
     arkret::canonical::DigestSuite::Sha256;
+pub use arkret_signatures::endpoint_auth::candidate::EndpointAgentCandidate;
 pub use client::{
     ArkretAccountFrameStream, ArkretAgentSessionProvider, ArkretHttpClient, ArkretMlsClaimEvidence,
     ArkretNativeAgentCredentials, ArkretNativeCredentialSource, agent_session_exchange_reason,
@@ -61,7 +66,7 @@ pub use config::{
     duplicate_requested_scope_actions, load_arkret_channel_configs, load_verified_runtime_scope,
     missing_required_scope_actions, missing_required_service_operations,
     resolve_arkret_outbound_account_for_binding, resolve_arkret_outbound_account_for_config,
-    save_verified_runtime_scope, unknown_requested_scope_actions,
+    save_verified_runtime_scope, sign_arkret_runtime_candidate, unknown_requested_scope_actions,
 };
 pub use crypto_state::{
     ArkretBootstrapRecord, ArkretContentEncryptionFloor, ArkretCryptoStateFile,
@@ -78,8 +83,7 @@ pub use inbound_adapter::{
     ArkretInboundEvent, ArkretInboundEventOutcome, ArkretInboundParseResult,
     ArkretInboundSkipReason, ArkretInboundSkippedEvent, account_allows_event_read,
     classify_message_event, extract_message_event, parse_delta_frame_for_account,
-    parse_event_values_for_account, parse_notification_delta_for_account, should_dispatch_event,
-    structured_mention_account_ids,
+    parse_event_values_for_account, should_dispatch_event, structured_mention_account_ids,
 };
 pub use mls_leaf_authority::{VerifiedMlsLeafAuthority, verified_welcome_leaf_authority};
 pub use outbound::{
@@ -88,17 +92,16 @@ pub use outbound::{
 };
 pub use session::ArkretSession;
 pub use sidecar::{
-    SidecarExchangeAdmission, SidecarExchangeContext, SidecarExchangeStore, SidecarRequestGate,
-    SidecarTerminalAdmission, build_user_facing_response_metadata, encode_sidecar_reply_target,
-    gate_inbound_exchange_control, gate_inbound_request_binding,
+    SidecarExchangeAdmission, SidecarExchangeContext, SidecarExchangeStore, SidecarReplyRoute,
+    SidecarRequestGate, SidecarTerminalAdmission, build_user_facing_response_metadata,
+    encode_sidecar_reply_target, gate_inbound_exchange_control, gate_inbound_request_binding,
     sidecar_binding_from_metadata_plaintext, split_sidecar_reply_target,
 };
 pub use signer::{
     ArkretKeyRef, delete_ed25519_key_ref_from_keyring, ed25519_runtime_public_key,
     ed25519_runtime_public_key_digest, generate_ed25519_key_ref_in_keyring,
     get_or_generate_ed25519_key_ref_in_keyring, load_ed25519_seed_hex, load_ed25519_signer,
-    sign_keypackages_consume_request, sign_keypackages_revoke_request,
-    sign_keypackages_upload_request,
+    runtime_verifying_key_bytes, verify_keypackages_consume_request,
 };
 
 #[cfg(test)]

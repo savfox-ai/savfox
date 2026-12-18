@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import resolvePlatform from "./platform.cjs";
 import { spawn } from "node:child_process";
 import { existsSync } from "fs";
 import { createRequire } from "node:module";
@@ -10,63 +11,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const require = createRequire(import.meta.url);
 
-const PLATFORM_PACKAGE_BY_TARGET = Object.fromEntries(
-  require("../platforms.json").map(({ target, platform }) => [target, `@savfox/savfox-${platform}`]),
-);
-
-const { platform, arch } = process;
-
-let targetTriple = null;
-switch (platform) {
-  case "linux":
-  case "android":
-    switch (arch) {
-      case "x64":
-        targetTriple = "x86_64-unknown-linux-musl";
-        break;
-      case "arm64":
-        targetTriple = "aarch64-unknown-linux-musl";
-        break;
-      default:
-        break;
-    }
-    break;
-  case "darwin":
-    switch (arch) {
-      case "x64":
-        targetTriple = "x86_64-apple-darwin";
-        break;
-      case "arm64":
-        targetTriple = "aarch64-apple-darwin";
-        break;
-      default:
-        break;
-    }
-    break;
-  case "win32":
-    switch (arch) {
-      case "x64":
-        targetTriple = "x86_64-pc-windows-msvc";
-        break;
-      case "arm64":
-        targetTriple = "aarch64-pc-windows-msvc";
-        break;
-      default:
-        break;
-    }
-    break;
-  default:
-    break;
-}
-
-if (!targetTriple) {
-  throw new Error(`Unsupported platform: ${platform} (${arch})`);
-}
-
-const platformPackage = PLATFORM_PACKAGE_BY_TARGET[targetTriple];
-if (!platformPackage) {
-  throw new Error(`Unsupported target triple: ${targetTriple}`);
-}
+const { target: targetTriple, platform } = resolvePlatform();
+const platformPackage = `@savfox/savfox-${platform}`;
 
 const savfoxBinaryName = process.platform === "win32" ? "savfox.exe" : "savfox";
 const localVendorRoot = path.join(__dirname, "..", "vendor");
@@ -94,17 +40,6 @@ try {
       `Missing optional dependency ${platformPackage}. Reinstall Savfox: ${updateCommand}`,
     );
   }
-}
-
-if (!vendorRoot) {
-  const packageManager = detectPackageManager();
-  const updateCommand =
-    packageManager === "bun"
-      ? "bun install -g @savfox/savfox@latest"
-      : "npm install -g @savfox/savfox@latest";
-  throw new Error(
-    `Missing optional dependency ${platformPackage}. Reinstall Savfox: ${updateCommand}`,
-  );
 }
 
 const archRoot = path.join(vendorRoot, targetTriple);

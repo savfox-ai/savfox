@@ -22,8 +22,8 @@ use std::time::Duration;
 use anyhow::Context;
 use arkret::{
     DeviceId, DeviceMessagesAcknowledgementRequestBody, DidCoreId, EventId,
-    KeyPackagesConsumeFields, KeyPackagesConsumeResponseBody, KeyPackagesUploadFields,
-    KeyPackagesUploadRequestBody, MlsKeyPackageRecord, RealmId, ServiceOperationId,
+    KeyPackagesConsumeResponseBody, KeyPackagesUploadRequestBody, MlsKeyPackageRecord, RealmId,
+    ServiceOperationId,
 };
 use chrono::Utc;
 use garth::{
@@ -36,13 +36,13 @@ use savfox_channels::arkret::{
     ArkretHttpClient, ArkretInboundEvent, ArkretInboundParseResult, ArkretInboundSkipReason,
     ArkretInboundSkippedEvent, ArkretKeyRef, ArkretMlsWelcomeConsumeBinding,
     ArkretRealmCryptoPolicy, FileArkretCryptoStore, MessageCreateRequest, SidecarExchangeAdmission,
-    SidecarExchangeContext, SidecarExchangeStore, SidecarRequestGate, SidecarTerminalAdmission,
-    UnableToDecryptReason, account_allows_event_read, build_message_create_event,
-    build_user_facing_response_metadata, encode_sidecar_reply_target,
+    SidecarExchangeContext, SidecarExchangeStore, SidecarReplyRoute, SidecarRequestGate,
+    SidecarTerminalAdmission, UnableToDecryptReason, account_allows_event_read,
+    build_message_create_event, build_user_facing_response_metadata, encode_sidecar_reply_target,
     gate_inbound_exchange_control, gate_inbound_request_binding, open_account_store,
     parse_event_values_for_account, resolve_arkret_outbound_account_for_binding,
-    sidecar_binding_from_metadata_plaintext, sign_keypackages_consume_request,
-    sign_keypackages_upload_request, structured_mention_account_ids,
+    sidecar_binding_from_metadata_plaintext, structured_mention_account_ids,
+    verify_keypackages_consume_request,
 };
 use serde_json::{Value, json};
 use tracing::{debug, info, warn};
@@ -193,7 +193,7 @@ const ACCOUNT_AUTH_WARNING_INTERVAL: Duration = Duration::from_secs(30);
 const ACCOUNT_PRESENCE_REFRESH: Duration = Duration::from_secs(20);
 const DEVICE_MESSAGES_PULL_MAX_PAGES: usize = 16;
 
-const KEYPACKAGES_UPLOAD_SCOPE: &str = ServiceOperationId::SELF_KEYS_KEYPACKAGES_UPLOAD_CREATE_V1;
+const KEYPACKAGES_UPLOAD_SCOPE: &str = ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_UPLOAD_V1;
 const KEYPACKAGES_CONSUME_SCOPE: &str =
     ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CONSUME_V1;
 const KEYPACKAGE_MIN_AVAILABLE: usize = 8;
@@ -1002,35 +1002,26 @@ fn public_presence_mode_matches_account(
 
 fn owner_direct_main_strand(
     entries: &[arkret::CurrentState],
-    realm_id: &RealmId,
     account: &ArkretAccountConfig,
 ) -> anyhow::Result<Option<arkret::StrandId>> {
-    let expected_stream = arkret::StreamRef::Realm {
-        realm_id: realm_id.clone(),
-    };
     let agent = arkret::ActorId::account(account.actor_account_id.clone());
     let controller = arkret::ActorId::account(account.controller_account_id.clone());
     let mut matched = None;
     for entry in entries {
         let arkret::CurrentState::Value {
             selector: arkret::CurrentSelector::DirectConversationBinding { pair_key },
-            source_stream_ref,
             value,
             ..
         } = entry
         else {
             continue;
         };
-        anyhow::ensure!(
-            source_stream_ref == &expected_stream,
-            "Direct presence binding names another stream"
-        );
         let binding: arkret::DirectConversationBindingCurrentValue =
             serde_json::from_value(value.clone())?;
         binding.validate_shape()?;
         anyhow::ensure!(
-            binding.binding.realm_id == *realm_id && binding.binding.pair_key == *pair_key,
-            "Direct presence binding differs from its selector or Realm"
+            binding.binding.pair_key == *pair_key,
+            "Direct presence binding differs from its selector"
         );
         let owner_pair = binding.binding.authorization_basis.kind
             == arkret::DirectConversationAuthorizationKind::AgentController
@@ -1056,7 +1047,7 @@ fn direct_presence_head_from_verified_cut(
     realm_id: &RealmId,
     account: &ArkretAccountConfig,
 ) -> anyhow::Result<Option<arkret::CommitStreamHead>> {
-    if owner_direct_main_strand(entries, realm_id, account)?.is_none() {
+    if owner_direct_main_strand(entries, account)?.is_none() {
         return Ok(None);
     }
     let stream = arkret::StreamRef::Realm {
@@ -1299,7 +1290,7 @@ fn queued_message_matches_runtime(
         return Ok(false);
     }
     if event.kind == "ak.message.create"
-        && !matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+        && !crypto_store.has_sidecar_strategy(&event.scope_ref)?
         && crypto_store.realm_requires_e2ee(event.scope_ref.effective_scope_key()?)?
         && !event.payload.contains_key("encrypted_content")
     {
@@ -1358,7 +1349,7 @@ fn observed_message_selection(
     strand: &arkret::StrandId,
 ) -> Option<bool> {
     let now = Utc::now();
-    if scope.realm_id().is_some_and(|id| id != realm)
+    if scope.realm_id() != Some(realm)
         || observation.agent_account != account.actor_account_id
         || observation.controller_account != account.controller_account_id
         || observation.expires_at <= now
@@ -1401,14 +1392,32 @@ async fn check_message_route(
     strand: &arkret::StrandId,
 ) -> anyhow::Result<()> {
     client.require_message_session(realm, account)?;
+    if scope.realm_id() != Some(realm) {
+        client.require_reply_strand(strand)?;
+        let (owner, creation) = client
+            .sidecar_creation(&arkret::StreamRef::from_scope(scope, None)?)
+            .await?;
+        anyhow::ensure!(
+            owner == account.controller_account_id && creation.source_realm_id == *realm,
+            "private route authority mismatch"
+        );
+    }
     if let Some(observation) = client.participation_observation()? {
         anyhow::ensure!(
-            observed_message_selection(account, &observation, realm, scope, strand) == Some(true),
+            observed_message_selection(
+                account,
+                &observation,
+                realm,
+                &arkret::ScopeRef::Realm {
+                    realm_id: realm.clone()
+                },
+                strand
+            ) == Some(true),
             "Agent observation does not cover this reply"
         );
         return Ok(());
     }
-    if matches!(scope, arkret::ScopeRef::Sidecar { .. }) {
+    if scope.realm_id() != Some(realm) {
         // Fresh replies come from a verified, addressed exchange. Queued originals
         // retain the verified request's protection and signed carriers.
         // Coland checks current participation and effective membership on submit.
@@ -1424,16 +1433,26 @@ async fn check_message_route(
     );
     let (snapshot, _) = governance::verified_scope_snapshot(client, realm).await?;
     let entries = &snapshot.current_state_entries;
-    let main = owner_direct_main_strand(entries, realm, account)?
+    let main = owner_direct_main_strand(entries, account)?
         .context("Direct reply has no accepted owner pair")?;
-    let stream = arkret::StreamRef::Realm {
-        realm_id: realm.clone(),
-    };
-    anyhow::ensure!(&main == strand || entries.iter().any(|entry| matches!(entry,
-        arkret::CurrentState::Value { selector: arkret::CurrentSelector::Strand { strand_id }, source_stream_ref, .. }
-            if strand_id == strand && source_stream_ref == &stream)),
-        "Direct reply Chat is outside its accepted Realm");
+    // verified_scope_snapshot binds every current selector to this Realm.
+    anyhow::ensure!(
+        &main == strand || entries.iter().any(|entry| matches!(entry,
+            arkret::CurrentState::Value { selector: arkret::CurrentSelector::Strand { strand_id }, .. }
+                if strand_id == strand)),
+        "Direct reply Chat is outside its accepted Realm"
+    );
     Ok(())
+}
+
+fn queued_message_target(
+    service: &ArkretHttpClient,
+    event: &arkret::Event,
+) -> anyhow::Result<(RealmId, arkret::StrandId)> {
+    if let Some(route) = service.open_response_route(event)? {
+        return Ok((route.realm_id, route.strand_id));
+    }
+    Ok((event.require_realm_id()?, message_strand(event)?))
 }
 
 async fn check_queued_publication(
@@ -1463,13 +1482,8 @@ async fn check_queued_publication(
                 && queued_message_matches_runtime(event, account, store)?,
             "queued message differs from current runtime or encryption policy"
         );
-        let (realm, strand) = if matches!(&event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
-            let route = service.private_response_route(event)?;
-            (route.realm_id, route.strand_id)
-        } else {
-            (event.require_realm_id()?, message_strand(event)?)
-        };
-        if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
+        let (realm, strand) = queued_message_target(service, event)?;
+        if event.scope_ref.realm_id() != Some(&realm) {
             anyhow::ensure!(
                 (event.payload.contains_key("encrypted_metadata")
                     && event.payload.contains_key("encrypted_content"))
@@ -1489,7 +1503,7 @@ async fn check_queued_publication(
             .await?;
         stage = "route_authority";
         check_message_route(&client, store, account, &event.scope_ref, &realm, &strand).await?;
-        if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
+        if event.scope_ref.realm_id() != Some(&realm) {
             anyhow::ensure!(
                 client.private_reply_is_plaintext(event).await?
                     == event.payload.contains_key("content"),
@@ -1504,7 +1518,9 @@ async fn check_queued_publication(
         // problem codes. Never expose the signed request or private body.
         let problem = error.chain().find_map(|cause| {
             match cause.downcast_ref::<arkret::http_client::Error>() {
-                Some(arkret::http_client::Error::Api { status, error }) => Some((*status, error)),
+                Some(arkret::http_client::Error::Api { status, error, .. }) => {
+                    Some((*status, error))
+                }
                 _ => None,
             }
         });
@@ -1563,12 +1579,15 @@ async fn refresh_queued_replies(
             }
             garth::SendQueueStatus::Queued | garth::SendQueueStatus::Forwarding => {
                 let denied = observation.as_ref().and_then(|obs| {
+                    let (realm, strand) = queued_message_target(service, event).ok()?;
                     observed_message_selection(
                         account,
                         obs,
-                        &event.realm_id()?,
-                        &event.scope_ref,
-                        &message_strand(event).ok()?,
+                        &realm,
+                        &arkret::ScopeRef::Realm {
+                            realm_id: realm.clone(),
+                        },
+                        &strand,
                     )
                 }) == Some(false);
                 if denied
@@ -1814,7 +1833,7 @@ async fn handle_account_client_event(
             // A missing historical dependency must retry this durable delivery.
             apply_account_accepted_mls_commit(client, crypto_store, &accepted_view, account)
                 .await?;
-            if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+            if delta.stream_ref().realm_id() != Some(client.content_project()?)
                 && matches!(
                     event.kind,
                     arkret::EventKind::SidecarAudienceConfirm | arkret::EventKind::MlsGenesis
@@ -1835,6 +1854,10 @@ async fn handle_account_client_event(
                 .filter_map(|reference| arkret::EventId::new(reference.id.clone()).ok())
                 .collect::<Vec<_>>();
             let mut parsed = parse_committed_event_for_account(&delta, account);
+            if delta.stream_ref().realm_id() != Some(client.content_project()?) {
+                // Unbound private plaintext never enters shared dispatch.
+                parsed.events.clear();
+            }
             // This port receives Garth's verified continuous Commit delivery.
             // Retain its exact coordinates for both shared and private AEAD;
             // raw Event backfill never reaches this assignment.
@@ -2018,6 +2041,44 @@ async fn publish_account_mls_key_packages(
         );
         return;
     };
+    let checked = async {
+        let home = crypto_store.home();
+        let station = verify_agent_target(home, channel, account, false).await?;
+        let (target, approved) = account.runtime_deliveries(&channel.base_url)?;
+        let key = savfox_channels::arkret::runtime_verifying_key_bytes(key_ref)?;
+        let pins = savfox_channels::arkret::runtime_owner_pins(home, &target.controller_account_id)
+            .await?;
+        let view = client
+            .inner()
+            .verified_agent_runtime_self(
+                &station,
+                &target,
+                &approved,
+                &key,
+                &account.requested_scope,
+                &pins,
+            )
+            .await?;
+        savfox_channels::arkret::advance_runtime_owner_pins(
+            home,
+            &target.controller_account_id,
+            pins,
+            view.clone(),
+        )
+        .await?;
+        Ok::<_, anyhow::Error>(
+            crypto_store.with_runtime_endpoint(view.endpoint_auth_bundles[0].clone()),
+        )
+    }
+    .await;
+    let bound = match checked {
+        Ok(store) => store,
+        Err(error) => {
+            warn!(account_id=%account.id,"arkret: KeyPackage authorization unavailable: {error:#}");
+            return;
+        }
+    };
+    let crypto_store = &bound;
     match crypto_store.ensure_agent_mls_key_package(
         &account.actor_account_id,
         key_ref,
@@ -2102,7 +2163,12 @@ async fn upload_account_mls_key_packages(
     verification_method: &str,
     authorized_event_ref: &str,
 ) {
+    let Ok(entry) = crypto_store.runtime_endpoint() else {
+        warn!("arkret: missing authenticated runtime bundle for MLS upload");
+        return;
+    };
     let request = match build_signed_keypackage_upload_request(
+        entry,
         arkret::ActorId::account(account.actor_account_id.clone()),
         principal,
         records,
@@ -2162,16 +2228,31 @@ async fn upload_account_mls_key_packages(
 
 fn consume_outcome_acknowledges_binding(
     outcome: &KeyPackagesConsumeResponseBody,
-    claim_id: &str,
-    keypackage_ref: &str,
+    request: &arkret::RecipientMlsDurableReceipt,
 ) -> bool {
-    outcome.consume_receipt.claim_id.as_str() == claim_id
-        && outcome
-            .consume_receipt
-            .recipient_durable_receipt
-            .keypackage_ref
-            .as_str()
-            == keypackage_ref
+    let Ok(receipt) = outcome.consume_receipt.reconstruct(request.clone()) else {
+        return false;
+    };
+    let key = &outcome.consume_signing_key;
+    if key.verification_method.as_str() != receipt.signature.kid.as_str() {
+        return false;
+    }
+    let Ok(did) = arkret::verification_method_did(key.verification_method.as_str()) else {
+        return false;
+    };
+    let Ok(bytes) = arkret::canonical::base64url_decode(key.public_key_base64url.as_str()) else {
+        return false;
+    };
+    let Ok(transcript) = receipt.canonical_signing_bytes() else {
+        return false;
+    };
+    bytes.len() == 32
+        && arkret::project_did_to_core_id(&did).is_ok_and(|station| station == request.recipient_id)
+        && arkret::signatures::verify_detached_ed25519_signature(
+            &arkret::signatures::PublicKeyMaterial::Ed25519Raw { bytes },
+            &transcript,
+            receipt.signature.signature.as_str(),
+        )
 }
 
 /// Outcome of an explicit Agent runtime unbind, surfaced to the RPC caller.
@@ -2254,6 +2335,7 @@ pub(crate) async fn unbind_arkret_account(
 }
 
 fn build_signed_keypackage_upload_request(
+    entry: &arkret_wire::EndpointAuthBundleEntry,
     actor_id: arkret::ActorId,
     principal_id: DidCoreId,
     records: &[MlsKeyPackageRecord],
@@ -2266,6 +2348,7 @@ fn build_signed_keypackage_upload_request(
         .context("KeyPackage upload batch is empty")?;
     anyhow::ensure!(
         first.actor_id == actor_id
+            && actor_id.signing_principal_id() == &principal_id
             && records
                 .iter()
                 .all(|record| { record.actor_id == actor_id && record.endpoint == first.endpoint }),
@@ -2285,9 +2368,20 @@ fn build_signed_keypackage_upload_request(
         .collect::<Result<Vec<_>, _>>()
         .map_err(anyhow::Error::msg)
         .context("project canonical MLS KeyPackage upload entries")?;
-    let unsigned = KeyPackagesUploadFields {
+    for record in records {
+        let bytes = arkret::base64url_decode(&record.keypackage)?;
+        let leaf = arkret::mls::author_leaf_from_key_package_bytes(&bytes, 0)?;
+        let key = savfox_channels::arkret::runtime_verifying_key_bytes(key_ref)?;
+        anyhow::ensure!(
+            leaf.signature_key.as_slice() == key.as_slice()
+                && arkret::mls::endpoint_auth_bundle_id_from_key_package_bytes(&bytes)?.as_ref()
+                    == Some(&entry.endpoint_auth_bundle_id),
+            "KeyPackage does not belong to the verified runtime key and user chain"
+        );
+    }
+    let upload = KeyPackagesUploadRequestBody {
+        endpoint_auth_bundles: vec![entry.clone()],
         actor_id,
-        principal_id,
         device_id: None,
         agent_verification_method: Some(
             arkret::DidUrl::new(verification_method.to_owned()).map_err(anyhow::Error::msg)?,
@@ -2298,9 +2392,8 @@ fn build_signed_keypackage_upload_request(
         strand_id: None,
         mls_group_id: None,
     };
-    let endpoint_signature =
-        sign_keypackages_upload_request(key_ref, verification_method, &unsigned)?;
-    Ok(unsigned.into_signed(endpoint_signature))
+    upload.validate_shape().map_err(anyhow::Error::msg)?;
+    Ok(upload)
 }
 
 async fn recipient_page_with_content_session(
@@ -2321,7 +2414,7 @@ async fn recipient_page_with_content_session(
         Ok(page) => return Ok((service.clone(), page)),
         Err(error) => error,
     };
-    if !matches!(&refusal, arkret::http_client::Error::Api { status: 403, error } if error.code() == "capability_denied")
+    if !matches!(&refusal, arkret::http_client::Error::Api { status: 403, error, .. } if error.code() == "capability_denied")
     {
         return Err(refusal.into());
     }
@@ -2532,6 +2625,16 @@ async fn drain_account_device_messages_from_cursor(
         {
             return;
         }
+        if outcome.has_more
+            && outcome
+                .next_cursor
+                .as_ref()
+                .is_none_or(|next| next.is_empty() || Some(next) == cursor.as_ref())
+        {
+            warn!(channel_id = %channel.id, account_id = %account.id, reason, page,
+                "arkret: device message page has no advancing cursor");
+            return;
+        }
         if let Some(next_cursor) = outcome.next_cursor {
             if contiguous_complete {
                 let save = receive::delivery_scope(channel, account);
@@ -2552,15 +2655,6 @@ async fn drain_account_device_messages_from_cursor(
                 }
             }
             cursor = Some(next_cursor);
-        }
-        if outcome.limited == Some(true) {
-            warn!(
-                channel_id = %channel.id,
-                account_id = %account.id,
-                reason,
-                page,
-                "arkret: device_messages page was limited"
-            );
         }
         if !outcome.has_more {
             return;
@@ -2669,39 +2763,17 @@ async fn consume_account_mls_key_packages(
             );
             continue;
         };
-        let claim_id = match arkret::identifiers::KeypackageClaimId::new(binding.claim_id.clone()) {
-            Ok(value) => value,
-            Err(error) => {
-                warn!(channel_id = %channel.id, account_id = %account.id, keypackage_ref = %binding.keypackage_ref, "arkret: invalid claim id: {error}");
-                continue;
-            }
-        };
-        let unsigned = KeyPackagesConsumeFields {
-            claim_id,
-            recipient_durable_receipt,
-        };
-        let signature =
-            match sign_keypackages_consume_request(key_ref, verification_method, &unsigned) {
-                Ok(signature) => signature,
-                Err(err) => {
-                    warn!(
-                        channel_id = %channel.id,
-                        account_id = %account.id,
-                        keypackage_ref = %binding.keypackage_ref,
-                        "arkret: failed to sign canonical MLS KeyPackage consume request: {err:#}"
-                    );
-                    continue;
-                }
-            };
-        let request = unsigned.into_signed(signature);
+        let request = recipient_durable_receipt;
+        if request.recipient_id != account.actor_account_id.station_id
+            || request.claim_id.as_str() != binding.claim_id
+            || request.keypackage_ref.as_str() != binding.keypackage_ref
+            || verify_keypackages_consume_request(key_ref, verification_method, &request).is_err()
+        {
+            warn!(channel_id = %channel.id, account_id = %account.id, "arkret: invalid or mismatched durable MLS receipt");
+            continue;
+        }
         match client.inner().keypackages_consume(&request).await {
-            Ok(outcome)
-                if consume_outcome_acknowledges_binding(
-                    &outcome,
-                    &binding.claim_id,
-                    &binding.keypackage_ref,
-                ) =>
-            {
+            Ok(outcome) if consume_outcome_acknowledges_binding(&outcome, &request) => {
                 consumed_any = true;
                 if let Err(err) =
                     crypto_store.mark_mls_key_package_consumed(&binding.keypackage_ref)
@@ -3224,13 +3296,8 @@ async fn handle_parsed_account_events(
                 {
                     continue;
                 }
-                if skipped
-                    .encrypted_payload
-                    .as_ref()
-                    .or(skipped.encrypted_metadata_payload.as_ref())
-                    .is_some_and(|payload| {
-                        matches!(payload.original.scope_ref, arkret::ScopeRef::Sidecar { .. })
-                    })
+                if (skipped.encrypted_payload.is_some()
+                    || skipped.encrypted_metadata_payload.is_some())
                     && skipped.accepted_ref.is_none()
                 {
                     // Raw backfill is neither ratchet input nor durable delivery ACK.
@@ -3331,6 +3398,7 @@ async fn handle_parsed_account_events(
         let event_id = event.event_id.clone();
         let conversation = event.strand_id.as_ref().map(|strand_id| {
             crate::arkret_delivery::RemoteConversationKey {
+                private_exchange: false,
                 channel_config_id: channel.id.clone(),
                 account_id: account.id.clone(),
                 realm_id: event.realm_id.clone(),
@@ -3419,6 +3487,7 @@ async fn hydrate_conversation_before_trigger(
         return Ok(());
     };
     let conversation = crate::arkret_delivery::RemoteConversationKey {
+        private_exchange: false,
         channel_config_id: channel.id.clone(),
         account_id: account.id.clone(),
         realm_id: trigger.realm_id.clone(),
@@ -3534,7 +3603,7 @@ async fn agent_interaction_trigger_allowed(
 ) -> anyhow::Result<bool> {
     let owner = sender_actor_id.and_then(arkret::ActorId::as_account_id)
         == Some(&account.controller_account_id);
-    if matches!(scope, arkret::ScopeRef::Sidecar { .. }) {
+    if has_exchange && scope.realm_id().is_some_and(|id| id.as_str() != realm_id) {
         // Only a verified owner request or a verified exchange may dispatch;
         // sibling Agent content remains context unless the exchange authorizes it.
         return Ok(owner || has_exchange);
@@ -3755,12 +3824,31 @@ async fn try_handle_protected_account_event(
     gateway_channel: &Arc<GatewayChannel>,
     session_store: &Arc<SessionStore>,
 ) -> anyhow::Result<bool> {
+    let native_sidecar = if let Some(view) = &skipped.accepted_view {
+        let stream = view.event.stream_ref()?;
+        let project = client.project_for_stream(&stream).await?;
+        if stream.realm_id() == Some(&project) {
+            false
+        } else {
+            let (owner, creation) = client
+                .for_realm(&project)
+                .await?
+                .sidecar_creation(&stream)
+                .await?;
+            anyhow::ensure!(
+                owner == account.controller_account_id && creation.source_realm_id == project,
+                "private delivery authority mismatch"
+            );
+            true
+        }
+    } else {
+        false
+    };
     let accepted_private = skipped
         .accepted_view
         .as_ref()
-        .map(|view| &view.event)
-        .filter(|event| matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }));
-    let native_sidecar = accepted_private.is_some();
+        .filter(|_| native_sidecar)
+        .map(|view| &view.event);
     if let Some(event) = accepted_private {
         let reference = skipped
             .accepted_ref
@@ -3780,11 +3868,7 @@ async fn try_handle_protected_account_event(
     } else if matches!(
         skipped.reason,
         ArkretInboundSkipReason::PlaintextSidecar | ArkretInboundSkipReason::SidecarExchangeControl
-    ) || skipped
-        .encrypted_payload
-        .iter()
-        .chain(skipped.encrypted_metadata_payload.iter())
-        .any(|payload| matches!(payload.original.scope_ref, arkret::ScopeRef::Sidecar { .. }))
+    ) || (skipped.encrypted_payload.is_some() && skipped.accepted_ref.is_none())
     {
         return Ok(false);
     }
@@ -3808,6 +3892,16 @@ async fn try_handle_protected_account_event(
         return Ok(true);
     }
     if skipped.reason == ArkretInboundSkipReason::SidecarExchangeControl {
+        if skipped.encrypted_payload.is_none() {
+            let event = accepted_private.context("missing private control")?;
+            client
+                .require_plaintext_sidecar(
+                    &event.stream_ref()?,
+                    &account.controller_account_id,
+                    skipped.accepted_ref.as_ref(),
+                )
+                .await?;
+        }
         // Controller-authored exchange control never reaches the agent; it only
         // folds durable terminal state (§8).
         fold_sidecar_exchange_control(skipped, crypto_store, channel, account, gateway_channel)
@@ -3831,6 +3925,7 @@ async fn try_handle_protected_account_event(
             .get("content")
             .context("missing private content")?;
         return handle_account_content(
+            native_sidecar,
             provider,
             client,
             skipped,
@@ -3918,7 +4013,7 @@ async fn try_handle_protected_account_event(
         ),
     }
 
-    if !matches!(payload.original.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
+    if !native_sidecar {
         ensure_realm_content_strategy(client, crypto_store, &payload.original.require_realm_id()?)
             .await?;
     }
@@ -3982,6 +4077,7 @@ async fn try_handle_protected_account_event(
                 return Ok(true);
             }
             handle_account_content(
+                native_sidecar,
                 provider,
                 client,
                 skipped,
@@ -4039,6 +4135,7 @@ async fn try_handle_protected_account_event(
 }
 
 async fn handle_account_content(
+    native_sidecar: bool,
     provider: &ArkretAgentSessionProvider,
     client: &ArkretHttpClient,
     skipped: &ArkretInboundSkippedEvent,
@@ -4052,7 +4149,6 @@ async fn handle_account_content(
     original: &arkret::Event,
     content: &serde_json::Value,
 ) -> anyhow::Result<bool> {
-    let native_sidecar = matches!(original.scope_ref, arkret::ScopeRef::Sidecar { .. });
     let Some(body) = decrypted_text_body(content) else {
         warn!(
             account_id = %account.id,
@@ -4077,6 +4173,7 @@ async fn handle_account_content(
             )
             .hydrate_event(
                 crate::arkret_delivery::RemoteConversationKey {
+                    private_exchange: false,
                     channel_config_id: channel.id.clone(),
                     account_id: account.id.clone(),
                     realm_id: realm_id.clone(),
@@ -4100,6 +4197,7 @@ async fn handle_account_content(
         return Ok(true);
     }
     let (sidecar_exchange, realm_id, strand_id) = match consume_sidecar_exchange_binding(
+        native_sidecar,
         provider,
         skipped,
         crypto_store,
@@ -4190,10 +4288,7 @@ enum SidecarConsumeOutcome {
     /// Every §5/§8 gate passed: dispatch the request with this verified
     /// exchange identity so the reply can carry the `user_facing_response`
     /// binding.
-    Execute(
-        SidecarExchangeContext,
-        arkret_models_collaboration::sidecar::SidecarSourceTrackRef,
-    ),
+    Execute(SidecarExchangeContext, SidecarReplyRoute),
 }
 
 fn refreshed_grant_matches_account(
@@ -4240,6 +4335,8 @@ fn refreshed_grant_matches_account(
 /// principal, another device, or without the required service operation proves
 /// nothing. Resource content authorization remains separate from this ceiling.
 async fn ensure_fresh_runtime_authorization(
+    home: &std::path::Path,
+    channel: &ArkretChannelConfig,
     provider: &ArkretAgentSessionProvider,
     account: &ArkretAccountConfig,
     required_operation: &str,
@@ -4257,6 +4354,43 @@ async fn ensure_fresh_runtime_authorization(
         refreshed_grant_matches_account(&state, account, required_operation),
         "refreshed Arkret runtime grant lost its identity binding or {required_operation} operation"
     );
+    let station = verify_agent_target(home, channel, account, false).await?;
+    let (target, approved) = account.runtime_deliveries(&channel.base_url)?;
+    provider.factory().require_runtime_binding(
+        &state,
+        &target.agent_account_id,
+        approved.verification_method.as_str(),
+        approved.authorized_event_ref.as_str(),
+    )?;
+    let pins =
+        savfox_channels::arkret::runtime_owner_pins(home, &target.controller_account_id).await?;
+    let client = garth::TransportProvider::provide(provider).await?;
+    let view = client
+        .verified_agent_runtime_self(
+            &station,
+            &target,
+            &approved,
+            &provider.factory().runtime_verifying_key(),
+            &state.granted_scope,
+            &pins,
+        )
+        .await?;
+    anyhow::ensure!(
+        provider
+            .session()
+            .current_state()
+            .is_some_and(
+                |current| current.grant_ref == state.grant_ref && current.expires_at > Utc::now()
+            ),
+        "Agent session changed during authorization"
+    );
+    savfox_channels::arkret::advance_runtime_owner_pins(
+        home,
+        &target.controller_account_id,
+        pins,
+        view.clone(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -4390,6 +4524,7 @@ async fn fold_sidecar_exchange_control(
 /// key cannot open a newly delivered request, and a reply from a runtime that
 /// lost access cannot pass write admission.
 async fn consume_sidecar_exchange_binding(
+    native_sidecar: bool,
     provider: &ArkretAgentSessionProvider,
     skipped: &ArkretInboundSkippedEvent,
     crypto_store: &FileArkretCryptoStore,
@@ -4398,10 +4533,6 @@ async fn consume_sidecar_exchange_binding(
     gateway_channel: &Arc<GatewayChannel>,
     event_id: &str,
 ) -> anyhow::Result<SidecarConsumeOutcome> {
-    let native_sidecar = skipped
-        .accepted_view
-        .as_ref()
-        .is_some_and(|view| matches!(view.event.scope_ref, arkret::ScopeRef::Sidecar { .. }));
     let plaintext = skipped.reason == ArkretInboundSkipReason::PlaintextSidecar;
     let non_request = || {
         if native_sidecar {
@@ -4542,9 +4673,41 @@ async fn consume_sidecar_exchange_binding(
                 .request_context
                 .as_ref()
                 .expect("shape-checked request");
-            let private_strand_id = request_context.source_track_ref.strand_id.as_str();
             anyhow::ensure!(native_sidecar, "request requires verified private delivery");
+            let private_strand = message_strand(
+                &skipped
+                    .accepted_view
+                    .as_ref()
+                    .context("missing private message")?
+                    .event,
+            )?;
+            let service = ArkretHttpClient::from_provider(provider, crypto_store).await?;
+            let project = service.project_for_stream(&accepted_ref.stream_ref).await?;
+            let (route, native_project_id) = match &request_context.source_track_ref {
+                Some(track) => {
+                    anyhow::ensure!(
+                        track.realm_id == project,
+                        "Sidecar source differs from verified creation project"
+                    );
+                    (
+                        SidecarReplyRoute {
+                            realm_id: track.realm_id.clone(),
+                            strand_id: track.strand_id.clone(),
+                        },
+                        None,
+                    )
+                }
+                None => (
+                    SidecarReplyRoute {
+                        realm_id: project.clone(),
+                        strand_id: private_strand.clone(),
+                    },
+                    Some(project),
+                ),
+            };
             ensure_fresh_runtime_authorization(
+                &gateway_channel.config().savfox_home,
+                channel,
                 provider,
                 account,
                 ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1,
@@ -4557,12 +4720,14 @@ async fn consume_sidecar_exchange_binding(
             );
             match store.record_request_identity(
                 &account.controller_account_id,
-                private_strand_id,
+                route.strand_id.as_str(),
                 &context.exchange_id,
                 &context.request_event_id,
                 accepted_ref,
+                private_strand,
                 plaintext,
                 request_context,
+                native_project_id,
             )? {
                 SidecarExchangeAdmission::Recorded => {}
                 SidecarExchangeAdmission::AlreadyObserved => {
@@ -4598,10 +4763,7 @@ async fn consume_sidecar_exchange_binding(
                 }
             }
 
-            Ok(SidecarConsumeOutcome::Execute(
-                context,
-                request_context.source_track_ref.clone(),
-            ))
+            Ok(SidecarConsumeOutcome::Execute(context, route))
         }
     }
 }
@@ -4671,7 +4833,10 @@ async fn construct_native_account_provider(
     ArkretAgentSessionProvider,
     savfox_channels::arkret::ArkretNativeCredentialSource,
 )> {
-    construct_native_account_provider_inner(savfox_home, channel, account, true).await
+    account.validate()?;
+    let (provider, credentials, _) =
+        construct_native_account_provider_inner(savfox_home, channel, account, true).await?;
+    Ok((provider, credentials))
 }
 
 async fn construct_account_provider_for_onboarding(
@@ -4686,17 +4851,80 @@ async fn construct_account_provider_for_onboarding(
     )
 }
 
-pub(crate) async fn construct_arkret_runtime_self_client(
+/// A cold runtime can read only its own projection here. No account, MLS
+/// or business scope is installed by this read-only configuration preview.
+pub(crate) async fn verify_arkret_runtime_self(
+    home: &std::path::Path,
+    channel: &ArkretChannelConfig,
+    account: &ArkretAccountConfig,
+) -> anyhow::Result<arkret::AgentRuntimeSelfView> {
+    let (_, _, view) =
+        construct_native_account_provider_inner(home, channel, account, false).await?;
+    Ok(view)
+}
+
+/// Bind the independently selected Station and the authority mount before
+/// issuing a claim or sending an Agent proof. A preview never rewrites a pin.
+pub(crate) async fn verify_agent_target(
     savfox_home: &std::path::Path,
     channel: &ArkretChannelConfig,
     account: &ArkretAccountConfig,
-) -> anyhow::Result<ArkretHttpClient> {
-    let (provider, _) =
-        construct_native_account_provider_inner(savfox_home, channel, account, true).await?;
-    let store = FileArkretCryptoStore::for_account(savfox_home, &channel.id, &account.id);
-    ArkretHttpClient::from_provider(&provider, &store)
-        .await
-        .map_err(|error| anyhow::anyhow!("construct Arkret runtime-self client: {error}"))
+    persist_runtime_binding: bool,
+) -> anyhow::Result<arkret::StationConnectionBinding> {
+    let audience = channel
+        .service_id
+        .as_deref()
+        .context("missing Agent Station")?;
+    // Describe advertises a directory URL. The provision base may omit
+    // that one final slash, including on a mounted Station.
+    let base = channel
+        .base_url
+        .strip_suffix('/')
+        .unwrap_or(&channel.base_url);
+    let selected = url::Url::parse(&format!("{base}/"))?;
+    let description =
+        arkret::http_client::station_connection::fetch_station_description(&selected, false)
+            .await?;
+    let candidate =
+        arkret::StationConnectionBinding::from_description(&selected, &description, false)?;
+    anyhow::ensure!(
+        candidate.service_id == account.actor_account_id.station_id
+            && candidate.service_id.as_str() == audience,
+        "configured Agent Station differs from selected Station"
+    );
+    let crypto = FileArkretCryptoStore::for_account(savfox_home, &channel.id, &account.id);
+    let authority = candidate
+        .authentication_metadata
+        .account_authority
+        .as_ref()
+        .context("Agent Station omitted the Account Authority")?;
+    let auth = url::Url::parse(&account.auth_base_url)?;
+    let auth_base = account
+        .auth_base_url
+        .strip_suffix('/')
+        .unwrap_or(&account.auth_base_url);
+    let gate = authority
+        .gate_account_base_url
+        .strip_suffix('/')
+        .unwrap_or(&authority.gate_account_base_url);
+    anyhow::ensure!(
+        selected.scheme() == "https"
+            && auth.scheme() == "https"
+            && auth.origin().ascii_serialization() == authority.origin.as_str()
+            && gate == format!("{auth_base}/_arkret/gate/account")
+            && candidate.service_id == account.controller_account_id.station_id,
+        "Agent target differs from accepted Account Authority or Station"
+    );
+    let accepted_binding = if persist_runtime_binding {
+        crypto.accept_station_binding(&candidate)?
+    } else if crypto.path().exists() {
+        let accepted = crypto.accepted_station_binding()?;
+        accepted.require_same(&candidate)?;
+        accepted
+    } else {
+        candidate
+    };
+    Ok(accepted_binding)
 }
 
 async fn construct_native_account_provider_inner(
@@ -4707,73 +4935,61 @@ async fn construct_native_account_provider_inner(
 ) -> anyhow::Result<(
     ArkretAgentSessionProvider,
     savfox_channels::arkret::ArkretNativeCredentialSource,
+    arkret::AgentRuntimeSelfView,
 )> {
+    let still_current = account_runtime_fence(&channel.id, &account.id);
     let key_ref = account
         .key_ref
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("Arkret agent '{}' missing keyRef", account.id))?;
-    let verification_method = account.verification_method.as_deref().ok_or_else(|| {
-        anyhow::anyhow!(
-            "Arkret agent '{}' missing authorized verificationMethod",
-            account.id
-        )
-    })?;
-    let authorization_ref = account.authorized_event_ref.as_deref().ok_or_else(|| {
-        anyhow::anyhow!("Arkret agent '{}' missing authorizedEventRef", account.id)
-    })?;
-    let audience = channel
-        .service_id
-        .clone()
-        .unwrap_or_else(|| account.actor_account_id.station_id.to_string());
+    let (target, approved) = account.runtime_deliveries(&channel.base_url)?;
+    let verification_method = approved.verification_method.as_str();
+    let authorization_ref = approved.authorized_event_ref.as_str();
+    let audience = target.agent_account_id.station_id.as_str();
     anyhow::ensure!(
         account.actor_account_id.principal_id.as_str() == account.principal_id,
         "Agent config principal differs from its full Account"
     );
-    let selected = url::Url::parse(&channel.base_url)?;
-    let description =
-        arkret::http_client::station_connection::fetch_station_description(&selected, true).await?;
-    let candidate =
-        arkret::StationConnectionBinding::from_description(&selected, &description, true)?;
-    anyhow::ensure!(
-        candidate.service_id == account.actor_account_id.station_id
-            && candidate.service_id.as_str() == audience,
-        "configured Agent Station differs from selected Station"
-    );
-    let crypto = FileArkretCryptoStore::for_account(savfox_home, &channel.id, &account.id);
-    let accepted_binding = if persist_runtime_binding {
-        crypto.accept_station_binding(&candidate)?
-    } else if crypto.path().exists() {
-        let accepted = crypto.accepted_station_binding()?;
-        accepted.require_same(&candidate)?;
-        accepted
-    } else {
-        candidate
-    };
+    let accepted_binding =
+        verify_agent_target(savfox_home, channel, account, persist_runtime_binding).await?;
     let _device_id = DeviceId::new(account.device_id.clone())
         .map_err(|err| anyhow::anyhow!("invalid Arkret device_id: {err}"))?;
-    let runtime_public_key_digest =
-        savfox_channels::arkret::ed25519_runtime_public_key_digest(key_ref, verification_method)?;
-    info!(
-        channel_id = %channel.id,
-        account_id = %account.id,
-        verification_method,
-        runtime_public_key_digest,
-        "arkret: constructing agent session provider"
-    );
     let (provider, session, credentials) =
-        ArkretHttpClient::login_agent_provider_with_native_credentials(
-            &channel.base_url,
+        match ArkretHttpClient::login_agent_provider_with_native_credentials(
+            &accepted_binding.base_url,
             key_ref,
             account.actor_account_id.clone(),
             &accepted_binding,
-            account_runtime_fence(&channel.id, &account.id),
+            Arc::clone(&still_current),
             verification_method,
             authorization_ref,
             account.requested_scope.clone(),
-            &audience,
+            audience,
             None,
         )
-        .await?;
+        .await
+        {
+            Ok(login) => login,
+            Err(error) => {
+                if persist_runtime_binding && still_current() {
+                    match savfox_channels::arkret::reconfirm_offline_runtime(
+                        savfox_home,
+                        &accepted_binding,
+                        account,
+                    )
+                    .await
+                    {
+                        Ok(()) => anyhow::bail!(
+                            "Agent reconfirmation signed. Waiting for the controller to commit and deliver renewed authority"
+                        ),
+                        Err(cause) => {
+                            tracing::debug!(%cause,"No eligible Arkret survivor exchange completed")
+                        }
+                    }
+                }
+                return Err(error.into());
+            }
+        };
     let granted = provider
         .session()
         .current_state()
@@ -4785,12 +5001,58 @@ async fn construct_native_account_provider_inner(
         ),
         "Agent session grant differs from the exact requested runtime scope"
     );
+    let client = garth::TransportProvider::provide(&provider).await?;
+    let local_key = provider.factory().runtime_verifying_key();
+    provider.factory().require_runtime_binding(
+        &granted,
+        &target.agent_account_id,
+        verification_method,
+        authorization_ref,
+    )?;
+    let pins =
+        savfox_channels::arkret::runtime_owner_pins(savfox_home, &target.controller_account_id)
+            .await?;
+    let view = client
+        .verified_agent_runtime_self(
+            &accepted_binding,
+            &target,
+            &approved,
+            &local_key,
+            &granted.granted_scope,
+            &pins,
+        )
+        .await?;
+    let revoked = authorization_fence_key(channel, account).is_none_or(|key| {
+        known_revoked_authorizations()
+            .lock()
+            .map_or(true, |known| known.contains(&key))
+    });
+    anyhow::ensure!(
+        !revoked
+            && still_current()
+            && provider
+                .session()
+                .current_state()
+                .is_some_and(|state| state.grant_ref == granted.grant_ref
+                    && state.account_id == account.actor_account_id
+                    && state.audience_id == account.actor_account_id.station_id
+                    && state.expires_at > Utc::now()),
+        "Agent authorization or session changed during runtime_self"
+    );
+    provider.factory().bind_runtime_ceiling(&view)?;
     if persist_runtime_binding {
+        savfox_channels::arkret::advance_runtime_owner_pins(
+            savfox_home,
+            &target.controller_account_id,
+            pins,
+            view.clone(),
+        )
+        .await?;
         savfox_channels::arkret::save_verified_runtime_scope(
             savfox_home,
             &channel.id,
             account,
-            runtime_public_key_digest.clone(),
+            arkret::canonical::sha256_digest(local_key),
             &granted.granted_scope,
         )
         .await?;
@@ -4799,7 +5061,7 @@ async fn construct_native_account_provider_inner(
         "arkret: agent '{}' obtained DPoP-bound session; audience='{}' expires_at='{}'",
         account.id, audience, session.expires_at
     );
-    Ok((provider, credentials))
+    Ok((provider, credentials, view))
 }
 
 /// Send a `ak.message.create` event as one of the channel's configured
@@ -4875,13 +5137,13 @@ pub(crate) async fn send_to_arkret_account(
     anyhow::ensure!(
         private_route.as_ref().map_or_else(
             || scope_ref.realm_id() == Some(&realm_id_typed),
-            |(_, track, _)| track.realm_id == realm_id_typed
+            |(_, track, ..)| track.realm_id == realm_id_typed
                 && track.strand_id.as_str() == strand_id
         ),
         "Sidecar reply was routed to another Realm"
     );
     let mut reply_exchange = sidecar_exchange.cloned();
-    if let (Some(context), Some((_, _, assignment))) = (&mut reply_exchange, &private_route) {
+    if let (Some(context), Some((_, _, assignment, _))) = (&mut reply_exchange, &private_route) {
         context.coordinator_assignment_event_id = assignment.clone();
     }
     let sidecar_exchange = reply_exchange.as_ref();
@@ -4911,9 +5173,7 @@ pub(crate) async fn send_to_arkret_account(
         &account.id,
         ACCOUNT_EVENT_DEDUPE_MAX,
     )?;
-    if !matches!(scope_ref, arkret::ScopeRef::Sidecar { .. })
-        && !crypto_store.realm_is_direct_conversation(realm_id)?
-    {
+    if private_route.is_none() && !crypto_store.realm_is_direct_conversation(realm_id)? {
         let current = garth::own_station_results::read_own_station_agent_interaction(
             client.own_station()?,
             &realm_id_typed,
@@ -4927,6 +5187,7 @@ pub(crate) async fn send_to_arkret_account(
         }
     }
     let conversation = crate::arkret_delivery::RemoteConversationKey {
+        private_exchange: private_route.is_some(),
         channel_config_id: channel.id.clone(),
         account_id: account.id.clone(),
         realm_id: realm_id.to_owned(),
@@ -4946,12 +5207,13 @@ pub(crate) async fn send_to_arkret_account(
         retained
     } else {
         let request = MessageCreateRequest {
+            project_realm: realm_id_typed.clone(),
             scope_ref,
-            strand_id,
-            track_name: private_route
+            strand_id: private_route
                 .as_ref()
-                .map(|(_, source, _)| source.track_name.clone())
-                .unwrap_or_else(|| "discussion".to_owned()),
+                .map(|route| route.3.to_string())
+                .unwrap_or(strand_id),
+            track_name: "discussion".to_owned(),
             body: body.to_owned(),
             actor_account_id: account.actor_account_id.clone(),
             thread_root_id: None,
@@ -4959,9 +5221,9 @@ pub(crate) async fn send_to_arkret_account(
         };
         let mut event = build_message_create_event(&request)?;
         apply_direct_reply_authority(&crypto_store, realm_id, &mut event)?;
-        let plaintext = matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
-            && client.private_reply_is_plaintext(&event).await?;
-        if !plaintext && matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. }) {
+        let plaintext =
+            private_route.is_some() && client.private_reply_is_plaintext(&event).await?;
+        if !plaintext && private_route.is_some() {
             crypto_store
                 .ensure_sidecar_content_root(&event, &account, client.own_station()?)
                 .await?;
@@ -5114,7 +5376,7 @@ fn apply_direct_reply_authority(
     realm_id: &str,
     event: &mut arkret::Event,
 ) -> anyhow::Result<()> {
-    if matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
+    if event.scope_ref.effective_scope_key()? != realm_id
         || !crypto_store.realm_is_direct_conversation(realm_id)?
     {
         return Ok(());
@@ -5158,8 +5420,7 @@ fn apply_account_outbound_encryption(
 ) -> anyhow::Result<()> {
     if plaintext_sidecar {
         anyhow::ensure!(
-            matches!(event.scope_ref, arkret::ScopeRef::Sidecar { .. })
-                && event.payload.contains_key("content"),
+            sidecar_exchange.is_some() && event.payload.contains_key("content"),
             "expected private message"
         );
         let group = event.scope_ref.canonical_mls_group_id()?;
@@ -5176,6 +5437,12 @@ fn apply_account_outbound_encryption(
             .payload
             .insert("metadata".into(), serde_json::to_value(metadata)?);
         return Ok(());
+    }
+    if sidecar_exchange.is_some() {
+        anyhow::ensure!(
+            crypto_store.has_sidecar_strategy(&event.scope_ref)?,
+            "no local MLS group state with verified Sidecar protection for this private reply"
+        );
     }
     if let Some(content_block) = event.payload.get("content").cloned() {
         match crypto_store.encrypt_content_block_for_scope(
@@ -5333,6 +5600,8 @@ mod tests {
             key_ref: None,
             verification_method: None,
             authorized_event_ref: None,
+            authority_commit_id: None,
+            auth_base_url: "https://account.example/".to_owned(),
             signer_resolution_evidence_ref: None,
             current_signer_evidence: None,
             controller_account_id: arkret::AccountId::new(
@@ -5378,12 +5647,13 @@ mod tests {
         )
         .unwrap();
         let reference = root.signer_evidence_ref().unwrap();
-        account.signer_resolution_evidence_ref = Some(reference.clone());
+        account.authority_commit_id = Some(root.authority_commit_id.clone());
+        account.signer_resolution_evidence_ref = Some(reference);
         account.current_signer_evidence = Some(arkret::KeyStateCurrentSignerEvidence {
-            signer_resolution_evidence_ref: reference,
             authenticated_signer_evidence: root,
         });
         let request = MessageCreateRequest {
+            project_realm: realm_id(),
             scope_ref: arkret::ScopeRef::Realm {
                 realm_id: realm_id(),
             },
@@ -5426,7 +5696,6 @@ mod tests {
             arkret::AgentInteractionExactCurrentSelector::new(account.actor_account_id.clone());
         let mut entry = arkret::CurrentAgentInteraction {
             selector: selector.clone(),
-            source_stream_ref: head.stream_ref.clone(),
             revision: arkret::CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: head.stream_position,
@@ -5497,7 +5766,6 @@ mod tests {
                 arkret::ActorId::account(account.actor_account_id.clone()),
                 arkret::ActorId::account(account.controller_account_id.clone()),
             ],
-            realm_id: realm_id(),
             main_strand_id: arkret::StrandId::from_event_id(&event(90)),
             founding_unit_digest: pair_key.clone(),
             authorization_basis: arkret::DirectConversationAuthorizationBasis {
@@ -5505,7 +5773,6 @@ mod tests {
                 event_refs: vec![event(91), event(92)],
             },
             initial_exact_pair_group_state_ref: event(93),
-            created_at: Utc::now(),
         };
         let mut value = arkret::DirectConversationBindingCurrentValue {
             binding_event_ref: event(94),
@@ -5515,7 +5782,6 @@ mod tests {
             selector: arkret::CurrentSelector::DirectConversationBinding {
                 pair_key: pair_key.clone(),
             },
-            source_stream_ref: head.stream_ref.clone(),
             revision: arkret::CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: head.stream_position,
@@ -5526,7 +5792,6 @@ mod tests {
             selector: arkret::CurrentSelector::AgentInteraction {
                 agent_account_id: account.actor_account_id.clone(),
             },
-            source_stream_ref: head.stream_ref.clone(),
             revision: arkret::CurrentRevision {
                 commit_id: head.commit_id.clone(),
                 stream_position: head.stream_position,
@@ -5788,12 +6053,12 @@ mod tests {
         let evidence = account.current_signer_evidence.as_mut().unwrap();
         evidence.authenticated_signer_evidence.public_key_jwk =
             serde_json::from_value(serde_json::to_value(jwk).unwrap()).unwrap();
-        evidence.signer_resolution_evidence_ref = evidence
-            .authenticated_signer_evidence
-            .signer_evidence_ref()
-            .unwrap();
-        account.signer_resolution_evidence_ref =
-            Some(evidence.signer_resolution_evidence_ref.clone());
+        account.signer_resolution_evidence_ref = Some(
+            evidence
+                .authenticated_signer_evidence
+                .signer_evidence_ref()
+                .unwrap(),
+        );
         assert!(!queued_message_matches_runtime(&event, &account, &crypto).unwrap());
     }
 
@@ -5818,19 +6083,19 @@ mod tests {
         claim_id: &str,
         keypackage_ref: &str,
     ) -> arkret::KeyPackageConsumeReceipt {
-        let device_verification_method = "did:webvh:example.org:service#key-1";
+        let device_verification_method = "did:web:station.example#key-1";
         arkret::KeyPackageConsumeReceipt {
-            domain: arkret::NonEmptyString::new("ak.keypackage-consume-receipt.v1").unwrap(),
+            domain: arkret::NonEmptyString::new("ak.keypackage.consume_receipt.v1").unwrap(),
             request_digest: arkret::Hash::new(format!("sha256:{}", "22".repeat(32))).unwrap(),
-            claim_id: arkret::identifiers::KeypackageClaimId::new(claim_id.to_owned()).unwrap(),
             recipient_durable_receipt: arkret::RecipientMlsDurableReceipt {
-                domain: arkret::NonEmptyString::new("ak.recipient-mls-durable-receipt.v1").unwrap(),
+                claim_id: arkret::identifiers::KeypackageClaimId::new(claim_id.to_owned()).unwrap(),
+                domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1").unwrap(),
                 claim_request_id: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
                 keypackage_ref: arkret::NonEmptyString::new(keypackage_ref).unwrap(),
                 recipient: arkret::RecipientMlsDurableSigner::Device {
                     recipient_account_id: arkret::AccountId::new(
                         actor_id(),
-                        arkret::DidCoreId::new("ak:did_core:webvh:example.org:service".to_owned())
+                        arkret::DidCoreId::new("ak:did_core:web:station.example".to_owned())
                             .unwrap(),
                     ),
                     recipient_device_id: arkret::DeviceId::new(
@@ -5842,18 +6107,11 @@ mod tests {
                     )
                     .unwrap(),
                 },
-                recipient_id: arkret::DidCoreId::new(
-                    "ak:did_core:webvh:example.org:service".to_owned(),
-                )
-                .unwrap(),
+                recipient_id: arkret::DidCoreId::new("ak:did_core:web:station.example".to_owned())
+                    .unwrap(),
                 effective_scope: arkret::ScopeRef::Realm {
                     realm_id: realm_id(),
                 },
-                mls_group_id: arkret::ScopeRef::Realm {
-                    realm_id: realm_id(),
-                }
-                .canonical_mls_group_id()
-                .unwrap(),
                 mls_epoch: 1,
                 welcome_ref: arkret::identifiers::MlsWelcomeDeliveryId::new(
                     "ak:mls_welcome_delivery:01904100-0000-7000-8000-000000000007",
@@ -5879,40 +6137,79 @@ mod tests {
     #[test]
     fn pending_welcome_consume_accepts_only_its_own_receipt_binding() {
         let claim_id = "ak:keypackage_claim:01904100-0000-7000-8000-000000000008";
-        let keypackage_ref = "sha256:direct-welcome-keypackage";
-        let outcome = KeyPackagesConsumeResponseBody {
-            consume_receipt: consume_receipt_fixture(claim_id, keypackage_ref),
+        let keypackage_ref = &format!("sha256:{}", "a1".repeat(32));
+        let mut consume_receipt = consume_receipt_fixture(claim_id, keypackage_ref);
+        let request = consume_receipt.recipient_durable_receipt.clone();
+        consume_receipt.request_digest =
+            arkret::Hash::new(arkret::canonical::canonical_sha256(&request).unwrap()).unwrap();
+        use ed25519_dalek::Signer as _;
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[53; 32]);
+        let signature = signing_key.sign(&consume_receipt.canonical_signing_bytes().unwrap());
+        consume_receipt.signature.signature =
+            arkret::Base64UrlString::new(arkret::canonical::base64url_encode(signature.to_bytes()))
+                .unwrap();
+        let mut outcome = KeyPackagesConsumeResponseBody {
+            consume_receipt: arkret::KeyPackageConsumeReceiptProjection::from_receipt(
+                &consume_receipt,
+            ),
+            consume_signing_key: arkret::KeyPackageConsumeSigningKey {
+                verification_method: arkret::DidUrl::new(consume_receipt.signature.kid.to_string())
+                    .unwrap(),
+                public_key_base64url: arkret::Base64UrlString::new(
+                    arkret::canonical::base64url_encode(signing_key.verifying_key().as_bytes()),
+                )
+                .unwrap(),
+            },
         };
-        assert!(consume_outcome_acknowledges_binding(
-            &outcome,
-            claim_id,
-            keypackage_ref
-        ));
-        assert!(!consume_outcome_acknowledges_binding(
-            &outcome,
-            claim_id,
-            "sha256:another-keypackage"
-        ));
-        assert!(!consume_outcome_acknowledges_binding(
-            &outcome,
+        assert!(consume_outcome_acknowledges_binding(&outcome, &request));
+        let mut other = request.clone();
+        other.keypackage_ref =
+            arkret::NonEmptyString::new(arkret::canonical::sha256_digest(b"another-keypackage"))
+                .unwrap();
+        assert!(!consume_outcome_acknowledges_binding(&outcome, &other));
+        let mut other = request.clone();
+        other.claim_id = arkret::identifiers::KeypackageClaimId::new(
             "ak:keypackage_claim:01904100-0000-7000-8000-000000000009",
-            keypackage_ref
-        ));
+        )
+        .unwrap();
+        assert!(!consume_outcome_acknowledges_binding(&outcome, &other));
+        let mut other = request.clone();
+        other.mls_epoch += 1;
+        assert!(!consume_outcome_acknowledges_binding(&outcome, &other));
+        outcome.consume_signing_key.public_key_base64url =
+            arkret::Base64UrlString::new(arkret::canonical::base64url_encode([7; 32])).unwrap();
+        assert!(!consume_outcome_acknowledges_binding(&outcome, &request));
     }
 
     #[test]
     fn account_sync_extracts_strongly_typed_mls_commit_event() {
         let realm_id = realm_id();
-        let actor =
-            arkret::ActorId::account(arkret::AccountId::new(actor_id(), principal_server_id()));
+        use arkret_test_kit::pcr_genesis::{HumanPcrFixtureInput, HumanPcrOriginalsFixture};
+        let founder = HumanPcrOriginalsFixture::webvh(HumanPcrFixtureInput {
+            station_id: &principal_server_id(),
+            endpoint: &url::Url::parse("https://principal.example/").unwrap(),
+            root_seed: [1; 32],
+            next_root_seed: [2; 32],
+            device_seed: [7; 32],
+            device_hpke_private_key: [8; 32],
+            device_id: "ak:device:01904100-0000-7000-8000-000000000006"
+                .parse()
+                .unwrap(),
+            genesis_salt: arkret_wire::GenesisSalt::new(arkret::canonical::base64url_encode(
+                [3; 32],
+            ))
+            .unwrap(),
+            created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+        })
+        .unwrap();
+        let actor = arkret::ActorId::account(founder.account);
         let identity = arkret::mls::ArkretMlsIdentity::new_human_device(
             actor.clone(),
-            arkret::DeviceId::new("ak:device:01904100-0000-7000-8000-000000000006".to_owned())
-                .unwrap(),
-            arkret::mls::ArkretMlsSigner::from_ed25519_signing_key(
-                ed25519_dalek::SigningKey::from_bytes(&[7_u8; 32]),
-            ),
+            founder.device_id,
+            arkret::mls::ArkretMlsSigner::from_ed25519_signing_key(founder.device_signing_key),
         )
+        .unwrap()
+        .with_endpoint_auth_bundle(founder.endpoint_auth_bundle)
         .unwrap();
         let mut group = identity
             .create_group(&arkret::ScopeRef::Realm {
@@ -6170,6 +6467,7 @@ mod tests {
         ] {
             let api_error = garth::Error::Api {
                 status: 412,
+                retry_after: None,
                 error: Box::new(
                     arkret::Problem::from_code("failed_precondition", "rejected")
                         .with_extension("reason_code", json!(reason)),
@@ -6190,6 +6488,7 @@ mod tests {
             );
             let message_encoded_error = garth::Error::Api {
                 status: 412,
+                retry_after: None,
                 error: Box::new(arkret::Problem::from_code(
                     "failed_precondition",
                     format!("reason_code={reason}; rejected"),
@@ -6240,6 +6539,7 @@ mod tests {
         }
         let details_win = garth::Error::Api {
             status: 412,
+            retry_after: None,
             error: Box::new(
                 arkret::Problem::from_code(
                     "failed_precondition",
@@ -6425,8 +6725,8 @@ mod tests {
         event.producer_proof = None;
         let before = event.clone();
         let mut private = event.clone();
-        private.scope_ref = arkret::ScopeRef::Sidecar {
-            sidecar_id: arkret::SidecarId::from_event_id(&EventId::from_digest(
+        private.scope_ref = arkret::ScopeRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,
                 [55; 32],
             )),
@@ -6524,8 +6824,9 @@ mod tests {
             coordinator_assignment_event_id: None,
         };
         let request = MessageCreateRequest {
-            scope_ref: arkret::ScopeRef::Sidecar {
-                sidecar_id: arkret::SidecarId::from_event_id(&arkret::EventId::from_digest(
+            project_realm: realm_id(),
+            scope_ref: arkret::ScopeRef::Realm {
+                realm_id: arkret::RealmId::from_event_id(&arkret::EventId::from_digest(
                     arkret::canonical::DigestSuite::Sha256,
                     [0x51; 32],
                 )),
@@ -6635,7 +6936,7 @@ mod tests {
             principal_id.clone(),
             principal_server_id(),
         ));
-        let identity = arkret::ArkretMlsIdentity::new_agent(
+        let identity = arkret::ArkretMlsIdentity::new_test_agent(
             actor.clone(),
             arkret::DidUrl::new(verification_method.clone()).unwrap(),
             EventId::new(authorize_event_id).unwrap(),
@@ -6649,7 +6950,9 @@ mod tests {
             identity.key_package_record().unwrap(),
         ];
 
+        let entry = identity.endpoint_auth_bundle().unwrap();
         let request = build_signed_keypackage_upload_request(
+            entry,
             actor.clone(),
             principal_id.clone(),
             &records,
@@ -6676,18 +6979,34 @@ mod tests {
         );
         assert_eq!(request.keypackages[0].last_resort, None);
         assert_eq!(request.keypackages[1].last_resort, None);
-        let unsigned = request.unsigned();
-        let batch_input = arkret::keypackages_upload_signing_input(&unsigned).unwrap();
-        let public_key = ed25519_dalek::SigningKey::from_bytes(&seed)
-            .verifying_key()
-            .to_bytes();
-        arkret::verify_keypackage_signing_input(
-            &public_key,
-            &verification_method,
-            &batch_input,
-            &request.endpoint_signature,
-        )
-        .unwrap();
+        assert_eq!(
+            request.endpoint_auth_bundles.as_slice(),
+            std::slice::from_ref(entry)
+        );
+        assert!(
+            serde_json::to_value(&request)
+                .unwrap()
+                .get("endpoint_signature")
+                .is_none()
+        );
+        let mut forged = records.clone();
+        let mut bytes = arkret::base64url_decode(&forged[0].keypackage).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        forged[0].keypackage = arkret::base64url_encode(&bytes);
+        forged[0].keypackage_ref =
+            arkret::Hash::new(arkret::canonical::sha256_digest(&bytes)).unwrap();
+        assert!(
+            build_signed_keypackage_upload_request(
+                entry,
+                actor.clone(),
+                principal_id.clone(),
+                &forged,
+                &key_ref,
+                &verification_method,
+                authorize_event_id
+            )
+            .is_err()
+        );
 
         let wrong_station = arkret::ActorId::account(arkret::AccountId::new(
             principal_id.clone(),
@@ -6695,6 +7014,7 @@ mod tests {
         ));
         assert!(
             build_signed_keypackage_upload_request(
+                entry,
                 wrong_station.clone(),
                 principal_id.clone(),
                 &records,
@@ -6708,6 +7028,7 @@ mod tests {
         mixed[1].actor_id = wrong_station;
         assert!(
             build_signed_keypackage_upload_request(
+                entry,
                 actor.clone(),
                 principal_id.clone(),
                 &mixed,
@@ -6719,6 +7040,7 @@ mod tests {
         );
         assert!(
             build_signed_keypackage_upload_request(
+                entry,
                 actor,
                 principal_id,
                 &records,

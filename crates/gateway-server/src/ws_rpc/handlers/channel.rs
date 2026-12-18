@@ -1921,7 +1921,39 @@ pub(crate) async fn handle_channels_arkret_runtime_key_claim(
             "Arkret agent channel config has no runtime account for claim generation".to_owned(),
         )
     })?;
+    crate::channels::arkret::verify_agent_target(
+        &channel.config().savfox_home,
+        &parsed,
+        account,
+        false,
+    )
+    .await
+    .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
     let now = chrono::Utc::now();
+    if let Some(proposal) = parameters.get("endpoint_candidate") {
+        let proposal = serde_json::from_value(proposal.clone()).map_err(|error| {
+            (
+                INVALID_REQUEST,
+                format!("Invalid endpoint candidate: {error}"),
+            )
+        })?;
+        let pins = savfox_channels::arkret::runtime_owner_pins(
+            &channel.config().savfox_home,
+            &account.controller_account_id,
+        )
+        .await
+        .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
+        let proof = savfox_channels::arkret::sign_arkret_runtime_candidate(
+            account,
+            proposal,
+            pins.current_generation(),
+            now,
+        )
+        .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
+        return Ok(
+            json!({"ok":true,"platform":"arkret","account_id":account.id.as_str(),"endpoint_candidate_proof":proof}),
+        );
+    }
     let claim = savfox_channels::arkret::build_arkret_recoverable_runtime_key_claim(
         account,
         now,
@@ -1970,7 +2002,7 @@ pub(crate) async fn handle_channels_arkret_verify_runtime_self(
         ));
     };
     let parsed =
-        savfox_channels::arkret::ArkretChannelConfig::from_strict_agent_pairing_config(&raw_config)
+        savfox_channels::arkret::ArkretChannelConfig::from_runtime_self_candidate(&raw_config)
             .map_err(|error| (INVALID_REQUEST, format!("{error:#}")))?;
     let account_id = parameters
         .get("account_id")
@@ -1992,124 +2024,24 @@ pub(crate) async fn handle_channels_arkret_verify_runtime_self(
             "Arkret agent channel config has no runtime account to verify".to_owned(),
         )
     })?;
-    let key_ref = account.key_ref.as_ref().ok_or_else(|| {
-        (
-            INVALID_REQUEST,
-            format!("Arkret agent '{}' missing keyRef", account.id),
-        )
-    })?;
-    let verification_method = account
-        .verification_method
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            (
-                INVALID_REQUEST,
-                format!(
-                    "Arkret agent '{}' missing authorized verificationMethod",
-                    account.id
-                ),
-            )
-        })?;
-    let local_public_key_digest =
-        savfox_channels::arkret::ed25519_runtime_public_key_digest(key_ref, verification_method)
-            .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
-    let client = crate::channels::arkret::construct_arkret_runtime_self_client(
+    let view = crate::channels::arkret::verify_arkret_runtime_self(
         &channel.config().savfox_home,
         &parsed,
         account,
     )
     .await
     .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
-    let agent_view = client
-        .agent_get(&account.principal_id)
-        .await
-        .map_err(|err| {
-            (
-                INVALID_REQUEST,
-                format!("ak.self.agent.resource.get.v1 failed: {err:#}"),
-            )
-        })?;
-    let key_state = agent_view.key_state.as_ref().ok_or_else(|| {
-        (
-            INVALID_REQUEST,
-            "ak.self.agent.resource.get.v1 response omitted key_state".to_owned(),
-        )
-    })?;
-    let authorized_public_key_digest = key_state
-        .authorized_public_key_digest
-        .as_ref()
-        .map(arkret::Hash::as_str);
-    let key_digest_matches =
-        authorized_public_key_digest.map(|digest| digest == local_public_key_digest);
-    let status = agent_view.agent.lifecycle;
-    let approved = matches!(
-        status,
-        arkret::AgentLifecycleState::Active | arkret::AgentLifecycleState::Paused
-    ) && key_digest_matches == Some(true);
-    let ready = status == arkret::AgentLifecycleState::Active && key_digest_matches == Some(true);
-    let authorized_by_other_runtime = key_digest_matches == Some(false);
-    if approved {
-        let method = key_state
-            .authorized_verification_method
-            .as_ref()
-            .ok_or_else(|| {
-                (
-                    INVALID_REQUEST,
-                    "active Agent omitted its verification method".to_owned(),
-                )
-            })?;
-        let evidence = key_state.current_signer_evidence.as_ref().ok_or_else(|| {
-            (
-                INVALID_REQUEST,
-                "active Agent omitted its signer evidence".to_owned(),
-            )
-        })?;
-        let signer = &evidence.authenticated_signer_evidence;
-        if signer.signer_kind != arkret::AuthenticatedSignerKind::Agent {
-            return Err((
-                INVALID_REQUEST,
-                "active Agent returned non-Agent signer evidence".to_owned(),
-            ));
-        }
-        if signer.subject_id.as_str() != account.principal_id
-            || &signer.verification_method != method
-            || verification_method != method.as_str()
-        {
-            return Err((
-                INVALID_REQUEST,
-                "active Agent signer evidence does not match the configured runtime identity"
-                    .to_owned(),
-            ));
-        }
-    }
-    let message = if ready {
-        "Runtime-self verification succeeded; agent is active"
-    } else if status == arkret::AgentLifecycleState::Paused && approved {
-        "Runtime key authorized, but the agent is paused; resume it in Inkson before starting Savfox"
-    } else if authorized_by_other_runtime {
-        "Agent currently authorizes a different runtime key; this Savfox key is not active"
-    } else if status == arkret::AgentLifecycleState::Deactivated {
-        "Agent was deactivated"
-    } else {
-        "Runtime key is not yet authorized on the Arkret server"
-    };
     Ok(json!({
         "platform": "arkret",
         "ok": true,
         "mode": "agent",
         "account_id": account.id.as_str(),
-        "status": status.as_wire_str(),
-        "approved": approved,
-        "ready": ready,
-        "key_digest_matches": key_digest_matches,
-        "authorized_by_other_runtime": authorized_by_other_runtime,
-        "authorized_event_ref": key_state.authorized_event_ref,
-        "signer_resolution_evidence_ref": key_state.signer_resolution_evidence_ref,
-        "current_signer_evidence": key_state.current_signer_evidence,
-        "verification_method": key_state.authorized_verification_method,
-        "message": message,
+        "approved": true,
+        "key_digest_matches": true,
+        "authorized_event_ref": view.authorized_event_ref,
+        "current_signer_evidence": view.current_signer_evidence,
+        "verification_method": view.verification_method,
+        "message": "Runtime-self verified against the local signing key",
     }))
 }
 
@@ -3294,7 +3226,7 @@ mod tests {
     /// from the stable Agent core id or a synthetic Signal device identity.
     #[cfg(feature = "arkret")]
     fn sdk_agent_verification_method() -> String {
-        "did:web:agent.example#runtime-1".to_owned()
+        "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1".to_owned()
     }
 
     #[cfg(feature = "arkret")]
@@ -3308,7 +3240,7 @@ mod tests {
                 "mode": "agent",
                 "baseUrl": "https://arkret.example.org",
                 "serviceId": "ak:did_core:web:arkret.example.org",
-                "agentId": "ak:did_core:web:agent.example",
+                "agentId": "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
                 "principalControlRealmId": arkret::RealmId::from_event_id(
                     &arkret::EventId::from_digest(
                         arkret::canonical::DigestSuite::Sha256,
@@ -3335,7 +3267,10 @@ mod tests {
             &signing_key.verifying_key(),
         );
         let evidence = arkret::build_agent_signer_evidence(
-            arkret::DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
+            arkret::DidCoreId::new(
+                "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+            )
+            .unwrap(),
             arkret::DidUrl::new(sdk_agent_verification_method()).unwrap(),
             serde_json::from_value(serde_json::to_value(jwk).unwrap()).unwrap(),
             arkret::StreamCommitId::from_digest([55; 32]),
@@ -3343,9 +3278,11 @@ mod tests {
         )
         .unwrap();
         let reference = evidence.signer_evidence_ref().unwrap();
+        config.config["authorityCommitId"] = json!(evidence.authority_commit_id);
+        config.config["authBaseUrl"] = json!("https://account.example.org/");
+        config.config["controllerAccountId"]["station_id"] = config.config["serviceId"].clone();
         config.config["signerResolutionEvidenceRef"] = json!(reference);
         config.config["currentSignerEvidence"] = json!(arkret::KeyStateCurrentSignerEvidence {
-            signer_resolution_evidence_ref: reference,
             authenticated_signer_evidence: evidence,
         });
         config

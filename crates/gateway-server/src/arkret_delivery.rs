@@ -26,6 +26,8 @@ fn store_lock() -> &'static Mutex<()> {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteConversationKey {
+    #[serde(default)]
+    pub private_exchange: bool,
     pub channel_config_id: String,
     pub account_id: String,
     pub realm_id: String,
@@ -46,7 +48,7 @@ impl RemoteConversationKey {
         anyhow::ensure!(
             self.stream_ref
                 .realm_id()
-                .is_none_or(|id| id.as_str() == self.realm_id),
+                .is_some_and(|id| (id.as_str() != self.realm_id) == self.private_exchange),
             "Arkret conversation stream belongs to another Realm"
         );
         Ok(())
@@ -72,8 +74,8 @@ pub(crate) enum ArkretDeliveryMode {
 }
 
 impl ArkretDeliveryMode {
-    fn request_scoped(self, stream: &arkret::StreamRef) -> bool {
-        self == Self::TaskDelivery || matches!(stream, arkret::StreamRef::Sidecar { .. })
+    fn request_scoped(self, conversation: &RemoteConversationKey) -> bool {
+        self == Self::TaskDelivery || conversation.private_exchange
     }
 
     #[must_use]
@@ -476,7 +478,13 @@ impl NativeReplyOnboardingReceipt {
             "native onboarding requires a bounded batch"
         );
         let mut lanes = BTreeMap::new();
+        let mut events = std::collections::BTreeSet::new();
+        let mut commits = std::collections::BTreeSet::new();
         for bootstrap in &self.bootstraps {
+            anyhow::ensure!(
+                events.insert(&bootstrap.event_id) && commits.insert(&bootstrap.commit_id),
+                "native onboarding cannot bind one Event or Commit to multiple streams"
+            );
             anyhow::ensure!(
                 bootstrap.stream_position > 0,
                 "native bootstrap has no accepted position"
@@ -1387,7 +1395,7 @@ impl ArkretExecutionBindingStore {
         mode: ArkretDeliveryMode,
     ) -> anyhow::Result<(ArkretExecutionBinding, bool)> {
         conversation.validate()?;
-        let request_scoped = mode.request_scoped(&conversation.stream_ref);
+        let request_scoped = mode.request_scoped(&conversation);
         let (_guard, _file_lock) = self.lock().await?;
         let mut state = self.load_unlocked().await?;
         if let Some(binding) = state.bindings.values_mut().find(|binding| {
@@ -1489,7 +1497,7 @@ impl ArkretExecutionBindingStore {
         if let Some(owner_route) = owner_route {
             scope.push_str(owner_route);
         }
-        if mode.request_scoped(&conversation.stream_ref) {
+        if mode.request_scoped(&conversation) {
             scope.push_str(&format!(":request:{request_id}"));
         }
         Ok(scope)
@@ -2140,6 +2148,7 @@ mod tests {
 
     fn conversation(strand: &str) -> RemoteConversationKey {
         RemoteConversationKey {
+            private_exchange: false,
             channel_config_id: "support".to_owned(),
             account_id: "agent-account".to_owned(),
             realm_id: canonical_conversation().realm_id,
@@ -2151,6 +2160,7 @@ mod tests {
     fn canonical_conversation() -> RemoteConversationKey {
         let event = arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [17; 32]);
         RemoteConversationKey {
+            private_exchange: false,
             channel_config_id: "support".to_owned(),
             account_id: "agent-account".to_owned(),
             realm_id: arkret::RealmId::from_event_id(&event).to_string(),
@@ -2340,6 +2350,9 @@ mod tests {
 
     fn native_other_bootstrap() -> arkret::CommittedEventRef {
         let mut bootstrap = native_slot(1).source;
+        bootstrap.event_id =
+            arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [97; 32]);
+        bootstrap.commit_id = arkret::StreamCommitId::from_digest([98; 32]);
         bootstrap.stream_ref = arkret::StreamRef::Realm {
             realm_id: arkret::RealmId::from_event_id(&arkret::EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,
@@ -2371,7 +2384,8 @@ mod tests {
             .unwrap();
         let mut later = native_slot(9).source;
         later.event_id =
-            arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [97; 32]);
+            arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [101; 32]);
+        later.commit_id = arkret::StreamCommitId::from_digest([102; 32]);
         let cold = ArkretExecutionBindingStore::new(home.path());
         cold.native_resume_required_existing().await.unwrap();
         let retry = cold
@@ -2428,6 +2442,9 @@ mod tests {
         // A new explicit configuration can observe a later head for an
         // existing lane. It MUST NOT skip unconsumed events in that lane.
         let mut third = native_other_bootstrap();
+        third.event_id =
+            arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [99; 32]);
+        third.commit_id = arkret::StreamCommitId::from_digest([100; 32]);
         third.stream_ref = arkret::StreamRef::Realm {
             realm_id: arkret::RealmId::from_event_id(&arkret::EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,
@@ -2486,8 +2503,8 @@ mod tests {
             .unwrap();
         let before = std::fs::read(&store.path).unwrap();
         let mut invalid = native_other_bootstrap();
-        invalid.stream_ref = arkret::StreamRef::Sidecar {
-            sidecar_id: arkret::SidecarId::from_event_id(&arkret::EventId::from_digest(
+        invalid.stream_ref = arkret::StreamRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&arkret::EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,
                 [94; 32],
             )),
@@ -2967,14 +2984,11 @@ mod tests {
             ),
             committed_at: at,
             producer_signer_fact_digest: None,
-            signature: arkret::signatures::detached_object::sign_detached_object(
-                &serde_json::json!({}),
-                arkret::DetachedSignatureContext::StreamCommit,
-                method.clone(),
-                at,
-                &key,
-            )
-            .unwrap(),
+            signature: arkret::DetachedObjectSignature {
+                verification_method: method.clone(),
+                created_at: at,
+                signature: arkret::Base64UrlString::new("AA").unwrap(),
+            },
         };
         let mut body = serde_json::to_value(&commit).unwrap();
         body.as_object_mut().unwrap().remove("commit_id");
@@ -3253,8 +3267,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let shared = canonical_conversation();
         let mut private = shared.clone();
-        private.stream_ref = arkret::StreamRef::Sidecar {
-            sidecar_id: arkret::SidecarId::from_event_id(&arkret::EventId::from_digest(
+        private.private_exchange = true;
+        private.stream_ref = arkret::StreamRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&arkret::EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,
                 [55; 32],
             )),
@@ -3583,8 +3598,9 @@ mod tests {
     async fn task_and_sidecar_requests_keep_distinct_sessions_and_exact_retry_bindings() {
         let shared = canonical_conversation();
         let mut sidecar = shared.clone();
-        sidecar.stream_ref = arkret::StreamRef::Sidecar {
-            sidecar_id: arkret::SidecarId::from_event_id(&arkret::EventId::from_digest(
+        sidecar.private_exchange = true;
+        sidecar.stream_ref = arkret::StreamRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&arkret::EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,
                 [58; 32],
             )),

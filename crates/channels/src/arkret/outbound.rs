@@ -15,6 +15,7 @@ use super::sidecar::{SidecarExchangeContext, build_user_facing_response_metadata
 #[derive(Debug, Clone)]
 pub struct MessageCreateRequest {
     pub scope_ref: ScopeRef,
+    pub project_realm: arkret::RealmId,
     pub strand_id: String,
     pub track_name: String,
     pub body: String,
@@ -28,10 +29,7 @@ pub struct MessageCreateRequest {
 /// Build current SDK producer content before encryption and final signing.
 pub fn build_message_create_event(req: &MessageCreateRequest) -> anyhow::Result<Event> {
     anyhow::ensure!(
-        matches!(
-            req.scope_ref,
-            ScopeRef::Realm { .. } | ScopeRef::Sidecar { .. }
-        ),
+        matches!(req.scope_ref, ScopeRef::Realm { .. }),
         "message requires a live scope"
     );
     anyhow::ensure!(
@@ -43,7 +41,7 @@ pub fn build_message_create_event(req: &MessageCreateRequest) -> anyhow::Result<
         .context("invalid author AccountId")?;
     if let Some(exchange) = &req.sidecar_exchange {
         anyhow::ensure!(
-            matches!(req.scope_ref, ScopeRef::Sidecar { .. }),
+            req.scope_ref.realm_id() != Some(&req.project_realm),
             "Sidecar exchange reply requires its exact Sidecar scope"
         );
         build_user_facing_response_metadata(exchange)?;
@@ -54,10 +52,10 @@ pub fn build_message_create_event(req: &MessageCreateRequest) -> anyhow::Result<
         req.track_name.clone(),
         ContentBlock::text(req.body.clone()),
     );
-    if matches!(req.scope_ref, ScopeRef::Sidecar { .. }) {
-        payload.strand_id = None;
-        payload.track_name = None;
-    }
+    anyhow::ensure!(
+        (req.scope_ref.realm_id() != Some(&req.project_realm)) == req.sidecar_exchange.is_some(),
+        "private replies require a bound exchange"
+    );
     if let Some(reply_to) = &req.thread_root_id {
         payload = payload.with_reply_to_id(reply_to.to_string());
     }
@@ -70,9 +68,6 @@ pub fn build_message_create_event(req: &MessageCreateRequest) -> anyhow::Result<
         chrono::Utc::now(),
         match &req.scope_ref {
             ScopeRef::Realm { realm_id } => realm_id.digest_suite_code().digest_suite(),
-            ScopeRef::Sidecar { sidecar_id } => {
-                sidecar_id.event_id().digest_suite_code().digest_suite()
-            }
             _ => anyhow::bail!("Message requires a live scope"),
         },
     )?
@@ -133,7 +128,7 @@ pub fn sign_outbound_event_with_key(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use arkret::signatures::Ed25519DetachedJwsSigner;
-    use arkret::{DidCoreId, EventId, RealmId, SidecarId};
+    use arkret::{DidCoreId, EventId, RealmId};
     use ed25519_dalek::SigningKey;
 
     use super::*;
@@ -144,6 +139,7 @@ mod tests {
 
     fn valid_request() -> MessageCreateRequest {
         MessageCreateRequest {
+            project_realm: RealmId::from_event_id(&event_id(17)),
             scope_ref: ScopeRef::Realm {
                 realm_id: RealmId::from_event_id(&event_id(17)),
             },
@@ -201,8 +197,8 @@ mod tests {
         request.sidecar_exchange = Some(exchange());
         let error = build_message_create_event(&request).unwrap_err();
         assert!(error.to_string().contains("exact Sidecar scope"));
-        request.scope_ref = ScopeRef::Sidecar {
-            sidecar_id: SidecarId::from_event_id(&event_id(85)),
+        request.scope_ref = ScopeRef::Realm {
+            realm_id: RealmId::from_event_id(&event_id(85)),
         };
         let event = build_message_create_event(&request).unwrap();
         assert_eq!(event.scope_ref, request.scope_ref);
@@ -239,13 +235,24 @@ mod tests {
         );
         sign_outbound_event(&mut authored, &signer).unwrap();
         authored.verify_identity().unwrap();
+        let public_key = arkret::signatures::PublicKeyMaterial::Ed25519Raw {
+            bytes: signer.verifying_key().to_bytes().to_vec(),
+        };
+        let verify = |event: &Event| {
+            let bytes =
+                arkret::canonical::canonical_json_bytes(&event.digest_payload().unwrap()).unwrap();
+            arkret::signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
+                event.producer_proof.as_ref().unwrap(),
+                &bytes,
+                event.actual_signer(),
+                &public_key,
+                event.event_id.digest_suite_code().digest_suite(),
+            )
+        };
         let mut changed = authored.into_event();
+        verify(&changed).unwrap();
         changed.payload.get_mut("content").unwrap()["body"] = serde_json::json!("tampered body");
-        assert!(
-            changed
-                .verify_producer_proof_self_consistency(super::super::DIGEST_SUITE)
-                .is_err()
-        );
+        assert!(verify(&changed).is_err());
     }
 
     #[test]

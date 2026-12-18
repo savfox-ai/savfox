@@ -17,12 +17,12 @@ const REQUIRED_LISTEN_SCOPE: &[&str] = &[
     ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1,
     ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1,
     ServiceOperationId::SELF_SIGNER_KEYS_READ_RESOLVE_V1,
-    ServiceOperationId::SELF_KEYS_KEYPACKAGES_UPLOAD_CREATE_V1,
+    ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_UPLOAD_V1,
     ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CONSUME_V1,
-    ServiceOperationId::SELF_KEYS_KEYPACKAGES_READ_CLAIM_V1,
-    ServiceOperationId::SELF_MLS_READ_GROUP_STATE_MATERIAL_V1,
-    ServiceOperationId::SELF_MLS_READ_ROSTER_AUTHORITY_V1,
-    ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_READ_MANIFEST_HEAD_V1,
+    ServiceOperationId::SELF_KEYS_KEYPACKAGE_CLAIM_READ_RESOLVE_V1,
+    ServiceOperationId::SELF_MLS_GROUP_STATE_MATERIAL_READ_RESOLVE_V1,
+    ServiceOperationId::SELF_MLS_ROSTER_AUTHORITY_READ_RESOLVE_V1,
+    ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_HEAD_READ_RESOLVE_V1,
     ServiceOperationId::SELF_DEVICE_MESSAGES_READ_LIST_V1,
     ServiceOperationId::SELF_DEVICE_MESSAGES_COMMAND_ACK_V1,
     ServiceOperationId::SELF_SIGNAL_COMMAND_SEND_V1,
@@ -82,6 +82,9 @@ pub struct ArkretAccountConfig {
     /// Durable `ak.agent.key.authorize` reference proving the runtime key has
     /// been approved by the controller.
     pub authorized_event_ref: Option<String>,
+    /// Covering Commit confirmed by the controller at authorization.
+    pub authority_commit_id: Option<arkret::StreamCommitId>,
+    pub auth_base_url: String,
     /// Content address of the complete authenticated Agent signer evidence
     /// received when this runtime key became active.
     pub signer_resolution_evidence_ref: Option<arkret::SignerEvidenceRef>,
@@ -118,6 +121,13 @@ pub struct ArkretChannelConfig {
     pub accounts: Vec<ArkretAccountConfig>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuthorizationStage {
+    Candidate,
+    RuntimeSelf,
+    Active,
+}
+
 impl ArkretChannelConfig {
     pub fn from_strict_agent_config(
         config: &savfox_core::config::channel_store::ChannelConfig,
@@ -131,6 +141,21 @@ impl ArkretChannelConfig {
     /// Runtime startup must use `from_strict_agent_config` instead.
     pub fn from_strict_agent_pairing_config(
         config: &savfox_core::config::channel_store::ChannelConfig,
+    ) -> anyhow::Result<Self> {
+        Self::parse_agent_config(config, AuthorizationStage::Candidate)
+    }
+
+    /// An issued authorization is only a lookup coordinate until the signed
+    /// runtime_self projection has been matched against the local key.
+    pub fn from_runtime_self_candidate(
+        config: &savfox_core::config::channel_store::ChannelConfig,
+    ) -> anyhow::Result<Self> {
+        Self::parse_agent_config(config, AuthorizationStage::RuntimeSelf)
+    }
+
+    fn parse_agent_config(
+        config: &savfox_core::config::channel_store::ChannelConfig,
+        stage: AuthorizationStage,
     ) -> anyhow::Result<Self> {
         let raw = config
             .config
@@ -152,6 +177,8 @@ impl ArkretChannelConfig {
             "keyRef",
             "verificationMethod",
             "authorizedEventRef",
+            "authorityCommitId",
+            "authBaseUrl",
             "signerResolutionEvidenceRef",
             "currentSignerEvidence",
             "controllerAccountId",
@@ -175,8 +202,7 @@ impl ArkretChannelConfig {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| anyhow::anyhow!("Arkret agent config is missing baseUrl"))?;
-        url::Url::parse(base_url)
-            .map_err(|error| anyhow::anyhow!("Arkret agent baseUrl is invalid: {error}"))?;
+        validate_deployment_base(base_url).context("Arkret agent baseUrl is invalid")?;
         let service_id = raw
             .get("serviceId")
             .and_then(Value::as_str)
@@ -292,7 +318,7 @@ impl ArkretChannelConfig {
         }
         savfox_gateway_shared::arkret::validate_agent_runtime_scope(&account.requested_scope)
             .map_err(anyhow::Error::msg)?;
-        parsed.validate_for_stage(false)?;
+        parsed.validate_for_stage(stage)?;
         Ok(parsed)
     }
 
@@ -371,6 +397,16 @@ impl ArkretChannelConfig {
                 .get("authorizedEventRef")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            authority_commit_id: raw
+                .get("authorityCommitId")
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .ok()?,
+            auth_base_url: raw
+                .get("authBaseUrl")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
             signer_resolution_evidence_ref: raw
                 .get("signerResolutionEvidenceRef")
                 .cloned()
@@ -401,10 +437,10 @@ impl ArkretChannelConfig {
 
     /// Validate that the channel has at least one usable account.
     pub fn validate(&self) -> anyhow::Result<()> {
-        self.validate_for_stage(true)
+        self.validate_for_stage(AuthorizationStage::Active)
     }
 
-    fn validate_for_stage(&self, require_authorization: bool) -> anyhow::Result<()> {
+    fn validate_for_stage(&self, stage: AuthorizationStage) -> anyhow::Result<()> {
         if self.base_url.trim().is_empty() {
             anyhow::bail!("Arkret channel '{}' missing base_url", self.id);
         }
@@ -433,14 +469,12 @@ impl ArkretChannelConfig {
             );
         }
         for account in &self.accounts {
-            account
-                .validate_for_stage(require_authorization)
-                .with_context(|| {
-                    format!(
-                        "Arkret channel '{}' account '{}' is invalid",
-                        self.id, account.id
-                    )
-                })?;
+            account.validate_for_stage(stage).with_context(|| {
+                format!(
+                    "Arkret channel '{}' account '{}' is invalid",
+                    self.id, account.id
+                )
+            })?;
         }
         Ok(())
     }
@@ -468,10 +502,10 @@ impl ArkretAccountConfig {
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
-        self.validate_for_stage(true)
+        self.validate_for_stage(AuthorizationStage::Active)
     }
 
-    fn validate_for_stage(&self, require_authorization: bool) -> anyhow::Result<()> {
+    fn validate_for_stage(&self, stage: AuthorizationStage) -> anyhow::Result<()> {
         if self.id.trim().is_empty() {
             anyhow::bail!("Arkret account missing id");
         }
@@ -502,13 +536,59 @@ impl ArkretAccountConfig {
             })?;
         }
 
-        self.validate_agent_runtime(&principal_id, require_authorization)
+        validate_deployment_base(&self.auth_base_url).context("invalid Agent authBaseUrl")?;
+        anyhow::ensure!(
+            principal_id.as_str().starts_with("ak:did_core:key:"),
+            "owned Agent runtime requires its original did:key identity"
+        );
+        self.validate_agent_runtime(&principal_id, stage)
+    }
+
+    /// Reconstruct the two local deliveries without using any value from
+    /// the incoming runtime_self response.
+    pub fn runtime_deliveries(
+        &self,
+        station_base_url: &str,
+    ) -> anyhow::Result<(
+        arkret::AgentRuntimeTargetConfig,
+        arkret::AgentRuntimeConnectionConfig,
+    )> {
+        let target = arkret::AgentRuntimeTargetConfig {
+            station_base_url: station_base_url.to_owned(),
+            auth_base_url: self.auth_base_url.clone(),
+            agent_account_id: self.actor_account_id.clone(),
+            controller_account_id: self.controller_account_id.clone(),
+            principal_control_realm_id: self.principal_control_realm_id.clone(),
+        };
+        let approved = arkret::AgentRuntimeConnectionConfig {
+            station_base_url: target.station_base_url.clone(),
+            auth_base_url: target.auth_base_url.clone(),
+            agent_account_id: target.agent_account_id.clone(),
+            controller_account_id: target.controller_account_id.clone(),
+            principal_control_realm_id: target.principal_control_realm_id.clone(),
+            verification_method: DidUrl::new(
+                self.verification_method
+                    .as_deref()
+                    .context("missing approved method")?,
+            )
+            .map_err(anyhow::Error::msg)?,
+            authorized_event_ref: arkret::EventId::new(
+                self.authorized_event_ref
+                    .as_deref()
+                    .context("missing authorization Event")?,
+            )?,
+            authority_commit_id: self
+                .authority_commit_id
+                .clone()
+                .context("missing authorization Commit")?,
+        };
+        Ok((target, approved))
     }
 
     fn validate_agent_runtime(
         &self,
         principal_id: &DidCoreId,
-        require_authorization: bool,
+        stage: AuthorizationStage,
     ) -> anyhow::Result<()> {
         if self.key_ref.is_none() {
             anyhow::bail!(
@@ -530,7 +610,7 @@ impl ArkretAccountConfig {
                     )
                 },
             )?;
-        } else if require_authorization {
+        } else if stage != AuthorizationStage::Candidate {
             anyhow::bail!(
                 "Arkret agent '{}' missing authorized verificationMethod",
                 self.id
@@ -548,10 +628,20 @@ impl ArkretAccountConfig {
                     self.id
                 )
             })?;
-        } else if require_authorization {
+        } else if stage != AuthorizationStage::Candidate {
             anyhow::bail!(
                 "Arkret agent '{}' missing authorizedEventRef for ak.agent.key.authorize; authorization must complete before the channel can run",
                 self.id
+            );
+        }
+        anyhow::ensure!(
+            self.controller_account_id.station_id == self.actor_account_id.station_id,
+            "Agent and controller must share their original Station"
+        );
+        if authorization_ref.is_some() {
+            anyhow::ensure!(
+                self.authority_commit_id.is_some(),
+                "missing controller-confirmed authorityCommitId"
             );
         }
         let evidence_fields = [
@@ -559,8 +649,9 @@ impl ArkretAccountConfig {
             self.current_signer_evidence.is_some(),
         ];
         if evidence_fields[0] != evidence_fields[1]
-            || authorization_ref.is_some() != evidence_fields[0]
-            || (require_authorization && !evidence_fields[0])
+            || (stage != AuthorizationStage::RuntimeSelf
+                && authorization_ref.is_some() != evidence_fields[0])
+            || (stage == AuthorizationStage::Active && !evidence_fields[0])
         {
             anyhow::bail!(
                 "Arkret agent '{}' must retain the complete signer evidence and its content address together",
@@ -583,7 +674,8 @@ impl ArkretAccountConfig {
                     self.id
                 );
             }
-            if root.subject_id.as_str() != principal_id.as_str()
+            if Some(&root.authority_commit_id) != self.authority_commit_id.as_ref()
+                || root.subject_id.as_str() != principal_id.as_str()
                 || verification_method.is_some_and(|vm| root.verification_method.as_str() != vm)
             {
                 anyhow::bail!(
@@ -608,7 +700,13 @@ impl ArkretAccountConfig {
                 )
             })?;
             let local_key = ed25519_runtime_public_key(key_ref, verification_method)?;
-            if evidence_key.as_str() != local_key.key.as_str() {
+            let raw = arkret::canonical::base64url_decode(evidence_key.as_str())?;
+            if raw.len() != 32
+                || raw != arkret::canonical::base64url_decode(local_key.key.as_str())?
+                || public_key
+                    .kid()
+                    .is_some_and(|kid| kid.as_str() != verification_method)
+            {
                 anyhow::bail!(
                     "Arkret agent '{}' retained signer evidence authorizes another runtime key",
                     self.id
@@ -658,6 +756,21 @@ impl ArkretAccountConfig {
     }
 }
 
+fn validate_deployment_base(value: &str) -> anyhow::Result<()> {
+    let url = url::Url::parse(value)?;
+    anyhow::ensure!(
+        url.scheme() == "https"
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && (url.as_str() == value || url.as_str().strip_suffix('/') == Some(value)),
+        "expected a canonical HTTPS deployment base without credentials, query or fragment"
+    );
+    Ok(())
+}
+
 fn validate_agent_verification_method(
     agent_id: &DidCoreId,
     verification_method: &str,
@@ -666,6 +779,15 @@ fn validate_agent_verification_method(
         .map_err(|error| anyhow::anyhow!("invalid complete Agent DID URL: {error}"))?;
     arkret_signatures::agent::validate_agent_verification_method(agent_id, &verification_method)
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let (controller, fragment) = verification_method
+        .as_str()
+        .split_once('#')
+        .context("missing Agent runtime method fragment")?;
+    arkret_wire::validate_agent_key_identifier(fragment)?;
+    anyhow::ensure!(
+        controller.strip_prefix("did:key:") != Some(fragment),
+        "the birth method cannot authorize an Agent runtime"
+    );
     Ok(verification_method)
 }
 
@@ -1005,6 +1127,59 @@ pub fn build_arkret_recoverable_runtime_key_claim(
     build_runtime_key_claim(account, now, Some(savfox_home))
 }
 
+/// Sign only an explicitly approved, owner-bound candidate. A claim alone
+/// cannot authorize an endpoint, and this proof never installs the certificate.
+pub fn sign_arkret_runtime_candidate(
+    account: &ArkretAccountConfig,
+    exchange: arkret_signatures::endpoint_auth::candidate::EndpointAgentCandidate,
+    min_generation: u64,
+    now: DateTime<Utc>,
+) -> anyhow::Result<arkret_signatures::endpoint_auth::candidate::EndpointCapabilityCandidateProof> {
+    exchange.validate_exchange(now, min_generation)?;
+    anyhow::ensure!(
+        exchange
+            .agent_key_scope
+            .actions
+            .iter()
+            .all(|action| account.has_requested_scope(action)),
+        "Agent candidate exceeds the locally requested actions"
+    );
+    let proposal = exchange.candidate;
+    let arkret_wire::EndpointSubject::OwnedAgentRuntime {
+        agent_id,
+        verification_method,
+        signing_key,
+        key_id,
+        ..
+    } = &proposal.endpoint_subject
+    else {
+        anyhow::bail!("An Agent can sign only its own runtime candidate");
+    };
+    let (did, fragment) = verification_method
+        .as_str()
+        .split_once('#')
+        .context("Missing runtime method fragment")?;
+    let key = load_ed25519_signing_key(account.key_ref.as_ref().context("Missing runtime key")?)?;
+    anyhow::ensure!(
+        proposal.account_id == account.controller_account_id
+            && proposal.account_id.station_id == account.actor_account_id.station_id
+            && agent_id == &account.actor_account_id.principal_id
+            && did.starts_with("did:key:")
+            && arkret_wire::project_did_to_core_id(&arkret_wire::Did::new(did)?)? == *agent_id
+            && account
+                .verification_method
+                .as_deref()
+                .is_none_or(|expected| expected == verification_method.as_str())
+            && fragment == key_id.as_str()
+            && signing_key.as_str() == arkret::base64url_encode(key.verifying_key().to_bytes())
+            && now < proposal.expires_at,
+        "Agent candidate owner, method, key or validity window differs from this runtime"
+    );
+    let input = proposal.signing_input()?;
+    let signature = arkret_signatures::endpoint_auth::sign_endpoint_input(&input, &key.to_bytes())?;
+    Ok(proposal.with_candidate_pop(signature)?)
+}
+
 fn build_runtime_key_claim(
     account: &ArkretAccountConfig,
     now: DateTime<Utc>,
@@ -1060,7 +1235,7 @@ mod strict_tests {
 
     /// Target candidates have no retained signer evidence until authorization.
     fn canonical_config(scope: Value) -> ChannelConfig {
-        let principal_id = "ak:did_core:web:agent.example";
+        let principal_id = "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG";
         ChannelConfig {
             id: "arkret-agent".to_owned(),
             kind: "arkret".to_owned(),
@@ -1078,11 +1253,13 @@ mod strict_tests {
                     "service": "savfox-arkret",
                     "account": "runtime-bb"
                 },
-                "verificationMethod": "did:web:agent.example#runtime-1",
+                "verificationMethod": "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
+                "authorityCommitId": arkret::StreamCommitId::from_digest([55; 32]),
+                "authBaseUrl": "https://account.example.org/",
                 "authorizedEventRef": arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [0x63; 32]),
                 "controllerAccountId": {
                     "principal_id": "ak:did_core:web:controller.example",
-                    "station_id": "ak:did_core:web:controller-station.example"
+                    "station_id": "ak:did_core:web:arkret.example.org"
                 },
                 "requestedScope": scope
             }),
@@ -1120,9 +1297,8 @@ mod strict_tests {
         )
         .unwrap();
         let reference = evidence.signer_evidence_ref().unwrap();
-        account.signer_resolution_evidence_ref = Some(reference.clone());
+        account.signer_resolution_evidence_ref = Some(reference);
         account.current_signer_evidence = Some(arkret::KeyStateCurrentSignerEvidence {
-            signer_resolution_evidence_ref: reference,
             authenticated_signer_evidence: evidence,
         });
         account
@@ -1148,10 +1324,135 @@ mod strict_tests {
     }
 
     #[test]
+    fn runtime_candidate_requires_local_key_owner_method_generation_and_requested_actions() {
+        use arkret_signatures::endpoint_auth::candidate::{
+            EndpointAgentCandidate, EndpointCapabilityProposal,
+        };
+        let account = account_with_retained_signer_evidence();
+        let now = "2026-09-16T00:00:00.000Z".parse::<DateTime<Utc>>().unwrap();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[37; 32]);
+        let candidate_for = |action: &str| {
+            let scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope =
+                serde_json::from_value(json!({
+                    "actions":[action], "resources":[{"kind":"operation","operation":action}]
+                }))
+                .unwrap();
+            EndpointAgentCandidate {
+                candidate: EndpointCapabilityProposal {
+                    account_id: account.controller_account_id.clone(),
+                    device_generation: 3,
+                    delegation_depth: 1,
+                    issuer_device_id: arkret_wire::DeviceId::new(
+                        "ak:device:01904100-0000-7000-8000-000000000006",
+                    )
+                    .unwrap(),
+                    endpoint_subject: arkret_wire::EndpointSubject::OwnedAgentRuntime {
+                        agent_id: account.actor_account_id.principal_id.clone(),
+                        key_id: arkret_wire::AgentKeyId::new("runtime-1").unwrap(),
+                        verification_method: DidUrl::new(
+                            account.verification_method.clone().unwrap(),
+                        )
+                        .unwrap(),
+                        signing_key: arkret_wire::Base64UrlString::new(arkret::base64url_encode(
+                            key.verifying_key().to_bytes(),
+                        ))
+                        .unwrap(),
+                        agent_key_scope_digest: arkret_wire::Hash::new(
+                            arkret::canonical::canonical_sha256(&scope).unwrap(),
+                        )
+                        .unwrap(),
+                    },
+                    not_before: now,
+                    expires_at: now + chrono::Duration::days(30),
+                },
+                agent_key_scope: scope,
+            }
+        };
+        let exchange = candidate_for(&account.requested_scope[0]);
+        let proof = sign_arkret_runtime_candidate(&account, exchange.clone(), 3, now).unwrap();
+        proof.verify().unwrap();
+        assert_eq!(proof.proposal, exchange.candidate);
+        assert!(sign_arkret_runtime_candidate(&account, exchange.clone(), 4, now).is_err());
+        assert!(
+            sign_arkret_runtime_candidate(
+                &account,
+                exchange.clone(),
+                3,
+                now + chrono::Duration::seconds(901)
+            )
+            .is_err()
+        );
+        let mut other = account.clone();
+        other.verification_method =
+            Some("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#other".into());
+        assert!(sign_arkret_runtime_candidate(&other, exchange.clone(), 3, now).is_err());
+        other = account.clone();
+        other.requested_scope.clear();
+        assert!(sign_arkret_runtime_candidate(&other, exchange.clone(), 3, now).is_err());
+        other = account.clone();
+        other.controller_account_id = account.actor_account_id.clone();
+        assert!(sign_arkret_runtime_candidate(&other, exchange.clone(), 3, now).is_err());
+        other = account.clone();
+        other.key_ref = Some(ArkretKeyRef::InlineSeedBase64 {
+            value: STANDARD_NO_PAD.encode([38_u8; 32]),
+        });
+        assert!(sign_arkret_runtime_candidate(&other, exchange, 3, now).is_err());
+    }
+
+    #[test]
     fn retained_current_signer_evidence_binds_exact_agent_runtime_key() {
         account_with_retained_signer_evidence()
             .validate()
             .expect("matching evidence");
+    }
+
+    #[test]
+    fn cold_self_read_uses_the_retained_target_and_exact_authorization() {
+        let mut account = account_with_retained_signer_evidence();
+        account.current_signer_evidence = None;
+        account.signer_resolution_evidence_ref = None;
+        assert!(account.validate().is_err());
+        let (target, connection) = account
+            .runtime_deliveries("https://arkret.example.org")
+            .unwrap();
+        connection.require_target(&target).unwrap();
+        assert_eq!(
+            Some(&connection.authority_commit_id),
+            account.authority_commit_id.as_ref()
+        );
+        assert_eq!(
+            Some(connection.authorized_event_ref.as_str()),
+            account.authorized_event_ref.as_deref()
+        );
+        let mut other = target.clone();
+        other.agent_account_id.station_id =
+            DidCoreId::new("ak:did_core:web:other.example").unwrap();
+        assert!(connection.require_target(&other).is_err());
+        other = target;
+        let event = arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [9; 32]);
+        other.principal_control_realm_id = RealmId::from_event_id(&event);
+        assert!(connection.require_target(&other).is_err());
+        account.authority_commit_id = None;
+        assert!(
+            account
+                .runtime_deliveries("https://arkret.example.org")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn runtime_self_rejects_another_commit_with_a_consistent_address() {
+        let mut account = account_with_retained_signer_evidence();
+        let evidence = account.current_signer_evidence.as_mut().unwrap();
+        evidence.authenticated_signer_evidence.authority_commit_id =
+            arkret::StreamCommitId::from_digest([78; 32]);
+        account.signer_resolution_evidence_ref = Some(
+            evidence
+                .authenticated_signer_evidence
+                .signer_evidence_ref()
+                .unwrap(),
+        );
+        assert!(account.validate().is_err());
     }
 
     #[test]
@@ -1199,8 +1500,10 @@ mod strict_tests {
 
         let mut replacement_config = approved_config(default_scope());
         replacement_config.config["serviceId"] = json!("ak:did_core:web:other-station.example");
+        replacement_config.config["controllerAccountId"]["station_id"] =
+            replacement_config.config["serviceId"].clone();
         replacement_config.config["verificationMethod"] =
-            json!("did:web:agent.example#replacement-runtime");
+            json!("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#replacement-runtime");
         install_approved_evidence(&mut replacement_config);
         let replacement = ArkretChannelConfig::from_strict_agent_config(&replacement_config)
             .expect("replacement pairing parses");
@@ -1221,11 +1524,11 @@ mod strict_tests {
         assert_eq!(parsed.accounts.len(), 1);
         assert_eq!(
             parsed.accounts[0].principal_id,
-            "ak:did_core:web:agent.example"
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG"
         );
         assert_eq!(
             parsed.accounts[0].controller_account_id.station_id.as_str(),
-            "ak:did_core:web:controller-station.example"
+            "ak:did_core:web:arkret.example.org"
         );
     }
 
@@ -1272,6 +1575,36 @@ mod strict_tests {
     }
 
     #[test]
+    fn runtime_self_lookup_cannot_activate_without_verified_evidence() {
+        let mut config = canonical_config(default_scope());
+        let pending = ArkretChannelConfig::from_runtime_self_candidate(&config).unwrap();
+        assert!(pending.validate().is_err());
+        assert!(ArkretChannelConfig::from_strict_agent_config(&config).is_err());
+        config
+            .config
+            .as_object_mut()
+            .unwrap()
+            .remove("authorizedEventRef");
+        assert!(ArkretChannelConfig::from_runtime_self_candidate(&config).is_err());
+    }
+
+    #[test]
+    fn candidate_checks_the_original_station_and_both_deployment_bases() {
+        for (field, invalid) in [
+            ("baseUrl", "http://arkret.example.org/"),
+            ("authBaseUrl", "https://account.example.org/?tenant=b"),
+            ("authBaseUrl", "https://account.example.org/#fragment"),
+            ("authBaseUrl", "https://user@account.example.org/"),
+            ("authBaseUrl", ""),
+            ("serviceId", "ak:did_core:web:foreign.example"),
+        ] {
+            let mut candidate = canonical_config(default_scope());
+            candidate.config[field] = json!(invalid);
+            assert!(ArkretChannelConfig::from_runtime_self_candidate(&candidate).is_err());
+        }
+    }
+
+    #[test]
     fn pairing_candidate_preserves_identity_key_and_scope_validation() {
         for (field, value) in [
             (
@@ -1312,7 +1645,8 @@ mod strict_tests {
     #[test]
     fn stable_agent_id_is_not_accepted_as_a_verification_method_controller() {
         let mut config = canonical_config(default_scope());
-        config.config["verificationMethod"] = json!("ak:did_core:web:agent.example#runtime-1");
+        config.config["verificationMethod"] =
+            json!("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1");
 
         let error = ArkretChannelConfig::from_strict_agent_config(&config)
             .expect_err("stable core reference is not a complete DID URL");
@@ -1649,7 +1983,7 @@ mod strict_tests {
         let rendered = serde_json::to_value(&public_key).expect("serialize");
         assert_eq!(rendered["kty"], json!("OKP"));
         assert_eq!(rendered["algorithm"], json!("Ed25519"));
-        assert_eq!(rendered["kid"], json!(verification_method));
+        assert_eq!(rendered["verification_method"], json!(verification_method));
         assert!(rendered.get("alg").is_none());
         assert!(rendered.get("key_digest").is_none());
         arkret_signatures::agent::agent_runtime_public_key_digest(&public_key)
@@ -1943,7 +2277,7 @@ mod tests {
             default_agent_runtime_scope().unwrap()
         );
         for required_scope in [
-            ServiceOperationId::SELF_KEYS_KEYPACKAGES_UPLOAD_CREATE_V1,
+            ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_UPLOAD_V1,
             ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CONSUME_V1,
             ServiceOperationId::SELF_DEVICE_MESSAGES_READ_LIST_V1,
             ServiceOperationId::SELF_DEVICE_MESSAGES_COMMAND_ACK_V1,

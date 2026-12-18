@@ -243,11 +243,14 @@ impl InventoryDiscovery {
             }
             Err(error) => {
                 let now = tokio::time::Instant::now();
-                self.next = Some(
-                    now + self
-                        .retries
-                        .next_delay_with_hint(scope_retry_hint(&error, now)),
-                );
+                self.next = match scope_retry_hint(&error, now) {
+                    Ok(hint) => Some(now + self.retries.next_delay_with_hint(hint)),
+                    Err(()) => {
+                        // Keep the original error for diagnostics, not a pending auto timer.
+                        let _ = self.retries.next_delay_with_hint(None);
+                        None
+                    }
+                };
                 let stage = error
                     .chain()
                     .map(ToString::to_string)
@@ -270,6 +273,7 @@ impl InventoryDiscovery {
 
 #[derive(Default)]
 struct ScopeMaintenanceRetries {
+    held: std::collections::BTreeSet<garth::CursorScope>,
     failures: std::collections::BTreeMap<
         garth::CursorScope,
         (arkret::RetrySchedule, tokio::time::Instant),
@@ -283,10 +287,8 @@ impl ScopeMaintenanceRetries {
         now: tokio::time::Instant,
         work: impl std::future::Future<Output = anyhow::Result<()>>,
     ) -> anyhow::Result<Option<anyhow::Error>> {
-        if self
-            .failures
-            .get(&scope)
-            .is_some_and(|(_, next)| now < *next)
+        if self.held.contains(&scope)
+            || self.failures.get(&scope).is_some_and(|(_, next)| now < *next)
         {
             return Ok(None);
         }
@@ -300,14 +302,20 @@ impl ScopeMaintenanceRetries {
             Err(error) => {
                 let now = now.max(tokio::time::Instant::now());
                 let hint = scope_retry_hint(&error, now);
-                let state = self.failures.entry(scope).or_insert_with(|| {
+                let state = self.failures.entry(scope.clone()).or_insert_with(|| {
                     (
                         arkret::RetrySchedule::arkret_default()
                             .with_jitter(arkret::SPEC_JITTER_RATIO, rand::random()),
                         now,
                     )
                 });
-                state.1 = now + state.0.next_delay_with_hint(hint);
+                match hint {
+                    Ok(hint) => state.1 = now + state.0.next_delay_with_hint(hint),
+                    Err(()) => {
+                        let _ = state.0.next_delay_with_hint(None);
+                        self.held.insert(scope);
+                    }
+                }
                 Ok(Some(error))
             }
         }
@@ -336,18 +344,48 @@ impl std::fmt::Display for ScopeReadDeferred {
 
 impl std::error::Error for ScopeReadDeferred {}
 
-fn scope_retry_hint(error: &anyhow::Error, now: tokio::time::Instant) -> Option<Duration> {
+// A valid long hint can defer the next maintenance poll; it never sleeps
+// inside the failed call. An unusable explicit header must not fall back to
+// a shorter body/local hint and blindly restart the operation.
+fn scope_retry_hint(
+    error: &anyhow::Error,
+    now: tokio::time::Instant,
+) -> Result<Option<Duration>, ()> {
     if let Some(deferred) = error.downcast_ref::<ScopeReadDeferred>() {
-        return Some(deferred.0.saturating_duration_since(now));
+        return Ok(Some(deferred.0.saturating_duration_since(now)));
     }
-    let millis = match error.downcast_ref::<arkret::http_client::Error>() {
-        Some(arkret::http_client::Error::Api { error, .. }) => error.retry_after_ms(),
-        _ => match error.downcast_ref::<garth::Error>() {
-            Some(garth::Error::Api { error, .. }) => error.retry_after_ms(),
+    if let Some(error) = error.downcast_ref::<arkret::http_client::Error>() {
+        let body = match error {
+            arkret::http_client::Error::Api { error, .. } => error.retry_after_ms(),
+            arkret::http_client::Error::HeadStatus { retry_after_ms, .. } => *retry_after_ms,
             _ => None,
-        },
+        };
+        return select_scope_retry_hint(error.retry_after_hint().map(|hint| hint.delay_ms()), body);
+    }
+    if let Some(error) = error.downcast_ref::<garth::Error>() {
+        let body = match error {
+            garth::Error::Api { error, .. } => error.retry_after_ms(),
+            _ => None,
+        };
+        return select_scope_retry_hint(error.retry_after_hint().map(|hint| hint.delay_ms()), body);
+    }
+    Ok(None)
+}
+
+fn select_scope_retry_hint(
+    explicit_header: Option<Option<u64>>,
+    body: Option<u64>,
+) -> Result<Option<Duration>, ()> {
+    const MAX_HINT_MS: u64 = 24 * 60 * 60 * 1_000;
+    let millis = match explicit_header {
+        Some(Some(valid)) => Some(valid),
+        Some(None) => return Err(()),
+        None => body,
     };
-    millis.map(Duration::from_millis)
+    match millis {
+        Some(value) if value > MAX_HINT_MS => Err(()),
+        value => Ok(value.map(Duration::from_millis)),
+    }
 }
 
 fn scope_service(scope: &garth::CursorScope) -> Option<arkret::DidCoreId> {
@@ -371,7 +409,7 @@ impl ScopeReadOperation {
     fn endpoint(&self) -> &'static str {
         match self {
             Self::SnapshotHead(_) => {
-                ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_READ_MANIFEST_HEAD_V1
+                ServiceOperationId::SELF_REALM_STATE_SNAPSHOT_HEAD_READ_RESOLVE_V1
             }
             _ => ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1,
         }
@@ -639,9 +677,7 @@ async fn recover_pending_content(
                 }) {
                     retained
                 } else {
-                    let mut replica = garth::own_station_results::OwnStationReplica::for_stream(
-                        stream_ref.clone(),
-                    );
+                    let mut replica = receive_replica(&stream_ref, client.content_project()?)?;
                     let position = checkpoint.baseline_through;
                     anyhow::ensure!(
                         position <= checkpoint.head.stream_position,
@@ -712,6 +748,7 @@ async fn recover_pending_content(
                         &stream_ref,
                         scope_service(&scope).as_ref(),
                         read_budget,
+                        stream_ref.realm_id() != Some(client.content_project()?),
                     )
                     .await?;
                     cut.install(&mut recovery.replica)?;
@@ -742,6 +779,7 @@ async fn recover_pending_content(
                         &stream_ref,
                         scope_service(&scope).as_ref(),
                         read_budget,
+                        stream_ref.realm_id() != Some(client.content_project()?),
                     )
                     .await?;
                     cut.check_refresh(&after)?;
@@ -920,9 +958,6 @@ fn installed_scan_scopes(
         let scope = match &stream_ref {
             arkret::StreamRef::Realm { realm_id } => arkret::ScopeRef::Realm {
                 realm_id: realm_id.clone(),
-            },
-            arkret::StreamRef::Sidecar { sidecar_id } => arkret::ScopeRef::Sidecar {
-                sidecar_id: sidecar_id.clone(),
             },
             _ => anyhow::bail!("unsupported installed Agent stream scope"),
         };
@@ -1148,6 +1183,31 @@ mod installed_scope_tests {
         assert_eq!(budget.attempts[&(service, endpoint)].len(), 1);
     }
 
+    #[test]
+    fn scope_retry_uses_canonical_transport_hint_and_never_shortens_it() {
+        assert_eq!(
+            select_scope_retry_hint(Some(Some(2_000)), Some(4_000)),
+            Ok(Some(Duration::from_secs(2))),
+        );
+        assert_eq!(
+            select_scope_retry_hint(Some(Some(0)), Some(2_000)),
+            Ok(Some(Duration::ZERO)),
+        );
+        assert_eq!(select_scope_retry_hint(Some(None), Some(1_000)), Err(()));
+        assert_eq!(
+            select_scope_retry_hint(Some(Some(86_400_000)), None),
+            Ok(Some(Duration::from_secs(86_400))),
+        );
+        assert_eq!(
+            select_scope_retry_hint(Some(Some(86_400_001)), Some(1_000)),
+            Err(()),
+        );
+        assert_eq!(
+            select_scope_retry_hint(None, Some(3_000)),
+            Ok(Some(Duration::from_secs(3))),
+        );
+    }
+
     #[tokio::test]
     async fn scope_retry_preserves_long_http_hint_and_local_jitter_ladder() {
         let (scope, _) = maintenance_test_scopes();
@@ -1155,6 +1215,7 @@ mod installed_scope_tests {
         let mut retries = ScopeMaintenanceRetries::default();
         let error = arkret::http_client::Error::Api {
             status: 503,
+            retry_after: None,
             error: Box::new(
                 arkret::Problem::new("temporarily_unavailable", 503, "scope is unavailable")
                     .with_retry_after_ms(Some(600_000)),
@@ -1174,6 +1235,7 @@ mod installed_scope_tests {
                 .run(scope.clone(), next, async {
                     Err(arkret::http_client::Error::Api {
                         status: 503,
+                        retry_after: None,
                         error: Box::new(
                             arkret::Problem::new(
                                 "temporarily_unavailable",
@@ -1253,8 +1315,8 @@ mod installed_scope_tests {
             },
             garth::CursorScope::CommitStream {
                 service_id: None,
-                stream_ref: arkret::StreamRef::Sidecar {
-                    sidecar_id: arkret::SidecarId::from_event_id(&id(31)),
+                stream_ref: arkret::StreamRef::Realm {
+                    realm_id: arkret::RealmId::from_event_id(&id(31)),
                 },
             },
         )
@@ -1394,8 +1456,8 @@ mod installed_scope_tests {
         };
         let private = garth::CursorScope::CommitStream {
             service_id: None,
-            stream_ref: arkret::StreamRef::Sidecar {
-                sidecar_id: arkret::SidecarId::from_event_id(&id(21)),
+            stream_ref: arkret::StreamRef::Realm {
+                realm_id: arkret::RealmId::from_event_id(&id(21)),
             },
         };
         let pending = std::collections::BTreeSet::from([shared.clone()]);
@@ -1475,11 +1537,7 @@ mod installed_scope_tests {
                 committed_at: Utc::now(),
                 producer_signer_fact_digest: None,
                 signature: arkret::DetachedObjectSignature {
-                    context: arkret::DetachedSignatureContext::StreamCommit,
-                    signature_algorithm: arkret::DetachedSignatureAlgorithm::Ed25519,
                     verification_method: arkret::DidUrl::new("did:web:station.example#notary")
-                        .unwrap(),
-                    signed_digest: arkret::Hash::new(format!("sha256:{}", "00".repeat(32)))
                         .unwrap(),
                     created_at: Utc::now(),
                     signature: arkret::Base64UrlString::new("AA").unwrap(),
@@ -1505,8 +1563,8 @@ mod installed_scope_tests {
         stale.stream_position = 1;
         assert!(require_own_station_scan_cut(&item, &[stale], 1).is_err());
         let mut foreign = head;
-        foreign.stream_ref = arkret::StreamRef::Sidecar {
-            sidecar_id: arkret::SidecarId::from_event_id(&arkret::EventId::from_digest(
+        foreign.stream_ref = arkret::StreamRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&arkret::EventId::from_digest(
                 arkret::DigestSuite::Sha256,
                 [4; 32],
             )),
@@ -1535,8 +1593,8 @@ mod installed_scope_tests {
             arkret::ScopeRef::Realm {
                 realm_id: realm.clone(),
             },
-            arkret::ScopeRef::Sidecar {
-                sidecar_id: arkret::SidecarId::from_event_id(&id(2)),
+            arkret::ScopeRef::Realm {
+                realm_id: arkret::RealmId::from_event_id(&id(2)),
             },
         ];
         let streams = scopes
@@ -1689,8 +1747,10 @@ async fn receive_cut(
     stream: &arkret::StreamRef,
     service: Option<&arkret::DidCoreId>,
     budget: &mut ScopeReadBudget,
+    private: bool,
 ) -> anyhow::Result<ReceiveCut> {
-    if let Some(realm) = stream.realm_id() {
+    if !private {
+        let realm = stream.require_realm_id()?;
         let snapshot = budget
             .run(
                 service,
@@ -1734,6 +1794,22 @@ async fn receive_cut(
         commit_id: commit.commit_id.clone(),
     };
     Ok(ReceiveCut::Sidecar { page, head })
+}
+
+fn receive_replica(
+    stream: &arkret::StreamRef,
+    project: &arkret::RealmId,
+) -> anyhow::Result<garth::own_station_results::OwnStationReplica> {
+    use garth::own_station_results::OwnStationReplica;
+    match stream {
+        arkret::StreamRef::Realm { realm_id } if realm_id != project => {
+            Ok(OwnStationReplica::for_sidecar(realm_id.clone()))
+        }
+        _ if stream.realm_id() == Some(project) => {
+            Ok(OwnStationReplica::for_stream(stream.clone()))
+        }
+        _ => anyhow::bail!("unexpected private control stream"),
+    }
 }
 
 async fn restore_visible_checkpoint(
@@ -1807,13 +1883,15 @@ async fn scan_installed_scopes(
     for cursor in cursors {
         if let garth::CursorScope::CommitStream {
             service_id: station,
-            stream_ref: stream @ arkret::StreamRef::Sidecar { .. },
+            stream_ref: stream @ arkret::StreamRef::Realm { .. },
         } = cursor
             && station == service_id
-            && let arkret::StreamRef::Sidecar { sidecar_id } = &stream
+            && let arkret::StreamRef::Realm {
+                realm_id: sidecar_id,
+            } = &stream
             && !state.mls_group_states.contains_key(
-                (arkret::ScopeRef::Sidecar {
-                    sidecar_id: sidecar_id.clone(),
+                (arkret::ScopeRef::Realm {
+                    realm_id: sidecar_id.clone(),
                 })
                 .canonical_mls_group_id()?
                 .as_str(),
@@ -1839,6 +1917,9 @@ async fn scan_installed_scopes(
                 let content = client.for_stream(&stream_ref).await?;
                 let client = &content;
                 if !installed.contains(&stream_ref) {
+                    if stream_ref.realm_id() == Some(client.content_project()?) {
+                        return Ok(());
+                    }
                     client
                         .require_plaintext_sidecar(
                             &stream_ref,
@@ -1848,8 +1929,7 @@ async fn scan_installed_scopes(
                         .await?;
                 }
                 let own = client.own_station()?;
-                let mut replica =
-                    garth::own_station_results::OwnStationReplica::for_stream(stream_ref.clone());
+                let mut replica = receive_replica(&stream_ref, client.content_project()?)?;
                 let previous = checkpoint
                     .as_ref()
                     .context("installed Agent scope has no durable checkpoint")?;
@@ -1858,6 +1938,7 @@ async fn scan_installed_scopes(
                     &stream_ref,
                     scope_service(&scope).as_ref(),
                     read_budget,
+                    stream_ref.realm_id() != Some(client.content_project()?),
                 )
                 .await?;
                 let limit = restore_visible_checkpoint(
@@ -1872,14 +1953,8 @@ async fn scan_installed_scopes(
                 own.check_session()?;
                 if let ReceiveCut::Realm(snapshot) = &cut {
                     let realm_id = stream_ref.require_realm_id()?.clone();
-                    let entries = &snapshot.value()?.current_state_entries;
                     crypto_store
-                        .record_verified_mls_current_entries(&realm_id, entries)
-                        .map_err(receive_crypto_error)?;
-                    crypto_store
-                        .record_verified_direct_conversation_current_entries(
-                            &realm_id, &actor, entries,
-                        )
+                        .record_verified_realm_snapshot(&realm_id, &actor, snapshot.value()?)
                         .map_err(receive_crypto_error)?;
                 }
                 let baseline_through = checkpoint
@@ -1912,6 +1987,7 @@ async fn scan_installed_scopes(
                     &stream_ref,
                     scope_service(&scope).as_ref(),
                     read_budget,
+                    stream_ref.realm_id() != Some(client.content_project()?),
                 )
                 .await?;
                 cut.check_refresh(&after)?;
@@ -2049,10 +2125,7 @@ mod recovery_tests {
             committed_at: "2026-10-05T00:00:01.000Z".parse().unwrap(),
             producer_signer_fact_digest: None,
             signature: arkret::DetachedObjectSignature {
-                context: arkret::DetachedSignatureContext::StreamCommit,
-                signature_algorithm: arkret::DetachedSignatureAlgorithm::Ed25519,
                 verification_method: arkret::DidUrl::new("did:web:station.example#key-1").unwrap(),
-                signed_digest: arkret::Hash::new(format!("sha256:{}", "a".repeat(64))).unwrap(),
                 created_at: "2026-10-05T00:00:01.000Z".parse().unwrap(),
                 signature: arkret::Base64UrlString::new("AA").unwrap(),
             },
@@ -2079,8 +2152,29 @@ mod recovery_tests {
         commit.validate_content_address().unwrap();
     }
 
+    fn historical_device() -> arkret_test_kit::pcr_genesis::HumanPcrOriginalsFixture {
+        use arkret_test_kit::pcr_genesis::{HumanPcrFixtureInput, HumanPcrOriginalsFixture};
+        HumanPcrOriginalsFixture::webvh(HumanPcrFixtureInput {
+            station_id: &DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+            endpoint: &"https://station.example/".parse().unwrap(),
+            root_seed: [66; 32],
+            next_root_seed: [67; 32],
+            device_seed: [43; 32],
+            device_hpke_private_key: [68; 32],
+            device_id: arkret_wire::DeviceId::new("ak:device:0196419b-0000-7000-8000-000000000001")
+                .unwrap(),
+            genesis_salt: arkret_wire::GenesisSalt::new(
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            )
+            .unwrap(),
+            created_at: "2026-10-04T00:00:00.000Z".parse().unwrap(),
+        })
+        .unwrap()
+    }
+
     fn target() -> (arkret::Event, ed25519_dalek::SigningKey) {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[43; 32]);
+        let fixture = historical_device();
+        let key = fixture.device_signing_key;
         let realm_id =
             arkret::RealmId::new("ak:realm:AfF-hFqRoMbajXkPapH-xaq0xwK-UKt2ph2zTs9JZRAO").unwrap();
         let event = arkret::Event {
@@ -2090,10 +2184,7 @@ mod recovery_tests {
                 realm_id: realm_id.clone(),
             },
 
-            actor_id: arkret::ActorId::account(arkret::AccountId::new(
-                DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
-                DidCoreId::new("ak:did_core:web:station.example").unwrap(),
-            )),
+            actor_id: arkret::ActorId::account(fixture.account),
             executed_by: None,
             authorization_ref: None,
             applet_id: None,
@@ -2117,7 +2208,7 @@ mod recovery_tests {
             &mut event,
             &arkret::signatures::Ed25519DetachedJwsSigner::new(
                 key.clone(),
-                "did:web:alice.example#ak:device:0196419b-0000-7000-8000-000000000001",
+                fixture.device_verification_method.as_str(),
             ),
             arkret::signatures::SignEventOptions::new()
                 .with_created_at("2026-10-05T00:00:00.000Z".parse().unwrap()),
@@ -2207,12 +2298,15 @@ mod recovery_tests {
                 } else if let Some(key) = body.get("__signer_key") {
                     let request: arkret::SignerKeysQueryRequestBody =
                         serde_json::from_slice(&request[header_end..header_end + len]).unwrap();
+                    let entry = historical_device().endpoint_auth_bundle;
                     serde_json::to_value(arkret::SignerKeyQueryResponseBody {
+                        endpoint_auth_bundles: vec![entry.clone()],
                         request_id: request.request_id,
                         stream_ref: request.stream_ref,
                         recipient_account_id: request.recipient_account_id,
                         recipient_actor_id: request.recipient_actor_id,
                         resolutions: vec![arkret::SignerKeyResolution::HistoricalResolved {
+                            endpoint_auth_bundle_id: entry.endpoint_auth_bundle_id,
                             selector: request.queries[0].clone(),
                             key: serde_json::from_value(key.clone()).unwrap(),
                             accepted_at: serde_json::from_value(body["__accepted_at"].clone())
@@ -2246,14 +2340,11 @@ mod recovery_tests {
     ) -> Value {
         heads.sort_by(|left, right| left.stream_ref.cmp(&right.stream_ref));
         let at = "2026-10-05T00:00:01.000Z".parse().unwrap();
-        let signature = arkret::signatures::detached_object::sign_detached_object(
-            &json!({}),
-            arkret::DetachedSignatureContext::RealmSnapshot,
-            arkret::DidUrl::new("did:web:station.example#key-1").unwrap(),
-            at,
-            &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
-        )
-        .unwrap();
+        let signature = arkret::DetachedObjectSignature {
+            verification_method: arkret::DidUrl::new("did:web:station.example#key-1").unwrap(),
+            created_at: at,
+            signature: arkret::Base64UrlString::new("AA").unwrap(),
+        };
         let mut snapshot = arkret::RealmStateSnapshot {
             purpose: arkret::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
@@ -2296,8 +2387,8 @@ mod recovery_tests {
     #[tokio::test]
     async fn installed_personal_sidecar_resumes_above_floor_with_target_scans_only() {
         let (event, _) = target();
-        let stream = arkret::StreamRef::Sidecar {
-            sidecar_id: arkret::SidecarId::from_event_id(&event.event_id),
+        let stream = arkret::StreamRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&event.event_id),
         };
         let mut base = fixture_commit(
             &event,
@@ -2317,7 +2408,7 @@ mod recovery_tests {
         let page = |row: &arkret::StreamCommit, truncated| {
             json!({
                 "committed_events":[{"commit": row, "event_disclosure": {"status":"withheld"}}],
-                "readable_floor": {"oldest_position":7, "floor_commit_id":base.commit_id, "floor_reason":"membership_join"},
+                "readable_floor": {"oldest_position":7, "floor_commit_id":base.commit_id, "floor_reason_code":"membership_join"},
                 "truncated":truncated
             })
         };
@@ -2338,8 +2429,10 @@ mod recovery_tests {
             expected(arkret::StreamScanDirection::Before(None), page(&tail, true)),
         ]);
         let mut budget = ScopeReadBudget::default();
-        let mut replica = garth::own_station_results::OwnStationReplica::for_stream(stream.clone());
-        let cut = receive_cut(&own, &stream, None, &mut budget).await.unwrap();
+        let mut replica = receive_replica(&stream, &event.require_realm_id().unwrap()).unwrap();
+        let cut = receive_cut(&own, &stream, None, &mut budget, true)
+            .await
+            .unwrap();
         let limit =
             restore_visible_checkpoint(&own, &mut replica, &previous, &cut, None, &mut budget)
                 .await
@@ -2351,7 +2444,9 @@ mod recovery_tests {
             limit,
         };
         let response = own.scan_commit_stream(&request).await.unwrap();
-        let after = receive_cut(&own, &stream, None, &mut budget).await.unwrap();
+        let after = receive_cut(&own, &stream, None, &mut budget, true)
+            .await
+            .unwrap();
         cut.check_page_floor(response.value().unwrap()).unwrap();
         after.check_page_floor(response.value().unwrap()).unwrap();
         let admitted = replica.apply_bound_scan(&own, response).await.unwrap();
@@ -2374,8 +2469,8 @@ mod recovery_tests {
         let (event, _) = target();
         let stream_commit = fixture_commit(&event, 0, None);
         let mut private = stream_commit.clone();
-        private.stream_ref = arkret::StreamRef::Sidecar {
-            sidecar_id: arkret::SidecarId::from_event_id(&event.event_id),
+        private.stream_ref = arkret::StreamRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&event.event_id),
         };
         seal_fixture_commit(&mut private);
         let previous = arkret::CommitStreamHead {
@@ -2383,7 +2478,7 @@ mod recovery_tests {
             stream_position: 0,
             commit_id: private.commit_id.clone(),
         };
-        let page = json!({"committed_events":[{"commit":private,"event_disclosure":{"status":"withheld"}}],"readable_floor":{"oldest_position":0,"floor_commit_id":private.commit_id,"floor_reason":"stream_start"},"truncated":false});
+        let page = json!({"committed_events":[{"commit":private,"event_disclosure":{"status":"withheld"}}],"readable_floor":{"oldest_position":0,"floor_commit_id":private.commit_id,"floor_reason_code":"stream_start"},"truncated":false});
         let expected = |direction, response| {
             json!({"__expected_scan":arkret::StreamScanRequestBody{
             stream_ref:previous.stream_ref.clone(),direction,limit:1
@@ -2400,14 +2495,14 @@ mod recovery_tests {
         let mut budget = ScopeReadBudget::default();
         let mut replica =
             garth::own_station_results::OwnStationReplica::for_stream(previous.stream_ref.clone());
-        let error = receive_cut(&own, &previous.stream_ref, None, &mut budget)
+        let error = receive_cut(&own, &previous.stream_ref, None, &mut budget, true)
             .await
             .err()
             .unwrap();
         assert!(error.is::<ScopeVisibilityPending>());
         assert!(replica.head(&previous.stream_ref).is_none());
         assert!(budget.attempts.is_empty());
-        let visible = receive_cut(&own, &previous.stream_ref, None, &mut budget)
+        let visible = receive_cut(&own, &previous.stream_ref, None, &mut budget, true)
             .await
             .unwrap();
         assert_eq!(
@@ -2433,7 +2528,7 @@ mod recovery_tests {
         fork.commit_id = arkret::StreamCommitId::from_digest([17; 32]);
         let (own, _, server) = http(vec![
             scan_snapshot(&event.require_realm_id().unwrap(), vec![fork]),
-            json!({"committed_events":[{"commit":commit,"event_disclosure":{"status":"withheld"}}],"readable_floor":{"oldest_position":0,"floor_commit_id":commit.commit_id,"floor_reason":"stream_start"},"truncated":false}),
+            json!({"committed_events":[{"commit":commit,"event_disclosure":{"status":"withheld"}}],"readable_floor":{"oldest_position":0,"floor_commit_id":commit.commit_id,"floor_reason_code":"stream_start"},"truncated":false}),
         ]);
         let snapshot = ReceiveCut::Realm(
             own.snapshot_head(&event.stream_ref().unwrap())
@@ -2522,7 +2617,7 @@ mod recovery_tests {
                 stream_position: 2,
                 commit_id: next.commit_id.clone(),
             };
-            let floor = json!({"oldest_position":1,"floor_commit_id":base.commit_id,"floor_reason":"membership_join"});
+            let floor = json!({"oldest_position":1,"floor_commit_id":base.commit_id,"floor_reason_code":"membership_join"});
             let (own, _, server) = http(vec![
                 json!({"committed_events":[{"commit":base,"event_disclosure":{"status":"withheld"}}],"readable_floor":floor,"truncated":false}),
                 json!({"committed_events":[{"commit":next,"event_disclosure":{"status":"withheld"}}],"readable_floor":floor,"truncated":false}),
@@ -2647,6 +2742,9 @@ mod recovery_tests {
         );
         let original_fact =
             arkret_models_collaboration::authority_commit::AccountDeviceHistoricalSignerFact {
+                endpoint_auth_bundle_id: historical_device()
+                    .endpoint_auth_bundle
+                    .endpoint_auth_bundle_id,
                 event_id: event.event_id.clone(),
                 actor: event.actual_signer().clone(),
                 device_id: human.device_id,
@@ -2680,7 +2778,7 @@ mod recovery_tests {
             }),
         );
         let bodies = vec![
-            json!({"committed_events":[{"commit":first,"event":event}],"readable_floor":{"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason":"stream_start"},"truncated":false}),
+            json!({"committed_events":[{"commit":first,"event":event}],"readable_floor":{"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason_code":"stream_start"},"truncated":false}),
             json!({"__signer_key":resolved,"__accepted_at":original_fact.accepted_at}),
             json!({"committed_events":[{"commit":second,"event_disclosure":{"status":"withheld"}}],"truncated":false}),
             json!({"committed_events":[{"commit":third,"event_disclosure":{"status":"withheld"}}],"truncated":false}),
@@ -2944,7 +3042,10 @@ pub(super) fn native_installed_shared_scopes(
     Ok(
         installed_scan_scopes(state, cursors, &actor, service, &endpoint)?
             .into_iter()
-            .filter(|stream| matches!(stream, arkret::StreamRef::Realm { .. }))
+            .filter(|stream| {
+                matches!(stream, arkret::StreamRef::Realm { realm_id }
+                if state.has_shared_realm_strategy(realm_id))
+            })
             .collect(),
     )
 }
