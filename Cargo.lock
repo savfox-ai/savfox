@@ -418,7 +418,7 @@ dependencies = [
 [[package]]
 name = "arkret"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-crypto",
@@ -453,7 +453,7 @@ dependencies = [
 [[package]]
 name = "arkret-bridge-runtime"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/bridges.git?rev=613b999f58028102860a5ea9128e22da120448da#613b999f58028102860a5ea9128e22da120448da"
+source = "git+https://github.com/arkret-org/bridges.git?rev=be32ef6c4cd33388b18f73c6173018c70f59ad37#be32ef6c4cd33388b18f73c6173018c70f59ad37"
 dependencies = [
  "anyhow",
  "arkret",
@@ -482,7 +482,7 @@ dependencies = [
  "redb",
  "reqwest 0.13.5",
  "rustls",
- "salvo",
+ "salvo 2.0.0-rc.3",
  "serde",
  "serde-saphyr 1.3.0",
  "serde_json",
@@ -496,7 +496,7 @@ dependencies = [
 [[package]]
 name = "arkret-canonical"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -514,7 +514,7 @@ dependencies = [
 [[package]]
 name = "arkret-crypto"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "aes-gcm 0.11.1",
  "argon2",
@@ -543,7 +543,7 @@ dependencies = [
 [[package]]
 name = "arkret-egress-policy"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "thiserror 2.0.21",
  "url",
@@ -552,7 +552,7 @@ dependencies = [
 [[package]]
 name = "arkret-egress-reqwest"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-egress-policy",
  "reqwest 0.13.5",
@@ -564,7 +564,7 @@ dependencies = [
 [[package]]
 name = "arkret-event-draft"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-identifiers",
@@ -583,7 +583,7 @@ dependencies = [
 [[package]]
 name = "arkret-http-client"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-egress-policy",
@@ -622,7 +622,7 @@ dependencies = [
 [[package]]
 name = "arkret-identifiers"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "base64 0.23.1",
@@ -638,7 +638,7 @@ dependencies = [
 [[package]]
 name = "arkret-identity"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-crypto",
@@ -668,7 +668,7 @@ dependencies = [
 [[package]]
 name = "arkret-keystore"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "atomic-write-file",
  "chacha20poly1305",
@@ -683,7 +683,7 @@ dependencies = [
 [[package]]
 name = "arkret-locale"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "serde",
 ]
@@ -691,7 +691,7 @@ dependencies = [
 [[package]]
 name = "arkret-mls"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "aes-gcm 0.11.1",
  "arkret-canonical",
@@ -728,7 +728,7 @@ dependencies = [
 [[package]]
 name = "arkret-models-applet"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-models-collaboration",
@@ -745,7 +745,7 @@ dependencies = [
 [[package]]
 name = "arkret-models-collaboration"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-identifiers",
@@ -770,16 +770,18 @@ dependencies = [
 [[package]]
 name = "arkret-models-crypto"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-wire",
  "curve25519-dalek",
  "hex",
+ "hkdf 0.13.0",
  "jiff 1.1.1",
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "zeroize",
 ]
@@ -787,7 +789,7 @@ dependencies = [
 [[package]]
 name = "arkret-models-discovery"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-models-identity",
@@ -801,7 +803,7 @@ dependencies = [
 [[package]]
 name = "arkret-models-identity"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-locale",
@@ -817,7 +819,7 @@ dependencies = [
 [[package]]
 name = "arkret-models-kernel"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-identifiers",
@@ -839,7 +841,7 @@ dependencies = [
 [[package]]
 name = "arkret-policy"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-event-draft",
@@ -856,7 +858,7 @@ dependencies = [
 [[package]]
 name = "arkret-push"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-models-identity",
@@ -869,12 +871,12 @@ dependencies = [
 [[package]]
 name = "arkret-retry"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 
 [[package]]
 name = "arkret-schema"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-identifiers",
@@ -890,7 +892,7 @@ dependencies = [
 [[package]]
 name = "arkret-server"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-models-applet",
@@ -905,7 +907,7 @@ dependencies = [
 [[package]]
 name = "arkret-signatures"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-models-collaboration",
@@ -933,7 +935,7 @@ dependencies = [
 [[package]]
 name = "arkret-test-kit"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "anyhow",
  "arkret-canonical",
@@ -960,7 +962,7 @@ dependencies = [
 [[package]]
 name = "arkret-wire"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=d4589898a13d1773b0eb2d7d1345eb1c6702f9d4#d4589898a13d1773b0eb2d7d1345eb1c6702f9d4"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=589722c5774c197c7762cc6d372efb8cc8dd69d3#589722c5774c197c7762cc6d372efb8cc8dd69d3"
 dependencies = [
  "arkret-canonical",
  "arkret-identifiers",
@@ -981,12 +983,6 @@ dependencies = [
  "uuid",
  "web-time",
 ]
-
-[[package]]
-name = "array-const-fn-init"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bcb85e548c05d407fa6faff46b750ba287714ef32afc0f5e15b4641ffd6affb"
 
 [[package]]
 name = "arraydeque"
@@ -1532,6 +1528,17 @@ dependencies = [
 
 [[package]]
 name = "brotli"
+version = "8.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5cc91aac060a7a1e25823bdccbfb6af1875b88f17c6daac97894eed8207166b3"
+dependencies = [
+ "alloc-no-stdlib 2.0.4",
+ "alloc-stdlib 0.2.4",
+ "brotli-decompressor 5.0.3",
+]
+
+[[package]]
+name = "brotli"
 version = "9.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8aa80dae1bf2461007e6b64308edc7c59b1aca84e5b0fc59dc0a22606d897a86"
@@ -1680,35 +1687,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "certon"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ec82d5ec52c062dcd5eb8b7e80cf1ff1ff8a10eab5c23aa852f2d1fa7f7369a"
-dependencies = [
- "async-trait",
- "aws-lc-rs",
- "base64 0.23.1",
- "hickory-resolver",
- "idna",
- "pem",
- "rand 0.10.5",
- "rcgen",
- "reqwest 0.13.5",
- "rustls",
- "serde",
- "serde_json",
- "socket2",
- "thiserror 2.0.21",
- "time",
- "tokio",
- "tokio-rustls",
- "tracing",
- "url",
- "x509-parser",
- "zeroize",
-]
-
-[[package]]
 name = "cexpr"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1759,6 +1737,17 @@ dependencies = [
  "cipher 0.5.2",
  "poly1305",
  "zeroize",
+]
+
+[[package]]
+name = "chardetng"
+version = "0.1.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14b8f0b65b7b08ae3c8187e8d77174de20cb6777864c6b832d8ad365999cf1ea"
+dependencies = [
+ "cfg-if",
+ "encoding_rs",
+ "memchr",
 ]
 
 [[package]]
@@ -2181,7 +2170,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "walkdir 3.1.1",
  "wiremock",
- "zstd",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -2462,12 +2451,36 @@ dependencies = [
 
 [[package]]
 name = "darling"
+version = "0.20.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc7f46116c46ff9ab3eb1597a45688b6715c6e628b5c133e288e709a29bcb4ee"
+dependencies = [
+ "darling_core 0.20.11",
+ "darling_macro 0.20.11",
+]
+
+[[package]]
+name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed17f5901b6630b993ca003def43f2f8ef4014fc13b047b57aad617ff32bc2ec"
 dependencies = [
- "darling_core",
- "darling_macro",
+ "darling_core 0.24.1",
+ "darling_macro 0.24.1",
+]
+
+[[package]]
+name = "darling_core"
+version = "0.20.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d00b9596d185e565c2207a0b01f8bd1a135483d02d9b7b0a54b11da8d53412e"
+dependencies = [
+ "fnv",
+ "ident_case",
+ "proc-macro2",
+ "quote",
+ "strsim 0.11.1",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2485,11 +2498,22 @@ dependencies = [
 
 [[package]]
 name = "darling_macro"
+version = "0.20.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc34b93ccb385b40dc71c6fceac4b2ad23662c7eeb248cf10d529b7e055b6ead"
+dependencies = [
+ "darling_core 0.20.11",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "darling_macro"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ac7135c3ef02b2f7833bbeb1be5ba7f966dcde8a87c6b87f65a778d71a02785"
 dependencies = [
- "darling_core",
+ "darling_core 0.24.1",
  "quote",
  "syn 3.0.10",
 ]
@@ -2689,6 +2713,37 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 1.0.109",
+]
+
+[[package]]
+name = "derive_builder"
+version = "0.20.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "507dfb09ea8b7fa618fcf76e953f4f5e192547945816d5358edffe39f6f94947"
+dependencies = [
+ "derive_builder_macro",
+]
+
+[[package]]
+name = "derive_builder_core"
+version = "0.20.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d5bcf7b024d6835cfb3d473887cd966994907effbe9227e8c8219824d06c4e8"
+dependencies = [
+ "darling 0.20.11",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "derive_builder_macro"
+version = "0.20.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab63b0e2bf4d5928aff72e83a7dace85d7bba5fe12dcc3c5a572d78caffd3f3c"
+dependencies = [
+ "derive_builder_core",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3678,7 +3733,7 @@ dependencies = [
 [[package]]
 name = "garth"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/garth.git?rev=4229cd0be32c32313ee9cfc43b5c76f23d3f91ca#4229cd0be32c32313ee9cfc43b5c76f23d3f91ca"
+source = "git+https://github.com/arkret-org/garth.git?rev=3c03c30283d9d7cacf13bea830cab3e9e4c8d214#3c03c30283d9d7cacf13bea830cab3e9e4c8d214"
 dependencies = [
  "arkret",
  "arkret-canonical",
@@ -3796,6 +3851,17 @@ dependencies = [
  "r-efi 6.0.0",
  "rand_core 0.10.1",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "getset"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f44bc5025378c345a2ac9b9522255226fa256ddf005b2670cac0e4304ea4dda7"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3995,6 +4061,46 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "h3"
+version = "0.0.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10872b55cfb02a821b69dc7cf8dc6a71d6af25eb9a79662bec4a9d016056b3be"
+dependencies = [
+ "bytes",
+ "fastrand",
+ "futures-util",
+ "http",
+ "pin-project-lite",
+ "tokio",
+]
+
+[[package]]
+name = "h3-datagram"
+version = "0.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d2c9f77921668673721ae40f17c729fc48b9e38a663858097cea547484fdf0f"
+dependencies = [
+ "bytes",
+ "h3",
+ "pin-project-lite",
+]
+
+[[package]]
+name = "h3-quinn"
+version = "0.0.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b2e732c8d91a74731663ac8479ab505042fbf547b9a207213ab7fbcbfc4f8b4"
+dependencies = [
+ "bytes",
+ "futures",
+ "h3",
+ "h3-datagram",
+ "quinn",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -4211,76 +4317,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db3fef046dca3ca91ee1408a8c1b80ab777e80a4d308d1bf4e7adb3fcb047e08"
 dependencies = [
  "arrayvec",
-]
-
-[[package]]
-name = "hickory-net"
-version = "0.26.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea9b43710d47761c90da994eeec7e1bee50095f2b4bcdfd42acd67ca5f814e47"
-dependencies = [
- "async-trait",
- "cfg-if",
- "data-encoding",
- "futures-channel",
- "futures-io",
- "futures-util",
- "hickory-proto",
- "idna",
- "ipnet",
- "jni",
- "rand 0.10.5",
- "thiserror 2.0.21",
- "tinyvec",
- "tokio",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "hickory-proto"
-version = "0.26.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "927c672dc4fd1e4b7cfcb7b751fe1d5766638080b8d243b78165ef660c2061e7"
-dependencies = [
- "data-encoding",
- "idna",
- "ipnet",
- "jni",
- "once_cell",
- "prefix-trie",
- "rand 0.10.5",
- "ring",
- "thiserror 2.0.21",
- "tinyvec",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "hickory-resolver"
-version = "0.26.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e847eb9a1b4e6bd038c2ff9400aff8ba02b450baa7f691bc56359c9af0418145"
-dependencies = [
- "cfg-if",
- "futures-util",
- "hickory-net",
- "hickory-proto",
- "ipconfig",
- "ipnet",
- "jni",
- "moka",
- "ndk-context",
- "once_cell",
- "parking_lot 0.12.5",
- "rand 0.10.5",
- "resolv-conf",
- "smallvec",
- "system-configuration",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -4610,7 +4646,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.58.0",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -5010,7 +5046,7 @@ version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c3b5acc1e2fd9375041a388da33d1eb8aed5f7a8c0dd3543e3ea2805adfbe20"
 dependencies = [
- "darling",
+ "darling 0.24.1",
  "indoc",
  "proc-macro2",
  "quote",
@@ -5024,19 +5060,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6928282826c822ad91bf1c9a1cb90a30ba1c26770749929b4656cd6be829cd7c"
 dependencies = [
  "rustversion",
-]
-
-[[package]]
-name = "ipconfig"
-version = "0.3.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7abb1e07b0e8d30f90c5555a8201d19176373d6a6bad988f7a44bbe89d3877b8"
-dependencies = [
- "socket2",
- "widestring",
- "windows-link 0.101.0",
- "windows-registry",
- "windows-result 0.101.0",
 ]
 
 [[package]]
@@ -5811,6 +5834,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
+name = "local-ip-address"
+version = "0.6.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ad15f50a17d7e86af5786f050dac3c624d55d4a0ce932af5252d5c74fc87248"
+dependencies = [
+ "libc",
+ "neli",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5998,7 +6032,8 @@ dependencies = [
 [[package]]
 name = "matrix-bot-sdk"
 version = "0.2.4"
-source = "git+https://github.com/palpo-im/matrix-bot-sdk?rev=d9c4637ba1cfed76ab4df49dbffcb452b85fd0de#d9c4637ba1cfed76ab4df49dbffcb452b85fd0de"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9783aa356bfcb4fc25868fcf24c5c536602a09d555050e98d9011390dc177a85"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
@@ -6015,7 +6050,7 @@ dependencies = [
  "rand 0.10.5",
  "regex",
  "reqwest 0.13.5",
- "salvo",
+ "salvo 0.89.3",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6141,6 +6176,16 @@ checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
 
 [[package]]
 name = "mime-infer"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2b2c04a62545765af6216b15a02e33a2a26a8b969fc4b220e46c4e09e1210dc"
+dependencies = [
+ "mime",
+ "unicase",
+]
+
+[[package]]
+name = "mime-infer"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b79aba187dabae621e49665b0ee20aaa5468883a650387d4af877eeab7e8925"
@@ -6253,6 +6298,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "multer"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83e87776546dc87511aa5ee218730c92b666d7264ab6ed41f9d215af9cd5224b"
+dependencies = [
+ "bytes",
+ "encoding_rs",
+ "futures-util",
+ "http",
+ "httparse",
+ "memchr",
+ "mime",
+ "spin",
+ "version_check",
+]
+
+[[package]]
 name = "multimap"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6266,21 +6328,6 @@ name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
-
-[[package]]
-name = "multra"
-version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb1793b0e1c68ae9f2ba90f6de07b0a702d45dd971d73534f8ef2e4e0ba80352"
-dependencies = [
- "bytes",
- "encoding_rs",
- "futures-util",
- "http",
- "httparse",
- "memchr",
- "mime",
-]
 
 [[package]]
 name = "native-tls"
@@ -6304,6 +6351,36 @@ name = "ndk-context"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27b02d87554356db9e9a873add8782d4ea6e3e58ea071a9adb9a2e8ddb884a8b"
+
+[[package]]
+name = "neli"
+version = "0.7.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b152f4f18819e638ea350a740b16de75099302b5ec3a58f4f8766ef2fcf695d"
+dependencies = [
+ "bitflags 2.13.2",
+ "byteorder",
+ "derive_builder",
+ "getset",
+ "libc",
+ "linux-raw-sys 0.12.1",
+ "log",
+ "neli-proc-macros",
+ "parking_lot 0.12.5",
+]
+
+[[package]]
+name = "neli-proc-macros"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05d8d08c6e98f20a62417478ebf7be8e1425ec9acecc6f63e22da633f6b71609"
+dependencies = [
+ "either",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "new_debug_unreachable"
@@ -6821,10 +6898,6 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-dependencies = [
- "critical-section",
- "portable-atomic",
-]
 
 [[package]]
 name = "once_cell_polyfill"
@@ -7817,19 +7890,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "prefix-trie"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77fe9ec8fb906114b52bc2e9aa142ac11817d0fcd33a32fb2feb94d823ad9a4d"
-dependencies = [
- "array-const-fn-init",
- "either",
- "ipnet",
- "num-traits",
- "smallvec",
-]
-
-[[package]]
 name = "pretty_assertions"
 version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8104,6 +8164,7 @@ checksum = "4051e23e9185c255a7e33ef59cdbca87a22d359052eecd22fc6b901fb37d9d11"
 dependencies = [
  "bytes",
  "cfg_aliases 0.2.2",
+ "futures-io",
  "pin-project-lite",
  "quinn-proto",
  "quinn-udp",
@@ -8949,7 +9010,6 @@ version = "0.14.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "583c44c2a24fa99b42f798a62fb22a13ec819d1d381d58a424453ebfda8e724e"
 dependencies = [
- "aws-lc-rs",
  "pem",
  "ring",
  "rustls-pki-types",
@@ -9170,12 +9230,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "resolv-conf"
-version = "0.7.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e061d1b48cb8d38042de4ae0a7a6401009d6143dc80d2e2d6f31f0bdd6470c7"
-
-[[package]]
 name = "rfc6979"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9255,7 +9309,7 @@ version = "3.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03d22c4a0b99627a9517664b6d23ca9f641cc0c1aa25a3a48d100056592874fb"
 dependencies = [
- "darling",
+ "darling 0.24.1",
  "proc-macro2",
  "quote",
  "serde_json",
@@ -9507,50 +9561,86 @@ dependencies = [
 
 [[package]]
 name = "salvo"
-version = "2.0.0-rc.2"
+version = "0.89.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fbbc61dff6885ae47de027afcd0d990350f58db510d0a4281c55678575de5e27"
+checksum = "997a9250e40b5c3122280212b03fa7579b548307a8239492eecc11d58da8a911"
 dependencies = [
  "salvo-acme",
- "salvo-oapi",
- "salvo-otel",
  "salvo-proxy",
+ "salvo_core 0.89.3",
+]
+
+[[package]]
+name = "salvo"
+version = "2.0.0-rc.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0f9e6886ed35ba8ba553cb0976940f300a0f9167819be50b1dfdfe5e463f90c"
+dependencies = [
+ "salvo-oapi",
  "salvo-rate-limiter",
- "salvo_core",
+ "salvo_core 2.0.0-rc.3",
  "salvo_extra",
 ]
 
 [[package]]
 name = "salvo-acme"
-version = "2.0.0-rc.2"
+version = "0.89.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81f4cba28681173c068b40629b393c331f5e9b822a073d84d98500c9393f04e7"
+checksum = "214d2a135ac07303211f70b64d8d5039b7886884cb811281d646ff0891e49767"
 dependencies = [
- "certon",
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "parking_lot 0.12.5",
  "quinn",
  "rcgen",
- "salvo_core",
- "sha2 0.11.3",
+ "salvo_core 0.89.3",
+ "serde",
+ "serde_json",
  "tokio",
  "tokio-rustls",
+ "tracing",
+ "x509-parser",
+]
+
+[[package]]
+name = "salvo-http3"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b796803406733fab6a126e75bffb29f9e5336e8d42d39ea679ae381922059ed7"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "h3",
+ "h3-datagram",
+ "h3-quinn",
+ "http",
+ "pin-project-lite",
+ "tokio",
  "tracing",
 ]
 
 [[package]]
 name = "salvo-oapi"
-version = "2.0.0-rc.2"
+version = "2.0.0-rc.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d4cf08c63f47f8a965319691fdbd5b3e41fc0b7d3e9a34a680a67812d1d87aa"
+checksum = "6c613a206ee64c3c6dfe1bc8e4cf2944292ba032a85c93bd88e6423d94b67804"
 dependencies = [
  "base64 0.23.1",
  "bytes",
  "futures-util",
  "http",
  "indexmap 2.14.2",
- "mime-infer",
+ "mime-infer 6.0.0",
  "regex",
  "salvo-oapi-macros",
- "salvo_core",
+ "salvo_core 2.0.0-rc.3",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -9560,68 +9650,65 @@ dependencies = [
 
 [[package]]
 name = "salvo-oapi-macros"
-version = "2.0.0-rc.2"
+version = "2.0.0-rc.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d368e7491a250bb452a06c52fdd51bd4e5177f714b4a5d5e7b28baa57ecddf27"
+checksum = "d1a0383125739016f124bdf4c354bc179fba1d9f69fc661ec77a478138d0295d"
 dependencies = [
  "proc-macro2",
  "quote",
- "salvo-serde-util",
+ "salvo-serde-util 2.0.0-rc.3",
  "syn 3.0.10",
 ]
 
 [[package]]
-name = "salvo-otel"
-version = "2.0.0-rc.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6900e3a064f0a7da9dd90a19ac700b81ec9fed1940dd3f94c34926f8f6cffadb"
-dependencies = [
- "opentelemetry",
- "opentelemetry-http",
- "opentelemetry-semantic-conventions",
- "percent-encoding",
- "salvo_core",
- "tracing",
-]
-
-[[package]]
 name = "salvo-proxy"
-version = "2.0.0-rc.2"
+version = "0.89.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "815141300fc1db0061f2372ad406ea9099e673e07139a93dce77b05a6d455ebf"
+checksum = "1501355e3361174931a91cd8c4026061ffdebb1757aa2ed449d97d33a178ee92"
 dependencies = [
  "fastrand",
  "futures-util",
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "local-ip-address",
  "percent-encoding",
  "reqwest 0.13.5",
- "rustls",
- "salvo_core",
+ "salvo_core 0.89.3",
  "tokio",
  "tracing",
 ]
 
 [[package]]
 name = "salvo-rate-limiter"
-version = "2.0.0-rc.2"
+version = "2.0.0-rc.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51d49ca146f61d33c2c812017f16b049f85fe4924f0fdbc9a99005f7f9eb8b2b"
+checksum = "e6a12ed2835c9057422cab3e0e6cae2a9656275e6911a859e017719e0199d025"
 dependencies = [
+ "jiff 1.1.1",
  "moka",
- "salvo_core",
+ "salvo_core 2.0.0-rc.3",
  "serde",
- "time",
  "tokio",
  "tracing",
 ]
 
 [[package]]
 name = "salvo-serde-util"
-version = "2.0.0-rc.2"
+version = "0.89.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5769304f3792d8a0251514cbe193152b19c0df4df6c159d3dc063551ee033fd"
+checksum = "c513cc94967322fab6ac2f1b3e68d40e110971fd4924f4d48677ca6e7df41038"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "salvo-serde-util"
+version = "2.0.0-rc.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "263b9cc2d2f1faff7c9dafe11ecaa27abcb6f3f17e428ba97585bfadfc0ceaa1"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -9631,20 +9718,69 @@ dependencies = [
 
 [[package]]
 name = "salvo_core"
-version = "2.0.0-rc.2"
+version = "0.89.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c536745a6ec8a89e4caf3b3bdbb576b6f0b7025afcfc7875ae2f446f5ca982d"
+checksum = "a6b94eccfe18383d4db6dbc6a0462f1be4160467e8d42506db8e46932b8fd5a3"
 dependencies = [
- "arc-swap",
  "async-trait",
- "base64 0.23.1",
- "brotli",
+ "base64 0.22.1",
+ "brotli 8.0.4",
  "bytes",
- "chardetng",
+ "chardetng 0.1.17",
  "content_inspector",
  "cookie",
  "encoding_rs",
  "enumflags2",
+ "flate2",
+ "form_urlencoded",
+ "futures-channel",
+ "futures-util",
+ "h3-datagram",
+ "headers",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "indexmap 2.14.2",
+ "mime",
+ "mime-infer 4.1.0",
+ "multer",
+ "multimap",
+ "parking_lot 0.12.5",
+ "percent-encoding",
+ "pin-project",
+ "quinn",
+ "rand 0.10.5",
+ "regex",
+ "salvo-http3",
+ "salvo_macros 0.89.3",
+ "serde",
+ "serde-xml-rs",
+ "serde_json",
+ "serde_urlencoded",
+ "sync_wrapper",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
+ "url",
+ "zstd 0.13.6",
+]
+
+[[package]]
+name = "salvo_core"
+version = "2.0.0-rc.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "387428f0d2da5ca6cded69eacdff3765f0a86fcffc22f9d7cfe42cd97c15c001"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "brotli 9.1.5",
+ "bytes",
+ "cookie",
+ "encoding_rs",
  "flate2",
  "form_urlencoded",
  "futures-channel",
@@ -9656,45 +9792,36 @@ dependencies = [
  "hyper-util",
  "indexmap 2.14.2",
  "mime",
- "mime-infer",
  "multimap",
- "multra",
  "parking_lot 0.13.0",
  "percent-encoding",
  "pin-project",
- "quinn",
- "rand 0.10.5",
- "regex",
- "rustls",
- "salvo_macros",
+ "salvo_macros 2.0.0-rc.3",
  "serde",
- "serde-xml-rs",
  "serde_json",
  "serde_urlencoded",
  "smallvec",
  "sync_wrapper",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-rustls",
  "tokio-util",
  "tracing",
  "url",
- "zstd",
+ "zstd 0.14.5",
 ]
 
 [[package]]
 name = "salvo_extra"
-version = "2.0.0-rc.2"
+version = "2.0.0-rc.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a406c796e1c40d0b4658fb7a51ca62feb3a075097b45df803a972db9e32a301d"
+checksum = "340d2d61869d0199f608cd66c550c05ab5d70db5e1fc5d70d93c004a20b8f76a"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
  "http-body-util",
  "hyper",
  "pin-project",
- "salvo_core",
+ "salvo_core 2.0.0-rc.3",
  "serde",
  "serde_json",
  "tokio",
@@ -9705,13 +9832,27 @@ dependencies = [
 
 [[package]]
 name = "salvo_macros"
-version = "2.0.0-rc.2"
+version = "0.89.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ab0946edadde6d3f085d716a0460b25efb9edbe770a7c061335676f24b59520"
+checksum = "a51d5f03526f7cc1cc38b60cc24c3cc5982516c8ad9c94ff27d7f82f3c9762fb"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "salvo-serde-util 0.89.3",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "salvo_macros"
+version = "2.0.0-rc.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8fcd30966a7858555ab18ddbc7e37cd0707f4abebce20c54f18347e25880b73b"
 dependencies = [
  "proc-macro2",
  "quote",
- "salvo-serde-util",
+ "salvo-serde-util 2.0.0-rc.3",
  "syn 3.0.10",
 ]
 
@@ -9788,7 +9929,7 @@ dependencies = [
  "os_info",
  "pretty_assertions",
  "rmcp",
- "salvo",
+ "salvo 2.0.0-rc.3",
  "savfox-app-server-protocol",
  "savfox-arg0",
  "savfox-common",
@@ -10072,7 +10213,7 @@ dependencies = [
  "async-channel",
  "async-trait",
  "base64 0.23.1",
- "chardetng",
+ "chardetng 1.0.0",
  "clap",
  "core-foundation",
  "core_test_support",
@@ -10161,7 +10302,7 @@ dependencies = [
  "which",
  "wildmatch",
  "wiremock",
- "zstd",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -10357,7 +10498,7 @@ dependencies = [
  "reqwest 0.13.5",
  "rust-embed",
  "rustls",
- "salvo",
+ "salvo 2.0.0-rc.3",
  "savfox-app-server-protocol",
  "savfox-browser-automation",
  "savfox-channels",
@@ -10429,7 +10570,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
- "zstd",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -10665,7 +10806,7 @@ dependencies = [
  "pretty_assertions",
  "reqwest 0.13.5",
  "rmcp",
- "salvo",
+ "salvo 2.0.0-rc.3",
  "savfox-keyring-store",
  "savfox-protocol",
  "savfox-utils",
@@ -11303,7 +11444,7 @@ version = "3.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cff15a7c864bbec77d9586ca6822bc7c369bdf19e9243134a62b0b51ce26b31f"
 dependencies = [
- "darling",
+ "darling 0.24.1",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
@@ -12285,7 +12426,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
@@ -13946,12 +14087,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "widestring"
-version = "1.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
-
-[[package]]
 name = "wildcard"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14571,7 +14706,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202"
 dependencies = [
  "asn1-rs",
- "aws-lc-rs",
  "data-encoding",
  "der-parser",
  "lazy_static",
@@ -14776,11 +14910,29 @@ dependencies = [
 
 [[package]]
 name = "zstd"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
+dependencies = [
+ "zstd-safe 7.4.2",
+]
+
+[[package]]
+name = "zstd"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80"
 dependencies = [
- "zstd-safe",
+ "zstd-safe 8.4.0",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "7.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
+dependencies = [
+ "zstd-sys",
 ]
 
 [[package]]

@@ -3511,7 +3511,7 @@ fn content_root_basis(
         }
     }
     if let Some((context, root_ref)) = selected {
-        return Ok((context, root_ref, backups.into_iter().collect()));
+        return Ok((context, root_ref.into(), backups.into_iter().collect()));
     }
     // A private reply can reuse the exact authenticated backup references
     // of an admitted request at this epoch. The Station rechecks coverage.
