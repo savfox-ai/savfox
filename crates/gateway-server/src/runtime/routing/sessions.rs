@@ -343,7 +343,7 @@ mod tests {
             }
         }
 
-        async fn seed(&self, token: &str, updated_at: u64) -> String {
+        async fn seed(&self, token: &str, updated_at: u64) -> (String, SessionId) {
             let mut entry = SessionEntry::new();
             entry.updated_at = updated_at;
             let id = entry.session_id.clone();
@@ -365,22 +365,19 @@ mod tests {
                 .await
                 .expect("claim ownership");
             let (sender, _receiver) = tokio::sync::mpsc::channel(1);
-            let mut client = ClientSession::new(
-                SessionId::from_string(&id).expect("session id"),
-                Self::token(),
-                sender,
-            );
+            let connection_id = SessionId::new();
+            let mut client = ClientSession::new(connection_id, Self::token(), sender);
             client.principal = owner;
             self.manager.add_session(client).await;
-            id
+            (id, connection_id)
         }
     }
 
     #[tokio::test]
     async fn rest_session_routes_enforce_owner_and_persist_ui_state() {
         let fixture = Fixture::new().await;
-        let own = fixture.seed("owner-token", 1).await;
-        let other = fixture.seed("other-token", 2).await;
+        let (own, owner_connection) = fixture.seed("owner-token", 1).await;
+        let (other, other_connection) = fixture.seed("other-token", 2).await;
         let unauthenticated = TestClient::get("http://localhost/api/sessions/preview")
             .send(&fixture.service)
             .await;
@@ -420,14 +417,7 @@ mod tests {
         assert!(preserved.label.is_none());
         assert!(!preserved.pinned);
         assert!(!preserved.archived);
-        assert!(
-            fixture
-                .manager
-                .session_ids()
-                .await
-                .iter()
-                .any(|id| id.to_string() == other)
-        );
+        assert!(fixture.manager.get_session(&other_connection).await.is_some());
 
         let patch = TestClient::post(format!("http://localhost/api/sessions/{own}"))
             .add_header("authorization", "Bearer owner-token", true)
@@ -448,14 +438,10 @@ mod tests {
             .send(&fixture.service)
             .await;
         assert_eq!(reset.status_code, Some(StatusCode::OK));
-        assert!(
-            !fixture
-                .manager
-                .session_ids()
-                .await
-                .iter()
-                .any(|id| id.to_string() == own)
-        );
+        assert!(fixture.store.get(&own).await.is_none());
+        // Reset retires a logical chat without disconnecting its WebSocket.
+        assert!(fixture.manager.get_session(&owner_connection).await.is_some());
+        assert!(fixture.manager.get_session(&other_connection).await.is_some());
         let delete = TestClient::delete(format!("http://localhost/api/sessions/{own}"))
             .add_header("authorization", "Bearer owner-token", true)
             .send(&fixture.service)
@@ -505,7 +491,7 @@ mod tests {
     #[tokio::test]
     async fn rest_session_patch_reports_disk_failure_without_changing_cached_flags() {
         let fixture = Fixture::new().await;
-        let own = fixture.seed("owner-token", 1).await;
+        let (own, _) = fixture.seed("owner-token", 1).await;
         let pool = sqlx::SqlitePool::connect_with(
             sqlx::sqlite::SqliteConnectOptions::new()
                 .filename(fixture.home.path().join("gateway-session-store.sqlite")),

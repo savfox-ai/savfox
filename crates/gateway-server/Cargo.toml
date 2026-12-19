@@ -104,6 +104,7 @@ garth = { workspace = true, optional = true }
 arkret-bridge-runtime = { workspace = true, optional = true }
 
 [dev-dependencies]
+arkret = { workspace = true, features = ["mls-test-utils"] }
 pretty_assertions = { workspace = true }
 arkret-test-kit = { workspace = true }
 salvo = { workspace = true, features = ["test"] }
