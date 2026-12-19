@@ -1960,7 +1960,7 @@ pub(crate) async fn publish_checkpoint(
         source_event_id: binding.source_event_id.clone(),
         initiated_by: request.initiated_by.to_owned(),
     };
-    match crate::channels::arkret::send_to_arkret_account(
+    match crate::channel_runtime::arkret::send_to_arkret_account(
         &savfox_home.to_path_buf(),
         &binding.conversation.realm_id,
         Some(&binding.conversation.strand_id),
@@ -2020,7 +2020,7 @@ pub(crate) async fn resume_pending_checkpoints(
             source_event_id: item.binding.source_event_id.clone(),
             initiated_by: item.initiated_by,
         };
-        match crate::channels::arkret::send_to_arkret_account(
+        match crate::channel_runtime::arkret::send_to_arkret_account(
             &savfox_home.to_path_buf(),
             &item.binding.conversation.realm_id,
             Some(&item.binding.conversation.strand_id),

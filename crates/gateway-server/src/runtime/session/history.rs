@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
-use crate::channel::GatewayChannel;
 use crate::session::{SessionEntry, SessionStore};
+use crate::session_bridge::GatewayChannel;
 
 pub(crate) async fn build_history_payload(
     session_ref: &str,

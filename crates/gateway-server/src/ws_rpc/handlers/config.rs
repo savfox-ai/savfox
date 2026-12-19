@@ -4,8 +4,8 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::super::types::{INTERNAL_ERROR, INVALID_PARAMS, RpcResult};
-use crate::channel::GatewayChannel;
 use crate::home_paths::{config_backup_path, config_candidates, config_toml_path};
+use crate::session_bridge::GatewayChannel;
 
 // ── Config ──────────────────────────────────────────────────────────────────
 
@@ -584,8 +584,8 @@ mod save_tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::channel::GatewayBridgeArgs;
     use crate::session::{GatewaySessionManager, SessionStore};
+    use crate::session_bridge::GatewayBridgeArgs;
 
     #[tokio::test]
     async fn save_validates_revision_replaces_deletions_and_backs_up_previous_document() {
@@ -604,11 +604,11 @@ mod save_tests {
             cli_overrides: vec![],
             cloud_requirements: Default::default(),
             websocket_manager: GatewaySessionManager::new(),
-            channel_registry: crate::channels::create_channel_registry(),
-            channel_recovery_registry: crate::channels::recovery::create_channel_recovery_registry(
-            ),
+            channel_registry: crate::channel_runtime::create_channel_registry(),
+            channel_recovery_registry:
+                crate::channel_runtime::recovery::create_channel_recovery_registry(),
             channel_recovery_supervisors:
-                crate::channels::recovery::create_channel_recovery_supervisors(),
+                crate::channel_runtime::recovery::create_channel_recovery_supervisors(),
         }));
         let original = "model_context_window = 32000\n[auth.cooldowns]\nbilling_max_hours = 1\n[gateway]\nport = 18881\n";
         std::fs::write(home.path().join("config.toml"), original).unwrap();

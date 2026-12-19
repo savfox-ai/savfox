@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 
 use super::super::types::{INTERNAL_ERROR, INVALID_REQUEST, RpcResult};
 use super::super::utils::{opt_u64, require_str};
-use crate::channel::GatewayChannel;
 use crate::cron_service::{CronError, CronService};
+use crate::session_bridge::GatewayChannel;
 
 fn cron_error(err: CronError) -> (i64, String) {
     match err {

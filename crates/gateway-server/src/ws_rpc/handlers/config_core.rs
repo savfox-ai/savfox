@@ -11,11 +11,11 @@ use tokio::sync::Mutex;
 use super::super::heartbeat_config_path;
 use super::super::types::{INTERNAL_ERROR, INVALID_REQUEST, RpcResult};
 use super::super::utils::{opt_bool, opt_str, opt_u64};
-use crate::channel::GatewayChannel;
 use crate::cron_service::CronService;
 use crate::log_store;
 use crate::protocol::GatewayMessage;
 use crate::session::{GatewaySessionManager, SessionStore};
+use crate::session_bridge::GatewayChannel;
 
 pub(crate) async fn handle_config_schema() -> RpcResult {
     Ok(json!({"schema": crate::config::catalog::schema()}))

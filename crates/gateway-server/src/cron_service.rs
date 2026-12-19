@@ -19,7 +19,7 @@ use savfox_core::cron::{
 use tokio::sync::{Notify, RwLock, mpsc};
 use tracing::{info, warn};
 
-use crate::channel::GatewayChannel;
+use crate::session_bridge::GatewayChannel;
 
 // ─── Backoff Schedule ──────────────────────────────────────────────────────
 

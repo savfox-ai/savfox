@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tracing::{info, warn};
 
 use crate::auth::GatewayAuth;
-use crate::channel::GatewayChannel;
+use crate::session_bridge::GatewayChannel;
 
 /// Maximum body size for hook payloads (256 KB).
 const MAX_BODY_SIZE: usize = 256 * 1024;

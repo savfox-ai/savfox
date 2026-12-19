@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 use super::super::types::{INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, RpcResult};
 use super::channel::{channel_is_configured, load_saved_channel_configs};
 use super::channel_management::load_nostr_profile;
-use crate::channel::GatewayChannel;
 use crate::chat_session::validate_uuid_v7_session_id;
 use crate::security::execution_policy::{ApprovalClientCapabilities, resolve_execution_security};
 use crate::security::path_safety::safe_join;
+use crate::session_bridge::GatewayChannel;
 use crate::terminal_agent::{
     TerminalCommandResolver, TerminalCommandTemplate, TerminalTemplateValues, command_health,
     path_writable, resolve_cwd, terminal_profile_preset, terminal_profile_presets,

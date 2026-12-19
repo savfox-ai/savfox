@@ -8,10 +8,10 @@ use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
 use crate::auth::GatewayAuth;
-use crate::channel::GatewayChannel;
 use crate::cron_service::CronService;
 use crate::protocol::GatewayMessage;
 use crate::session::{ClientSession, GatewaySessionManager, SessionStore};
+use crate::session_bridge::GatewayChannel;
 
 /// Channel buffer size for per-client outgoing message queues.
 const CLIENT_CHANNEL_CAPACITY: usize = 256;
@@ -546,10 +546,10 @@ mod terminal_ws_tests {
     use tokio_tungstenite::tungstenite::Message;
 
     use crate::auth::GatewayAuth;
-    use crate::channel::{GatewayBridgeArgs, GatewayChannel};
     use crate::config::GatewayConfig;
     use crate::cron_service::CronService;
     use crate::session::{GatewaySessionManager, SessionStore};
+    use crate::session_bridge::{GatewayBridgeArgs, GatewayChannel};
 
     type Socket = tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
@@ -591,11 +591,11 @@ mod terminal_ws_tests {
             cli_overrides: vec![],
             cloud_requirements: Default::default(),
             websocket_manager: (*sessions).clone(),
-            channel_registry: crate::channels::create_channel_registry(),
-            channel_recovery_registry: crate::channels::recovery::create_channel_recovery_registry(
-            ),
+            channel_registry: crate::channel_runtime::create_channel_registry(),
+            channel_recovery_registry:
+                crate::channel_runtime::recovery::create_channel_recovery_registry(),
             channel_recovery_supervisors:
-                crate::channels::recovery::create_channel_recovery_supervisors(),
+                crate::channel_runtime::recovery::create_channel_recovery_supervisors(),
         }));
         let router = crate::server::build_router(
             Arc::new(GatewayAuth::single_token("slot-test-token".to_owned())),
@@ -675,11 +675,11 @@ mod terminal_ws_tests {
             cli_overrides: vec![],
             cloud_requirements: Default::default(),
             websocket_manager: (*sessions).clone(),
-            channel_registry: crate::channels::create_channel_registry(),
-            channel_recovery_registry: crate::channels::recovery::create_channel_recovery_registry(
-            ),
+            channel_registry: crate::channel_runtime::create_channel_registry(),
+            channel_recovery_registry:
+                crate::channel_runtime::recovery::create_channel_recovery_registry(),
             channel_recovery_supervisors:
-                crate::channels::recovery::create_channel_recovery_supervisors(),
+                crate::channel_runtime::recovery::create_channel_recovery_supervisors(),
         }));
         let gateway_config = GatewayConfig::default();
         let router = crate::server::build_router(
@@ -852,11 +852,11 @@ mod terminal_ws_tests {
             cli_overrides: vec![],
             cloud_requirements: Default::default(),
             websocket_manager: (*sessions).clone(),
-            channel_registry: crate::channels::create_channel_registry(),
-            channel_recovery_registry: crate::channels::recovery::create_channel_recovery_registry(
-            ),
+            channel_registry: crate::channel_runtime::create_channel_registry(),
+            channel_recovery_registry:
+                crate::channel_runtime::recovery::create_channel_recovery_registry(),
             channel_recovery_supervisors:
-                crate::channels::recovery::create_channel_recovery_supervisors(),
+                crate::channel_runtime::recovery::create_channel_recovery_supervisors(),
         }));
         let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = reservation.local_addr().unwrap().port();
@@ -1165,11 +1165,11 @@ mod terminal_ws_tests {
             cli_overrides: vec![],
             cloud_requirements: Default::default(),
             websocket_manager: (*sessions).clone(),
-            channel_registry: crate::channels::create_channel_registry(),
-            channel_recovery_registry: crate::channels::recovery::create_channel_recovery_registry(
-            ),
+            channel_registry: crate::channel_runtime::create_channel_registry(),
+            channel_recovery_registry:
+                crate::channel_runtime::recovery::create_channel_recovery_registry(),
             channel_recovery_supervisors:
-                crate::channels::recovery::create_channel_recovery_supervisors(),
+                crate::channel_runtime::recovery::create_channel_recovery_supervisors(),
         }));
         let reservation = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve port");
         let port = reservation.local_addr().expect("address").port();

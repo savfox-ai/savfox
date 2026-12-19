@@ -4,8 +4,8 @@ use salvo::prelude::*;
 use savfox_core::cron::{CronDelivery, CronPayload, CronSchedule, CronSessionTarget};
 use serde_json::json;
 
-use crate::channel::GatewayChannel;
 use crate::cron_service::{CronError, CronService};
+use crate::session_bridge::GatewayChannel;
 
 fn render_cron_error(res: &mut Response, err: CronError) {
     let message = match err {

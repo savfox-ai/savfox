@@ -10,11 +10,10 @@ use tracing::debug;
 
 use super::super::types::{INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, RpcResult};
 use crate::agent_terminal_delegate::TerminalEventSink;
-use crate::channel::GatewayChannel;
-use crate::channels::policy::{
+use crate::channel_runtime::policy::{
     DmScopePolicyConfig, load_dm_scope_policy, parse_dm_scope, write_dm_scope_policy,
 };
-use crate::channels::runtime::get_idle_reply_status;
+use crate::channel_runtime::runtime::get_idle_reply_status;
 use crate::chat_session::{
     abort_all_active_threads, abort_first_active_candidate, persist_chat_session_metadata,
     provider_from_model, resolve_abort_candidate_ids, validate_uuid_v7_session_id,
@@ -28,6 +27,7 @@ use crate::session::{
     GatewaySessionManager, SessionEntry, SessionOverrides, SessionStore, build_history_payload,
     build_routing_id, derive_session_label_from_history, peek_ambient_messages,
 };
+use crate::session_bridge::GatewayChannel;
 use crate::terminal_agent::TerminalAgentEvent;
 
 // ── Chat ────────────────────────────────────────────────────────────────────
@@ -2725,8 +2725,8 @@ mod tests {
         use savfox_core::config::ConfigBuilder;
         use savfox_gateway_shared::SessionsResponse;
 
-        use crate::channel::{GatewayBridgeArgs, GatewayChannel};
         use crate::session::{GatewaySessionManager, SessionStore};
+        use crate::session_bridge::{GatewayBridgeArgs, GatewayChannel};
 
         let home = tempfile::tempdir().expect("tempdir");
         for root in [home.path().to_path_buf(), home.path().join("skills")] {
@@ -2760,11 +2760,11 @@ mod tests {
             cli_overrides: vec![],
             cloud_requirements: Default::default(),
             websocket_manager: (*manager).clone(),
-            channel_registry: crate::channels::create_channel_registry(),
-            channel_recovery_registry: crate::channels::recovery::create_channel_recovery_registry(
-            ),
+            channel_registry: crate::channel_runtime::create_channel_registry(),
+            channel_recovery_registry:
+                crate::channel_runtime::recovery::create_channel_recovery_registry(),
             channel_recovery_supervisors:
-                crate::channels::recovery::create_channel_recovery_supervisors(),
+                crate::channel_runtime::recovery::create_channel_recovery_supervisors(),
         }));
         let response = super::handle_sessions_list(&manager, &store, &channel, Some("list-reader"))
             .await
@@ -2799,8 +2799,8 @@ mod tests {
         use serde_json::json;
 
         use crate::auth::{TokenInfo, TokenScope};
-        use crate::channel::{GatewayBridgeArgs, GatewayChannel};
         use crate::session::{ClientSession, GatewaySessionManager, SessionStore};
+        use crate::session_bridge::{GatewayBridgeArgs, GatewayChannel};
 
         let home = tempfile::tempdir().unwrap();
         for root in [home.path().to_path_buf(), home.path().join("skills")] {
@@ -2856,11 +2856,11 @@ mod tests {
             cli_overrides: vec![],
             cloud_requirements: Default::default(),
             websocket_manager: (*manager).clone(),
-            channel_registry: crate::channels::create_channel_registry(),
-            channel_recovery_registry: crate::channels::recovery::create_channel_recovery_registry(
-            ),
+            channel_registry: crate::channel_runtime::create_channel_registry(),
+            channel_recovery_registry:
+                crate::channel_runtime::recovery::create_channel_recovery_registry(),
             channel_recovery_supervisors:
-                crate::channels::recovery::create_channel_recovery_supervisors(),
+                crate::channel_runtime::recovery::create_channel_recovery_supervisors(),
         }));
         let response = Box::pin(super::handle_chat_send(
             &json!({"agent":"private-cli","message":"private-output"}),

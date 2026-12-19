@@ -17,7 +17,7 @@ use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 use crate::auth::{GatewayAuth, TokenScope};
-use crate::channel::GatewayChannel;
+use crate::session_bridge::GatewayChannel;
 
 // ─── Configuration ───────────────────────────────────────────────────────────
 
