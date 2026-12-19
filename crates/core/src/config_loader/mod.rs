@@ -332,81 +332,11 @@ pub async fn load_config_layers_state(
     .with_startup_warnings(startup_warnings))
 }
 
-/// Attempts to load a config file from `config_file`.
-/// Supports JSON (`.json`), TOML (`.toml`), and YAML (`.yaml` / `.yml`).
-/// - If the file exists and is valid, passes the parsed `toml::Value` to `create_entry` and returns
-///   the resulting layer entry.
-/// - If the file does not exist, uses an empty `Table` with `create_entry` and returns the
-///   resulting layer entry.
-/// - If there is an error reading the file or parsing the content, returns an error.
 fn parse_config_file_content(config_file: &Path, contents: &str) -> io::Result<TomlValue> {
-    match config_file.extension().and_then(|ext| ext.to_str()) {
-        Some("json") => {
-            let json_value: serde_json::Value = serde_json::from_str(contents).map_err(|err| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "Error parsing JSON config file {}: {err}",
-                        config_file.display()
-                    ),
-                )
-            })?;
-            Ok(json_to_toml_value(&json_value))
-        }
-        Some("yaml" | "yml") => {
-            let yaml_value: serde_json::Value =
-                serde_saphyr::from_str(contents).map_err(|err| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!(
-                            "Error parsing YAML config file {}: {err}",
-                            config_file.display()
-                        ),
-                    )
-                })?;
-            Ok(json_to_toml_value(&yaml_value))
-        }
-        _ => {
-            let config: TomlValue = toml::from_str(contents).map_err(|err| {
-                let config_error = config_error_from_toml(config_file, contents, err.clone());
-                io_error_from_config_error(io::ErrorKind::InvalidData, config_error, Some(err))
-            })?;
-            Ok(config)
-        }
-    }
-}
-
-fn json_to_toml_value(value: &serde_json::Value) -> TomlValue {
-    match value {
-        serde_json::Value::Null => TomlValue::String(String::new()),
-        serde_json::Value::Bool(value) => TomlValue::Boolean(*value),
-        serde_json::Value::Number(number) => {
-            if let Some(value) = number.as_i64() {
-                TomlValue::Integer(value)
-            } else if let Some(value) = number.as_u64() {
-                if value > i64::MAX as u64 {
-                    TomlValue::String(value.to_string())
-                } else {
-                    TomlValue::Integer(value as i64)
-                }
-            } else if let Some(value) = number.as_f64() {
-                TomlValue::Float(value)
-            } else {
-                TomlValue::String(number.to_string())
-            }
-        }
-        serde_json::Value::String(value) => TomlValue::String(value.clone()),
-        serde_json::Value::Array(values) => {
-            TomlValue::Array(values.iter().map(json_to_toml_value).collect())
-        }
-        serde_json::Value::Object(map) => {
-            let mut table = toml::map::Map::new();
-            for (key, value) in map {
-                table.insert(key.clone(), json_to_toml_value(value));
-            }
-            TomlValue::Table(table)
-        }
-    }
+    savfox_config::formats::parse_config_file_content(config_file, contents, |err| {
+        let config_error = config_error_from_toml(config_file, contents, err.clone());
+        io_error_from_config_error(io::ErrorKind::InvalidData, config_error, Some(err))
+    })
 }
 
 async fn load_config_toml_for_required_layer(

@@ -10,6 +10,8 @@
 pub mod channel_store;
 mod constraint;
 pub mod fingerprint;
+#[cfg(feature = "formats")]
+pub mod formats;
 pub mod layers;
 mod merge;
 mod overrides;
