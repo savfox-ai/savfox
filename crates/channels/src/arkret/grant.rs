@@ -223,7 +223,7 @@ pub async fn load_and_verify_grant(
         issuer: grant.issuer_id.to_string(),
         realm_id,
         actions: grant.actions,
-        constraints: grant.constraints,
+        constraints: grant.constraints.into_iter().collect(),
         not_before,
         expires_at,
     })
