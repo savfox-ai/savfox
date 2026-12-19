@@ -58,9 +58,8 @@ savfox-model-catalog = { version = "0.3.1", path = "crates/model-catalog", defau
 savfox-experimental-api-macros = { version = "0.3.1", path = "crates/experimental-api-macros", default-features = true }
 savfox-keyring-store = { version = "0.3.1", path = "crates/keyring-store", default-features = true }
 savfox-linux-sandbox = { version = "0.3.1", path = "crates/linux-sandbox", default-features = true }
-savfox-lmstudio = { version = "0.3.1", path = "crates/lmstudio", default-features = true }
 savfox-network-proxy = { version = "0.3.1", path = "crates/network-proxy", default-features = true }
-savfox-ollama = { version = "0.3.1", path = "crates/ollama", default-features = true }
+savfox-local-models = { version = "0.3.1", path = "crates/local-models", default-features = true }
 savfox-otel = { version = "0.3.1", path = "crates/otel", default-features = true }
 savfox-state-db = { version = "0.3.1", path = "crates/state-db", default-features = true }
 savfox-stdio-to-uds = { version = "0.3.1", path = "crates/stdio-to-uds", default-features = true }

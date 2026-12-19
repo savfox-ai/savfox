@@ -10054,8 +10054,7 @@ dependencies = [
  "pretty_assertions",
  "savfox-core",
  "savfox-gateway-shared",
- "savfox-lmstudio",
- "savfox-ollama",
+ "savfox-local-models",
  "savfox-protocol",
  "savfox-utils",
  "serde",
@@ -10515,12 +10514,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "savfox-lmstudio"
+name = "savfox-local-models"
 version = "0.3.1"
 dependencies = [
+ "assert_matches",
+ "async-stream",
+ "bytes",
+ "futures",
+ "pretty_assertions",
  "reqwest 0.13.5",
- "savfox-core",
- "savfox-core-test-support",
+ "semver",
  "serde_json",
  "tokio",
  "tracing",
@@ -10689,25 +10692,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
-]
-
-[[package]]
-name = "savfox-ollama"
-version = "0.3.1"
-dependencies = [
- "assert_matches",
- "async-stream",
- "bytes",
- "futures",
- "pretty_assertions",
- "reqwest 0.13.5",
- "savfox-core",
- "savfox-core-test-support",
- "semver",
- "serde_json",
- "tokio",
- "tracing",
- "wiremock",
 ]
 
 [[package]]

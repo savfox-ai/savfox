@@ -4,14 +4,12 @@ use std::io;
 use bytes::BytesMut;
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use savfox_core::config::Config;
-use savfox_core::{ModelProviderInfo, OLLAMA_OSS_PROVIDER_ID, WireApi};
 use semver::Version;
 use serde_json::Value as JsonValue;
 
-use crate::parser::pull_events_from_value;
-use crate::pull::{PullEvent, PullProgressReporter};
-use crate::url::{base_url_to_host_root, is_openai_compatible_base_url};
+use super::parser::pull_events_from_value;
+use super::pull::{PullEvent, PullProgressReporter};
+use super::url::{base_url_to_host_root, is_openai_compatible_base_url};
 
 const OLLAMA_CONNECTION_ERROR: &str = "No running Ollama server detected. Start it with: `ollama serve` (after installing). Install instructions: https://github.com/ollama/ollama?tab=readme-ov-file#ollama";
 
@@ -24,45 +22,15 @@ pub struct OllamaClient {
 }
 
 impl OllamaClient {
-    /// Construct a client for the built‑in open‑source ("oss") model provider
-    /// and verify that a local Ollama server is reachable. If no server is
-    /// detected, returns an error with helpful installation/run instructions.
-    pub async fn try_from_oss_provider(config: &Config) -> io::Result<Self> {
-        // Note that we must look up the provider from the Config to ensure that
-        // any overrides the user has in their config.toml are taken into
-        // account.
-        let provider = config
-            .model_providers
-            .get(OLLAMA_OSS_PROVIDER_ID)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("Built-in provider {OLLAMA_OSS_PROVIDER_ID} not found",),
-                )
-            })?;
-
-        Self::try_from_provider(provider).await
-    }
-
     #[cfg(test)]
     async fn try_from_provider_with_base_url(base_url: &str) -> io::Result<Self> {
-        let provider =
-            savfox_core::create_oss_provider_with_base_url(base_url, savfox_core::WireApi::Chat);
-        Self::try_from_provider(&provider).await
+        Self::connect(reqwest::Client::new(), base_url).await
     }
 
-    /// Build a client from a provider definition and verify the server is reachable.
-    pub(crate) async fn try_from_provider(provider: &ModelProviderInfo) -> io::Result<Self> {
-        #![expect(clippy::expect_used)]
-        let base_url = provider
-            .base_url
-            .as_ref()
-            .expect("oss provider must have a base_url");
-        let uses_openai_compat = is_openai_compatible_base_url(base_url)
-            || matches!(provider.wire_api, WireApi::Chat)
-                && is_openai_compatible_base_url(base_url);
+    /// Verify that the configured endpoint is reachable before use.
+    pub async fn connect(client: reqwest::Client, base_url: &str) -> io::Result<Self> {
+        let uses_openai_compat = is_openai_compatible_base_url(base_url);
         let host_root = base_url_to_host_root(base_url);
-        let client = savfox_core::default_client::build_reqwest_client();
         let client = Self {
             client,
             host_root,
@@ -244,7 +212,7 @@ impl OllamaClient {
     #[cfg(test)]
     fn from_host_root(host_root: impl Into<String>) -> Self {
         Self {
-            client: savfox_core::default_client::build_reqwest_client(),
+            client: reqwest::Client::new(),
             host_root: host_root.into(),
             uses_openai_compat: false,
         }
@@ -260,7 +228,9 @@ mod tests {
     // Happy-path tests using a mock HTTP server; skip if sandbox network is disabled.
     #[tokio::test]
     async fn test_fetch_models_happy_path() {
-        core_test_support::skip_if_no_network!();
+        if std::env::var_os("SAVFOX_SANDBOX_NETWORK_DISABLED").is_some() {
+            return;
+        }
 
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
@@ -285,7 +255,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_fetch_version() {
-        core_test_support::skip_if_no_network!();
+        if std::env::var_os("SAVFOX_SANDBOX_NETWORK_DISABLED").is_some() {
+            return;
+        }
 
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
@@ -315,7 +287,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_probe_server_happy_path_openai_compat_and_native() {
-        core_test_support::skip_if_no_network!();
+        if std::env::var_os("SAVFOX_SANDBOX_NETWORK_DISABLED").is_some() {
+            return;
+        }
 
         let server = wiremock::MockServer::start().await;
 
@@ -346,7 +320,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_try_from_oss_provider_ok_when_server_running() {
-        core_test_support::skip_if_no_network!();
+        if std::env::var_os("SAVFOX_SANDBOX_NETWORK_DISABLED").is_some() {
+            return;
+        }
 
         let server = wiremock::MockServer::start().await;
 
@@ -364,7 +340,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_try_from_oss_provider_err_when_server_missing() {
-        core_test_support::skip_if_no_network!();
+        if std::env::var_os("SAVFOX_SANDBOX_NETWORK_DISABLED").is_some() {
+            return;
+        }
 
         let server = wiremock::MockServer::start().await;
         let err = OllamaClient::try_from_provider_with_base_url(&format!("{}/v1", server.uri()))
