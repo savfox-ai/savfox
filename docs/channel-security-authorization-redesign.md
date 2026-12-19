@@ -28,7 +28,7 @@
 
 ### 2.1 Agent 权限在 Channel 主路径中未生效
 
-`crates/gateway-server/src/channels/runtime.rs` 能解析 `routed_agent`，但后续主要把它作为模型名传入 `invoke_agent_text_in_session_with_approval`。Channel Session Bridge 在 `crates/gateway-server/src/channel/session_bridge.rs` 中直接克隆全局 `Config`，再启动、恢复或分叉 Session。
+`crates/gateway-server/src/channel_runtime/runtime.rs` 能解析 `routed_agent`，但后续主要把它作为模型名传入 `invoke_agent_text_in_session_with_approval`。Channel Session Bridge 在 `crates/gateway-server/src/session_bridge/invocation.rs` 中直接克隆全局 `Config`，再启动、恢复或分叉 Session。
 
 与之相对，`crates/gateway-server/src/ws_rpc/handlers/session.rs` 会调用 `apply_agent_permission_policy_to_config`。该函数目前位于 `crates/gateway-server/src/ws_rpc/handlers/agent.rs`，只被 WS Session 路径复用。
 
@@ -506,8 +506,8 @@ Agent 页面保存必须直接使用 `crates/common/src/permission_presets.rs` �
 | --- | --- | --- |
 | `crates/gateway-shared/src/agents.rs` 或新 `security.rs` | ExecutionMode、客户端能力和可序列化配置 | P0 |
 | `crates/gateway-server/src/security/*` | 共享策略解析、fingerprint、审批协调和审计 | P0/P2 |
-| `crates/gateway-server/src/channels/runtime.rs` | 路由 Agent 后解析安全上下文 | P0 |
-| `crates/gateway-server/src/channel/session_bridge.rs` | 带安全上下文启动/恢复/分叉，非交互立即拒绝 | P0 |
+| `crates/gateway-server/src/channel_runtime/runtime.rs` | 路由 Agent 后解析安全上下文 | P0 |
+| `crates/gateway-server/src/session_bridge/invocation.rs` | 带安全上下文启动/恢复/分叉，非交互立即拒绝 | P0 |
 | `crates/gateway-server/src/ws_rpc/handlers/agent.rs` | 移除 handler 私有的策略应用实现，调用共享模块 | P0 |
 | `crates/gateway-server/src/exec_approval.rs` | 迁入统一 coordinator，保留 nonce/防重放能力 | P2 |
 | `crates/gateway-server/src/approval_policy_store.rs` | 只读迁移并停止作为独立规则源 | P2 |

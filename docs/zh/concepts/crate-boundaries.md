@@ -49,3 +49,13 @@ core -> protocol / lower-level support crates
 - 协议 crate 依赖 surface crate
 - `savfox-gateway-web` 依赖 native-only runtime crate
 - `savfox-channels` 依赖 TUI 或 app-server
+
+## 独立构建
+
+运行 `node scripts/check-crate-boundaries.cjs` 可分别检查各包的依赖树。修改清单后还应运行 CI 中的独立功能组合检查。
+
+- 五个程序入口共用 `savfox-bootstrap`，在启动 Tokio 前完成补丁分派和沙箱别名初始化。
+- `savfox-config` 的 `formats` 功能解析配置文件，core 提供 TOML 错误定位并解析运行时设置。
+- `savfox-channel-contract` 定义消息与适配器接口。网关的 `security::webhook` 校验请求，`channel_runtime` 管理连接，`session_bridge` 调用 Agent。
+- `savfox-local-models` 接收已解析的服务地址和 HTTP 客户端。只有终端入口需要启用 `savfox-common` 中的本地模型准备功能。
+- `savfox_core::input::prepare_user_input` 在序列化前读取本地图片。基础协议的依赖树不应引入伪终端、图片处理和测试工具。
