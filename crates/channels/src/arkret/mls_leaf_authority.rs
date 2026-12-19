@@ -49,7 +49,7 @@ pub fn verified_welcome_leaf_authority(
         "MLS Welcome and accepted Commit belong to different scopes"
     );
     anyhow::ensure!(
-        delivery.recipient_actor_id.signing_principal_id() == local_endpoint.principal_id(),
+        delivery.recipient_actor_id.signing_principal_id() == Some(local_endpoint.principal_id()),
         "MLS Welcome recipient differs from the local endpoint principal"
     );
     let endpoint = match local_endpoint {

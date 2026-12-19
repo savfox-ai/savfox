@@ -102,6 +102,12 @@ pub enum ArkretInboundEventOutcome {
     Skip(Box<ArkretInboundSkippedEvent>),
 }
 
+// Preserve the complete keyless identity in presentation/routing data.
+// Authority checks continue to use sender_actor_id and the original producer proof.
+fn sender_routing_id(actor: &arkret::ActorId) -> String {
+    actor.signing_principal_id().map(ToString::to_string).unwrap_or_else(|| actor.to_string())
+}
+
 /// Extract a `ak.message.create` Event payload into a savfox inbound command.
 ///
 /// Returns `None` for non-message events, redacted/missing content, or
@@ -215,7 +221,7 @@ fn classify_sdk_message_create(
         chat_type: None,
         participant_count: None,
         strand_id,
-        sender_did: event.actor_id.signing_principal_id().as_str().to_owned(),
+        sender_did: sender_routing_id(&event.actor_id),
         sender_actor_id: Some(event.actor_id.clone()),
         body: body.to_owned(),
         thread_root_id,
@@ -422,7 +428,7 @@ fn classify_sidecar_exchange_control(
             .map(str::to_owned),
         chat_type: None,
         participant_count: None,
-        sender_did: Some(event.actor_id.signing_principal_id().as_str().to_owned()),
+        sender_did: Some(sender_routing_id(&event.actor_id)),
         sender_actor_id: Some(event.actor_id.clone()),
         strand_id,
         reply_to: None,
@@ -451,7 +457,7 @@ fn skip_sdk_event(
             .map(str::to_owned),
         chat_type: None,
         participant_count: None,
-        sender_did: Some(event.actor_id.signing_principal_id().as_str().to_owned()),
+        sender_did: Some(sender_routing_id(&event.actor_id)),
         sender_actor_id: Some(event.actor_id.clone()),
         strand_id: None,
         reply_to: None,
@@ -477,7 +483,7 @@ fn defer_message(event: &arkret::Event, account_id: &str) -> ArkretInboundEventO
             .map(str::to_owned),
         chat_type: None,
         participant_count: None,
-        sender_did: Some(event.actor_id.signing_principal_id().as_str().to_owned()),
+        sender_did: Some(sender_routing_id(&event.actor_id)),
         sender_actor_id: Some(event.actor_id.clone()),
         strand_id: message
             .as_ref()

@@ -133,7 +133,7 @@ pub async fn load_and_verify_grant(
         .split_once('#')
         .and_then(|(controller, _)| Did::new(controller).ok())
         .and_then(|did| project_did_to_core_id(&did).ok());
-    if producer_controller.as_ref() != Some(grant.issuer_id.signing_principal_id()) {
+    if grant.issuer_id.signing_principal_id().is_none() || producer_controller.as_ref() != grant.issuer_id.signing_principal_id() {
         anyhow::bail!(
             "capability grant {}: no proof verification_method belongs to issuer '{}'",
             path.display(),
@@ -229,7 +229,7 @@ pub async fn load_and_verify_grant(
 
 fn capability_subject_did(subject: &CapabilitySubject) -> Option<&str> {
     match subject {
-        CapabilitySubject::Actor(actor) => Some(actor.signing_principal_id().as_str()),
+        CapabilitySubject::Actor(actor) => actor.signing_principal_id().map(arkret::DidCoreId::as_str),
         CapabilitySubject::Condition(_) => None,
     }
 }

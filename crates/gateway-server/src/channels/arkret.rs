@@ -2354,7 +2354,7 @@ fn build_signed_keypackage_upload_request(
         .context("KeyPackage upload batch is empty")?;
     anyhow::ensure!(
         first.actor_id == actor_id
-            && actor_id.signing_principal_id() == &principal_id
+            && actor_id.signing_principal_id() == Some(&principal_id)
             && records
                 .iter()
                 .all(|record| { record.actor_id == actor_id && record.endpoint == first.endpoint }),

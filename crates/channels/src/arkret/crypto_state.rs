@@ -1271,7 +1271,7 @@ impl FileArkretCryptoStore {
         actor_id.validate()?;
         endpoint.validate()?;
         anyhow::ensure!(
-            actor_id.signing_principal_id() == endpoint.principal_id(),
+            actor_id.signing_principal_id() == Some(endpoint.principal_id()),
             "MLS ActorId differs from its endpoint principal"
         );
         let identity_key = mls_identity_key(&actor_id, &endpoint)?;
@@ -3149,7 +3149,7 @@ fn new_mls_identity(
     actor_id.validate()?;
     endpoint.validate()?;
     anyhow::ensure!(
-        actor_id.signing_principal_id() == endpoint.principal_id(),
+        actor_id.signing_principal_id() == Some(endpoint.principal_id()),
         "MLS ActorId differs from its endpoint principal"
     );
     match endpoint {
