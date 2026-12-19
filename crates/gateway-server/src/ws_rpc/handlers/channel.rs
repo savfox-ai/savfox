@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 
 use super::super::types::{INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, RpcResult};
 use super::channel_management::load_nostr_profile;
-use crate::channel::GatewayChannel;
 use crate::session::{SessionEntry, SessionStore};
+use crate::session_bridge::GatewayChannel;
 
 // ── Send / Wake / Channels ──────────────────────────────────────────────────
 
@@ -58,7 +58,7 @@ pub(crate) async fn handle_send(parameters: &Value, channel: &Arc<GatewayChannel
 }
 
 pub(crate) async fn handle_send_metrics() -> RpcResult {
-    let metrics = crate::channels::runtime::send_metrics_snapshot().await;
+    let metrics = crate::channel_runtime::runtime::send_metrics_snapshot().await;
     Ok(json!({ "metrics": metrics }))
 }
 
@@ -217,7 +217,7 @@ fn saved_arkret_agent_diagnostics(
         .and_then(|parsed| parsed.accounts.first().map(|account| account.id.clone()));
     arkret_diagnostics_for_account(
         account_id.as_deref(),
-        crate::channels::arkret::arkret_account_runtime_diagnostics(&config.id),
+        crate::channel_runtime::arkret::arkret_account_runtime_diagnostics(&config.id),
     )
 }
 
@@ -289,7 +289,7 @@ fn arkret_saved_config_running(config: &savfox_core::config::channel_store::Chan
             return false;
         };
         if arkret_mode_from_config_obj(raw) == "applet" {
-            crate::channels::arkret_applet::is_arkret_applet_registered(&config.id)
+            crate::channel_runtime::arkret_applet::is_arkret_applet_registered(&config.id)
         } else {
             saved_arkret_agent_diagnostics(config)
                 .iter()
@@ -312,7 +312,7 @@ fn arkret_saved_config_connected(
             return false;
         };
         if arkret_mode_from_config_obj(raw) == "applet" {
-            crate::channels::arkret_applet::is_arkret_applet_registered(&config.id)
+            crate::channel_runtime::arkret_applet::is_arkret_applet_registered(&config.id)
         } else {
             saved_arkret_agent_diagnostics(config)
                 .iter()
@@ -531,7 +531,7 @@ pub(crate) fn started_saved_channel_count(
 
 fn runtime_channel_configured(
     platform: &str,
-    runtime: &crate::channel::RuntimeBridgeSecrets,
+    runtime: &crate::session_bridge::RuntimeBridgeSecrets,
 ) -> bool {
     match canonical_channel_platform(platform).as_str() {
         "discord" => {
@@ -590,7 +590,7 @@ fn runtime_channel_configured(
 
 pub(crate) fn channel_is_configured(
     platform: &str,
-    runtime: &crate::channel::RuntimeBridgeSecrets,
+    runtime: &crate::session_bridge::RuntimeBridgeSecrets,
     saved_configs: &[savfox_core::config::channel_store::ChannelConfig],
     nostr_configured: bool,
 ) -> bool {
@@ -797,7 +797,9 @@ fn insert_saved_channel_metadata(
                     }
                     insert_arkret_listener_summary(
                         info,
-                        crate::channels::arkret::arkret_account_runtime_diagnostics(&config.id),
+                        crate::channel_runtime::arkret::arkret_account_runtime_diagnostics(
+                            &config.id,
+                        ),
                     );
                 }
             }
@@ -915,8 +917,8 @@ pub(crate) async fn handle_channels_status(
         .get("probe")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let health_metrics = crate::channels::runtime::channel_health_snapshot().await;
-    let send_metrics = crate::channels::runtime::send_metrics_snapshot().await;
+    let health_metrics = crate::channel_runtime::runtime::channel_health_snapshot().await;
+    let send_metrics = crate::channel_runtime::runtime::send_metrics_snapshot().await;
     let nostr_profile = load_nostr_profile(channel).await;
     let nostr_configured = nostr_profile
         .get("private_key")
@@ -937,18 +939,20 @@ pub(crate) async fn handle_channels_status(
         .filter(|config| channel_platform_matches_kind(&config.kind, "discord"))
         .find_map(|config| discord_runtime_states.get(&config.id).cloned())
         .or_else(|| discord_runtime_states.values().next().cloned());
-    let matrix_runtime_states = crate::channels::matrix::matrix_runtime_state_snapshot();
+    let matrix_runtime_states = crate::channel_runtime::matrix::matrix_runtime_state_snapshot();
     let matrix_runtime = saved_configs
         .iter()
         .filter(|config| channel_platform_matches_kind(&config.kind, "matrix"))
         .find_map(|config| matrix_runtime_states.get(&config.id).cloned())
         .or_else(|| matrix_runtime_states.values().next().cloned());
     let matrix_pending_invites =
-        crate::channels::matrix::MatrixInviteStore::for_savfox_home(&channel.config().savfox_home)
-            .list(false)
-            .await
-            .ok()
-            .map(|invites| invites.len() as u32);
+        crate::channel_runtime::matrix::MatrixInviteStore::for_savfox_home(
+            &channel.config().savfox_home,
+        )
+        .list(false)
+        .await
+        .ok()
+        .map(|invites| invites.len() as u32);
     let mut channels = Value::Object(
         catalog()
             .map(|spec| {
@@ -1109,7 +1113,8 @@ pub(crate) async fn handle_channels_status(
                     .unwrap_or_else(|| "unknown".to_owned())
             };
             if probe_requested && can_probe {
-                crate::channels::runtime::record_channel_probe(platform, &probe_status).await;
+                crate::channel_runtime::runtime::record_channel_probe(platform, &probe_status)
+                    .await;
             }
 
             if let Some(obj) = info.as_object_mut() {
@@ -1239,7 +1244,7 @@ pub(crate) async fn handle_channels_status(
             }
         }
         info.entry("runtime_capability")
-            .or_insert_with(|| json!(crate::channels::recovery::runtime_capability(saved)));
+            .or_insert_with(|| json!(crate::channel_runtime::recovery::runtime_capability(saved)));
         if let Some(state) = dingtalk_runtime_states.get(&saved.id) {
             info.insert("runtime_phase".to_owned(), json!(state.phase));
             info.insert("runtime_attempts".to_owned(), json!(state.attempt_count));
@@ -1285,7 +1290,8 @@ pub(crate) async fn handle_channels_status(
             info.insert("health_state".to_owned(), json!("connected"));
         } else if running
             && recovery_reports.get(&saved.id).is_some_and(|report| {
-                report.capability == crate::channels::recovery::ChannelRuntimeCapability::Persistent
+                report.capability
+                    == crate::channel_runtime::recovery::ChannelRuntimeCapability::Persistent
             })
         {
             info.insert("health_state".to_owned(), json!("listening"));
@@ -1497,8 +1503,8 @@ async fn runtime_target(
             "platform does not match channel id".to_owned(),
         ));
     }
-    if crate::channels::recovery::runtime_capability(&saved)
-        != crate::channels::recovery::ChannelRuntimeCapability::Persistent
+    if crate::channel_runtime::recovery::runtime_capability(&saved)
+        != crate::channel_runtime::recovery::ChannelRuntimeCapability::Persistent
     {
         return Err((
             INVALID_REQUEST,
@@ -1516,10 +1522,10 @@ pub(crate) async fn handle_channels_login(
     let saved = runtime_target(parameters, &channel.config().savfox_home).await?;
     let status = if !saved.enabled || !saved_channel_config_ready(&saved) {
         "needs_config"
-    } else if crate::channels::channel_runtime_alive(&saved, channel).await {
+    } else if crate::channel_runtime::channel_runtime_alive(&saved, channel).await {
         "already_running"
     } else {
-        crate::channels::start_saved_channel(
+        crate::channel_runtime::start_saved_channel(
             &saved,
             &channel.channel_registry(),
             channel,
@@ -1532,7 +1538,7 @@ pub(crate) async fn handle_channels_login(
                 format!("failed to start '{}': {error}", saved.id),
             )
         })?;
-        crate::channels::note_channel_started(&saved, channel, session_store).await;
+        crate::channel_runtime::note_channel_started(&saved, channel, session_store).await;
         "started"
     };
     Ok(json!({"platform":saved.kind,"id":saved.id,"status":status}))
@@ -1543,7 +1549,7 @@ pub(crate) async fn handle_channels_logout(
     channel: &Arc<GatewayChannel>,
 ) -> RpcResult {
     let saved = runtime_target(parameters, &channel.config().savfox_home).await?;
-    let stopped = crate::channels::stop_channel_instance(&saved, channel)
+    let stopped = crate::channel_runtime::stop_channel_instance(&saved, channel)
         .await
         .map_err(|error| {
             (
@@ -1551,7 +1557,7 @@ pub(crate) async fn handle_channels_logout(
                 format!("failed to stop '{}': {error}", saved.id),
             )
         })?;
-    crate::channels::recovery::mark_channel_stopped(
+    crate::channel_runtime::recovery::mark_channel_stopped(
         &channel.channel_recovery_registry(),
         &saved,
         false,
@@ -1676,7 +1682,7 @@ pub(crate) async fn handle_channels_arkret_inspect(
     let key_digest =
         savfox_channels::arkret::ed25519_runtime_public_key_digest(key_ref, verification_method)
             .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
-    let diagnostics = crate::channels::arkret::arkret_account_runtime_diagnostics(config_id)
+    let diagnostics = crate::channel_runtime::arkret::arkret_account_runtime_diagnostics(config_id)
         .into_iter()
         .filter(|diagnostic| {
             diagnostic.get("account_id").and_then(Value::as_str) == Some(account.id.as_str())
@@ -1923,7 +1929,7 @@ pub(crate) async fn handle_channels_arkret_runtime_key_claim(
             "Arkret agent channel config has no runtime account for claim generation".to_owned(),
         )
     })?;
-    crate::channels::arkret::verify_agent_target(
+    crate::channel_runtime::arkret::verify_agent_target(
         &channel.config().savfox_home,
         &parsed,
         account,
@@ -2026,7 +2032,7 @@ pub(crate) async fn handle_channels_arkret_verify_runtime_self(
             "Arkret agent channel config has no runtime account to verify".to_owned(),
         )
     })?;
-    let view = crate::channels::arkret::verify_arkret_runtime_self(
+    let view = crate::channel_runtime::arkret::verify_arkret_runtime_self(
         &channel.config().savfox_home,
         &parsed,
         account,
@@ -2222,17 +2228,18 @@ async fn handle_matrix_channel_test(
         .validate_auth()
         .map_err(|err| (INVALID_REQUEST, err.to_string()))?;
 
-    let pending_invites =
-        crate::channels::matrix::MatrixInviteStore::for_savfox_home(&channel.config().savfox_home)
-            .list(false)
-            .await
-            .ok()
-            .map(|invites| {
-                invites
-                    .into_iter()
-                    .filter(|invite| invite.config_id == raw_config.id)
-                    .count() as u32
-            });
+    let pending_invites = crate::channel_runtime::matrix::MatrixInviteStore::for_savfox_home(
+        &channel.config().savfox_home,
+    )
+    .list(false)
+    .await
+    .ok()
+    .map(|invites| {
+        invites
+            .into_iter()
+            .filter(|invite| invite.config_id == raw_config.id)
+            .count() as u32
+    });
 
     match parsed.mode {
         savfox_channels::matrix::MatrixMode::User => {
@@ -2295,8 +2302,9 @@ pub(crate) async fn handle_channels_matrix_invites(
         .map(str::trim)
         .filter(|value| !value.is_empty());
 
-    let store =
-        crate::channels::matrix::MatrixInviteStore::for_savfox_home(&channel.config().savfox_home);
+    let store = crate::channel_runtime::matrix::MatrixInviteStore::for_savfox_home(
+        &channel.config().savfox_home,
+    );
     let mut invites = store.list(include_dismissed).await.map_err(|err| {
         (
             INTERNAL_ERROR,
@@ -2398,8 +2406,9 @@ pub(crate) async fn handle_channels_matrix_invite_dismiss(
         .filter(|value| !value.is_empty())
         .ok_or_else(|| (INVALID_REQUEST, "missing 'config_id' parameter".to_owned()))?;
 
-    let store =
-        crate::channels::matrix::MatrixInviteStore::for_savfox_home(&channel.config().savfox_home);
+    let store = crate::channel_runtime::matrix::MatrixInviteStore::for_savfox_home(
+        &channel.config().savfox_home,
+    );
     let dismissed = store.dismiss(config_id, room_id).await.map_err(|err| {
         (
             INTERNAL_ERROR,
@@ -2655,7 +2664,7 @@ async fn load_channel_accounts(channel: &GatewayChannel) -> Value {
 
 fn directory_channel_configured(
     channel: &str,
-    runtime: &crate::channel::RuntimeBridgeSecrets,
+    runtime: &crate::session_bridge::RuntimeBridgeSecrets,
     saved_configs: &[savfox_core::config::channel_store::ChannelConfig],
 ) -> bool {
     runtime_channel_configured(channel, runtime)

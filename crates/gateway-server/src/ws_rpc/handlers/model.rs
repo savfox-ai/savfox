@@ -8,7 +8,7 @@ use super::super::gateway_auth_manager;
 use super::super::types::{INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, RpcResult};
 use super::super::utils::{opt_str, require_str};
 use super::config::humanize_hyphenated_id;
-use crate::channel::GatewayChannel;
+use crate::session_bridge::GatewayChannel;
 
 // ── Models (per-provider store) ─────────────────────────────────────────
 
@@ -873,8 +873,8 @@ mod security_tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::channel::GatewayBridgeArgs;
     use crate::session::{GatewaySessionManager, SessionStore};
+    use crate::session_bridge::GatewayBridgeArgs;
 
     #[test]
     fn remote_model_failure_includes_the_request_id_only_when_available() {
@@ -939,11 +939,11 @@ mod security_tests {
             cli_overrides: vec![],
             cloud_requirements: Default::default(),
             websocket_manager: GatewaySessionManager::new(),
-            channel_registry: crate::channels::create_channel_registry(),
-            channel_recovery_registry: crate::channels::recovery::create_channel_recovery_registry(
-            ),
+            channel_registry: crate::channel_runtime::create_channel_registry(),
+            channel_recovery_registry:
+                crate::channel_runtime::recovery::create_channel_recovery_registry(),
             channel_recovery_supervisors:
-                crate::channels::recovery::create_channel_recovery_supervisors(),
+                crate::channel_runtime::recovery::create_channel_recovery_supervisors(),
         }))
     }
 

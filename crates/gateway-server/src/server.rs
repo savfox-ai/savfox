@@ -11,7 +11,6 @@ use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 use crate::auth::{GatewayAuth, TokenInfo, TokenScope};
-use crate::channel::GatewayChannel;
 use crate::chat_session::{
     abort_first_active_candidate, persist_chat_session_metadata, provider_from_model,
     resolve_abort_candidate_ids, validate_uuid_v7_session_id,
@@ -22,6 +21,7 @@ use crate::otel::{self, GatewayMetrics};
 use crate::plugin::{self, PluginState};
 use crate::routing::{openai, openresponses};
 use crate::session::{GatewaySessionManager, SessionStore, build_history_payload};
+use crate::session_bridge::GatewayChannel;
 use crate::skills_api::{self, SkillsApiState};
 use crate::ws::ws_handler;
 use crate::{

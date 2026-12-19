@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use super::super::types::{INTERNAL_ERROR, INVALID_REQUEST, RpcResult};
 use super::super::utils::require_str;
-use crate::channel::GatewayChannel;
 use crate::session::SessionStore;
+use crate::session_bridge::GatewayChannel;
 
 fn redact_sensitive_value(value: &mut Value) {
     match value {
@@ -659,7 +659,7 @@ pub(in crate::ws_rpc) async fn handle_channels_config_save(
                     "native Arkret owner home mismatch".to_owned(),
                 ));
             }
-            crate::channels::arkret::native_reply::native_save_onboarding(
+            crate::channel_runtime::arkret::native_reply::native_save_onboarding(
                 home,
                 &candidate,
                 existing.as_ref(),
@@ -687,7 +687,8 @@ pub(in crate::ws_rpc) async fn handle_channels_config_save(
             // This applies mode validation/capability reporting uniformly and
             // prevents edits to one instance from broadcasting to its type.
             let runtime =
-                crate::channels::reconcile_channel_instance(&config, channel, session_store).await;
+                crate::channel_runtime::reconcile_channel_instance(&config, channel, session_store)
+                    .await;
             Ok(json!({
                 "config": redacted_channel_config_json(&config),
                 "status": "saved",
@@ -724,7 +725,7 @@ pub(in crate::ws_rpc) async fn handle_channels_config_delete(
     // instance before removing its credentials so deletion cannot leave an
     // orphaned listener running until the gateway is restarted.
     let stopped = u32::from(
-        crate::channels::stop_channel_instance(&config, channel)
+        crate::channel_runtime::stop_channel_instance(&config, channel)
             .await
             .map_err(|e| {
                 (
@@ -737,7 +738,7 @@ pub(in crate::ws_rpc) async fn handle_channels_config_delete(
     match channel_store::delete_channel_config(&channel.config().savfox_home, &id).await {
         Ok(deleted) => {
             if deleted {
-                crate::channels::recovery::remove_channel_report(
+                crate::channel_runtime::recovery::remove_channel_report(
                     &channel.channel_recovery_registry(),
                     &config.id,
                 )
@@ -908,7 +909,7 @@ pub(in crate::ws_rpc) async fn handle_channels_arkret_unbind(
             None
         };
 
-        let report = crate::channels::arkret::unbind_arkret_account(&home, &parsed, account)
+        let report = crate::channel_runtime::arkret::unbind_arkret_account(&home, &parsed, account)
             .await
             .map_err(|error| {
                 (

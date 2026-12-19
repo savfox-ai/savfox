@@ -4,8 +4,8 @@ use std::path::Path;
 use savfox_protocol::SessionId;
 use savfox_protocol::protocol::{Op, TokenUsage};
 
-use crate::channel::GatewayChannel;
 use crate::session::{SessionStore, session_file_to_store_value};
+use crate::session_bridge::GatewayChannel;
 
 pub(crate) fn validate_uuid_v7_session_id(raw: Option<&str>) -> Result<Option<String>, String> {
     let requested = raw

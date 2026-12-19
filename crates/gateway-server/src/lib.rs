@@ -54,8 +54,11 @@ pub mod audit;
 pub mod auto_reply;
 mod cached_db;
 pub mod canvas_host;
-pub mod channel;
-pub mod channels;
+pub mod channel_runtime;
+pub mod session_bridge;
+// Preserve the existing public module paths for downstream users.
+pub use channel_runtime as channels;
+pub use session_bridge as channel;
 pub(crate) mod chat_sanitize;
 pub(crate) mod chat_session;
 mod claude_code;
@@ -111,10 +114,10 @@ pub use voice::{stt, talk_mode, voice_wake};
 pub(crate) use voice::{tts_deepgram, tts_edge, tts_service, voice_store};
 
 use crate::auth::GatewayAuth;
-use crate::channel::{GatewayBridgeArgs, GatewayChannel};
 use crate::config::GatewayConfig;
 use crate::cron_service::CronService;
 use crate::session::{GatewaySessionManager, SessionStore};
+use crate::session_bridge::{GatewayBridgeArgs, GatewayChannel};
 
 /// Main entry point for the gateway server.
 ///

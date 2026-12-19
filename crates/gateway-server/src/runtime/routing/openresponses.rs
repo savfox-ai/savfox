@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 use tracing::{error, warn};
 
 use crate::auth::GatewayAuth;
-use crate::channel::GatewayChannel;
+use crate::session_bridge::GatewayChannel;
 
 // ─── Request types ───────────────────────────────────────────────────────────
 

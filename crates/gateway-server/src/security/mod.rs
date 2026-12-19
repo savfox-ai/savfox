@@ -12,3 +12,4 @@ pub mod rate_limit;
 pub mod redaction;
 pub mod security_audit;
 pub mod ssrf;
+pub(crate) mod webhook;

@@ -10,7 +10,6 @@ use serde_json::{Value, json};
 
 use super::super::types::{INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, RpcResult};
 use super::super::utils::{opt_bool, require_str};
-use crate::channel::GatewayChannel;
 use crate::exec_approval::{
     ExecApprovalRequest, ExecApprovalResolution, ResolveOutcome, forward_approval_to_chat,
     generate_approval_nonce, list_pending_approvals, load_forwarding_config,
@@ -21,6 +20,7 @@ use crate::security::approval_coordinator::{
 };
 use crate::security::execution_policy::{ApprovalClientCapabilities, resolve_execution_security};
 use crate::session::GatewaySessionManager;
+use crate::session_bridge::GatewayChannel;
 use crate::{skills_store, tts_service};
 
 // ── TTS (text-to-speech) ────────────────────────────────────────────────────

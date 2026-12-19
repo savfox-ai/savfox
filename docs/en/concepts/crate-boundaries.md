@@ -77,3 +77,13 @@ Before adding a new module, answer:
 2. is this a wire contract or runtime behavior?
 3. does the dependency point inward toward shared crates, or outward toward a surface?
 4. would placing it here make another crate depend on a higher layer?
+
+## Independent builds
+
+Run `node scripts/check-crate-boundaries.cjs` to inspect each dependency tree in isolation. Run the feature checks in the targeted CI job after changing a manifest.
+
+- `savfox-bootstrap` initializes the process before Tokio starts. The five entry points share patch dispatch and sandbox aliases.
+- `savfox-config` decodes files with its `formats` feature. Core supplies TOML diagnostics and resolves runtime settings.
+- `savfox-channel-contract` defines messages and the adapter interface. The gateway routes webhooks through `security::webhook`, manages connections in `channel_runtime` and invokes agents through `session_bridge`.
+- `savfox-local-models` takes resolved endpoints and an HTTP client. Only terminal entry points need the preparation logic in `savfox-common`.
+- `savfox_core::input::prepare_user_input` reads local images before serialization. Keep PTY, image and test dependencies out of the base protocol graph.

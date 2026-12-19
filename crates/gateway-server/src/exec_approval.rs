@@ -8,11 +8,11 @@ use serde_json::{Value, json};
 use tracing::{info, warn};
 
 use crate::auth::{TokenInfo, TokenScope};
-use crate::channel::GatewayChannel;
 use crate::security::approval_coordinator::{
     AuthenticatedApprovalOutcome, resolve_authenticated_approval,
 };
 use crate::session::GatewaySessionManager;
+use crate::session_bridge::GatewayChannel;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ApprovalStore {

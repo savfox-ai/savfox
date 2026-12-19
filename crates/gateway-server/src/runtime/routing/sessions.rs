@@ -5,11 +5,11 @@ use savfox_protocol::SessionId;
 use serde_json::json;
 
 use crate::auth::GatewayAuth;
-use crate::channel::GatewayChannel;
 use crate::claude_code::Runtime;
 #[cfg(test)]
 use crate::session::GatewaySessionManager;
 use crate::session::SessionStore;
+use crate::session_bridge::GatewayChannel;
 
 /// Use the same credential subject and ownership policy as WebSocket RPC and
 /// history reads. Scope checks alone do not grant access to another owner's
@@ -271,11 +271,11 @@ mod tests {
 
     use super::*;
     use crate::auth::{TokenInfo, TokenScope};
-    use crate::channel::GatewayBridgeArgs;
     use crate::claude_code::Execution;
     use crate::config::GatewayConfig;
     use crate::cron_service::CronService;
     use crate::session::{ClientSession, SessionEntry};
+    use crate::session_bridge::GatewayBridgeArgs;
 
     struct Fixture {
         home: tempfile::TempDir,
@@ -306,11 +306,11 @@ mod tests {
                 cli_overrides: Vec::new(),
                 cloud_requirements: Default::default(),
                 websocket_manager: (*manager).clone(),
-                channel_registry: crate::channels::create_channel_registry(),
+                channel_registry: crate::channel_runtime::create_channel_registry(),
                 channel_recovery_registry:
-                    crate::channels::recovery::create_channel_recovery_registry(),
+                    crate::channel_runtime::recovery::create_channel_recovery_registry(),
                 channel_recovery_supervisors:
-                    crate::channels::recovery::create_channel_recovery_supervisors(),
+                    crate::channel_runtime::recovery::create_channel_recovery_supervisors(),
             }));
             let auth = Arc::new(GatewayAuth::new(HashMap::from([
                 ("owner-token".to_owned(), Self::token()),
@@ -417,7 +417,13 @@ mod tests {
         assert!(preserved.label.is_none());
         assert!(!preserved.pinned);
         assert!(!preserved.archived);
-        assert!(fixture.manager.get_session(&other_connection).await.is_some());
+        assert!(
+            fixture
+                .manager
+                .get_session(&other_connection)
+                .await
+                .is_some()
+        );
 
         let patch = TestClient::post(format!("http://localhost/api/sessions/{own}"))
             .add_header("authorization", "Bearer owner-token", true)
@@ -440,8 +446,20 @@ mod tests {
         assert_eq!(reset.status_code, Some(StatusCode::OK));
         assert!(fixture.store.get(&own).await.is_none());
         // Reset retires a logical chat without disconnecting its WebSocket.
-        assert!(fixture.manager.get_session(&owner_connection).await.is_some());
-        assert!(fixture.manager.get_session(&other_connection).await.is_some());
+        assert!(
+            fixture
+                .manager
+                .get_session(&owner_connection)
+                .await
+                .is_some()
+        );
+        assert!(
+            fixture
+                .manager
+                .get_session(&other_connection)
+                .await
+                .is_some()
+        );
         let delete = TestClient::delete(format!("http://localhost/api/sessions/{own}"))
             .add_header("authorization", "Bearer owner-token", true)
             .send(&fixture.service)

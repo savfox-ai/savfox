@@ -19,7 +19,7 @@ use tokio::io::AsyncWriteExt;
 use tracing::warn;
 use uuid::Uuid;
 
-use crate::channel::{AgentInvocationResult, GatewayChannel};
+use crate::session_bridge::{AgentInvocationResult, GatewayChannel};
 use crate::terminal_agent::{
     TerminalAgentEvent, TerminalCommandResolver, TerminalCommandTemplate, TerminalExitReason,
     TerminalOutputCallback, TerminalSupervisor, TerminalSupervisorResult, TerminalTemplateValues,

@@ -17,12 +17,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tracing::warn;
 
-use crate::channel::GatewayChannel;
 use crate::exec_approval::{
     ExecApprovalRequest, ExecApprovalResolution, ResolveOutcome, generate_approval_nonce,
     persist_pending_approval, persist_resolved_approval,
 };
 use crate::security::execution_policy::ApprovalClientCapabilities;
+use crate::session_bridge::GatewayChannel;
 
 const DEFAULT_APPROVAL_TTL: Duration = Duration::from_secs(180);
 

@@ -7,9 +7,9 @@ use super::super::types::{
     INTERNAL_ERROR, INVALID_PARAMS, PLUGIN_ROUTE_RATE_LIMIT_PER_MINUTE, RpcResult,
 };
 use super::config::load_config_intermediate;
-use crate::channel::GatewayChannel;
 use crate::home_paths::log_rotation_config_path;
 use crate::session::{GatewaySessionManager, SessionStore};
+use crate::session_bridge::GatewayChannel;
 use crate::{log_store, pairing_store, plugin};
 
 // ── Core ────────────────────────────────────────────────────────────────────

@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use super::super::types::{INTERNAL_ERROR, INVALID_REQUEST, RpcResult};
 use super::super::utils::{now_ms, opt_str, require_str};
 use super::super::{NodeInvokeRecord, get_node_invoke_result, save_node_invoke_result};
-use crate::channel::GatewayChannel;
 use crate::pairing_store;
+use crate::session_bridge::GatewayChannel;
 
 fn node_capability_catalog() -> Vec<Value> {
     vec![

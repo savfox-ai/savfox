@@ -9,8 +9,8 @@ use super::handlers::channel::*;
 use super::handlers::channel_management::*;
 use super::types::RpcResult;
 use crate::auth::Scope;
-use crate::channel::GatewayChannel;
 use crate::session::SessionStore;
+use crate::session_bridge::GatewayChannel;
 
 macro_rules! channel_methods {
     (($params:ident, $channel:ident, $store:ident)

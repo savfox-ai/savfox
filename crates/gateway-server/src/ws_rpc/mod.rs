@@ -13,10 +13,10 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::auth::{GatewayAuth, TokenInfo, has_scope, required_scope};
-use crate::channel::GatewayChannel;
 use crate::cron_service::CronService;
 use crate::home_paths::heartbeat_config_path as gateway_heartbeat_config_path;
 use crate::session::{GatewaySessionManager, SessionStore};
+use crate::session_bridge::GatewayChannel;
 
 pub(crate) mod channel_methods;
 mod handlers;

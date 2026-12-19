@@ -13,7 +13,11 @@ path = "src/lib.rs"
 [lints]
 workspace = true
 
+[features]
+formats = ["dep:serde-saphyr"]
+
 [dependencies]
+serde-saphyr = { workspace = true, optional = true }
 arkret-canonical = { workspace = true }
 savfox-protocol = { workspace = true }
 savfox-utils = { workspace = true }

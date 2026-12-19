@@ -33,7 +33,7 @@ jiff-cron = { workspace = true }
 jiff02 = { workspace = true }
 savfox-llm-client = { workspace = true }
 savfox-channel-contract = { workspace = true }
-savfox-config = { workspace = true }
+savfox-config = { workspace = true, features = ["formats"] }
 savfox-apply-patch = { workspace = true }
 savfox-http-client = { workspace = true }
 savfox-exec-policy = { workspace = true }

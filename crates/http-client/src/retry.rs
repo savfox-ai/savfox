@@ -1,7 +1,9 @@
 use std::future::Future;
 use std::time::Duration;
 
-use jiff::{Timestamp, fmt::strtime, tz::Offset};
+use jiff::Timestamp;
+use jiff::fmt::strtime;
+use jiff::tz::Offset;
 use rand::RngExt;
 use tokio::time::sleep;
 

@@ -9,11 +9,11 @@ use tracing::{error, warn};
 
 use super::sse_stream::{MAX_INPUT_DELTA_BYTES, StreamFailure, bounded_stream, text_chunks};
 use crate::auth::GatewayAuth;
-use crate::channel::GatewayChannel;
 use crate::chat_session::{
     persist_chat_session_metadata, provider_from_model, validate_uuid_v7_session_id,
 };
 use crate::session::SessionStore;
+use crate::session_bridge::GatewayChannel;
 
 // ─── Request / Response types ────────────────────────────────────────────────
 
