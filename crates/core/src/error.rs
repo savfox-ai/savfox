@@ -3,13 +3,13 @@ use std::time::Duration;
 
 use arkret_canonical::Timestamp;
 use reqwest::StatusCode;
-use savfox_async_utils::CancelErr;
 use savfox_protocol::SessionId;
 use savfox_protocol::protocol::{ErrorEvent, RateLimitSnapshot, SavfoxErrorInfo};
 use serde_json;
 use thiserror::Error;
 use tokio::task::JoinError;
 
+use crate::async_utils::CancelErr;
 use crate::exec::ExecToolCallOutput;
 use crate::token_data::{KnownPlan, PlanType};
 use crate::truncate::{TruncationPolicy, truncate_text};

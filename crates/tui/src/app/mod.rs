@@ -14,7 +14,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::style::Stylize;
 use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
-use savfox_ansi_escape::ansi_escape_line;
 use savfox_core::auth::CLIENT_ID;
 use savfox_core::config::edit::{ConfigEdit, ConfigEditsBuilder};
 use savfox_core::config::layers::ConfigLayerSource;
@@ -55,6 +54,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::{Mutex, mpsc};
 use toml_edit::value as toml_edit_value;
 
+use crate::ansi::ansi_escape_line;
 use crate::app_backtrack::BacktrackState;
 #[cfg(target_os = "windows")]
 use crate::app_event::WindowsSandboxEnableMode;

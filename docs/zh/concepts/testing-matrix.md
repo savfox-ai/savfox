@@ -40,7 +40,7 @@ CI 现在有这些校验层：
 | ---- | -------- | ---- |
 | Core/runtime | `just test-core` | `savfox-core`、config/model/http/api runtime crates；CI 另运行 `savfox-common` |
 | Protocol/editor | `just test-protocol` | `savfox-protocol`、`savfox-app-server-protocol`、`savfox-app-server`、`savfox-mcp-server` |
-| TUI | `just test-tui` | `savfox-tui`；CI 另运行 `savfox-ansi-escape` |
+| TUI | `just test-tui` | `savfox-tui` |
 | Gateway | `just test-gateway` | `savfox-gateway-server`、`savfox-gateway-shared`、`savfox-channels` |
 | Channels only | `just test-channels` | `savfox-channels` |
 | Web | `just test-web` | Glory frontend build |

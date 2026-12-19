@@ -82,6 +82,7 @@ use tracing_subscriber::prelude::*;
 use uuid::Uuid;
 
 mod additional_dirs;
+pub mod ansi;
 mod app;
 mod app_backtrack;
 mod app_event;

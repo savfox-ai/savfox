@@ -967,7 +967,7 @@ async fn try_run_sampling_request(
             .await
         {
             Ok(event) => event,
-            Err(savfox_async_utils::CancelErr::Cancelled) => break Err(SavfoxError::TurnAborted),
+            Err(crate::async_utils::CancelErr::Cancelled) => break Err(SavfoxError::TurnAborted),
         };
 
         let event = match event {

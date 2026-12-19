@@ -3,7 +3,6 @@ use std::time::Instant;
 use itertools::Itertools;
 use ratatui::prelude::*;
 use ratatui::style::{Modifier, Stylize};
-use savfox_ansi_escape::ansi_escape_line;
 use savfox_common::elapsed::format_duration;
 use savfox_core::bash::extract_bash_command;
 use savfox_core::protocol::ExecCommandSource;
@@ -12,6 +11,7 @@ use textwrap::WordSplitter;
 use unicode_width::UnicodeWidthStr;
 
 use super::model::{CommandOutput, ExecCall, ExecCell};
+use crate::ansi::ansi_escape_line;
 use crate::exec_command::strip_bash_lc_and_escape;
 use crate::history_cell::HistoryCell;
 use crate::render::highlight::highlight_bash_to_lines;

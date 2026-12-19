@@ -20,7 +20,6 @@ use rmcp::model::{
     ListResourcesResult, PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams,
     ReadResourceResult, RequestId, Resource, ResourceTemplate, Tool,
 };
-use savfox_async_utils::{CancelErr, OrCancelExt};
 use savfox_protocol::approvals::ElicitationRequestEvent;
 use savfox_protocol::mcp::{CallToolResult, RequestId as ProtocolRequestId};
 use savfox_protocol::protocol::{
@@ -37,6 +36,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, instrument, warn};
 
+use crate::async_utils::{CancelErr, OrCancelExt};
 use crate::config::types::{McpServerConfig, McpServerTransportConfig};
 use crate::mcp::SAVFOX_APPS_MCP_SERVER_NAME;
 use crate::mcp::auth::McpAuthStatusEntry;

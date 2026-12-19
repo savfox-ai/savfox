@@ -23,6 +23,7 @@
 mod analytics_client;
 pub mod api_bridge;
 mod apply_patch;
+pub mod async_utils;
 pub mod auth;
 pub mod auth_profiles;
 pub mod channel;
