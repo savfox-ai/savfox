@@ -2490,7 +2490,7 @@ mod recovery_tests {
         let (own, _, server) = http(vec![
             expected(
                 arkret::StreamScanDirection::Before(None),
-                json!({"committed_events":[],"readable_floor":null,"truncated":false}),
+                json!({"committed_events":[],"truncated":false}),
             ),
             expected(arkret::StreamScanDirection::Before(None), page.clone()),
             expected(arkret::StreamScanDirection::Before(Some(1)), page),

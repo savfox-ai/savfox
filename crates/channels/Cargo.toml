@@ -25,6 +25,7 @@ discord = ["dep:serenity"]
 telegram = ["dep:teloxide"]
 dingtalk = ["dep:dingtalk-sdk", "dep:arkret-canonical"]
 feishu = ["dep:feishu-sdk"]
+arkret-conformance = ["arkret"]
 arkret = [
     "dep:arkret-canonical",
     "dep:arkret-models-kernel",

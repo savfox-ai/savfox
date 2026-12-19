@@ -4890,12 +4890,7 @@ pub(crate) async fn verify_agent_target(
     // Only a native conformance build may opt in to its exact run-scoped
     // Station. TLS, the service audience, and the authority pin still apply.
     #[cfg(feature = "arkret-conformance")]
-    let local_station = selected.scheme() == "https"
-        && selected.host_str() == Some("127.0.0.1")
-        && selected.port().is_some()
-        && std::env::var_os("SSL_CERT_FILE").is_some()
-        && std::env::var("COTEST_SAVFOX_STATION_URL")
-            .is_ok_and(|url| url.strip_suffix('/').unwrap_or(&url) == base);
+    let local_station = savfox_channels::arkret::conformance_station_port(&selected).is_some();
     #[cfg(not(feature = "arkret-conformance"))]
     let local_station = false;
     let description = arkret::http_client::station_connection::fetch_station_description(
@@ -6592,8 +6587,13 @@ mod tests {
             DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap(),
         );
         let fixture_key = ed25519_dalek::SigningKey::from_bytes(&[17; 32]);
-        let public = arkret::signatures::JsonWebKey::from_ed25519_verifying_key(&fixture_key.verifying_key());
-        let public = arkret::CanonicalSessionPublicJwk::new(arkret_canonical::canonical_json_string(&public).unwrap()).unwrap();
+        let public = arkret::signatures::JsonWebKey::from_ed25519_verifying_key(
+            &fixture_key.verifying_key(),
+        );
+        let public = arkret::CanonicalSessionPublicJwk::new(
+            arkret_canonical::canonical_json_string(&public).unwrap(),
+        )
+        .unwrap();
         let mut state = garth::SessionGrantState {
             account_id: arkret::AccountId::new(
                 DidCoreId::new(account.principal_id.clone()).unwrap(),

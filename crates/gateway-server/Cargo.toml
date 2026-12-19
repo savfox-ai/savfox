@@ -19,7 +19,7 @@ workspace = true
 
 [features]
 default = []
-arkret-conformance = ["arkret"]
+arkret-conformance = ["arkret", "savfox-channels/arkret-conformance"]
 arkret = [
     "dep:arkret",
     "dep:arkret-wire",
