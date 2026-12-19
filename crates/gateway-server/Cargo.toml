@@ -45,7 +45,7 @@ savfox-login-oauth = { workspace = true }
 savfox-gateway-shared = { workspace = true }
 savfox-http-client = { workspace = true }
 savfox-protocol = { workspace = true }
-savfox-utils = { workspace = true }
+savfox-utils = { workspace = true, features = ["pty"] }
 savfox-skill-registry = { workspace = true }
 savfox-browser-automation = { workspace = true }
 savfox-memory = { workspace = true }

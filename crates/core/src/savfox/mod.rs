@@ -912,7 +912,7 @@ impl Session {
         match active.as_mut() {
             Some(at) => {
                 let mut ts = at.turn_state.lock().await;
-                ts.push_pending_input(input.into());
+                ts.push_pending_input(crate::input::prepare_user_input(input));
                 Ok(())
             }
             None => Err(input),

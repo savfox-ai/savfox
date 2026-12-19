@@ -13,7 +13,7 @@
 pub mod absolute_path;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cache;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub mod cargo_bin;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fs;
@@ -21,16 +21,16 @@ pub mod fs;
 pub mod git;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod home_dir;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "image"))]
 pub mod image;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod json_to_toml;
 pub mod provider_id;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "pty"))]
 pub mod pty;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod readiness;
 pub mod string;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use cargo_bin::{resolve_bazel_runfile, runfiles_available};

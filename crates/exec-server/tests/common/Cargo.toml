@@ -11,7 +11,7 @@ path = "lib.rs"
 [dependencies]
 anyhow = { workspace = true }
 savfox-core = { workspace = true }
-savfox-utils = { workspace = true }
+savfox-utils = { workspace = true, features = ["test-support"] }
 rmcp = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

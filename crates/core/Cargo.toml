@@ -19,6 +19,7 @@ path = "src/bin/config_schema.rs"
 workspace = true
 
 [dependencies]
+mime_guess = { workspace = true }
 arkret-canonical = { workspace = true }
 anyhow = { workspace = true }
 arc-swap = { workspace = true }
@@ -37,7 +38,7 @@ savfox-apply-patch = { workspace = true }
 savfox-http-client = { workspace = true }
 savfox-exec-policy = { workspace = true }
 savfox-file-search = { workspace = true }
-savfox-utils = { workspace = true }
+savfox-utils = { workspace = true, features = ["image", "pty"] }
 savfox-keyring-store = { workspace = true }
 savfox-otel = { workspace = true }
 savfox-model = { workspace = true }
@@ -129,6 +130,7 @@ openssl-sys = { workspace = true, features = ["vendored"] }
 openssl-sys = { workspace = true, features = ["vendored"] }
 
 [dev-dependencies]
+savfox-utils = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 assert_cmd = { workspace = true }
 assert_matches = { workspace = true }

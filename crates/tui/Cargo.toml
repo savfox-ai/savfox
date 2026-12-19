@@ -123,6 +123,7 @@ arboard = { workspace = true }
 
 
 [dev-dependencies]
+savfox-utils = { workspace = true, features = ["pty", "test-support"] }
 savfox-cli = { workspace = true }
 savfox-core = { workspace = true, features = ["test-support"] }
 assert_matches = { workspace = true }

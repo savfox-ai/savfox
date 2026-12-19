@@ -412,7 +412,7 @@ async fn queued_image_snapshots_survive_source_changes_and_release_unused_copies
     };
     let original = image::RgbImage::from_pixel(1, 1, image::Rgb([42, 12, 7]));
     original.save(&source).unwrap();
-    let expected = savfox_protocol::models::ResponseInputItem::from(vec![UserInput::LocalImage {
+    let expected = savfox_core::input::prepare_user_input(vec![UserInput::LocalImage {
         path: source.clone(),
     }]);
     chat.bottom_pane.set_task_running(true);
@@ -435,9 +435,8 @@ async fn queued_image_snapshots_survive_source_changes_and_release_unused_copies
         panic!("expected local image")
     };
     drop(chat);
-    let observed = savfox_protocol::models::ResponseInputItem::from(vec![UserInput::LocalImage {
-        path: path.clone(),
-    }]);
+    let observed =
+        savfox_core::input::prepare_user_input(vec![UserInput::LocalImage { path: path.clone() }]);
     assert_eq!(observed, expected);
 }
 
