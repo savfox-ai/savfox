@@ -58,13 +58,13 @@ jobs:
               # including newly added crates. Building them as dependencies is
               # not sufficient: Cargo does not run dependency unit tests.
               - 'crates/**'
-              - '!crates/{core,config,model,http-client,api-client,common,protocol,app-server,app-server-protocol,mcp-server,tui,gateway-server,gateway-shared,channels,gateway-glory}/**'
+              - '!crates/{core,config,model-catalog,http-client,llm-client,common,protocol,app-server,app-server-protocol,mcp-server,tui,gateway-server,gateway-shared,channels,gateway-web}/**'
             core:
               - 'crates/core/**'
               - 'crates/config/**'
-              - 'crates/model/**'
+              - 'crates/model-catalog/**'
               - 'crates/http-client/**'
-              - 'crates/api-client/**'
+              - 'crates/llm-client/**'
               - 'crates/common/**'
             protocol:
               - 'crates/protocol/**'
@@ -87,7 +87,7 @@ jobs:
             keyring:
               - 'crates/keyring-store/**'
               - 'crates/core/Cargo.toml'
-              - 'crates/rmcp-client/Cargo.toml'
+              - 'crates/mcp-client/Cargo.toml'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.ci/with-test-secret-service.sh'
@@ -100,7 +100,7 @@ jobs:
               - 'Dockerfile*'
               - 'compose.yml'
             web:
-              - 'crates/gateway-glory/**'
+              - 'crates/gateway-web/**'
 
   native-credentials:
     needs: [changes]
@@ -287,7 +287,7 @@ jobs:
           fi
       - name: Core matrix
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.core == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-        run: cargo nextest run --no-fail-fast --profile ci -p savfox-core -p savfox-config -p savfox-model -p savfox-http-client -p savfox-api-client
+        run: cargo nextest run --no-fail-fast --profile ci -p savfox-core -p savfox-config -p savfox-model-catalog -p savfox-http-client -p savfox-llm-client
       - name: Common feature tests
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.core == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         run: cargo nextest run --no-fail-fast --profile ci -p savfox-common --all-features
@@ -310,7 +310,7 @@ jobs:
         run: cargo nextest run --locked --no-fail-fast --profile ci -p savfox-gateway-server -p savfox-gateway-shared -p savfox-channels --all-features
       - name: Web native unit tests
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-        run: cargo nextest run --no-fail-fast --profile ci -p savfox-gateway-glory
+        run: cargo nextest run --no-fail-fast --profile ci -p savfox-gateway-web
 
   # ─── Code coverage ─────────────────────────────────────────────────
   coverage:

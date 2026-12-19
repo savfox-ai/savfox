@@ -14,7 +14,7 @@ use savfox_protocol::protocol::{
     EventMsg, RolloutItem, RolloutLine, SessionMeta, SessionMetaLine, SessionSource,
     UserMessageEvent,
 };
-use savfox_state::STATE_DB_FILENAME;
+use savfox_state_db::STATE_DB_FILENAME;
 use serde_json::json;
 use tokio::time::Duration;
 use tracing_subscriber::prelude::*;
@@ -264,7 +264,8 @@ async fn tool_call_logs_include_session_id() -> Result<()> {
     let db = test.savfox.state_db().expect("state db enabled");
     let expected_session_id = test.session_configured.session_id.to_string();
 
-    let subscriber = tracing_subscriber::registry().with(savfox_state::log_db::start(db.clone()));
+    let subscriber =
+        tracing_subscriber::registry().with(savfox_state_db::log_db::start(db.clone()));
     let dispatch = tracing::Dispatch::new(subscriber);
     let _guard = tracing::dispatcher::set_default(&dispatch);
 
@@ -277,7 +278,7 @@ async fn tool_call_logs_include_session_id() -> Result<()> {
 
     let mut found = None;
     for _ in 0..80 {
-        let query = savfox_state::LogQuery {
+        let query = savfox_state_db::LogQuery {
             descending: true,
             limit: Some(20),
             ..Default::default()

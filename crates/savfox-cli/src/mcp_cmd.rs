@@ -8,7 +8,7 @@ use savfox_core::config::types::{McpServerConfig, McpServerTransportConfig};
 use savfox_core::config::{Config, find_savfox_home, load_global_mcp_servers};
 use savfox_core::mcp::auth::{McpOAuthLoginSupport, compute_auth_statuses, oauth_login_support};
 use savfox_core::protocol::McpAuthStatus;
-use savfox_rmcp_client::{delete_oauth_tokens, perform_oauth_login};
+use savfox_mcp_client::{delete_oauth_tokens, perform_oauth_login};
 
 /// Subcommands:
 /// - `list`   — list configured servers (with `--json`)

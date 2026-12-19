@@ -7,8 +7,8 @@ use savfox_otel::OtelManager;
 use savfox_protocol::SessionId;
 use savfox_protocol::dynamic_tools::DynamicToolSpec;
 use savfox_protocol::protocol::{RolloutItem, SessionSource};
-pub use savfox_state::LogEntry;
-use savfox_state::{DB_METRIC_COMPARE_ERROR, STATE_DB_FILENAME, SessionMetadataBuilder};
+pub use savfox_state_db::LogEntry;
+use savfox_state_db::{DB_METRIC_COMPARE_ERROR, STATE_DB_FILENAME, SessionMetadataBuilder};
 use serde_json::Value;
 use tracing::warn;
 use uuid::Uuid;
@@ -19,7 +19,7 @@ use crate::rollout::list::{Cursor, SessionSortKey};
 use crate::rollout::metadata;
 
 /// Core-facing handle to the optional SQLite-backed state runtime.
-pub type StateDbHandle = Arc<savfox_state::StateRuntime>;
+pub type StateDbHandle = Arc<savfox_state_db::StateRuntime>;
 
 /// Initialize the state runtime when the `sqlite` feature flag is enabled. To only be used
 /// inside `core`. The initialization should not be done anywhere else.
@@ -32,7 +32,7 @@ pub(crate) async fn init_if_enabled(
         return None;
     }
     let existed = tokio::fs::try_exists(&state_path).await.unwrap_or(false);
-    let runtime = match savfox_state::StateRuntime::init(
+    let runtime = match savfox_state_db::StateRuntime::init(
         config.savfox_home.clone(),
         config.model_provider_id.clone(),
         otel.cloned(),
@@ -84,7 +84,7 @@ pub async fn get_state_db(config: &Config, otel: Option<&OtelManager>) -> Option
     {
         return None;
     }
-    savfox_state::StateRuntime::init(
+    savfox_state_db::StateRuntime::init(
         config.savfox_home.clone(),
         config.model_provider_id.clone(),
         otel.cloned(),
@@ -101,7 +101,7 @@ pub async fn open_if_present(savfox_home: &Path, default_provider: &str) -> Opti
     if !tokio::fs::try_exists(&db_path).await.unwrap_or(false) {
         return None;
     }
-    let runtime = savfox_state::StateRuntime::init(
+    let runtime = savfox_state_db::StateRuntime::init(
         savfox_home.to_path_buf(),
         default_provider.to_owned(),
         None,
@@ -111,7 +111,7 @@ pub async fn open_if_present(savfox_home: &Path, default_provider: &str) -> Opti
     Some(runtime)
 }
 
-fn cursor_to_anchor(cursor: Option<&Cursor>) -> Option<savfox_state::Anchor> {
+fn cursor_to_anchor(cursor: Option<&Cursor>) -> Option<savfox_state_db::Anchor> {
     let cursor = cursor?;
     let value = serde_json::to_value(cursor).ok()?;
     let cursor_str = value.as_str()?;
@@ -132,13 +132,13 @@ fn cursor_to_anchor(cursor: Option<&Cursor>) -> Option<savfox_state::Anchor> {
         return None;
     }
     .replace_nanosecond(0)?;
-    Some(savfox_state::Anchor { ts, id })
+    Some(savfox_state_db::Anchor { ts, id })
 }
 
 /// List session ids from SQLite for parity checks without rollout scanning.
 #[allow(clippy::too_many_arguments)]
 pub async fn list_session_ids_db(
-    context: Option<&savfox_state::StateRuntime>,
+    context: Option<&savfox_state_db::StateRuntime>,
     savfox_home: &Path,
     page_size: usize,
     cursor: Option<&Cursor>,
@@ -172,8 +172,8 @@ pub async fn list_session_ids_db(
             page_size,
             anchor.as_ref(),
             match sort_key {
-                SessionSortKey::CreatedAt => savfox_state::SortKey::CreatedAt,
-                SessionSortKey::UpdatedAt => savfox_state::SortKey::UpdatedAt,
+                SessionSortKey::CreatedAt => savfox_state_db::SortKey::CreatedAt,
+                SessionSortKey::UpdatedAt => savfox_state_db::SortKey::UpdatedAt,
             },
             allowed_sources.as_slice(),
             model_providers.as_deref(),
@@ -191,7 +191,7 @@ pub async fn list_session_ids_db(
 
 /// Look up the rollout path for a session id using SQLite.
 pub async fn find_rollout_path_by_id(
-    context: Option<&savfox_state::StateRuntime>,
+    context: Option<&savfox_state_db::StateRuntime>,
     session_id: SessionId,
     archived_only: Option<bool>,
     stage: &str,
@@ -207,7 +207,7 @@ pub async fn find_rollout_path_by_id(
 
 /// Get dynamic tools for a session id using SQLite.
 pub async fn get_dynamic_tools(
-    context: Option<&savfox_state::StateRuntime>,
+    context: Option<&savfox_state_db::StateRuntime>,
     session_id: SessionId,
     stage: &str,
 ) -> Option<Vec<DynamicToolSpec>> {
@@ -221,7 +221,7 @@ pub async fn get_dynamic_tools(
     }
 }
 
-async fn retry_projection(ctx: &savfox_state::StateRuntime, path: &Path, provider: &str) {
+async fn retry_projection(ctx: &savfox_state_db::StateRuntime, path: &Path, provider: &str) {
     if let Err(err) = metadata::replay_rollout(ctx, path, provider, None).await {
         warn!("state db replay failed for {}: {err}", path.display());
     }
@@ -229,7 +229,7 @@ async fn retry_projection(ctx: &savfox_state::StateRuntime, path: &Path, provide
 
 /// Reconcile rollout items into SQLite, falling back to scanning the rollout file.
 pub async fn reconcile_rollout(
-    context: Option<&savfox_state::StateRuntime>,
+    context: Option<&savfox_state_db::StateRuntime>,
     rollout_path: &Path,
     default_provider: &str,
     builder: Option<&SessionMetadataBuilder>,
@@ -255,7 +255,7 @@ pub async fn reconcile_rollout(
 
 /// Apply rollout items incrementally to SQLite.
 pub async fn apply_rollout_items(
-    context: Option<&savfox_state::StateRuntime>,
+    context: Option<&savfox_state_db::StateRuntime>,
     rollout_path: &Path,
     default_provider: &str,
     builder: Option<&SessionMetadataBuilder>,

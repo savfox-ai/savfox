@@ -27,7 +27,7 @@ async fn tool_output_override_preserves_token_mode() {
     let mut config = load_default_config_for_test(&savfox_home).await;
     config.tool_output_token_limit = Some(123);
 
-    let mut model = savfox_model::find_model_info_for_slug("some-model");
+    let mut model = savfox_model_catalog::find_model_info_for_slug("some-model");
     model.truncation_policy = TruncationPolicyConfig::tokens(10_000);
     let model_info = ModelsManager::apply_config_overrides(model, &config);
 
@@ -43,7 +43,7 @@ async fn tool_output_override_preserves_byte_mode() {
     let mut config = load_default_config_for_test(&savfox_home).await;
     config.tool_output_token_limit = Some(123);
 
-    let mut model = savfox_model::find_model_info_for_slug("some-model");
+    let mut model = savfox_model_catalog::find_model_info_for_slug("some-model");
     model.truncation_policy = TruncationPolicyConfig::bytes(10_000);
     let model_info = ModelsManager::apply_config_overrides(model, &config);
 

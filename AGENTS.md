@@ -34,7 +34,7 @@ cargo test -p savfox-exec
 cargo test -p savfox-app-server
 cargo test -p savfox-app-server-protocol
 cargo test -p savfox-gateway-server
-cargo test -p savfox-api-client
+cargo test -p savfox-llm-client
 cargo test -p savfox-mcp-server
 ```
 
@@ -78,9 +78,9 @@ savfox-cli / savfox-exec / savfox-tui
             savfox-core
       _________|____________
      |         |            |
- protocol   api-client   app-server / mcp-server
+ protocol   llm-client   app-server / mcp-server
      |                        |
- gateway-server -------- gateway-glory
+ gateway-server -------- gateway-web
      |
   channels / cron / web / ws-rpc
 ```
@@ -92,11 +92,11 @@ savfox-cli / savfox-exec / savfox-tui
 - `crates/tui`: the interactive Ratatui/Crossterm UI. This crate has extensive snapshot coverage and its style guide lives in `crates/tui/styles.md`.
 - `crates/core`: the main agent engine. It owns config loading, auth, session management, tool orchestration, sandboxing, MCP integration, skills, memory, review flow, rollouts, and shared session behavior used by all frontends.
 - `crates/protocol`: shared protocol and event types used across `core`, `exec`, `tui`, and app/gateway surfaces. Keep business logic light here.
-- `crates/api-client` and `crates/http-client`: typed wire/API layer for model providers and streaming responses. `core` consumes these rather than embedding HTTP protocol details directly.
+- `crates/llm-client` and `crates/http-client`: typed wire/API layer for model providers and streaming responses. `core` consumes these rather than embedding HTTP protocol details directly.
 - `crates/app-server` and `crates/app-server-protocol`: stdio JSON-RPC server and protocol types for IDE/editor integrations. Current exported protocol types are generated from `src/protocol/common.rs`, `src/protocol/session_history.rs`, and `src/protocol/v1.rs`.
-- `crates/mcp-server` and `crates/rmcp-client`: Savfox as an MCP server plus support for external MCP servers/tools.
+- `crates/mcp-server` and `crates/mcp-client`: Savfox as an MCP server plus support for external MCP servers/tools.
 - `crates/gateway-server`: the remote HTTP/WebSocket gateway built on Salvo. It owns ws-rpc dispatch, auth, cron jobs, channel routing, webchat, browser/voice helpers, session bridging, and gateway-side state.
-- `crates/gateway-glory` and `crates/gateway-shared`: the web frontend and its shared serde types. The built frontend is copied into `crates/gateway-server/static`.
+- `crates/gateway-web` and `crates/gateway-shared`: the web frontend and its shared serde types. The built frontend is copied into `crates/gateway-server/static`.
 - `crates/channels`: channel implementations for external platforms such as Discord, Telegram, Slack, Matrix, Mattermost, Feishu, IRC, Webhook, and others used by the gateway.
 - `crates/memory`, `crates/skill-registry`, `crates/browser-automation`, `crates/network-proxy`, `crates/linux-sandbox`, and `crates/windows-sandbox`: supporting subsystems for long-term memory, skills, browser tooling, network policy, and platform sandboxing.
 - `apps/` and `apps/shared/SavfoxKit`: Apple and Android client surfaces that talk to Savfox services rather than reimplementing the core agent stack.
@@ -127,7 +127,7 @@ savfox-cli / savfox-exec / savfox-tui
 
 - `scripts/build-web.ps1` is the canonical frontend build/sync script.
 - That script fingerprints frontend and locked crates.io Glory/Sapid inputs, skips unnecessary rebuilds, and syncs the generated bundle from the directory reported by Cargo metadata into `crates/gateway-server/static`.
-- When you change `crates/gateway-glory` or `crates/gateway-shared`, verify the web build still succeeds and that the gateway can serve the updated static assets.
+- When you change `crates/gateway-web` or `crates/gateway-shared`, verify the web build still succeeds and that the gateway can serve the updated static assets.
 - `crates/gateway-server/src/ws_rpc` carries a large compatibility-heavy JSON-RPC surface. Preserve existing method names and aliases unless the change explicitly intends to break or version the protocol.
 
 - Prefer existing Sapid widgets for controls, disclosure, menus, loading, cards and code display. Shared helpers should only adapt application state, localization or styling; retain a custom implementation only where the published widget cannot meet a concrete requirement.

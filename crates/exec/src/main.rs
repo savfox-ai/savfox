@@ -10,11 +10,10 @@
 //! This allows us to ship a completely separate set of functionality as part
 //! of the `savfox-exec` binary.
 use clap::Parser;
-use savfox_arg0::arg0_dispatch_or_else;
 use savfox_exec::{Cli, run_main};
 
 fn main() -> anyhow::Result<()> {
-    arg0_dispatch_or_else(|savfox_linux_sandbox_exe| async move {
+    savfox_bootstrap::run(|savfox_linux_sandbox_exe| async move {
         let cli = Cli::parse();
         run_main(cli, savfox_linux_sandbox_exe).await?;
         Ok(())

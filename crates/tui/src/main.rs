@@ -1,5 +1,4 @@
 use clap::Parser;
-use savfox_arg0::arg0_dispatch_or_else;
 use savfox_tui::{Cli, run_main};
 
 #[derive(Parser, Debug)]
@@ -27,7 +26,7 @@ fn print_boxed_summary(lines: &[String]) {
 }
 
 fn main() -> anyhow::Result<()> {
-    arg0_dispatch_or_else(|savfox_linux_sandbox_exe| async move {
+    savfox_bootstrap::run(|savfox_linux_sandbox_exe| async move {
         let cli = TopCli::parse().inner;
         let exit_info = run_main(cli, savfox_linux_sandbox_exe).await?;
         let token_usage = exit_info.token_usage;

@@ -23,7 +23,7 @@ disable-default-metrics-exporter = []
 [dependencies]
 arkret-canonical = { workspace = true }
 savfox-utils = { workspace = true }
-savfox-api-client = { workspace = true }
+savfox-llm-client = { workspace = true }
 savfox-protocol = { workspace = true }
 eventsource-stream = { workspace = true }
 opentelemetry = { workspace = true, features = ["logs", "metrics", "trace"] }

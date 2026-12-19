@@ -1,5 +1,6 @@
 [package]
-name = "app_test_support"
+name = "savfox-app-server-test-support"
+publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,7 +16,7 @@ base64 = { workspace = true }
 jiff = { workspace = true }
 savfox-app-server-protocol = { workspace = true }
 savfox-core = { workspace = true, features = ["test-support"] }
-savfox-model = { workspace = true }
+savfox-model-catalog = { workspace = true }
 savfox-protocol = { workspace = true }
 savfox-utils = { workspace = true, features = ["test-support"] }
 serde = { workspace = true }

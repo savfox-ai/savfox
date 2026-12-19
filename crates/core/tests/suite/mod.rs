@@ -1,6 +1,5 @@
 // Aggregates all former standalone integration tests as modules.
 use ctor::ctor;
-use savfox_arg0::arg0_dispatch;
 use tempfile::TempDir;
 
 // This code runs before any other tests are run.
@@ -10,7 +9,7 @@ use tempfile::TempDir;
 #[ctor]
 pub static SAVFOX_ALIASES_TEMP_DIR: TempDir = unsafe {
     #[allow(clippy::unwrap_used)]
-    arg0_dispatch().unwrap()
+    savfox_bootstrap::initialize().unwrap()
 };
 
 #[cfg(not(target_os = "windows"))]

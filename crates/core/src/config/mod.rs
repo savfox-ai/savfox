@@ -12,13 +12,13 @@ pub use savfox_config::{
     CONFIG_JSON_FILE, CONFIG_TOML_FILE, CONFIG_YAML_FILE, CONFIG_YML_FILE, Constrained,
     ConstraintError, ConstraintResult, channel_store, layers, types,
 };
+use savfox_mcp_client::OAuthCredentialsStoreMode;
 use savfox_protocol::config_types::{
     AltScreenMode, ForcedLoginMethod, ModeKind, Personality, ReasoningSummary, SandboxMode,
     TrustLevel, Verbosity, WebSearchMode, WindowsSandboxLevel,
 };
 use savfox_protocol::openai_models::ReasoningEffort;
 use savfox_protocol::protocol::ToolAccessPolicy;
-use savfox_rmcp_client::OAuthCredentialsStoreMode;
 use savfox_utils::absolute_path::{AbsolutePathBuf, AbsolutePathBufGuard};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

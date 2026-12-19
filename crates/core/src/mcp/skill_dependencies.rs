@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
+use savfox_mcp_client::perform_oauth_login;
 use savfox_protocol::protocol::{AskForApproval, SandboxPolicy};
 use savfox_protocol::request_user_input::{
     RequestUserInputArgs, RequestUserInputQuestion, RequestUserInputQuestionOption,
     RequestUserInputResponse,
 };
-use savfox_rmcp_client::perform_oauth_login;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 

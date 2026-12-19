@@ -1,5 +1,6 @@
 [package]
-name = "core_test_support"
+name = "savfox-core-test-support"
+publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +15,7 @@ anyhow = { workspace = true }
 assert_cmd = { workspace = true }
 base64 = { workspace = true }
 savfox-core = { workspace = true, features = ["test-support"] }
-savfox-model = { workspace = true }
+savfox-model-catalog = { workspace = true }
 savfox-protocol = { workspace = true }
 savfox-utils = { workspace = true, features = ["test-support"] }
 futures = { workspace = true }

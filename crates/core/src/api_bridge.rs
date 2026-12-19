@@ -1,7 +1,7 @@
 use arkret_canonical::Timestamp;
-use savfox_api_client::error::ApiError;
-use savfox_api_client::rate_limits::{parse_promo_message, parse_rate_limit};
-use savfox_api_client::{AuthProvider as ApiAuthProvider, TransportError};
+use savfox_llm_client::error::ApiError;
+use savfox_llm_client::rate_limits::{parse_promo_message, parse_rate_limit};
+use savfox_llm_client::{AuthProvider as ApiAuthProvider, TransportError};
 use serde::Deserialize;
 
 use crate::auth::SavfoxAuth;
@@ -139,7 +139,7 @@ pub fn response_request_id(headers: &http::HeaderMap) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use http::{HeaderMap, HeaderValue, StatusCode};
-    use savfox_api_client::TransportError;
+    use savfox_llm_client::TransportError;
 
     use super::*;
 

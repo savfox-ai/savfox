@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use futures::future::join_all;
-use savfox_protocol::protocol::McpAuthStatus;
-use savfox_rmcp_client::{
+use savfox_mcp_client::{
     OAuthCredentialsStoreMode, determine_streamable_http_auth_status, supports_oauth_login,
 };
+use savfox_protocol::protocol::McpAuthStatus;
 use tracing::warn;
 
 use crate::config::types::{McpServerConfig, McpServerTransportConfig};

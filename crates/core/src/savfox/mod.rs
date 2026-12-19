@@ -12,6 +12,7 @@ use rmcp::model::{
     ListResourceTemplatesResult, ListResourcesResult, PaginatedRequestParams,
     ReadResourceRequestParams, ReadResourceResult, RequestId,
 };
+use savfox_mcp_client::{ElicitationResponse, OAuthCredentialsStoreMode};
 use savfox_otel::OtelManager;
 use savfox_protocol::SessionId;
 use savfox_protocol::approvals::ExecPolicyAmendment;
@@ -31,7 +32,6 @@ use savfox_protocol::protocol::{
 };
 use savfox_protocol::request_user_input::{RequestUserInputArgs, RequestUserInputResponse};
 use savfox_protocol::user_input::UserInput;
-use savfox_rmcp_client::{ElicitationResponse, OAuthCredentialsStoreMode};
 use savfox_utils::readiness::{Readiness, ReadinessFlag};
 use serde_json::{self, Value};
 use tokio::sync::{Mutex, RwLock, oneshot, watch};

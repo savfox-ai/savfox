@@ -19,7 +19,7 @@ workspace = true
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
-savfox-arg0 = { workspace = true }
+savfox-bootstrap = { workspace = true }
 savfox-common = { workspace = true, features = [
     "local-models",
     "config-summary",

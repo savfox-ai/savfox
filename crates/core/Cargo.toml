@@ -31,7 +31,7 @@ jiff = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 jiff-cron = { workspace = true }
 jiff02 = { workspace = true }
-savfox-api-client = { workspace = true }
+savfox-llm-client = { workspace = true }
 savfox-channel-contract = { workspace = true }
 savfox-config = { workspace = true }
 savfox-apply-patch = { workspace = true }
@@ -41,10 +41,10 @@ savfox-file-search = { workspace = true }
 savfox-utils = { workspace = true, features = ["image", "pty"] }
 savfox-keyring-store = { workspace = true }
 savfox-otel = { workspace = true }
-savfox-model = { workspace = true }
+savfox-model-catalog = { workspace = true }
 savfox-protocol = { workspace = true }
-savfox-rmcp-client = { workspace = true }
-savfox-state = { workspace = true }
+savfox-mcp-client = { workspace = true }
+savfox-state-db = { workspace = true }
 savfox-windows-sandbox = { workspace = true }
 dirs = { workspace = true }
 dunce = { workspace = true }
@@ -134,7 +134,7 @@ savfox-utils = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 assert_cmd = { workspace = true }
 assert_matches = { workspace = true }
-savfox-arg0 = { workspace = true }
+savfox-bootstrap = { workspace = true }
 savfox-core = { path = ".", default-features = false, features = [
     "deterministic_process_ids",
 ] }

@@ -29,6 +29,7 @@ _*.md
 crates/gateway-server/static/*
 !crates/gateway-server/static/.gitkeep
 crates/gateway-glory/dist
+crates/gateway-web/dist
 crates/app-server-protocol/schema
 .tmp*
 *.log

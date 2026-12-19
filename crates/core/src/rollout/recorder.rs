@@ -14,7 +14,7 @@ use savfox_protocol::protocol::{
     InitialHistory, ResumedHistory, RolloutItem, RolloutLine, SessionMeta, SessionMetaLine,
     SessionModel, SessionSource,
 };
-use savfox_state::SessionMetadataBuilder;
+use savfox_state_db::SessionMetadataBuilder;
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc::{

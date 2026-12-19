@@ -17,6 +17,9 @@
 #![allow(missing_debug_implementations)]
 #![cfg_attr(test, allow(clippy::manual_let_else, clippy::unwrap_used))]
 
+/// Internal flag for invoking the patch helper through a Savfox executable.
+pub const SAVFOX_APPLY_PATCH_ARG1: &str = "--savfox-run-as-apply-patch";
+
 mod invocation;
 mod parser;
 mod plan;

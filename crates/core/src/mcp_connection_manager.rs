@@ -1,6 +1,6 @@
 //! Connection manager for Model Context Protocol (MCP) servers.
 //!
-//! The [`McpConnectionManager`] owns one [`savfox_rmcp_client::RmcpClient`] per
+//! The [`McpConnectionManager`] owns one [`savfox_mcp_client::RmcpClient`] per
 //! configured server (keyed by the *server name*). It offers convenience
 //! helpers to query the available tools across *all* servers and returns them
 //! in a single aggregated map using the fully-qualified tool name
@@ -20,14 +20,14 @@ use rmcp::model::{
     ListResourcesResult, PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams,
     ReadResourceResult, RequestId, Resource, ResourceTemplate, Tool,
 };
+use savfox_mcp_client::{
+    ElicitationResponse, OAuthCredentialsStoreMode, PendingClient, RmcpClient, SendElicitation,
+};
 use savfox_protocol::approvals::ElicitationRequestEvent;
 use savfox_protocol::mcp::{CallToolResult, RequestId as ProtocolRequestId};
 use savfox_protocol::protocol::{
     Event, EventMsg, McpStartupCompleteEvent, McpStartupFailure, McpStartupStatus,
     McpStartupUpdateEvent, SandboxPolicy,
-};
-use savfox_rmcp_client::{
-    ElicitationResponse, OAuthCredentialsStoreMode, PendingClient, RmcpClient, SendElicitation,
 };
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -881,7 +881,7 @@ async fn initialize_and_discover<T, F>(
     mut list_page: impl FnMut(&T, Option<PaginatedRequestParams>, Option<Duration>) -> F,
 ) -> Result<(T, Vec<ToolInfo>)>
 where
-    F: Future<Output = Result<savfox_rmcp_client::ListToolsWithConnectorIdResult>>,
+    F: Future<Output = Result<savfox_mcp_client::ListToolsWithConnectorIdResult>>,
 {
     let started = tokio::time::Instant::now();
     let initialized = tokio::time::timeout(timeout, initialize)
@@ -954,7 +954,7 @@ async fn list_tools_for_client<F>(
     list_page: impl FnMut(Option<PaginatedRequestParams>, Option<Duration>) -> F,
 ) -> Result<Vec<ToolInfo>>
 where
-    F: std::future::Future<Output = Result<savfox_rmcp_client::ListToolsWithConnectorIdResult>>,
+    F: std::future::Future<Output = Result<savfox_mcp_client::ListToolsWithConnectorIdResult>>,
 {
     let tools = collect_pages("tools/list", timeout, list_page, |page| {
         (page.tools, page.next_cursor)
@@ -1121,7 +1121,7 @@ mod tests {
                 } else {
                     Some("last".into())
                 };
-                Ok(savfox_rmcp_client::ListToolsWithConnectorIdResult {
+                Ok(savfox_mcp_client::ListToolsWithConnectorIdResult {
                     next_cursor,
                     tools: Vec::new(),
                 })
@@ -1168,7 +1168,7 @@ mod tests {
 
     #[tokio::test]
     async fn startup_discovers_later_pages_and_preserves_connector_metadata() {
-        use savfox_rmcp_client::{ListToolsWithConnectorIdResult, ToolWithConnectorId};
+        use savfox_mcp_client::{ListToolsWithConnectorIdResult, ToolWithConnectorId};
         let mut calls = 0;
         let tools = list_tools_for_client(
             "sample",
@@ -1202,7 +1202,7 @@ mod tests {
     #[tokio::test]
     async fn startup_rejects_cursor_cycles_and_times_out_incomplete_discovery() {
         let err = list_tools_for_client("test", None, |_, _| {
-            std::future::ready(Ok(savfox_rmcp_client::ListToolsWithConnectorIdResult {
+            std::future::ready(Ok(savfox_mcp_client::ListToolsWithConnectorIdResult {
                 next_cursor: Some("again".into()),
                 tools: Vec::new(),
             }))

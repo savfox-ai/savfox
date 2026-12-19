@@ -73,7 +73,7 @@ use savfox_core::{
 use savfox_protocol::config_types::{AltScreenMode, SandboxMode, WindowsSandboxLevel};
 use savfox_protocol::openai_models::ReasoningEffort;
 use savfox_protocol::protocol::{RolloutItem, RolloutLine};
-use savfox_state::log_db;
+use savfox_state_db::log_db;
 use serde_json::Value;
 use tracing::error;
 use tracing_appender::non_blocking;
@@ -623,7 +623,7 @@ pub async fn run_main(
     // use RUST_LOG env var, default to info for savfox crates.
     let env_filter = || {
         EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-            EnvFilter::new("savfox_core=info,savfox_tui=info,savfox_rmcp_client=info")
+            EnvFilter::new("savfox_core=info,savfox_tui=info,savfox_mcp_client=info")
         })
     };
 

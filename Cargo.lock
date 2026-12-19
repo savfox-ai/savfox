@@ -303,28 +303,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
-name = "app_test_support"
-version = "0.3.1"
-dependencies = [
- "anyhow",
- "arkret-canonical",
- "base64 0.23.1",
- "core_test_support",
- "jiff 1.1.1",
- "savfox-app-server-protocol",
- "savfox-core",
- "savfox-model",
- "savfox-protocol",
- "savfox-utils",
- "serde",
- "serde_json",
- "shlex 2.0.1",
- "tokio",
- "uuid",
- "wiremock",
-]
-
-[[package]]
 name = "apple-native-keyring-store"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2149,33 +2127,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
-name = "core_test_support"
-version = "0.3.1"
-dependencies = [
- "anyhow",
- "arkret-canonical",
- "assert_cmd",
- "base64 0.23.1",
- "futures",
- "notify",
- "pretty_assertions",
- "regex-lite",
- "reqwest 0.13.5",
- "savfox-core",
- "savfox-model",
- "savfox-protocol",
- "savfox-utils",
- "serde_json",
- "shlex 2.0.1",
- "tempfile",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "walkdir 3.1.1",
- "wiremock",
- "zstd 0.14.5",
-]
-
-[[package]]
 name = "cpubits"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3300,18 +3251,6 @@ dependencies = [
  "hashbag",
  "left-right",
  "smallvec",
-]
-
-[[package]]
-name = "exec_server_test_support"
-version = "0.3.1"
-dependencies = [
- "anyhow",
- "rmcp",
- "savfox-core",
- "savfox-utils",
- "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -6062,25 +6001,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "mcp_test_support"
-version = "0.3.1"
-dependencies = [
- "anyhow",
- "core_test_support",
- "os_info",
- "pretty_assertions",
- "rmcp",
- "savfox-core",
- "savfox-mcp-server",
- "savfox-utils",
- "serde",
- "serde_json",
- "shlex 2.0.1",
- "tokio",
- "wiremock",
 ]
 
 [[package]]
@@ -9861,58 +9781,30 @@ name = "savfox"
 version = "0.3.1"
 
 [[package]]
-name = "savfox-api-client"
-version = "0.3.1"
-dependencies = [
- "anyhow",
- "assert_matches",
- "async-trait",
- "bytes",
- "eventsource-stream",
- "futures",
- "http",
- "pretty_assertions",
- "regex-lite",
- "reqwest 0.13.5",
- "savfox-http-client",
- "savfox-protocol",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-test",
- "tokio-tungstenite 0.30.0",
- "tokio-util",
- "tracing",
- "url",
- "wiremock",
-]
-
-[[package]]
 name = "savfox-app-server"
 version = "0.3.1"
 dependencies = [
  "anyhow",
- "app_test_support",
  "arkret-canonical",
  "async-trait",
  "base64 0.23.1",
- "core_test_support",
  "jiff 1.1.1",
  "os_info",
  "pretty_assertions",
  "rmcp",
  "salvo 2.0.0-rc.3",
  "savfox-app-server-protocol",
- "savfox-arg0",
+ "savfox-app-server-test-support",
+ "savfox-bootstrap",
  "savfox-common",
  "savfox-core",
+ "savfox-core-test-support",
  "savfox-exec-policy",
  "savfox-feedback",
  "savfox-file-search",
  "savfox-login-oauth",
+ "savfox-mcp-client",
  "savfox-protocol",
- "savfox-rmcp-client",
  "savfox-utils",
  "serde",
  "serde_json",
@@ -9964,6 +9856,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "savfox-app-server-test-support"
+version = "0.3.1"
+dependencies = [
+ "anyhow",
+ "arkret-canonical",
+ "base64 0.23.1",
+ "jiff 1.1.1",
+ "savfox-app-server-protocol",
+ "savfox-core",
+ "savfox-core-test-support",
+ "savfox-model-catalog",
+ "savfox-protocol",
+ "savfox-utils",
+ "serde",
+ "serde_json",
+ "shlex 2.0.1",
+ "tokio",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
 name = "savfox-apply-patch"
 version = "0.3.1"
 dependencies = [
@@ -9980,14 +9894,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "savfox-arg0"
+name = "savfox-bootstrap"
 version = "0.3.1"
 dependencies = [
  "anyhow",
  "dotenvy",
  "savfox-apply-patch",
- "savfox-core",
  "savfox-linux-sandbox",
+ "savfox-utils",
  "tempfile",
  "tokio",
 ]
@@ -10097,7 +10011,7 @@ dependencies = [
  "reqwest 0.13.5",
  "savfox-app-server",
  "savfox-app-server-protocol",
- "savfox-arg0",
+ "savfox-bootstrap",
  "savfox-common",
  "savfox-core",
  "savfox-exec",
@@ -10105,9 +10019,9 @@ dependencies = [
  "savfox-gateway-server",
  "savfox-http-client",
  "savfox-login-oauth",
+ "savfox-mcp-client",
  "savfox-mcp-server",
  "savfox-protocol",
- "savfox-rmcp-client",
  "savfox-stdio-to-uds",
  "savfox-tui",
  "savfox-utils",
@@ -10188,7 +10102,6 @@ dependencies = [
  "chardetng 1.0.0",
  "clap",
  "core-foundation",
- "core_test_support",
  "ctor",
  "dirs",
  "dunce",
@@ -10224,22 +10137,23 @@ dependencies = [
  "reqwest 0.13.5",
  "rmcp",
  "rustls",
- "savfox-api-client",
  "savfox-apply-patch",
- "savfox-arg0",
+ "savfox-bootstrap",
  "savfox-channel-contract",
  "savfox-config",
  "savfox-core",
+ "savfox-core-test-support",
  "savfox-exec-policy",
  "savfox-file-search",
  "savfox-http-client",
  "savfox-keyring-store",
  "savfox-linux-sandbox",
- "savfox-model",
+ "savfox-llm-client",
+ "savfox-mcp-client",
+ "savfox-model-catalog",
  "savfox-otel",
  "savfox-protocol",
- "savfox-rmcp-client",
- "savfox-state",
+ "savfox-state-db",
  "savfox-utils",
  "savfox-windows-sandbox",
  "schemars 1.2.3",
@@ -10279,6 +10193,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "savfox-core-test-support"
+version = "0.3.1"
+dependencies = [
+ "anyhow",
+ "arkret-canonical",
+ "assert_cmd",
+ "base64 0.23.1",
+ "futures",
+ "notify",
+ "pretty_assertions",
+ "regex-lite",
+ "reqwest 0.13.5",
+ "savfox-core",
+ "savfox-model-catalog",
+ "savfox-protocol",
+ "savfox-utils",
+ "serde_json",
+ "shlex 2.0.1",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "walkdir 3.1.1",
+ "wiremock",
+ "zstd 0.14.5",
+]
+
+[[package]]
 name = "savfox-debug-client"
 version = "0.3.1"
 dependencies = [
@@ -10297,15 +10238,15 @@ dependencies = [
  "anyhow",
  "assert_cmd",
  "clap",
- "core_test_support",
  "libc",
  "owo-colors",
  "predicates",
  "pretty_assertions",
  "rmcp",
- "savfox-arg0",
+ "savfox-bootstrap",
  "savfox-common",
  "savfox-core",
+ "savfox-core-test-support",
  "savfox-protocol",
  "savfox-utils",
  "serde",
@@ -10337,33 +10278,6 @@ dependencies = [
  "starlark",
  "tempfile",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "savfox-exec-server"
-version = "0.3.1"
-dependencies = [
- "anyhow",
- "async-trait",
- "clap",
- "exec_server_test_support",
- "libc",
- "maplit",
- "path-absolutize",
- "pretty_assertions",
- "rmcp",
- "savfox-core",
- "savfox-exec-policy",
- "savfox-utils",
- "serde",
- "serde_json",
- "shlex 2.0.1",
- "socket2",
- "tempfile",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -10401,36 +10315,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
-]
-
-[[package]]
-name = "savfox-gateway-glory"
-version = "0.3.1"
-dependencies = [
- "arkret-canonical",
- "arkret-models-collaboration",
- "arkret-wire",
- "base64 0.23.1",
- "console_error_panic_hook",
- "futures",
- "glory",
- "hex",
- "hmac 0.13.0",
- "js-sys",
- "kartis",
- "pulldown-cmark",
- "regex-lite",
- "sapid",
- "savfox-gateway-shared",
- "savfox-utils",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "toml 1.1.8+spec-1.1.0",
- "uuid",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]
@@ -10483,7 +10367,7 @@ dependencies = [
  "savfox-keyring-store",
  "savfox-login-oauth",
  "savfox-memory",
- "savfox-model",
+ "savfox-model-catalog",
  "savfox-otel",
  "savfox-protocol",
  "savfox-skill-registry",
@@ -10517,6 +10401,36 @@ dependencies = [
  "arkret-wire",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "savfox-gateway-web"
+version = "0.3.1"
+dependencies = [
+ "arkret-canonical",
+ "arkret-models-collaboration",
+ "arkret-wire",
+ "base64 0.23.1",
+ "console_error_panic_hook",
+ "futures",
+ "glory",
+ "hex",
+ "hmac 0.13.0",
+ "js-sys",
+ "kartis",
+ "pulldown-cmark",
+ "regex-lite",
+ "sapid",
+ "savfox-gateway-shared",
+ "savfox-utils",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "toml 1.1.8+spec-1.1.0",
+ "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -10573,12 +10487,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "savfox-llm-client"
+version = "0.3.1"
+dependencies = [
+ "anyhow",
+ "assert_matches",
+ "async-trait",
+ "bytes",
+ "eventsource-stream",
+ "futures",
+ "http",
+ "pretty_assertions",
+ "regex-lite",
+ "reqwest 0.13.5",
+ "savfox-http-client",
+ "savfox-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-test",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
+ "tracing",
+ "url",
+ "wiremock",
+]
+
+[[package]]
 name = "savfox-lmstudio"
 version = "0.3.1"
 dependencies = [
- "core_test_support",
  "reqwest 0.13.5",
  "savfox-core",
+ "savfox-core-test-support",
  "serde_json",
  "tokio",
  "tracing",
@@ -10593,11 +10535,11 @@ dependencies = [
  "anyhow",
  "arkret-canonical",
  "base64 0.23.1",
- "core_test_support",
  "rand 0.10.5",
  "reqwest 0.13.5",
  "savfox-app-server-protocol",
  "savfox-core",
+ "savfox-core-test-support",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -10611,18 +10553,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "savfox-mcp-client"
+version = "0.3.1"
+dependencies = [
+ "anyhow",
+ "futures",
+ "keyring-core",
+ "oauth2",
+ "pretty_assertions",
+ "reqwest 0.13.5",
+ "rmcp",
+ "salvo 2.0.0-rc.3",
+ "savfox-keyring-store",
+ "savfox-protocol",
+ "savfox-utils",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "sha2 0.11.3",
+ "tempfile",
+ "tiny_http",
+ "tokio",
+ "tracing",
+ "urlencoding",
+ "webbrowser",
+ "which",
+]
+
+[[package]]
 name = "savfox-mcp-server"
 version = "0.3.1"
 dependencies = [
  "anyhow",
- "core_test_support",
- "mcp_test_support",
  "os_info",
  "pretty_assertions",
  "rmcp",
- "savfox-arg0",
+ "savfox-bootstrap",
  "savfox-common",
  "savfox-core",
+ "savfox-core-test-support",
+ "savfox-mcp-server-test-support",
  "savfox-protocol",
  "savfox-utils",
  "schemars 1.2.3",
@@ -10633,6 +10604,25 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "wiremock",
+]
+
+[[package]]
+name = "savfox-mcp-server-test-support"
+version = "0.3.1"
+dependencies = [
+ "anyhow",
+ "os_info",
+ "pretty_assertions",
+ "rmcp",
+ "savfox-core",
+ "savfox-core-test-support",
+ "savfox-mcp-server",
+ "savfox-utils",
+ "serde",
+ "serde_json",
+ "shlex 2.0.1",
+ "tokio",
  "wiremock",
 ]
 
@@ -10662,7 +10652,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "savfox-model"
+name = "savfox-model-catalog"
 version = "0.3.1"
 dependencies = [
  "savfox-protocol",
@@ -10708,11 +10698,11 @@ dependencies = [
  "assert_matches",
  "async-stream",
  "bytes",
- "core_test_support",
  "futures",
  "pretty_assertions",
  "reqwest 0.13.5",
  "savfox-core",
+ "savfox-core-test-support",
  "semver",
  "serde_json",
  "tokio",
@@ -10734,7 +10724,7 @@ dependencies = [
  "opentelemetry_sdk",
  "pretty_assertions",
  "reqwest 0.13.5",
- "savfox-api-client",
+ "savfox-llm-client",
  "savfox-protocol",
  "savfox-utils",
  "serde",
@@ -10768,32 +10758,42 @@ dependencies = [
 ]
 
 [[package]]
-name = "savfox-rmcp-client"
+name = "savfox-shell-exec-server"
 version = "0.3.1"
 dependencies = [
  "anyhow",
- "futures",
- "keyring-core",
- "oauth2",
+ "async-trait",
+ "clap",
+ "libc",
+ "maplit",
+ "path-absolutize",
  "pretty_assertions",
- "reqwest 0.13.5",
  "rmcp",
- "salvo 2.0.0-rc.3",
- "savfox-keyring-store",
- "savfox-protocol",
+ "savfox-core",
+ "savfox-exec-policy",
+ "savfox-shell-exec-server-test-support",
  "savfox-utils",
- "schemars 1.2.3",
  "serde",
  "serde_json",
- "serial_test",
- "sha2 0.11.3",
+ "shlex 2.0.1",
+ "socket2",
  "tempfile",
- "tiny_http",
  "tokio",
+ "tokio-util",
  "tracing",
- "urlencoding",
- "webbrowser",
- "which",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "savfox-shell-exec-server-test-support"
+version = "0.3.1"
+dependencies = [
+ "anyhow",
+ "rmcp",
+ "savfox-core",
+ "savfox-utils",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -10822,7 +10822,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "savfox-state"
+name = "savfox-state-db"
 version = "0.3.1"
 dependencies = [
  "anyhow",
@@ -10893,7 +10893,7 @@ dependencies = [
  "reqwest 0.13.5",
  "rmcp",
  "savfox-app-server-protocol",
- "savfox-arg0",
+ "savfox-bootstrap",
  "savfox-cli",
  "savfox-common",
  "savfox-core",
@@ -10903,7 +10903,7 @@ dependencies = [
  "savfox-otel",
  "savfox-protocol",
  "savfox-skill-registry",
- "savfox-state",
+ "savfox-state-db",
  "savfox-utils",
  "savfox-windows-sandbox",
  "serde",

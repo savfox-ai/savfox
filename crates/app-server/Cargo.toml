@@ -20,7 +20,7 @@ workspace = true
 arkret-canonical = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-savfox-arg0 = { workspace = true }
+savfox-bootstrap = { workspace = true }
 savfox-common = { workspace = true, features = ["service"] }
 savfox-core = { workspace = true }
 savfox-file-search = { workspace = true }
@@ -28,7 +28,7 @@ savfox-login-oauth = { workspace = true }
 savfox-protocol = { workspace = true }
 savfox-app-server-protocol = { workspace = true }
 savfox-feedback = { workspace = true }
-savfox-rmcp-client = { workspace = true }
+savfox-mcp-client = { workspace = true }
 savfox-utils = { workspace = true }
 jiff = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

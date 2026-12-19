@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures::Stream;
-pub use savfox_api_client::common::ResponseEvent;
+pub use savfox_llm_client::common::ResponseEvent;
 use savfox_protocol::models::{BaseInstructions, ResponseItem};
 use serde::Deserialize;
 use serde_json::Value;
@@ -233,8 +233,8 @@ impl Stream for ResponseStream {
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
-    use savfox_api_client::common::{OpenAiVerbosity, TextControls};
-    use savfox_api_client::{ResponsesApiRequest, create_text_param_for_request};
+    use savfox_llm_client::common::{OpenAiVerbosity, TextControls};
+    use savfox_llm_client::{ResponsesApiRequest, create_text_param_for_request};
 
     use super::*;
 

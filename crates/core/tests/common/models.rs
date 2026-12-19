@@ -26,7 +26,7 @@ pub fn test_catalog() -> Vec<ModelInfo> {
     .into_iter()
     .enumerate()
     .map(|(priority, slug)| {
-        let mut model = savfox_model::find_model_info_for_slug(slug);
+        let mut model = savfox_model_catalog::find_model_info_for_slug(slug);
         model.used_fallback_model_metadata = false;
         model.visibility = ModelVisibility::List;
         model.priority = i32::try_from(priority).expect("small test catalog");
