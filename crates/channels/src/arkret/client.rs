@@ -2987,10 +2987,7 @@ mod tests {
         assert!(wire.get("device_id").is_none());
         assert_eq!(request.agent_key_authorization_ref, authorization_event());
         assert!(wire.get("dpop_binding_proof").is_none());
-        assert_eq!(
-            request.proof.holder_jkt.as_str(),
-            state.dpop_jkt.as_str()
-        );
+        assert_eq!(request.proof.holder_jkt.as_str(), state.dpop_jkt.as_str());
         let mut tampered = request.proof;
         tampered.request_canonical_digest =
             arkret::Hash::new(arkret::canonical::canonical_sha256(&"changed request").unwrap())

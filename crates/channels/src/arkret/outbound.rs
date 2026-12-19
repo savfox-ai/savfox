@@ -103,7 +103,8 @@ pub fn sign_outbound_event<S: EventSigner + ?Sized>(
         .and_then(|(did, _)| Did::new(did.to_owned()).ok())
         .and_then(|did| project_did_to_core_id(&did).ok());
     anyhow::ensure!(
-        event.actual_signer().signing_principal_id().is_some() && controller.as_ref() == event.actual_signer().signing_principal_id(),
+        event.actual_signer().signing_principal_id().is_some()
+            && controller.as_ref() == event.actual_signer().signing_principal_id(),
         "outbound producer proof signer does not match the Event actor"
     );
     sign_event(event, signer, SignEventOptions::new()).map_err(anyhow::Error::from)?;

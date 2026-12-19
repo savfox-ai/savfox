@@ -105,7 +105,10 @@ pub enum ArkretInboundEventOutcome {
 // Preserve the complete keyless identity in presentation/routing data.
 // Authority checks continue to use sender_actor_id and the original producer proof.
 fn sender_routing_id(actor: &arkret::ActorId) -> String {
-    actor.signing_principal_id().map(ToString::to_string).unwrap_or_else(|| actor.to_string())
+    actor
+        .signing_principal_id()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| actor.to_string())
 }
 
 /// Extract a `ak.message.create` Event payload into a savfox inbound command.
