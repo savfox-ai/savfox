@@ -61,7 +61,7 @@ rand = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true }
 hex = { workspace = true, features = ["alloc"] }
 hmac = { workspace = true }
-reqwest = { workspace = true }
+reqwest = { workspace = true, features = ["json"] }
 savfox-channel-contract = { workspace = true }
 savfox-config = { workspace = true }
 savfox-keyring-store = { workspace = true, optional = true }
