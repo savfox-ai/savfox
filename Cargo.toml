@@ -1,4 +1,6 @@
 [workspace]
+# Old web builds can leave ignored dist/ and target/ directories after the rename.
+exclude = ["crates/gateway-glory"]
 members = [
     "crates/*",
     "crates/utils",

@@ -4,7 +4,9 @@ target/
 docs/
 deploy/
 .github/
+crates/gateway-glory/target/
 crates/gateway-web/target/
+crates/gateway-glory/dist/
 crates/gateway-web/dist/
 crates/gateway-server/static/*
 !crates/gateway-server/static/.gitkeep
