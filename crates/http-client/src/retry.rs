@@ -164,20 +164,28 @@ mod tests {
 
     #[test]
     fn accepts_legacy_http_dates() {
-        let expected = "1994-11-06T08:49:37Z".parse::<Timestamp>().unwrap();
+        let expected = "1994-11-06T08:49:37Z"
+            .parse::<Timestamp>()
+            .expect("valid test timestamp");
         for date in ["Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994"] {
             assert_eq!(parse_http_date(date), Some(expected));
         }
         assert_eq!(
             parse_http_date("Tuesday, 01-Jan-69 00:00:00 GMT"),
-            Some("2069-01-01T00:00:00Z".parse().unwrap())
+            Some(
+                "2069-01-01T00:00:00Z"
+                    .parse()
+                    .expect("valid test timestamp")
+            )
         );
     }
 
     #[test]
     fn retry_after_parses_http_dates_and_ignores_invalid_values() {
         let date = "Wed, 21 Oct 2015 07:28:00 GMT";
-        let deadline = "2015-10-21T07:28:00Z".parse::<Timestamp>().unwrap();
+        let deadline = "2015-10-21T07:28:00Z"
+            .parse::<Timestamp>()
+            .expect("valid test timestamp");
         let err = response(StatusCode::TOO_MANY_REQUESTS, date);
         assert_eq!(
             rate_limit_retry_after(&err, deadline - Duration::from_secs(7)),
