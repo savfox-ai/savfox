@@ -8,11 +8,11 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use http::{HeaderMap, StatusCode};
 use pretty_assertions::assert_eq;
+use savfox_http_client::{HttpTransport, Request, Response, StreamResponse, TransportError};
 use savfox_llm_client::requests::responses::Compression;
 use savfox_llm_client::{
     AuthProvider, ChatClient, Provider, ResponsesClient, ResponsesOptions, WireApi,
 };
-use savfox_http_client::{HttpTransport, Request, Response, StreamResponse, TransportError};
 use savfox_protocol::models::{ContentItem, ResponseItem};
 use serde_json::Value;
 

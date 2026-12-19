@@ -6,11 +6,11 @@ use bytes::Bytes;
 use futures::StreamExt;
 use http::{HeaderMap, StatusCode};
 use pretty_assertions::assert_eq;
+use savfox_http_client::{HttpTransport, Request, Response, StreamResponse, TransportError};
 use savfox_llm_client::requests::responses::Compression;
 use savfox_llm_client::{
     AggregateStreamExt, AuthProvider, Provider, ResponseEvent, ResponsesClient, WireApi,
 };
-use savfox_http_client::{HttpTransport, Request, Response, StreamResponse, TransportError};
 use savfox_protocol::models::{ContentItem, ResponseItem};
 use serde_json::Value;
 
