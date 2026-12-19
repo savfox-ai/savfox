@@ -211,9 +211,8 @@ impl AgentSessionGrantTransport {
             || state.expires_at != outcome.expires_at
             || state.audience_id != outcome.audience_id
             || state.granted_scope != outcome.granted_scope
-            || state.session_public_key.as_deref() != Some(outcome.session_public_key.as_str())
-            || state.dpop_jkt.as_deref()
-                != Some(outcome.session_public_key.thumbprint_sha256()?.as_str())
+            || state.session_public_key != outcome.session_public_key.as_str()
+            || state.dpop_jkt != outcome.session_public_key.thumbprint_sha256()?
         {
             return Err(garth::Error::Protocol(
                 "Agent state differs from its authenticated public issuance".into(),
@@ -629,7 +628,7 @@ impl AuthenticatedTransportFactory for AgentAuthenticatedTransportFactory {
         let source = self.session_transport.accepted_state(state)?;
         if source.request.agent_key_authorization_ref != self.agent_key_authorization_ref
             || source.request.proof.verification_method != self.verification_method
-            || state.dpop_jkt.as_deref() != Some(self.dpop_jkt.as_str())
+            || state.dpop_jkt != self.dpop_jkt
         {
             return Err(garth::Error::Protocol(
                 "Agent observation has another runtime authorization or DPoP key".into(),
@@ -684,7 +683,7 @@ impl AuthenticatedTransportFactory for AgentAuthenticatedTransportFactory {
         let source = self.session_transport.accepted_state(state)?;
         if source.request.agent_key_authorization_ref != self.agent_key_authorization_ref
             || source.request.proof.verification_method != self.verification_method
-            || state.dpop_jkt.as_deref() != Some(self.dpop_jkt.as_str())
+            || state.dpop_jkt != self.dpop_jkt
         {
             return Err(garth::Error::Protocol(
                 "Agent refresh differs from its original runtime binding".into(),
@@ -2468,8 +2467,8 @@ mod tests {
                     ),
                     audience_id: issuer,
                     granted_scope,
-                    session_public_key: Some(jwk.clone().into_string()),
-                    dpop_jkt: Some(jwk.thumbprint_sha256().unwrap()),
+                    session_public_key: jwk.clone().into_string(),
+                    dpop_jkt: jwk.thumbprint_sha256().unwrap(),
                     pending_refresh: None,
                 }
             })
@@ -2530,7 +2529,7 @@ mod tests {
             expires_at: state.expires_at,
             session_grant_id: state.grant_ref.id.clone(),
             session_public_key: arkret::CanonicalSessionPublicJwk::new(
-                state.session_public_key.clone().unwrap(),
+                state.session_public_key.clone(),
             )
             .unwrap(),
             audience_id: state.audience_id.clone(),
@@ -2571,7 +2570,7 @@ mod tests {
             agent_key_authorization_ref: authorization_event(),
             runtime_signing_key: Arc::new(signing_key()),
             dpop_signing_key: Arc::new(SigningKey::from_bytes(&[44; 32])),
-            dpop_jkt: agent_session_state().dpop_jkt.clone().unwrap(),
+            dpop_jkt: agent_session_state().dpop_jkt.clone(),
             verification_method: DidUrl::new("did:web:agent.example#runtime-1").unwrap(),
             requested_scope: agent_session_state().granted_scope.clone(),
             session_transport: test_session_transport(),
@@ -2594,7 +2593,7 @@ mod tests {
             agent_key_authorization_ref: authorization_event(),
             runtime_signing_key: Arc::new(signing_key()),
             dpop_signing_key: Arc::new(SigningKey::from_bytes(&[44; 32])),
-            dpop_jkt: agent_session_state().dpop_jkt.clone().unwrap(),
+            dpop_jkt: agent_session_state().dpop_jkt.clone(),
             verification_method: DidUrl::new("did:web:agent.example#runtime-1").unwrap(),
             requested_scope: requested_scope.clone(),
             session_transport: test_session_transport(),
@@ -2821,8 +2820,8 @@ mod tests {
                 expires_at: outcome.expires_at,
                 audience_id: outcome.audience_id.clone(),
                 granted_scope: outcome.granted_scope.clone(),
-                session_public_key: Some(outcome.session_public_key.clone().into_string()),
-                dpop_jkt: Some(outcome.session_public_key.thumbprint_sha256().unwrap()),
+                session_public_key: outcome.session_public_key.clone().into_string(),
+                dpop_jkt: outcome.session_public_key.thumbprint_sha256().unwrap(),
                 pending_refresh: None,
             }
         }
@@ -2957,7 +2956,7 @@ mod tests {
                 track_names: Vec::new(),
             },
             AgentSessionGrantTarget {
-                holder_jkt: state.dpop_jkt.clone().unwrap(),
+                holder_jkt: state.dpop_jkt.clone(),
                 issuer_id: state.grant_ref.issuer_id.clone(),
                 canonical_target_uri: format!("https://arkret.example.org{SESSION_GRANT_PATH}"),
             },
@@ -2990,7 +2989,7 @@ mod tests {
         assert!(wire.get("dpop_binding_proof").is_none());
         assert_eq!(
             request.proof.holder_jkt.as_str(),
-            state.dpop_jkt.as_deref().unwrap()
+            state.dpop_jkt.as_str()
         );
         let mut tampered = request.proof;
         tampered.request_canonical_digest =
@@ -3014,7 +3013,7 @@ mod tests {
             agent_key_authorization_ref: authorization_event(),
             runtime_signing_key: Arc::new(signing_key()),
             dpop_signing_key: Arc::new(SigningKey::from_bytes(&[44; 32])),
-            dpop_jkt: agent_session_state().dpop_jkt.clone().unwrap(),
+            dpop_jkt: agent_session_state().dpop_jkt.clone(),
             verification_method: DidUrl::new("did:web:agent.example#runtime-1").unwrap(),
             requested_scope: savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap(),
             session_transport: test_session_transport(),

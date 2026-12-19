@@ -6578,6 +6578,9 @@ mod tests {
             DidCoreId::new(account.principal_id.clone()).unwrap(),
             DidCoreId::new("ak:did_core:webvh:z6mkfixture:service.example").unwrap(),
         );
+        let fixture_key = ed25519_dalek::SigningKey::from_bytes(&[17; 32]);
+        let public = arkret::signatures::JsonWebKey::from_ed25519_verifying_key(&fixture_key.verifying_key());
+        let public = arkret::CanonicalSessionPublicJwk::new(arkret_canonical::canonical_json_string(&public).unwrap()).unwrap();
         let mut state = garth::SessionGrantState {
             account_id: arkret::AccountId::new(
                 DidCoreId::new(account.principal_id.clone()).unwrap(),
@@ -6600,8 +6603,8 @@ mod tests {
                 .filter(|action| ServiceOperationId::from_wire(action).is_some())
                 .cloned()
                 .collect(),
-            session_public_key: None,
-            dpop_jkt: Some("test-jkt".to_owned()),
+            session_public_key: public.as_str().to_owned(),
+            dpop_jkt: public.thumbprint_sha256().unwrap(),
             pending_refresh: None,
         };
         let granted_operations = state.granted_scope.clone();
