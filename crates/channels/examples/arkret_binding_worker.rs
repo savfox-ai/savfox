@@ -42,6 +42,9 @@ async fn run() -> Result<()> {
         .as_str()
         .context("target base_url missing")?
         .to_owned();
+    let auth_base_url = input["auth_base_url"]
+        .as_str()
+        .context("target auth_base_url missing")?;
     let service_id: arkret::DidCoreId = serde_json::from_value(input["service_id"].clone())?;
     let agent_id: arkret::DidCoreId = serde_json::from_value(input["agent_id"].clone())?;
     let controller: arkret::AccountId = serde_json::from_value(input["controller"].clone())?;
@@ -125,6 +128,7 @@ async fn run() -> Result<()> {
             let mut channel_json = json!({
                 "mode": "agent",
                 "baseUrl": base_url,
+                "authBaseUrl": auth_base_url,
                 "serviceId": service_id,
                 "agentId": agent_id,
                 "principalControlRealmId": principal_control_realm_id,
