@@ -496,6 +496,11 @@ impl ArkretChannelConfig {
 }
 
 impl ArkretAccountConfig {
+    /// Echo suppression requires the original Account actor, including its Station.
+    pub fn is_own_actor(&self, actor: Option<&arkret::ActorId>) -> bool {
+        actor.and_then(arkret::ActorId::as_account_id) == Some(&self.actor_account_id)
+    }
+
     #[must_use]
     pub fn has_requested_scope(&self, action: &str) -> bool {
         self.requested_scope.iter().any(|scope| scope == action)
@@ -1512,10 +1517,14 @@ mod strict_tests {
     }
 
     #[test]
-    fn agent_endpoint_derivation_is_stable_across_pairing_components() {
+    fn agent_endpoint_derivation_is_stable_for_principal_station_and_key_slot() {
         assert_eq!(
-            derive_arkret_device_id(&["did:webvh:example.org:agents:support", "pair-123",]),
-            "ak:device:af5d87e9-102d-765f-91ea-f649575db582"
+            derive_arkret_device_id(&[
+                "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+                "ak:did_core:web:station.example",
+                "default"
+            ]),
+            "ak:device:a4cdf2e0-bcea-7fed-b758-495416125295"
         );
     }
 
@@ -2004,7 +2013,8 @@ mod strict_tests {
         let key_ref = super::super::signer::ArkretKeyRef::InlineSeedBase64 {
             value: STANDARD_NO_PAD.encode([7_u8; 32]),
         };
-        let verification_method = "did:webvh:example.org:agents:bb#ak:device:test";
+        let verification_method =
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1";
         let public_key =
             super::super::signer::ed25519_runtime_public_key(&key_ref, verification_method)
                 .expect("runtime public key");

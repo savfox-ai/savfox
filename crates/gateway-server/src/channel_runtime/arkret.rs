@@ -3424,7 +3424,7 @@ async fn handle_parsed_account_events(
                 crate::arkret_delivery::RemoteContextEvent {
                     event_id: event.event_id.clone(),
                     sender_did: event.sender_did.clone(),
-                    sender_kind: if event.sender_did.eq_ignore_ascii_case(&account.principal_id) {
+                    sender_kind: if account.is_own_actor(event.sender_actor_id.as_ref()) {
                         "agent".to_owned()
                     } else {
                         "human".to_owned()
@@ -3435,10 +3435,7 @@ async fn handle_parsed_account_events(
             )
             .await?;
         }
-        if event
-            .sender_did
-            .eq_ignore_ascii_case(account.principal_id.trim())
-        {
+        if account.is_own_actor(event.sender_actor_id.as_ref()) {
             if inbound_mode == AccountInboundMode::Trigger {
                 let _ = crate::arkret_delivery::ArkretExecutionBindingStore::new(
                     &gateway_channel.config().savfox_home,
@@ -3713,7 +3710,7 @@ async fn dispatch_authorized_agent_event(
     // DIDs carry no external-bot localpart convention, but we can at least mark
     // the account's own DID as SelfBot so the runtime never replies to its own
     // echoed messages.
-    let sender_kind = if sender.eq_ignore_ascii_case(account.principal_id.trim()) {
+    let sender_kind = if account.is_own_actor(event.sender_actor_id.as_ref()) {
         runtime::SenderKind::SelfBot
     } else {
         runtime::SenderKind::Human
@@ -3878,7 +3875,7 @@ async fn try_handle_protected_account_event(
     {
         return Ok(false);
     }
-    if arkret_sender_is_account_principal(skipped.sender_did.as_deref(), account)
+    if account.is_own_actor(skipped.sender_actor_id.as_ref())
         && inbound_mode != AccountInboundMode::Hydrate
     {
         if inbound_mode == AccountInboundMode::Trigger
@@ -4189,7 +4186,7 @@ async fn handle_account_content(
                 crate::arkret_delivery::RemoteContextEvent {
                     event_id: event_id.clone(),
                     sender_did: sender_did.clone(),
-                    sender_kind: if sender_did.eq_ignore_ascii_case(&account.principal_id) {
+                    sender_kind: if account.is_own_actor(skipped.sender_actor_id.as_ref()) {
                         "agent".to_owned()
                     } else {
                         "human".to_owned()
@@ -4771,13 +4768,6 @@ async fn consume_sidecar_exchange_binding(
             Ok(SidecarConsumeOutcome::Execute(context, route))
         }
     }
-}
-
-fn arkret_sender_is_account_principal(
-    sender_did: Option<&str>,
-    account: &ArkretAccountConfig,
-) -> bool {
-    sender_did.is_some_and(|sender| sender.eq_ignore_ascii_case(account.principal_id.trim()))
 }
 
 fn record_account_unable_to_decrypt(
@@ -5604,9 +5594,12 @@ mod tests {
         ArkretAccountConfig {
             mode: savfox_channels::arkret::ArkretAccountMode::Agent,
             id: "support".into(),
-            principal_id: "ak:did_core:webvh:z6mkfixture:agent.example".into(),
+            principal_id: "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG".into(),
             actor_account_id: arkret::AccountId::new(
-                arkret::DidCoreId::new("ak:did_core:webvh:z6mkfixture:agent.example").unwrap(),
+                arkret::DidCoreId::new(
+                    "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+                )
+                .unwrap(),
                 arkret::DidCoreId::new("ak:did_core:webvh:z6mkfixture:station.example").unwrap(),
             ),
             device_id: "ak:device:01904100-0000-7000-8000-000000000001".into(),
@@ -5638,12 +5631,13 @@ mod tests {
 
     fn queued_message_fixture() -> (ArkretAccountConfig, arkret::Event) {
         let mut account = make_account();
-        account.principal_id = "ak:did_core:web:agent.example".to_owned();
+        account.principal_id =
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG".to_owned();
         account.actor_account_id = arkret::AccountId::new(
             DidCoreId::new(account.principal_id.clone()).unwrap(),
             DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         );
-        let method = "did:web:agent.example#runtime-1";
+        let method = "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1";
         account.verification_method = Some(method.to_owned());
         account.authorized_event_ref =
             Some(EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [2; 32]).to_string());
@@ -6428,19 +6422,17 @@ mod tests {
     fn encrypted_account_self_echo_is_identified_before_mls_decrypt() {
         let account = make_account();
 
-        assert!(arkret_sender_is_account_principal(
-            Some("ak:did_core:webvh:z6mkfixture:agent.example"),
-            &account,
-        ));
-        assert!(arkret_sender_is_account_principal(
-            Some("AK:DID_CORE:WEBVH:Z6MKFIXTURE:AGENT.EXAMPLE"),
-            &account,
-        ));
-        assert!(!arkret_sender_is_account_principal(
-            Some("ak:did_core:webvh:z6mkfixture:controller.example"),
-            &account,
-        ));
-        assert!(!arkret_sender_is_account_principal(None, &account));
+        let own = account.actor_account_id.clone();
+        assert!(account.is_own_actor(Some(&arkret::ActorId::account(own.clone()))));
+        let mut other = own.clone();
+        other.station_id = arkret::DidCoreId::new("ak:did_core:web:other.example").unwrap();
+        assert!(!account.is_own_actor(Some(&arkret::ActorId::account(other))));
+        let mut changed = own.clone();
+        changed.principal_id =
+            arkret::DidCoreId::new(own.principal_id.as_str().replace("Uje", "uje")).unwrap();
+        assert!(!account.is_own_actor(Some(&arkret::ActorId::account(changed))));
+        assert!(!account.is_own_actor(Some(&arkret::ActorId::service(own.principal_id))));
+        assert!(!account.is_own_actor(None));
     }
 
     #[test]
@@ -6580,7 +6572,8 @@ mod tests {
     #[test]
     fn agent_scope_refreshed_grant_preserves_exact_runtime_identity_and_scope() {
         let mut account = make_account();
-        account.principal_id = "ak:did_core:webvh:z6mkfixture:agent.example".to_owned();
+        account.principal_id =
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG".to_owned();
         account.requested_scope = savfox_channels::arkret::default_agent_runtime_scope().unwrap();
         account.actor_account_id = arkret::AccountId::new(
             DidCoreId::new(account.principal_id.clone()).unwrap(),
@@ -6813,7 +6806,7 @@ mod tests {
         let mut authored = savfox_channels::arkret::finalize_outbound_event(event).unwrap();
         let signer = arkret::signatures::Ed25519DetachedJwsSigner::new(
             ed25519_dalek::SigningKey::from_bytes(&[73; 32]),
-            "did:web:agent.example#runtime-1",
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
         );
         savfox_channels::arkret::sign_outbound_event(&mut authored, &signer).unwrap();
         let event = authored.into_event();
@@ -6862,7 +6855,10 @@ mod tests {
             track_name: "discussion".to_owned(),
             body: "final user-visible reply".to_owned(),
             actor_account_id: arkret::AccountId::new(
-                arkret::DidCoreId::new("ak:did_core:webvh:z6mkfixture:agent.example").unwrap(),
+                arkret::DidCoreId::new(
+                    "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+                )
+                .unwrap(),
                 arkret::DidCoreId::new("ak:did_core:webvh:z6mkfixture:station.example").unwrap(),
             ),
             thread_root_id: None,
@@ -6948,8 +6944,12 @@ mod tests {
 
     #[test]
     fn keypackage_upload_uses_sdk_batch_transcript_without_entry_signatures() {
-        let principal_id = DidCoreId::new("ak:did_core:web:agent.example".to_owned()).unwrap();
-        let verification_method = "did:web:agent.example#runtime-1".to_owned();
+        let principal_id = DidCoreId::new(
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG".to_owned(),
+        )
+        .unwrap();
+        let verification_method =
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1".to_owned();
         let authorize_event_id = "ak:event:ARELvWOpF6BRrks3DlbQy-9XIE6aAQQumDQp7fA4ApeM";
         let seed = [7_u8; 32];
         let key_ref = ArkretKeyRef::InlineSeedBase64 {
@@ -7068,7 +7068,7 @@ mod tests {
                 principal_id,
                 &records,
                 &key_ref,
-                "did:web:agent.example#runtime-2",
+                "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-2",
                 authorize_event_id,
             )
             .is_err()

@@ -1422,8 +1422,8 @@ mod tests {
                     "mode": "interactive_chat",
                     "state": "accepted",
                     "publicSummaryRevision": 0,
-                    "createdAt": "2026-10-02T00:00:00Z",
-                    "updatedAt": "2026-10-02T00:00:00Z"
+                    "createdAt": "2026-10-02T00:00:00.000Z",
+                    "updatedAt": "2026-10-02T00:00:00.000Z"
                 }
             }
         });
@@ -1466,7 +1466,10 @@ mod tests {
         let error = super::arkret_inbound_routing_scope(home.path(), &meta)
             .await
             .unwrap_err();
-        assert!(format!("{error:#}").contains("missing field `streamRef`"));
+        assert!(
+            format!("{error:#}").contains("missing field `streamRef`"),
+            "{error:#}"
+        );
         assert!(
             !super::spawn_start_thread_pipeline_with_meta_coordinated(
                 gateway,

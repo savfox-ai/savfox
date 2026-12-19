@@ -371,9 +371,9 @@ mod tests {
 
     use super::*;
 
-    const TEST_DID: &str = "did:webvh:example.org:agents:support";
-    const TEST_CORE_DID: &str = "ak:did_core:webvh:example.org";
-    const TEST_VM: &str = "did:webvh:example.org:agents:support#key-1";
+    const TEST_DID: &str = "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG";
+    const TEST_CORE_DID: &str = "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG";
+    const TEST_VM: &str = "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#key-1";
     const TEST_SEED: [u8; 32] = [
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
         26, 27, 28, 29, 30, 31, 32,
@@ -395,16 +395,13 @@ mod tests {
                 b"recipient-keypackage",
             ))
             .unwrap(),
-            recipient: arkret::RecipientMlsDurableSigner::Device {
-                recipient_account_id: arkret::AccountId::new(
-                    arkret::DidCoreId::new(TEST_CORE_DID).unwrap(),
-                    arkret::DidCoreId::new("ak:did_core:web:service.example").unwrap(),
+            recipient: arkret::RecipientMlsDurableSigner::Agent {
+                recipient_agent_id: arkret::DidCoreId::new(TEST_CORE_DID).unwrap(),
+                recipient_agent_verification_method: arkret::DidUrl::new(TEST_VM).unwrap(),
+                agent_key_authorize_event_id: arkret::EventId::from_digest(
+                    arkret::DigestSuite::Sha256,
+                    [42; 32],
                 ),
-                recipient_device_id: arkret::DeviceId::new(
-                    "ak:device:01904100-0000-7000-8000-000000000001",
-                )
-                .unwrap(),
-                device_verification_method: arkret::DidUrl::new(TEST_VM).unwrap(),
             },
             recipient_id: arkret::DidCoreId::new("ak:did_core:web:service.example").unwrap(),
             effective_scope: arkret::ScopeRef::Realm {

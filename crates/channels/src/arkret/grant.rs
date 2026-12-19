@@ -343,7 +343,7 @@ mod tests {
         .ok()
         .expect("future timestamp should be valid");
         let ev = make_grant_event(
-            "ak:did_core:webvh:z6mksupportfixture",
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
             Some("ak:realm:AY789mrKRCQEVlbVgiTgLdjVO5oCMJiUCrF-D-JlRNxI"),
             "ak.message.create",
             Some(expires_at),
@@ -356,12 +356,15 @@ mod tests {
         .expect("write");
         let grant = load_and_verify_grant(
             &path,
-            "ak:did_core:webvh:z6mksupportfixture",
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
             Some("ak:realm:AY789mrKRCQEVlbVgiTgLdjVO5oCMJiUCrF-D-JlRNxI"),
         )
         .await
         .expect("load");
-        assert_eq!(grant.subject, "ak:did_core:webvh:z6mksupportfixture");
+        assert_eq!(
+            grant.subject,
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG"
+        );
         assert!(grant.covers_action("ak.message.create"));
         assert_eq!(grant.constraints.len(), 1);
         assert_eq!(grant.expires_at, Some(expires_at));
@@ -384,9 +387,13 @@ mod tests {
         )
         .await
         .expect("write");
-        let err = load_and_verify_grant(&path, "ak:did_core:webvh:z6mksupportfixture", None)
-            .await
-            .expect_err("subject mismatch should fail");
+        let err = load_and_verify_grant(
+            &path,
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+            None,
+        )
+        .await
+        .expect_err("subject mismatch should fail");
         assert!(err.to_string().contains("does not match expected"));
         let _ = tokio::fs::remove_file(&path).await;
     }
@@ -395,7 +402,7 @@ mod tests {
     async fn rejects_expired_grant() {
         let path = unique_path("exp");
         let ev = make_grant_event(
-            "ak:did_core:webvh:z6mksupportfixture",
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
             None,
             "ak.message.create",
             Some(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(60)),
@@ -406,9 +413,13 @@ mod tests {
         )
         .await
         .expect("write");
-        let err = load_and_verify_grant(&path, "ak:did_core:webvh:z6mksupportfixture", None)
-            .await
-            .expect_err("expired grant should fail");
+        let err = load_and_verify_grant(
+            &path,
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+            None,
+        )
+        .await
+        .expect_err("expired grant should fail");
         assert!(
             err.to_string().contains("expired"),
             "unexpected error: {err:#}"
@@ -420,7 +431,7 @@ mod tests {
     async fn rejects_wrong_kind() {
         let path = unique_path("kind");
         let mut ev = make_grant_event(
-            "ak:did_core:webvh:z6mksupportfixture",
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
             None,
             "ak.message.create",
             None,
@@ -432,9 +443,13 @@ mod tests {
         )
         .await
         .expect("write");
-        let err = load_and_verify_grant(&path, "ak:did_core:webvh:z6mksupportfixture", None)
-            .await
-            .expect_err("wrong event kind should fail");
+        let err = load_and_verify_grant(
+            &path,
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+            None,
+        )
+        .await
+        .expect_err("wrong event kind should fail");
         assert!(err.to_string().contains("ak.capability.grant"));
         let _ = tokio::fs::remove_file(&path).await;
     }
@@ -443,7 +458,7 @@ mod tests {
     async fn rejects_missing_producer_proof() {
         let path = unique_path("proof");
         let mut ev = make_grant_event(
-            "ak:did_core:webvh:z6mksupportfixture",
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
             None,
             "ak.message.create",
             None,
@@ -455,9 +470,13 @@ mod tests {
         )
         .await
         .expect("write");
-        let err = load_and_verify_grant(&path, "ak:did_core:webvh:z6mksupportfixture", None)
-            .await
-            .expect_err("missing producer proof should fail");
+        let err = load_and_verify_grant(
+            &path,
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+            None,
+        )
+        .await
+        .expect_err("missing producer proof should fail");
         assert!(err.to_string().contains("missing producer_proof"));
         let _ = tokio::fs::remove_file(&path).await;
     }
@@ -466,7 +485,7 @@ mod tests {
     async fn rejects_issuer_proof_mismatch() {
         let path = unique_path("issuer");
         let mut ev = make_grant_event(
-            "ak:did_core:webvh:z6mksupportfixture",
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
             None,
             "ak.message.create",
             None,
@@ -479,9 +498,13 @@ mod tests {
         )
         .await
         .expect("write");
-        let err = load_and_verify_grant(&path, "ak:did_core:webvh:z6mksupportfixture", None)
-            .await
-            .expect_err("issuer proof mismatch should fail");
+        let err = load_and_verify_grant(
+            &path,
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+            None,
+        )
+        .await
+        .expect_err("issuer proof mismatch should fail");
         assert!(err.to_string().contains("verification_method"));
         let _ = tokio::fs::remove_file(&path).await;
     }

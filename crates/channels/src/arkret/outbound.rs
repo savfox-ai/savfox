@@ -148,7 +148,8 @@ mod tests {
             track_name: "discussion".to_owned(),
             body: "hello world".to_owned(),
             actor_account_id: AccountId::new(
-                DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
+                DidCoreId::new("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG")
+                    .unwrap(),
                 DidCoreId::new("ak:did_core:web:station.example").unwrap(),
             ),
             thread_root_id: None,
@@ -232,7 +233,7 @@ mod tests {
         let mut authored = finalize_outbound_event(event).unwrap();
         let signer = Ed25519DetachedJwsSigner::new(
             SigningKey::from_bytes(&[41; 32]),
-            "did:web:agent.example#runtime-1",
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
         );
         sign_outbound_event(&mut authored, &signer).unwrap();
         authored.verify_identity().unwrap();
@@ -280,8 +281,10 @@ mod tests {
         let mut authored = finalize_outbound_event(event).unwrap();
         let context = arkret::ProducerVerificationContext {
             actor: arkret::ActorId::account(valid_request().actor_account_id),
-            verification_method: arkret::DidUrl::new("did:web:agent.example#runtime-1".to_owned())
-                .unwrap(),
+            verification_method: arkret::DidUrl::new(
+                "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1".to_owned(),
+            )
+            .unwrap(),
             public_key: arkret::signatures::PublicKeyMaterial::Ed25519Raw {
                 bytes: SigningKey::from_bytes(&[43; 32])
                     .verifying_key()
@@ -293,7 +296,7 @@ mod tests {
         assert!(client.prepare_submission(&authored, &context).is_err());
         let signer = Ed25519DetachedJwsSigner::new(
             SigningKey::from_bytes(&[43; 32]),
-            "did:web:agent.example#runtime-1",
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
         );
         sign_outbound_event(&mut authored, &signer).unwrap();
         let submission = client.prepare_submission(&authored, &context).unwrap();

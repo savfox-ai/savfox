@@ -3914,11 +3914,11 @@ mod tests {
             "pair_key": format!("sha256:{}", "aa".repeat(32)),
             "unordered_participant_ids": [
                 {"kind": "account", "account_id": {
-                    "principal_id": "ak:did_core:webvh:z6mkfixturealice",
+                    "principal_id": "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
                     "station_id": "ak:did_core:webvh:z6mkfixturestation"
                 }},
                 {"kind": "account", "account_id": {
-                    "principal_id": "ak:did_core:webvh:z6mkfixtureagent",
+                    "principal_id": "ak:did_core:webvh:z6mkfixturealice",
                     "station_id": "ak:did_core:webvh:z6mkfixturestation"
                 }}
             ],
@@ -4350,7 +4350,8 @@ mod tests {
     fn agent_mls_cache_binds_station_and_authorization_and_restore_rejects_tampering() {
         let home = temp_home("agent-mls-full-actor");
         let store = FileArkretCryptoStore::for_account(&home, "c1", "agent");
-        let account = test_account("ak:did_core:web:agent.example");
+        let account =
+            test_account("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG");
         let other_station = AccountId::new(
             account.principal_id.clone(),
             DidCoreId::new("ak:did_core:web:other-station.example").unwrap(),
@@ -4358,7 +4359,7 @@ mod tests {
         let key_ref = ArkretKeyRef::InlineSeedBase64 {
             value: base64::engine::general_purpose::STANDARD_NO_PAD.encode([42; 32]),
         };
-        let method = "did:web:agent.example#runtime-1";
+        let method = "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1";
         let authorization = EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [73; 32]);
         let later_authorization =
             EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [74; 32]);
@@ -4426,8 +4427,9 @@ mod tests {
         let key_ref = crate::arkret::ArkretKeyRef::InlineSeedBase64 {
             value: base64::engine::general_purpose::STANDARD_NO_PAD.encode(seed),
         };
-        let principal = "ak:did_core:web:agent.example";
-        let verification_method = "did:web:agent.example#runtime-1";
+        let principal = "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG";
+        let verification_method =
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1";
         let authorized_event_ref = "ak:event:ARELvWOpF6BRrks3DlbQy-9XIE6aAQQumDQp7fA4ApeM";
         let first = store
             .ensure_codec_package(
@@ -4495,8 +4497,9 @@ mod tests {
         let key_ref = crate::arkret::ArkretKeyRef::InlineSeedBase64 {
             value: base64::engine::general_purpose::STANDARD_NO_PAD.encode(seed),
         };
-        let principal = "ak:did_core:web:agent.example";
-        let verification_method = "did:web:agent.example#runtime-1";
+        let principal = "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG";
+        let verification_method =
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1";
         let authorized_event_ref = "ak:event:ARELvWOpF6BRrks3DlbQy-9XIE6aAQQumDQp7fA4ApeM";
         store
             .ensure_codec_package(
@@ -4507,7 +4510,7 @@ mod tests {
             )
             .unwrap();
 
-        let wrong_method = "did:web:agent.example#runtime-2";
+        let wrong_method = "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-2";
         let method_error = store
             .fresh_codec_packages(
                 &test_account(principal),
@@ -4565,8 +4568,9 @@ mod tests {
         let key_ref = crate::arkret::ArkretKeyRef::InlineSeedBase64 {
             value: base64::engine::general_purpose::STANDARD_NO_PAD.encode(seed),
         };
-        let principal = "ak:did_core:web:agent.example";
-        let verification_method = "did:web:agent.example#runtime-1";
+        let principal = "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG";
+        let verification_method =
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1";
         let authorized_event_ref = "ak:event:ARELvWOpF6BRrks3DlbQy-9XIE6aAQQumDQp7fA4ApeM";
         let initial = store
             .ensure_codec_package(
@@ -4738,15 +4742,19 @@ mod tests {
 
     #[test]
     fn signed_original_requires_explicit_root_and_binds_delegation_and_station() {
-        let principal = DidCoreId::new("ak:did_core:web:alice.example").unwrap();
         let device = DeviceId::new("ak:device:01904100-0000-7000-8000-000000000006").unwrap();
-        let actor = ActorId::account(test_account(principal.as_str()));
-        let endpoint = MlsEndpointIdentity::HumanDevice {
-            principal_id: principal,
-            device_id: device.clone(),
-        };
-        let mut group = codec_mls_identity(actor.clone(), endpoint, Some([13; 32]))
-            .unwrap()
+        let station = DidCoreId::new("ak:did_core:web:station.example").unwrap();
+        let owner = human_originals(&station, device.clone());
+        let actor = ActorId::account(owner.account.clone());
+        let identity = ArkretMlsIdentity::new_human_device(
+            actor.clone(),
+            device,
+            ArkretMlsSigner::from_ed25519_signing_key(owner.device_signing_key.clone()),
+        )
+        .unwrap()
+        .with_endpoint_auth_bundle(owner.endpoint_auth_bundle.clone())
+        .unwrap();
+        let mut group = identity
             .create_group(&ScopeRef::Realm {
                 realm_id: FIXTURE_REALM.clone(),
             })
@@ -4789,10 +4797,15 @@ mod tests {
             arkret::canonical::DigestSuite::Sha256,
         )
         .unwrap();
+        let (did, _) = owner
+            .device_verification_method
+            .as_str()
+            .split_once('#')
+            .unwrap();
         let signer = arkret::Ed25519PayloadSigner::from_did_key_seed(
-            [13; 32],
-            arkret::Did::new("did:web:alice.example").unwrap(),
-            arkret::DidUrl::new(format!("did:web:alice.example#{device}")).unwrap(),
+            owner.device_signing_key.to_bytes(),
+            arkret::Did::new(did.to_owned()).unwrap(),
+            owner.device_verification_method,
         );
         arkret_signatures::sign_event(&mut authored, &signer, Default::default()).unwrap();
         let parsed = extract_encrypted_payload_from_message_content(authored.event()).unwrap();
@@ -6608,10 +6621,11 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = FileArkretCryptoStore::for_account(home.path(), "c1", "agent");
         store.ensure_created().unwrap();
-        let account = test_account("ak:did_core:web:agent.example");
+        let account =
+            test_account("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG");
         let endpoint = agent_mls_endpoint(
             account.principal_id.as_str(),
-            "did:web:agent.example#runtime-1",
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
             FIXTURE_EVENT_9.as_str(),
         )
         .unwrap();
@@ -7084,7 +7098,8 @@ mod tests {
             [62; 32],
         ));
         let account = AccountId::new(
-            DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
+            DidCoreId::new("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG")
+                .unwrap(),
             DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         );
         let key_ref = ArkretKeyRef::InlineSeedBase64 {
@@ -7107,7 +7122,7 @@ mod tests {
                 .seal_online_presence_signal(
                     realm_id.as_str(),
                     &account,
-                    "did:web:agent.example#runtime-1",
+                    "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
                     &FIXTURE_EVENT_9,
                     &key_ref,
                     &head,
@@ -7127,9 +7142,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = FileArkretCryptoStore::for_account(home.path(), "signal", "agent");
         store.ensure_created().unwrap();
-        let account = test_account("ak:did_core:web:agent.example");
+        let account =
+            test_account("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG");
         let actor = ActorId::account(account.clone());
-        let method = "did:web:agent.example#runtime-1";
+        let method = "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1";
         let endpoint = agent_mls_endpoint(
             account.principal_id.as_str(),
             method,
@@ -7233,7 +7249,10 @@ mod tests {
         }
         let unchanged = std::fs::read(store.path()).unwrap();
         for (method, authorization) in [
-            ("did:web:agent.example#runtime-2", &*FIXTURE_EVENT_9),
+            (
+                "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-2",
+                &*FIXTURE_EVENT_9,
+            ),
             (method, &*FIXTURE_EVENT_2),
         ] {
             assert!(

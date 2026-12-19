@@ -290,10 +290,13 @@ mod tests {
         let id = |seed| EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [seed; 32]);
         let scope = ScopeRef::realm(RealmId::from_event_id(&id(17)));
         let actor = ActorId::account(arkret::AccountId::new(
-            DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
+            DidCoreId::new("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG")
+                .unwrap(),
             DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         ));
-        let method = arkret::DidUrl::new("did:web:agent.example#runtime").unwrap();
+        let method =
+            arkret::DidUrl::new("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime")
+                .unwrap();
         let endpoint = arkret::EndpointId::AgentRuntime {
             verification_method: method.clone(),
         };

@@ -12,167 +12,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Context;
 use arkret::{
-    AccountId, ActorId, CommittedEventRef, DidCoreId, EventId, EventPayloadExt as _,
-    MessageMetadata, ScopeRef, SidecarEventExchangeBinding, SidecarExchangeAction,
-    SidecarExchangeControl, SidecarExchangeRequestContext, SidecarExchangeRole, StreamRef,
+    AccountId, CommittedEventRef, DidCoreId, EventId, EventPayloadExt as _, ScopeRef,
+    SidecarExchangeAction, SidecarExchangeControl, SidecarExchangeRequestContext, StreamRef,
 };
-use serde_json::Value;
+pub use garth::sidecar_exchange::runtime::{
+    SidecarExchangeContext, SidecarRequestGate, build_user_facing_response_metadata,
+    gate_inbound_exchange_control, gate_inbound_request_binding,
+    sidecar_binding_from_metadata_plaintext,
+};
 
 use super::account_store::safe_file_stem;
 use super::crypto_state::account_scope_id;
-
-/// Verified exchange identity carried from the inbound request Event to the
-/// reply pipeline. Exchange/request identity originates from the accepted
-/// request Event; the optional assignment id is present only when the same
-/// verified Event establishes this runtime as coordinator.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SidecarExchangeContext {
-    pub exchange_id: String,
-    pub request_event_id: String,
-    /// Initial or reassigned coordinator assignment Event id when this
-    /// runtime is the verified coordinator. `None` keeps the reply visible
-    /// without requesting terminal close.
-    pub coordinator_assignment_event_id: Option<String>,
-}
-
-/// Fail-closed extraction of the exchange binding from decrypted
-/// verified metadata, after decryption for MLS. Any non-object plaintext, missing key,
-/// schema mismatch, unknown role or field-validation failure yields `None`
-/// and the message is treated as an ordinary private message.
-#[must_use]
-pub fn sidecar_binding_from_metadata_plaintext(
-    plaintext: &Value,
-) -> Option<SidecarEventExchangeBinding> {
-    let metadata: MessageMetadata = serde_json::from_value(plaintext.clone()).ok()?;
-    let binding = metadata.sidecar_exchange_binding?;
-    binding.validate_shape().ok()?;
-    if !valid_exchange_identity(&binding.exchange_id) {
-        return None;
-    }
-    Some(binding)
-}
-
-// The SDK binding uses a String for this private opaque identifier. Enforce
-// the registered schema constraint at the consumer boundary as well.
-fn valid_exchange_identity(value: &str) -> bool {
-    (22..=128).contains(&value.len())
-        && value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'~' | b'=' | b'-')
-        })
-}
-
-/// Outcome of the runtime-side consumption gate for one decrypted binding
-/// (`zh/models/sidecar.md` §5/§8). Idempotency (`exchange_id` already
-/// consumed / mapped to a different Event id) is checked separately via
-/// [`SidecarExchangeStore::admit`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SidecarRequestGate {
-    /// Not a `role=request` binding (or the binding fails closed validation):
-    /// the Event is not an executable Sidecar request. Response/internal
-    /// bindings produced by other Agents also land here.
-    NotARequest,
-    /// The Event carrying the request binding was not authored by this
-    /// runtime's controller. §8: "非 controller actor 携带的 request
-    /// binding 整体无效" — a sibling Agent of the same native Sidecar can
-    /// decrypt the Event but can never drive this runtime with it.
-    NotController,
-    /// A valid request binding whose `addressed_agent_ids` does not contain
-    /// this runtime's principal. The request must be treated as nonexistent:
-    /// no execution, no shared error (§5/§8).
-    NotAddressed,
-    /// A valid request binding addressed to this runtime principal.
-    Addressed(SidecarExchangeContext),
-}
-
-/// Apply the §8/§5/§8 pre-execution checks that are decidable from the
-/// binding and the Event envelope alone: `role == request` with a valid closed
-/// `request_context`, the Event actor being this runtime's controller, and
-/// this runtime's principal being a member of `addressed_agent_ids`.
-///
-/// Identity matching is bit-identical throughout; DIDs are never case-folded.
-#[must_use]
-pub fn gate_inbound_request_binding(
-    binding: &SidecarEventExchangeBinding,
-    request_event_id: &str,
-    request_event_actor_id: &ActorId,
-    controller_account_id: &AccountId,
-    principal_id: &str,
-) -> SidecarRequestGate {
-    if binding.role != SidecarExchangeRole::Request {
-        return SidecarRequestGate::NotARequest;
-    }
-    if request_event_actor_id.as_account_id() != Some(controller_account_id) {
-        return SidecarRequestGate::NotController;
-    }
-    // `MessageMetadata::sidecar_exchange_binding` already validated, but the
-    // gate re-validates so it stays fail-closed for any caller.
-    if binding.validate_shape().is_err() || !valid_exchange_identity(&binding.exchange_id) {
-        return SidecarRequestGate::NotARequest;
-    }
-    let Some(request_context) = binding.request_context.as_ref() else {
-        return SidecarRequestGate::NotARequest;
-    };
-    let principal = principal_id.trim();
-    let addressed = request_context
-        .addressed_agent_ids
-        .iter()
-        .any(|did| did.as_str() == principal);
-    if !addressed {
-        return SidecarRequestGate::NotAddressed;
-    }
-    let coordinator = request_context.coordinator_agent_id.as_ref().or_else(|| {
-        (request_context.addressed_agent_ids.len() == 1)
-            .then(|| &request_context.addressed_agent_ids[0])
-    });
-    let Some(coordinator) =
-        coordinator.filter(|coordinator| request_context.addressed_agent_ids.contains(coordinator))
-    else {
-        return SidecarRequestGate::NotARequest;
-    };
-    let coordinator_assignment_event_id =
-        (coordinator.as_str() == principal).then(|| request_event_id.to_owned());
-    SidecarRequestGate::Addressed(SidecarExchangeContext {
-        exchange_id: binding.exchange_id.as_str().to_owned(),
-        request_event_id: request_event_id.to_owned(),
-        coordinator_assignment_event_id,
-    })
-}
-
-/// Fail-closed §8 consumer validation of one decrypted
-/// `ak.sidecar.exchange.control` plaintext.
-///
-/// Checks the parts that are decidable from the plaintext and the Event
-/// envelope: closed `ak.schema.sidecar_exchange_control.v1` validation,
-/// the Event actor being the Sidecar controller (Agent-authored control is
-/// always invalid), and the outer payload `strand_id` matching the private
-/// Strand the control was delivered on. The remaining consumer duty —
-/// `request_event_id` being the canonical request of the same `exchange_id` —
-/// belongs to [`SidecarExchangeStore::record_terminal_control`], which owns
-/// that mapping.
-///
-/// Any failure yields `None`; the Event is then retained as ordinary private
-/// history and never folded.
-#[must_use]
-pub fn gate_inbound_exchange_control(
-    plaintext: &Value,
-    payload_strand_id: &str,
-    delivered_strand_id: &str,
-    control_event_actor_id: &ActorId,
-    controller_account_id: &AccountId,
-) -> Option<SidecarExchangeControl> {
-    if control_event_actor_id.as_account_id() != Some(controller_account_id) {
-        return None;
-    }
-    if payload_strand_id.is_empty() || payload_strand_id != delivered_strand_id {
-        return None;
-    }
-    let control: SidecarExchangeControl = serde_json::from_value(plaintext.clone()).ok()?;
-    control.validate_shape().ok()?;
-    if !valid_exchange_identity(&control.exchange_id) {
-        return None;
-    }
-    Some(control)
-}
 
 /// Result of durably observing one scoped Sidecar request identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -466,27 +316,8 @@ impl SidecarExchangeStore {
             "Sidecar request does not match its accepted Event reference"
         );
 
-        let binding = SidecarEventExchangeBinding {
-            schema: arkret::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
-            exchange_id: exchange_id.to_owned(),
-            role: SidecarExchangeRole::Request,
-            request_event_id: None,
-            completes_exchange: None,
-            coordinator_assignment_event_id: None,
-            request_context: Some(request_context.clone()),
-        };
-        binding.validate_shape()?;
-        anyhow::ensure!(
-            valid_exchange_identity(exchange_id),
-            "invalid Sidecar exchange identity"
-        );
-        let coordinator = request_context
-            .coordinator_agent_id
-            .as_ref()
-            .or_else(|| {
-                (request_context.addressed_agent_ids.len() == 1)
-                    .then(|| &request_context.addressed_agent_ids[0])
-            })
+        garth::sidecar_send::request_binding(exchange_id.to_owned(), request_context.clone())?;
+        let coordinator = garth::sidecar_exchange::coordinator(request_context)
             .context("Sidecar request has no coordinator")?
             .clone();
         let lock = sidecar_exchange_lock(&self.path);
@@ -953,55 +784,16 @@ pub fn split_sidecar_reply_target(value: &str) -> (String, Option<SidecarExchang
     )
 }
 
-/// Build the `MessageMetadata` plaintext (JSON) carrying the
-/// `role=user_facing_response` binding for the Agent's user-visible reply
-/// (`zh/models/sidecar.md` §8 item 2).
-///
-/// This runtime only delivers the final user-visible reply to Arkret;
-/// intermediate/tool output never reaches the Arkret channel, so
-/// `role=internal` bindings are intentionally not produced here. If such
-/// messages are ever sent to Arkret they MUST carry `role=internal` with the
-/// same `exchange_id`/`request_event_id` (§8 item 3).
-///
-/// Match the binding carrier to the verified request and current protection.
-pub fn build_user_facing_response_metadata(
-    context: &SidecarExchangeContext,
-) -> anyhow::Result<MessageMetadata> {
-    anyhow::ensure!(
-        valid_exchange_identity(&context.exchange_id),
-        "invalid Sidecar exchange identity"
-    );
-    let request_event_id = EventId::new(context.request_event_id.clone())
-        .map_err(|err| anyhow::anyhow!("invalid Sidecar request Event id: {err}"))?;
-    let assignment = context
-        .coordinator_assignment_event_id
-        .as_deref()
-        .map(|value| EventId::new(value.to_owned()))
-        .transpose()?;
-    let binding = SidecarEventExchangeBinding {
-        schema: arkret::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
-        exchange_id: context.exchange_id.clone(),
-        role: SidecarExchangeRole::UserFacingResponse,
-        request_event_id: Some(request_event_id),
-        completes_exchange: assignment.as_ref().map(|_| true),
-        coordinator_assignment_event_id: assignment,
-        request_context: None,
-    };
-    binding.validate_shape()?;
-    let mut metadata = MessageMetadata::default();
-    metadata.sidecar_exchange_binding = Some(binding);
-    Ok(metadata)
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use std::sync::LazyLock;
 
     use arkret::{
-        DidCoreId, Hlc, RealmId, SidecarExchangeRequestContext, SidecarSourceTrackRef, StrandId,
+        ActorId, DidCoreId, Hlc, MessageMetadata, RealmId, SidecarEventExchangeBinding,
+        SidecarExchangeRequestContext, SidecarExchangeRole, SidecarSourceTrackRef, StrandId,
     };
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
 

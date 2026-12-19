@@ -287,7 +287,7 @@ fn dispatch_skip_reason(
     event: &ArkretInboundEvent,
     account: &ArkretAccountConfig,
 ) -> Option<ArkretInboundSkipReason> {
-    if event.sender_did.eq_ignore_ascii_case(&account.principal_id) {
+    if account.is_own_actor(event.sender_actor_id.as_ref()) {
         return Some(ArkretInboundSkipReason::LoopbackFromAccount);
     }
     if !account_allows_event_read(account) {
@@ -532,7 +532,7 @@ mod tests {
             principal_id: "ak:did_core:web:example.org:agents:support".into(),
             actor_account_id: arkret::AccountId::new(
                 arkret::DidCoreId::new("ak:did_core:web:example.org:agents:support").unwrap(),
-                arkret::DidCoreId::new("ak:did_core:web:example.org:stations:agent").unwrap(),
+                arkret::DidCoreId::new("ak:did_core:webvh:z6mkfixtureserver").unwrap(),
             ),
             device_id: "ak:device:01".into(),
             key_ref: None,
@@ -782,11 +782,14 @@ mod tests {
 
     #[test]
     fn should_dispatch_filters_self_messages() {
-        let account = make_account(Some(REALM_1.as_str()));
+        let mut account = make_account(Some(REALM_1.as_str()));
         let event = message_event(&account.principal_id, "echo");
         let parsed =
             extract_message_event(&event, &account.id).expect("message event should parse");
         assert!(!should_dispatch_event(&parsed, &account));
+        account.actor_account_id.station_id =
+            arkret::DidCoreId::new("ak:did_core:web:other.example").unwrap();
+        assert!(should_dispatch_event(&parsed, &account));
     }
 
     #[test]

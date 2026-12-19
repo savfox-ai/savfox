@@ -2457,7 +2457,10 @@ mod tests {
                 let issuer = DidCoreId::new("ak:did_core:web:station.example").unwrap();
                 SessionGrantState {
                     account_id: arkret::AccountId::new(
-                        DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
+                        DidCoreId::new(
+                            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+                        )
+                        .unwrap(),
                         issuer.clone(),
                     ),
                     device_id: None,
@@ -2519,7 +2522,10 @@ mod tests {
                 audience_id: state.audience_id.clone(),
                 issued_at: at,
                 expires_at: at + jiff::SignedDuration::from_mins(5),
-                verification_method: DidUrl::new("did:web:agent.example#runtime-1").unwrap(),
+                verification_method: DidUrl::new(
+                    "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
+                )
+                .unwrap(),
             },
         )
         .unwrap();
@@ -2578,7 +2584,10 @@ mod tests {
             runtime_signing_key: Arc::new(signing_key()),
             dpop_signing_key: Arc::new(SigningKey::from_bytes(&[44; 32])),
             dpop_jkt: agent_session_state().dpop_jkt.clone(),
-            verification_method: DidUrl::new("did:web:agent.example#runtime-1").unwrap(),
+            verification_method: DidUrl::new(
+                "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
+            )
+            .unwrap(),
             requested_scope: agent_session_state().granted_scope.clone(),
             session_transport: test_session_transport(),
             content_realm: None,
@@ -2601,7 +2610,10 @@ mod tests {
             runtime_signing_key: Arc::new(signing_key()),
             dpop_signing_key: Arc::new(SigningKey::from_bytes(&[44; 32])),
             dpop_jkt: agent_session_state().dpop_jkt.clone(),
-            verification_method: DidUrl::new("did:web:agent.example#runtime-1").unwrap(),
+            verification_method: DidUrl::new(
+                "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
+            )
+            .unwrap(),
             requested_scope: requested_scope.clone(),
             session_transport: test_session_transport(),
             content_realm: None,
@@ -2736,7 +2748,10 @@ mod tests {
         };
         assert!(replaced_key.build(&agent_session_state()).is_err());
         let other_method = AgentAuthenticatedTransportFactory {
-            verification_method: DidUrl::new("did:web:agent.example#runtime-2").unwrap(),
+            verification_method: DidUrl::new(
+                "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-2",
+            )
+            .unwrap(),
             ..provider.factory().clone()
         };
         assert!(other_method.build(&agent_session_state()).is_err());
@@ -2916,7 +2931,8 @@ mod tests {
         let state = agent_session_state();
         let authorization_event = authorization_event();
         let verification_method =
-            DidUrl::new("did:webvh:z6mkfixture:agent.example#runtime-key-1").unwrap();
+            DidUrl::new("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-key-1")
+                .unwrap();
         let first = mint_agent_session_refresh_proof(
             &state,
             &authorization_event,
@@ -2972,7 +2988,10 @@ mod tests {
                 audience_id: state.audience_id.clone(),
                 issued_at,
                 expires_at: issued_at + jiff::SignedDuration::from_mins(5),
-                verification_method: DidUrl::new("did:webvh:z6mkfixture#runtime-key-1").unwrap(),
+                verification_method: DidUrl::new(
+                    "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
+                )
+                .unwrap(),
             },
         )
         .unwrap();
@@ -3018,7 +3037,10 @@ mod tests {
             runtime_signing_key: Arc::new(signing_key()),
             dpop_signing_key: Arc::new(SigningKey::from_bytes(&[44; 32])),
             dpop_jkt: agent_session_state().dpop_jkt.clone(),
-            verification_method: DidUrl::new("did:web:agent.example#runtime-1").unwrap(),
+            verification_method: DidUrl::new(
+                "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
+            )
+            .unwrap(),
             requested_scope: savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap(),
             session_transport: test_session_transport(),
             content_realm: None,

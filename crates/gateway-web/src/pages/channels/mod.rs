@@ -3054,7 +3054,7 @@ mod tests {
         );
         values.insert(
             field_value_key("arkret", "agentId"),
-            "ak:did_core:web:agent.example".to_owned(),
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG".to_owned(),
         );
         values.insert(
             field_value_key("arkret", "principalControlRealmId"),
@@ -3066,7 +3066,7 @@ mod tests {
         );
         values.insert(
             field_value_key("arkret", "verificationMethod"),
-            "did:web:agent.example#runtime-1".to_owned(),
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1".to_owned(),
         );
         (fields, values)
     }
@@ -3663,9 +3663,9 @@ mod tests {
                 "mode": "agent",
                 "baseUrl": "https://arkret.example.org",
                 "serviceId": "ak:did_core:web:arkret.example.org",
-                "agentId": "ak:did_core:web:agent.example",
+                "agentId": "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
                 "principalControlRealmId": "ak:realm:01904100-0000-7000-8000-000000000001",
-                "principalId": "ak:did_core:web:agent.example",
+                "principalId": "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
                 "defaultRealmId": "ak:realm:abc",
                 "keyRef": { "kind": "env", "var": "SAVFOX_ARKRET_AGENT_KEY" },
                 "authorizedEventRef": "ak:event:01904100-0000-8000-8000-000000000099"
@@ -3696,7 +3696,7 @@ mod tests {
         );
         values.insert(
             field_value_key("arkret", "agentId"),
-            "ak:did_core:web:agent.example".to_owned(),
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG".to_owned(),
         );
         values.insert(
             field_value_key("arkret", "principalControlRealmId"),
@@ -3716,7 +3716,7 @@ mod tests {
         );
         values.insert(
             field_value_key("arkret", "verificationMethod"),
-            "did:web:agent.example#runtime-1".to_owned(),
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1".to_owned(),
         );
         values.insert(
             field_value_key("arkret", "authorizedEventRef"),
@@ -3742,7 +3742,7 @@ mod tests {
         insert_controller_account(&mut values);
         values.insert(
             field_value_key("arkret", "agentId"),
-            "ak:did_core:web:agent.example".to_owned(),
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG".to_owned(),
         );
         values.insert(
             field_value_key("arkret", "principalId"),
@@ -3750,7 +3750,7 @@ mod tests {
         );
         values.insert(
             field_value_key("arkret", "verificationMethod"),
-            "did:web:agent.example#runtime-1".to_owned(),
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1".to_owned(),
         );
         values.insert(
             field_value_key("arkret", "keyRef"),
@@ -3760,10 +3760,13 @@ mod tests {
         let params = arkret_runtime_key_ref_generation_params("arkret", &values);
 
         assert_eq!(params["platform"], "arkret");
-        assert_eq!(params["agent_id"], "ak:did_core:web:agent.example");
+        assert_eq!(
+            params["agent_id"],
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG"
+        );
         assert_eq!(
             params["verification_method"],
-            "did:web:agent.example#runtime-1"
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1"
         );
         assert!(params.get("keyRef").is_none());
         assert!(params.get("value").is_none());
@@ -3794,7 +3797,7 @@ mod tests {
         );
         values.insert(
             field_value_key("arkret", "agentId"),
-            "ak:did_core:web:agent.example".to_owned(),
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG".to_owned(),
         );
         values.insert(
             field_value_key("arkret", "principalControlRealmId"),
@@ -3806,7 +3809,7 @@ mod tests {
         );
         values.insert(
             field_value_key("arkret", "verificationMethod"),
-            "did:web:agent.example#runtime-1".to_owned(),
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1".to_owned(),
         );
         values.insert(
             field_value_key("arkret", "keyRef"),
@@ -3862,7 +3865,10 @@ mod tests {
             patch["serviceId"],
             json!("ak:did_core:web:arkret.example.org")
         );
-        assert_eq!(patch["agentId"], json!("ak:did_core:web:agent.example"));
+        assert_eq!(
+            patch["agentId"],
+            json!("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG")
+        );
         assert_eq!(
             patch["principalControlRealmId"],
             json!("ak:realm:01904100-0000-7000-8000-000000000001")

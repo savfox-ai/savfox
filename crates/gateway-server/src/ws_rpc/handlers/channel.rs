@@ -3370,7 +3370,7 @@ mod tests {
                 "mode": "agent",
                 "baseUrl": "https://arkret.example.org",
                 "serviceId": "ak:did_core:web:arkret.example.org",
-                "agentId": "ak:did_core:web:agent.example",
+                "agentId": "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
                 "principalControlRealmId": arkret::RealmId::from_event_id(
                     &arkret::EventId::from_digest(
                         arkret::canonical::DigestSuite::Sha256,
@@ -3378,7 +3378,7 @@ mod tests {
                     )
                 ),
                 "keyRef": { "kind": "env", "var": "SAVFOX_ARKRET_AGENT_KEY" },
-                "verificationMethod": "did:web:agent.example#runtime-1"
+                "verificationMethod": "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1"
             }),
         );
 
@@ -3401,7 +3401,7 @@ mod tests {
                 "mode": "agent",
                 "baseUrl": "https://arkret.example.org",
                 "serviceId": "ak:did_core:web:arkret.example.org",
-                "agentId": "ak:did_core:web:agent.example",
+                "agentId": "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
                 "principalControlRealmId": arkret::RealmId::from_event_id(
                     &arkret::EventId::from_digest(
                         arkret::canonical::DigestSuite::Sha256,
@@ -3409,7 +3409,7 @@ mod tests {
                     )
                 ),
                 "keyRef": { "kind": "env", "var": "SAVFOX_ARKRET_AGENT_KEY" },
-                "verificationMethod": "did:web:agent.example#runtime-1",
+                "verificationMethod": "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
                 "authorizedEventRef": "ak:event:AQABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
                 "requestedScope": ["ak.event.read", "ak.message.create"],
                 "listen": true,

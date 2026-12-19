@@ -157,15 +157,15 @@ mod tests {
     #[test]
     fn agent_verification_method_uses_a_complete_did_and_projects_to_the_core_id() {
         assert!(agent_verification_method_matches_core_id(
-            "ak:did_core:web:agent.example",
-            "did:web:agent.example#runtime-1",
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
         ));
         assert!(!agent_verification_method_matches_core_id(
-            "ak:did_core:web:agent.example",
-            "ak:did_core:web:agent.example#runtime-1",
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
         ));
         assert!(!agent_verification_method_matches_core_id(
-            "ak:did_core:web:agent.example",
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
             "did:web:other.example#runtime-1",
         ));
     }

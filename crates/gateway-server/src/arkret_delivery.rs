@@ -2183,7 +2183,10 @@ mod tests {
             arkret::ContentBlock::text(body),
         );
         let actor = arkret::ActorId::account(arkret::AccountId::new(
-            arkret::DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
+            arkret::DidCoreId::new(
+                "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+            )
+            .unwrap(),
             arkret::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         ));
         let event = arkret::TypedEventDraft::<arkret::event_spec::MessageCreate>::new(
@@ -2201,7 +2204,7 @@ mod tests {
         .unwrap();
         let signer = arkret::signatures::Ed25519DetachedJwsSigner::new(
             ed25519_dalek::SigningKey::from_bytes(&[71; 32]),
-            "did:web:agent.example#runtime-1",
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
         );
         garth::MessageAuthoringSession::from_authored_event(event)
             .unwrap()
@@ -2212,7 +2215,10 @@ mod tests {
     fn native_slot(position: u64) -> NativeReplySlot {
         let conversation = canonical_conversation();
         let agent = arkret::AccountId::new(
-            arkret::DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
+            arkret::DidCoreId::new(
+                "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+            )
+            .unwrap(),
             arkret::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         );
         let controller = arkret::AccountId::new(
@@ -3111,7 +3117,7 @@ mod tests {
                 arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [34; 32])
                     .as_ref(),
                 "ak:did_core:web:controller.example",
-                "ak:did_core:web:agent.example",
+                "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
                 ArkretDeliveryMode::TaskDelivery,
             )
             .await

@@ -138,10 +138,13 @@ fn verify_request(
 fn authorized_agent_requester_signs_its_native_identity_and_target_generation() {
     let mut f = fixture();
     f.fields.requester_account_id = None;
-    let method = "did:web:agent.example#runtime";
+    let method = "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime";
     let authorization = PeerKeyPackageRequesterAuthorization::Agent {
         verification_method: DidUrl::new(method).unwrap(),
-        requester_agent_id: DidCoreId::new("ak:did_core:web:agent.example").unwrap(),
+        requester_agent_id: DidCoreId::new(
+            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+        )
+        .unwrap(),
         agent_key_authorize_event_id: f.committer.authorization_event_ref.clone(),
         signed_at: f.now,
         signature: signature(method, 7, b""),
