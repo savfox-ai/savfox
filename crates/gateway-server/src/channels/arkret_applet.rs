@@ -845,9 +845,9 @@ mod tests {
                 .body("not-json")
                 .send(&service)
                 .await;
-        assert_eq!(response.status_code, Some(StatusCode::BAD_REQUEST));
+        assert_eq!(response.status_code, Some(StatusCode::UNAUTHORIZED));
         let problem: arkret::Problem = response.take_json().await.unwrap();
-        assert_eq!(problem.code(), "schema_violation");
+        assert_eq!(problem.code(), "http_signature_required");
         let response = TestClient::post("https://savfox.example/_arkret/edge/applets/transactions")
             .add_header("Destination-Service-Id", &applet.service_id, true)
             .body(vec![
@@ -858,8 +858,8 @@ mod tests {
             .send(&service)
             .await;
         assert_eq!(response.status_code, Some(StatusCode::PAYLOAD_TOO_LARGE));
-        // Managed authoring is not a public edge operation. The configuration
-        // command must still validate both its idempotency key and its body.
+        // Managed authoring has no public route. Configuration requests must
+        // authenticate before parsing JSON, with or without an idempotency key.
         let retired =
             TestClient::post("https://savfox.example/_arkret/edge/applets/managed-actors/author")
                 .add_header("Destination-Service-Id", &applet.service_id, true)
@@ -876,9 +876,9 @@ mod tests {
                 request = request.add_header("Idempotency-Key", key, true);
             }
             let mut response = request.body("not-json").send(&service).await;
-            assert_eq!(response.status_code, Some(StatusCode::BAD_REQUEST));
+            assert_eq!(response.status_code, Some(StatusCode::UNAUTHORIZED));
             let problem: arkret::Problem = response.take_json().await.unwrap();
-            assert_eq!(problem.code(), "schema_violation");
+            assert_eq!(problem.code(), "http_signature_required");
         }
         let mut response = TestClient::get("https://savfox.example/_arkret/describe")
             .add_header("Destination-Service-Id", &applet.service_id, true)
