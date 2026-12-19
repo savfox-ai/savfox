@@ -29,7 +29,7 @@ anyhow = { workspace = true }
 base64 = { workspace = true }
 jiff = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
-savfox-ansi-escape = { workspace = true }
+ansi-to-tui = { workspace = true }
 savfox-app-server-protocol = { workspace = true }
 savfox-arg0 = { workspace = true }
 savfox-common = { workspace = true, features = [

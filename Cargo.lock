@@ -9861,15 +9861,6 @@ name = "savfox"
 version = "0.3.1"
 
 [[package]]
-name = "savfox-ansi-escape"
-version = "0.3.1"
-dependencies = [
- "ansi-to-tui",
- "ratatui",
- "tracing",
-]
-
-[[package]]
 name = "savfox-api-client"
 version = "0.3.1"
 dependencies = [
@@ -9999,16 +9990,6 @@ dependencies = [
  "savfox-linux-sandbox",
  "tempfile",
  "tokio",
-]
-
-[[package]]
-name = "savfox-async-utils"
-version = "0.3.1"
-dependencies = [
- "async-trait",
- "pretty_assertions",
- "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -10236,7 +10217,6 @@ dependencies = [
  "savfox-api-client",
  "savfox-apply-patch",
  "savfox-arg0",
- "savfox-async-utils",
  "savfox-config",
  "savfox-core",
  "savfox-exec-policy",
@@ -10871,6 +10851,7 @@ dependencies = [
 name = "savfox-tui"
 version = "0.3.1"
 dependencies = [
+ "ansi-to-tui",
  "anyhow",
  "arboard",
  "arkret-canonical",
@@ -10901,7 +10882,6 @@ dependencies = [
  "regex-lite",
  "reqwest 0.13.5",
  "rmcp",
- "savfox-ansi-escape",
  "savfox-app-server-protocol",
  "savfox-arg0",
  "savfox-cli",

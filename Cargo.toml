@@ -43,11 +43,9 @@ savfox-mcp-server = { version = "0.3.1", path = "crates/mcp-server", default-fea
 savfox-protocol = { version = "0.3.1", path = "crates/protocol", default-features = true }
 savfox-rmcp-client = { version = "0.3.1", path = "crates/rmcp-client", default-features = true }
 savfox-utils = { version = "0.3.1", path = "crates/utils", default-features = true }
-savfox-ansi-escape = { version = "0.3.1", path = "crates/ansi-escape", default-features = true }
 savfox-api-client = { version = "0.3.1", path = "crates/api-client", default-features = true }
 savfox-apply-patch = { version = "0.3.1", path = "crates/apply-patch", default-features = true }
 savfox-app-server-test-client = { version = "0.3.1", path = "crates/app-server-test-client", default-features = true }
-savfox-async-utils = { version = "0.3.1", path = "crates/async-utils", default-features = true }
 savfox-cli = { version = "0.3.1", path = "crates/savfox-cli", default-features = true }
 savfox-http-client = { version = "0.3.1", path = "crates/http-client", default-features = true }
 savfox-debug-client = { version = "0.3.1", path = "crates/debug-client", default-features = true }

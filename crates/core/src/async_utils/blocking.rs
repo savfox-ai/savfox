@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 ///
 /// ```rust
 /// # async fn example() -> Result<(), tokio::task::JoinError> {
-/// let result = savfox_async_utils::spawn_cpu_bound(|| {
+/// let result = savfox_core::async_utils::spawn_cpu_bound(|| {
 ///     // expensive computation
 ///     42
 /// })
@@ -43,7 +43,8 @@ where
 ///
 /// ```rust
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let content = savfox_async_utils::spawn_io(|| std::fs::read_to_string("Cargo.toml")).await??;
+/// let content =
+///     savfox_core::async_utils::spawn_io(|| std::fs::read_to_string("Cargo.toml")).await??;
 /// # Ok(())
 /// # }
 /// ```

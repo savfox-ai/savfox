@@ -4,7 +4,6 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
-use savfox_async_utils::OrCancelExt;
 use savfox_protocol::protocol::{
     ApplyPatchApprovalRequestEvent, Event, EventMsg, ExecApprovalRequestEvent, InitialHistory, Op,
     RequestUserInputEvent, SessionSource, SubAgentSource, Submission,
@@ -15,6 +14,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::AuthManager;
+use crate::async_utils::OrCancelExt;
 use crate::config::Config;
 use crate::error::SavfoxError;
 use crate::models_manager::manager::ModelsManager;

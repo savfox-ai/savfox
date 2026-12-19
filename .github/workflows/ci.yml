@@ -58,7 +58,7 @@ jobs:
               # including newly added crates. Building them as dependencies is
               # not sufficient: Cargo does not run dependency unit tests.
               - 'crates/**'
-              - '!crates/{core,config,model,http-client,api-client,common,protocol,app-server,app-server-protocol,mcp-server,tui,ansi-escape,gateway-server,gateway-shared,channels,gateway-glory}/**'
+              - '!crates/{core,config,model,http-client,api-client,common,protocol,app-server,app-server-protocol,mcp-server,tui,gateway-server,gateway-shared,channels,gateway-glory}/**'
             core:
               - 'crates/core/**'
               - 'crates/config/**'
@@ -73,7 +73,6 @@ jobs:
               - 'crates/mcp-server/**'
             tui:
               - 'crates/tui/**'
-              - 'crates/ansi-escape/**'
             gateway:
               - 'crates/gateway-server/**'
               - 'crates/gateway-shared/**'
@@ -302,7 +301,7 @@ jobs:
         run: cargo nextest run --no-fail-fast --profile ci -p savfox-protocol -p savfox-app-server-protocol -p savfox-app-server -p savfox-mcp-server
       - name: TUI matrix
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.tui == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-        run: cargo nextest run --no-fail-fast --profile ci -p savfox-tui -p savfox-ansi-escape
+        run: cargo nextest run --no-fail-fast --profile ci -p savfox-tui
       - name: Gateway and channel matrix
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.gateway == 'true' || needs.changes.outputs.channels == 'true' || needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         run: cargo nextest run --no-fail-fast --profile ci -p savfox-gateway-server -p savfox-gateway-shared -p savfox-channels

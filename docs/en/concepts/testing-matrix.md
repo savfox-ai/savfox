@@ -40,7 +40,7 @@ Regular PRs do not run the full Windows/macOS matrix unless the workflow is manu
 | ------ | --------------- | ----- |
 | Core/runtime | `just test-core` | `savfox-core`, config/model/http/api runtime crates; CI also runs `savfox-common` |
 | Protocol/editor | `just test-protocol` | `savfox-protocol`, `savfox-app-server-protocol`, `savfox-app-server`, `savfox-mcp-server` |
-| TUI | `just test-tui` | `savfox-tui`; CI also runs `savfox-ansi-escape` |
+| TUI | `just test-tui` | `savfox-tui` |
 | Gateway | `just test-gateway` | `savfox-gateway-server`, `savfox-gateway-shared`, `savfox-channels` |
 | Channels only | `just test-channels` | `savfox-channels` |
 | Web | `just test-web` | Glory frontend build |

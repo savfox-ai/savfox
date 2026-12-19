@@ -12,7 +12,6 @@ use rmcp::model::{
     ListResourceTemplatesResult, ListResourcesResult, PaginatedRequestParams,
     ReadResourceRequestParams, ReadResourceResult, RequestId,
 };
-use savfox_async_utils::OrCancelExt;
 use savfox_otel::OtelManager;
 use savfox_protocol::SessionId;
 use savfox_protocol::approvals::ExecPolicyAmendment;
@@ -41,6 +40,7 @@ use tracing::{Instrument, debug, error, field, info, info_span, instrument, trac
 
 use crate::agent::{AgentControl, AgentStatus, MAX_THREAD_SPAWN_DEPTH, agent_status_from_event};
 use crate::analytics_client::{AnalyticsEventsClient, build_track_events_context};
+use crate::async_utils::OrCancelExt;
 use crate::client::{ModelClient, ModelClientSession};
 use crate::client_common::{Prompt, ResponseEvent};
 use crate::compact::{

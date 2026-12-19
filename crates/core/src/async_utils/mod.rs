@@ -1,7 +1,4 @@
-//! Async utilities for the Savfox ecosystem.
-//!
-//! This crate provides common async patterns and utilities used across
-//! Savfox crates, particularly around cancellation and error handling.
+//! Cancellation and blocking task helpers for the agent runtime.
 //!
 //! # Key Features
 //!
@@ -13,10 +10,10 @@
 //! # Example
 //!
 //! ```rust
-//! use savfox_async_utils::OrCancelExt;
+//! use savfox_core::async_utils::OrCancelExt;
 //! use tokio_util::sync::CancellationToken;
 //!
-//! # async fn example() -> Result<(), savfox_async_utils::CancelErr> {
+//! # async fn example() -> Result<(), savfox_core::async_utils::CancelErr> {
 //! let token = CancellationToken::new();
 //!
 //! // A long-running operation that can be cancelled
@@ -56,7 +53,7 @@ pub enum CancelErr {
 /// # Example
 ///
 /// ```rust
-/// use savfox_async_utils::OrCancelExt;
+/// use savfox_core::async_utils::OrCancelExt;
 /// use tokio_util::sync::CancellationToken;
 ///
 /// # async fn example() {
@@ -82,7 +79,7 @@ pub trait OrCancelExt: Sized {
     /// # Example
     ///
     /// ```rust
-    /// use savfox_async_utils::OrCancelExt;
+    /// use savfox_core::async_utils::OrCancelExt;
     /// use tokio_util::sync::CancellationToken;
     ///
     /// # async fn example() {
@@ -91,7 +88,7 @@ pub trait OrCancelExt: Sized {
     ///
     /// let result = async { 42 }.or_cancel(&token).await;
     ///
-    /// assert_eq!(result, Err(savfox_async_utils::CancelErr::Cancelled));
+    /// assert_eq!(result, Err(savfox_core::async_utils::CancelErr::Cancelled));
     /// # }
     /// ```
     async fn or_cancel(self, token: &CancellationToken) -> Result<Self::Output, CancelErr>;

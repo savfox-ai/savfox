@@ -120,7 +120,7 @@ mod tests {
         std::fs::write(root.join("new.txt"), "first version\n")?;
         git(root, &["add", "new.txt"]).await?;
         let (_, diff) = get_git_diff(root).await?;
-        let diff = savfox_ansi_escape::ansi_escape(&diff).to_string();
+        let diff = crate::ansi::ansi_escape(&diff).to_string();
         assert!(
             diff.starts_with("Staged changes\n") && diff.contains("+first version"),
             "{diff}"
@@ -156,7 +156,7 @@ mod tests {
         git(root, &["add", "tracked.txt"]).await?;
         std::fs::write(&path, "base\n")?;
         let (_, diff) = get_git_diff(root).await?;
-        let diff = savfox_ansi_escape::ansi_escape(&diff).to_string();
+        let diff = crate::ansi::ansi_escape(&diff).to_string();
         let (staged, unstaged) = diff.split_once("Unstaged changes\n").expect("both layers");
         assert!(
             staged.contains("-base") && staged.contains("+indexed"),
