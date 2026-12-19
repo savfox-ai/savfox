@@ -2069,22 +2069,9 @@ pub(crate) async fn handle_channels_arkret_generate_runtime_key_ref(
     parameters: &Value,
     channel: &Arc<GatewayChannel>,
 ) -> RpcResult {
-    let label = parameters
-        .get("pairing_request_id")
-        .or_else(|| parameters.get("pairingRequestId"))
-        .or_else(|| parameters.get("account_id"))
-        .or_else(|| parameters.get("accountId"))
-        .or_else(|| parameters.get("agent_id"))
-        .or_else(|| parameters.get("agentId"))
-        .or_else(|| parameters.get("principalId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
     let _ = channel;
-    let keyring_account = format!(
-        "runtime-{}",
-        sanitize_arkret_runtime_key_label(label.unwrap_or("agent"))
-    );
+    let keyring_account = arkret_runtime_key_account(parameters)
+        .map_err(|message| (INVALID_REQUEST, message.to_owned()))?;
     let source_key_ref = parameters
         .get("key_ref")
         .or_else(|| parameters.get("keyRef"))
@@ -2124,24 +2111,24 @@ pub(crate) async fn handle_channels_arkret_generate_runtime_key_ref(
 }
 
 #[cfg(feature = "arkret")]
-fn sanitize_arkret_runtime_key_label(label: &str) -> String {
-    let mut sanitized = String::new();
-    for ch in label.chars() {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
-            sanitized.push(ch);
-        } else if !sanitized.ends_with('-') {
-            sanitized.push('-');
-        }
-        if sanitized.len() >= 64 {
-            break;
-        }
+fn arkret_runtime_key_account(parameters: &Value) -> Result<String, &'static str> {
+    if parameters.get("pairing_request_id").is_some()
+        || parameters.get("pairingRequestId").is_some()
+    {
+        return Err("Arkret runtime keys do not accept pairing handles");
     }
-    let sanitized = sanitized.trim_matches('-');
-    if sanitized.is_empty() {
-        "agent".to_owned()
-    } else {
-        sanitized.to_owned()
+    let key = parameters
+        .get("agent_id")
+        .and_then(Value::as_str)
+        .and_then(|id| id.strip_prefix("ak:did_core:key:"))
+        .ok_or("Arkret runtime keys require the target Agent did:key identity")?;
+    let public = arkret_canonical::decode_ed25519_multibase(key)
+        .map_err(|_| "Invalid Arkret Agent birth identity")?;
+    if arkret_canonical::ed25519_pubkey_to_did_key_multibase(&public) != key {
+        return Err("Non-canonical Arkret Agent birth identity");
     }
+    // Preserve the existing keyring name for the exact authorized target.
+    Ok(format!("runtime-ak-did_core-key-{key}"))
 }
 
 fn matrix_test_channel_config(
@@ -3085,7 +3072,7 @@ mod tests {
         matrix_test_channel_config, saved_channel_config_ready,
     };
     #[cfg(feature = "arkret")]
-    use super::{insert_arkret_listener_summary, sanitize_arkret_runtime_key_label};
+    use super::{arkret_runtime_key_account, insert_arkret_listener_summary};
 
     #[test]
     fn server_instance_payloads_feed_dashboard_health() {
@@ -3314,12 +3301,23 @@ mod tests {
 
     #[cfg(feature = "arkret")]
     #[test]
-    fn arkret_runtime_key_label_is_filesystem_safe() {
+    fn arkret_runtime_key_account_requires_the_exact_agent_without_pairing_handles() {
+        let key = "z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG";
+        let id = format!("ak:did_core:key:{key}");
         assert_eq!(
-            sanitize_arkret_runtime_key_label("did:webvh:example.org:agents/support"),
-            "did-webvh-example.org-agents-support"
+            arkret_runtime_key_account(&json!({"agent_id": id})).unwrap(),
+            format!("runtime-ak-did_core-key-{key}")
         );
-        assert_eq!(sanitize_arkret_runtime_key_label(""), "agent");
+        for params in [
+            json!({}),
+            json!({"agent_id":"ak:did_core:webvh:z6mkfixture"}),
+            json!({"agent_id":"ak:did_core:key:z6Mk-invalid"}),
+            json!({"account_id": id}),
+            json!({"agent_id": id, "pairing_request_id": "retired"}),
+            json!({"agent_id": id, "pairingRequestId": "retired"}),
+        ] {
+            assert!(arkret_runtime_key_account(&params).is_err());
+        }
     }
 
     #[test]

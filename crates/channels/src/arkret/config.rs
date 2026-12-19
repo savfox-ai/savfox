@@ -981,14 +981,14 @@ pub fn derive_arkret_device_id(parts: &[&str]) -> String {
 fn derive_agent_runtime_account_id(
     channel_id: &str,
     principal_id: &str,
-    pairing_request_id: &str,
+    service_id: &str,
 ) -> String {
     let mut hasher = Sha256::new();
     hasher.update(channel_id.as_bytes());
     hasher.update([0]);
     hasher.update(principal_id.as_bytes());
     hasher.update([0]);
-    hasher.update(pairing_request_id.as_bytes());
+    hasher.update(service_id.as_bytes());
     let digest = hex::encode(hasher.finalize());
     format!("{channel_id}-{}", &digest[..24])
 }
