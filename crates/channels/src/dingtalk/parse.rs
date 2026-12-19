@@ -1,4 +1,4 @@
-use savfox_core::channel::ChannelAction;
+use savfox_channel_contract::ChannelAction;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -246,7 +246,7 @@ pub fn parse_inbound_payload(body: &Value) -> DingtalkParseResult {
 
 #[cfg(test)]
 mod tests {
-    use savfox_core::channel::ChannelAction;
+    use savfox_channel_contract::ChannelAction;
     use serde_json::json;
 
     use super::{parse_inbound_payload, parse_text_command};

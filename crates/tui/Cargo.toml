@@ -33,6 +33,8 @@ ansi-to-tui = { workspace = true }
 savfox-app-server-protocol = { workspace = true }
 savfox-arg0 = { workspace = true }
 savfox-common = { workspace = true, features = [
+    "local-models",
+    "permission-presets",
     "cli",
     "elapsed",
     "sandbox_summary",

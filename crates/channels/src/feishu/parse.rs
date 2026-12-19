@@ -1,5 +1,5 @@
 use feishu_sdk::event::models::MessageEvent as FeishuMessageEvent;
-use savfox_core::channel::ChannelAction;
+use savfox_channel_contract::ChannelAction;
 use serde_json::Value;
 use tracing::debug;
 
@@ -72,7 +72,7 @@ pub fn extract_channel_action(message_event: &FeishuMessageEvent) -> Option<Chan
 #[cfg(test)]
 mod tests {
     use feishu_sdk::event::models::{Message, MessageEvent, MessageId, MessageSender};
-    use savfox_core::channel::ChannelAction;
+    use savfox_channel_contract::ChannelAction;
     use serde_json::json;
 
     use super::{extract_channel_action, parse_text_command};

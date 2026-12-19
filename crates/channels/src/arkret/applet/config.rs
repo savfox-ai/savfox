@@ -84,7 +84,7 @@ impl ArkretAppletConfig {
     /// Returns `None` if the channel is disabled, of the wrong kind, or
     /// missing the `mode == "applet"` discriminator.
     pub fn from_channel_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
+        config: &savfox_config::channel_store::ChannelConfig,
     ) -> Option<Self> {
         if !config.enabled || !config.kind.eq_ignore_ascii_case("arkret") {
             return None;
@@ -461,7 +461,7 @@ fn parse_string_list(value: Option<&Value>) -> Vec<String> {
 pub async fn load_arkret_applet_configs(
     savfox_home: &std::path::PathBuf,
 ) -> anyhow::Result<Vec<ArkretAppletConfig>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs for arkret applet")?;
     let mut applets = Vec::new();
@@ -487,7 +487,7 @@ pub async fn load_arkret_applet_configs(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use savfox_core::config::channel_store::ChannelConfig;
+    use savfox_config::channel_store::ChannelConfig;
     use serde_json::json;
 
     use super::*;

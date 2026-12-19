@@ -1,4 +1,4 @@
-use savfox_core::channel::ChannelAction;
+use savfox_channel_contract::ChannelAction;
 use serde_json::Value;
 use tracing::debug;
 
@@ -568,7 +568,7 @@ pub fn parse_webhook_payload_for_user(
 
 #[cfg(test)]
 mod tests {
-    use savfox_core::channel::ChannelAction;
+    use savfox_channel_contract::ChannelAction;
     use serde_json::json;
 
     use super::{

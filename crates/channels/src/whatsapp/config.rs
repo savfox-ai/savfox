@@ -16,7 +16,7 @@ pub struct WhatsAppSavedConfig {
 impl WhatsAppSavedConfig {
     #[must_use]
     pub fn from_channel_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
+        config: &savfox_config::channel_store::ChannelConfig,
     ) -> Option<Self> {
         if !config.kind.eq_ignore_ascii_case("whatsapp") {
             return None;
@@ -55,7 +55,7 @@ impl WhatsAppSavedConfig {
 pub async fn resolve_whatsapp_outbound_config(
     savfox_home: &PathBuf,
 ) -> anyhow::Result<Option<(String, String)>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     let result = all_configs
@@ -73,7 +73,7 @@ pub async fn resolve_whatsapp_outbound_config(
 
 /// Resolve the WhatsApp app secret from saved channel configs.
 pub async fn resolve_whatsapp_app_secret(savfox_home: &PathBuf) -> anyhow::Result<Option<String>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     let result = all_configs
@@ -88,7 +88,7 @@ pub async fn resolve_whatsapp_app_secret(savfox_home: &PathBuf) -> anyhow::Resul
 pub async fn resolve_whatsapp_verify_token(
     savfox_home: &PathBuf,
 ) -> anyhow::Result<Option<String>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     let result = all_configs

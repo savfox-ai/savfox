@@ -15,7 +15,7 @@ pub struct TelegramChannelConfig {
 impl TelegramChannelConfig {
     #[must_use]
     pub fn from_channel_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
+        config: &savfox_config::channel_store::ChannelConfig,
     ) -> Option<Self> {
         if !config.kind.eq_ignore_ascii_case("telegram") {
             return None;
@@ -43,7 +43,7 @@ impl TelegramChannelConfig {
 pub async fn resolve_telegram_outbound_token(
     savfox_home: &PathBuf,
 ) -> anyhow::Result<Option<String>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     let token = all_configs
@@ -63,7 +63,7 @@ mod tests {
 
     #[test]
     fn reads_polling_flag_from_channel_config() {
-        let config = savfox_core::config::channel_store::ChannelConfig {
+        let config = savfox_config::channel_store::ChannelConfig {
             id: "telegram-polling".to_owned(),
             kind: "telegram".to_owned(),
             slug: "telegram".to_owned(),

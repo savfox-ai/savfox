@@ -23,9 +23,11 @@ default = ["discord", "telegram", "dingtalk", "feishu"]
 # upstream SDK and the corresponding `<platform>` module.
 discord = ["dep:serenity"]
 telegram = ["dep:teloxide"]
-dingtalk = ["dep:dingtalk-sdk"]
+dingtalk = ["dep:dingtalk-sdk", "dep:arkret-canonical"]
 feishu = ["dep:feishu-sdk"]
 arkret = [
+    "dep:arkret-canonical",
+    "dep:arkret-models-kernel",
     "dep:arkret-bridge-runtime",
     "dep:arkret",
     "dep:arkret-schema",
@@ -44,8 +46,8 @@ arkret = [
 ]
 
 [dependencies]
-arkret-canonical = { workspace = true }
-arkret-models-kernel = { workspace = true }
+arkret-canonical = { workspace = true, optional = true }
+arkret-models-kernel = { workspace = true, optional = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
@@ -59,8 +61,9 @@ rand = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true }
 hex = { workspace = true, features = ["alloc"] }
 hmac = { workspace = true }
-reqwest = { workspace = true }
-savfox-core = { workspace = true }
+reqwest = { workspace = true, features = ["json"] }
+savfox-channel-contract = { workspace = true }
+savfox-config = { workspace = true }
 savfox-keyring-store = { workspace = true, optional = true }
 savfox-gateway-shared = { workspace = true, optional = true, features = ["arkret"] }
 savfox-http-client = { workspace = true, optional = true }

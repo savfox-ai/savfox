@@ -26,7 +26,7 @@ use serde_json::{Map, Value};
 ///
 /// Each channel (Discord, Slack, Telegram, etc.) has a concrete config type
 /// that can be constructed from the generic
-/// [`savfox_core::config::channel_store::ChannelConfig`].  This trait captures
+/// [`savfox_config::channel_store::ChannelConfig`].  This trait captures
 /// the shared interface so that helpers like [`resolve_outbound_token`] can
 /// work generically.
 pub trait ChannelConfig: Send + Sync {
@@ -38,9 +38,7 @@ pub trait ChannelConfig: Send + Sync {
     ///
     /// Returns `None` if the entry's `kind` does not match [`Self::platform()`]
     /// or if the raw JSON cannot be interpreted.
-    fn from_channel_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
-    ) -> Option<Self>
+    fn from_channel_config(config: &savfox_config::channel_store::ChannelConfig) -> Option<Self>
     where
         Self: Sized;
 
@@ -123,7 +121,7 @@ pub fn non_empty(map: &Map<String, Value>, keys: &[&str]) -> Option<String> {
 pub async fn resolve_outbound_token<C: ChannelConfig>(
     savfox_home: &PathBuf,
 ) -> anyhow::Result<Option<String>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     let token = all_configs

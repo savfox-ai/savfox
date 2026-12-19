@@ -9,7 +9,7 @@ use savfox_channels::arkret::{
     default_agent_runtime_scope, delete_ed25519_key_ref_from_keyring,
     get_or_generate_ed25519_key_ref_in_keyring,
 };
-use savfox_core::config::channel_store::{
+use savfox_config::channel_store::{
     ChannelConfig, ChannelInstanceId, delete_channel_config, get_channel_config,
     save_channel_config,
 };

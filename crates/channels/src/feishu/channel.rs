@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use feishu_sdk::event::models::MessageEvent as FeishuMessageEvent;
-use savfox_core::channel::{Channel, ChannelAction};
+use savfox_channel_contract::{Channel, ChannelAction};
 use serde_json::{Value, json};
 use tracing::{debug, info};
 

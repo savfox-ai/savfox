@@ -10,7 +10,7 @@
 /// `str::chars().enumerate()` consumers for highlighting, even when
 /// lowercasing expands certain characters (e.g., ß → ss, İ → i̇).
 #[must_use]
-pub fn fuzzy_match(haystack: &str, needle: &str) -> Option<(Vec<usize>, i32)> {
+pub(crate) fn fuzzy_match(haystack: &str, needle: &str) -> Option<(Vec<usize>, i32)> {
     if needle.is_empty() {
         return Some((Vec::new(), i32::MAX));
     }

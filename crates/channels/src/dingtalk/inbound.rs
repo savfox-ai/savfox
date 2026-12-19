@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use dingtalk_sdk::stream::{
     DataFrameResponse, DingTalkStreamClient, EVENT_HEADER_ID, TOPIC_BOT_MESSAGE_CALLBACK,
 };
-use savfox_core::channel::ChannelAction;
+use savfox_channel_contract::ChannelAction;
 use serde::Serialize;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;

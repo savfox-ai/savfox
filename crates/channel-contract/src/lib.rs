@@ -1,3 +1,5 @@
+//! Chat adapter interfaces shared by the gateway, engine and platform implementations.
+
 use async_trait::async_trait;
 use serde_json::Value;
 

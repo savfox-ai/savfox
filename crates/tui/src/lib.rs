@@ -102,6 +102,7 @@ mod exec_cell;
 mod exec_command;
 mod external_editor;
 mod file_search;
+mod fuzzy_match;
 mod get_git_diff;
 mod history_cell;
 pub mod insert_history;

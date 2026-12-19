@@ -12,7 +12,7 @@ use feishu_sdk::event::{
     EventHandler as FeishuEventHandler, EventResp as FeishuEventResp,
 };
 use feishu_sdk::ws::{StreamClient, StreamConfig};
-use savfox_core::channel::ChannelAction;
+use savfox_channel_contract::ChannelAction;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};

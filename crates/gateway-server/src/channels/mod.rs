@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use salvo::http::StatusCode;
 use salvo::prelude::*;
-pub(crate) use savfox_core::channel::{Channel, RichMessage};
+pub(crate) use savfox_channels::contract::{Channel, RichMessage};
 #[cfg(feature = "arkret")]
 use serde_json::Value;
 use serde_json::json;

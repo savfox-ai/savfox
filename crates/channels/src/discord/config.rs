@@ -25,7 +25,7 @@ pub struct DiscordChannelConfig {
 impl DiscordChannelConfig {
     #[must_use]
     pub fn from_channel_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
+        config: &savfox_config::channel_store::ChannelConfig,
     ) -> Option<Self> {
         if !config.kind.eq_ignore_ascii_case("discord") {
             return None;
@@ -106,7 +106,7 @@ fn discord_inbound_mode(raw: &Map<String, serde_json::Value>) -> DiscordInboundM
 pub async fn resolve_discord_outbound_token(
     savfox_home: &PathBuf,
 ) -> anyhow::Result<Option<String>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     let token = all_configs
@@ -124,10 +124,8 @@ mod tests {
 
     use super::{DiscordChannelConfig, DiscordInboundMode};
 
-    fn channel_config(
-        config: serde_json::Value,
-    ) -> savfox_core::config::channel_store::ChannelConfig {
-        savfox_core::config::channel_store::ChannelConfig {
+    fn channel_config(config: serde_json::Value) -> savfox_config::channel_store::ChannelConfig {
+        savfox_config::channel_store::ChannelConfig {
             id: "discord-stream".to_owned(),
             kind: "discord".to_owned(),
             slug: "discord".to_owned(),

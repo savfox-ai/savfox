@@ -67,6 +67,7 @@ savfox-windows-sandbox = { version = "0.3.1", path = "crates/windows-sandbox", d
 savfox-skill-registry = { version = "0.3.1", path = "crates/skill-registry", default-features = true }
 savfox-browser-automation = { version = "0.3.1", path = "crates/browser-automation", default-features = true }
 savfox-memory = { version = "0.3.1", path = "crates/memory", default-features = true }
+savfox-channel-contract = { version = "0.3.1", path = "crates/channel-contract" }
 savfox-channels = { version = "0.3.1", path = "crates/channels", default-features = true }
 app_test_support = { version = "0.3.1", path = "crates/app-server/tests/common" }
 core_test_support = { version = "0.3.1", path = "crates/core/tests/common" }

@@ -34,7 +34,7 @@ pub struct DingtalkOutboundConfig {
 impl DingtalkChannelConfig {
     #[must_use]
     pub fn from_channel_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
+        config: &savfox_config::channel_store::ChannelConfig,
     ) -> Option<Self> {
         if !config.enabled || !config.kind.eq_ignore_ascii_case("dingtalk") {
             return None;
@@ -136,9 +136,7 @@ impl DingtalkChannelConfig {
 }
 
 impl DingtalkOutboundConfig {
-    fn from_channel_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
-    ) -> Option<Self> {
+    fn from_channel_config(config: &savfox_config::channel_store::ChannelConfig) -> Option<Self> {
         let channel = DingtalkChannelConfig::from_channel_config(config)?;
         if channel.webhook_url.is_none() && channel.access_token.is_none() {
             return None;
@@ -217,7 +215,7 @@ fn first_config_u64(map: &serde_json::Map<String, Value>, keys: &[&str]) -> Opti
 pub async fn resolve_dingtalk_outbound_config(
     savfox_home: &PathBuf,
 ) -> anyhow::Result<Option<DingtalkOutboundConfig>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     Ok(all_configs
@@ -228,7 +226,7 @@ pub async fn resolve_dingtalk_outbound_config(
 pub async fn load_dingtalk_channel_config(
     savfox_home: &PathBuf,
 ) -> anyhow::Result<Option<DingtalkChannelConfig>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     Ok(all_configs
@@ -242,10 +240,8 @@ mod tests {
 
     use super::{DingtalkChannelConfig, DingtalkInboundMode};
 
-    fn channel_config(
-        config: serde_json::Value,
-    ) -> savfox_core::config::channel_store::ChannelConfig {
-        savfox_core::config::channel_store::ChannelConfig {
+    fn channel_config(config: serde_json::Value) -> savfox_config::channel_store::ChannelConfig {
+        savfox_config::channel_store::ChannelConfig {
             id: "dingtalk-test".to_owned(),
             kind: "dingtalk".to_owned(),
             slug: "dingtalk-test".to_owned(),

@@ -3,11 +3,11 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::{Widget, WidgetRef};
-use savfox_common::fuzzy_match::fuzzy_match;
 
 use super::popup_consts::MAX_POPUP_ROWS;
 use super::scroll_state::ScrollState;
 use super::selection_popup_common::{GenericDisplayRow, MatchIndices, render_rows_single_line};
+use crate::fuzzy_match::fuzzy_match;
 use crate::key_hint;
 use crate::render::{Insets, RectExt};
 use crate::text_formatting::truncate_text;

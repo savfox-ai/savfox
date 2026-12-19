@@ -1,4 +1,4 @@
-use savfox_core::channel::ChannelAction;
+use savfox_channel_contract::ChannelAction;
 use serde_json::{Map, Value};
 
 fn split_head_and_tail(s: &str) -> (&str, &str) {
@@ -184,7 +184,7 @@ pub fn parse_payload_bytes(body: &[u8]) -> anyhow::Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use savfox_core::channel::ChannelAction;
+    use savfox_channel_contract::ChannelAction;
     use serde_json::json;
 
     use super::{parse_event_with_resolver, parse_slash_command_with_resolver};

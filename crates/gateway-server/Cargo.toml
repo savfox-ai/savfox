@@ -36,7 +36,7 @@ async-trait = { workspace = true }
 base64 = { workspace = true }
 bcrypt = { workspace = true }
 savfox-app-server-protocol = { workspace = true }
-savfox-common = { workspace = true, features = ["cli"] }
+savfox-common = { workspace = true, features = ["service"] }
 savfox-core = { workspace = true }
 savfox-otel = { workspace = true }
 savfox-exec-policy = { workspace = true }
