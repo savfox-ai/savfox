@@ -3,7 +3,6 @@
 mod client;
 
 pub use client::LMStudioClient;
-use savfox_core::config::Config;
 
 /// Default OSS model to use when `--oss` is passed without an explicit `-m`.
 pub const DEFAULT_OSS_MODEL: &str = "openai/gpt-oss-20b";
@@ -12,14 +11,13 @@ pub const DEFAULT_OSS_MODEL: &str = "openai/gpt-oss-20b";
 ///
 /// - Ensures a local LM Studio server is reachable.
 /// - Checks if the model exists locally and downloads it if missing.
-pub async fn ensure_oss_ready(config: &Config) -> std::io::Result<()> {
-    let model = match config.model.as_ref() {
-        Some(model) => model,
-        None => DEFAULT_OSS_MODEL,
-    };
-
-    // Verify local LM Studio is reachable.
-    let lmstudio_client = LMStudioClient::try_from_provider(config).await?;
+pub async fn ensure_oss_ready(
+    client: reqwest::Client,
+    base_url: &str,
+    model: Option<&str>,
+) -> std::io::Result<()> {
+    let model = model.unwrap_or(DEFAULT_OSS_MODEL);
+    let lmstudio_client = LMStudioClient::connect(client, base_url).await?;
 
     match lmstudio_client.fetch_models().await {
         Ok(models) => {

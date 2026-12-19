@@ -1,24 +1,25 @@
 [package]
-name = "savfox-ollama"
+name = "savfox-local-models"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[lib]
-name = "savfox_ollama"
-path = "src/lib.rs"
+[features]
+default = ["lmstudio", "ollama"]
+lmstudio = ["dep:which"]
+ollama = ["dep:async-stream", "dep:bytes", "dep:futures", "dep:semver"]
 
 [lints]
 workspace = true
 
 [dependencies]
-async-stream = { workspace = true }
-bytes = { workspace = true }
-savfox-core = { workspace = true }
-futures = { workspace = true }
+async-stream = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+which = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["json", "stream"] }
-semver = { workspace = true }
+semver = { workspace = true, optional = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = [
     "io-std",
@@ -28,9 +29,9 @@ tokio = { workspace = true, features = [
     "signal",
 ] }
 tracing = { workspace = true, features = ["log"] }
-wiremock = { workspace = true }
 
 [dev-dependencies]
+wiremock = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 assert_matches = { workspace = true }
-core_test_support = { workspace = true }
 pretty_assertions = { workspace = true }

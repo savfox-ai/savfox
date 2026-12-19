@@ -12,8 +12,10 @@ use savfox_protocol::protocol::DeprecationNoticeEvent;
 #[must_use]
 pub fn get_default_model_for_oss_provider(provider_id: &str) -> Option<&'static str> {
     match provider_id {
-        LMSTUDIO_OSS_PROVIDER_ID => Some(savfox_lmstudio::DEFAULT_OSS_MODEL),
-        OLLAMA_OSS_PROVIDER_ID | OLLAMA_CHAT_PROVIDER_ID => Some(savfox_ollama::DEFAULT_OSS_MODEL),
+        LMSTUDIO_OSS_PROVIDER_ID => Some(savfox_local_models::lmstudio::DEFAULT_OSS_MODEL),
+        OLLAMA_OSS_PROVIDER_ID | OLLAMA_CHAT_PROVIDER_ID => {
+            Some(savfox_local_models::ollama::DEFAULT_OSS_MODEL)
+        }
         _ => None,
     }
 }
@@ -36,22 +38,31 @@ pub async fn ensure_oss_provider_ready(
     provider_id: &str,
     config: &Config,
 ) -> Result<(), std::io::Error> {
-    match provider_id {
-        LMSTUDIO_OSS_PROVIDER_ID => {
-            savfox_lmstudio::ensure_oss_ready(config)
-                .await
-                .map_err(|e| std::io::Error::other(format!("OSS setup failed: {e}")))?;
-        }
-        OLLAMA_OSS_PROVIDER_ID | OLLAMA_CHAT_PROVIDER_ID => {
-            savfox_ollama::ensure_oss_ready(config)
-                .await
-                .map_err(|e| std::io::Error::other(format!("OSS setup failed: {e}")))?;
-        }
-        _ => {
-            // Unknown provider, skip setup
-        }
+    let provider_key = match provider_id {
+        LMSTUDIO_OSS_PROVIDER_ID => LMSTUDIO_OSS_PROVIDER_ID,
+        OLLAMA_OSS_PROVIDER_ID | OLLAMA_CHAT_PROVIDER_ID => OLLAMA_OSS_PROVIDER_ID,
+        _ => return Ok(()),
+    };
+    let provider = config.model_providers.get(provider_key).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("OSS setup failed: Built-in provider {provider_key} not found"),
+        )
+    })?;
+    let base_url = provider.base_url.as_deref().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "OSS setup failed: oss provider must have a base_url",
+        )
+    })?;
+    let client = savfox_core::default_client::build_reqwest_client();
+    let model = config.model.as_deref();
+    if provider_key == LMSTUDIO_OSS_PROVIDER_ID {
+        savfox_local_models::lmstudio::ensure_oss_ready(client, base_url, model).await
+    } else {
+        savfox_local_models::ollama::ensure_oss_ready(client, base_url, model).await
     }
-    Ok(())
+    .map_err(|e| io::Error::other(format!("OSS setup failed: {e}")))
 }
 
 #[cfg(test)]
@@ -61,13 +72,16 @@ mod tests {
     #[test]
     fn test_get_default_model_for_provider_lmstudio() {
         let result = get_default_model_for_oss_provider(LMSTUDIO_OSS_PROVIDER_ID);
-        assert_eq!(result, Some(savfox_lmstudio::DEFAULT_OSS_MODEL));
+        assert_eq!(
+            result,
+            Some(savfox_local_models::lmstudio::DEFAULT_OSS_MODEL)
+        );
     }
 
     #[test]
     fn test_get_default_model_for_provider_ollama() {
         let result = get_default_model_for_oss_provider(OLLAMA_OSS_PROVIDER_ID);
-        assert_eq!(result, Some(savfox_ollama::DEFAULT_OSS_MODEL));
+        assert_eq!(result, Some(savfox_local_models::ollama::DEFAULT_OSS_MODEL));
     }
 
     #[test]

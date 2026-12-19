@@ -1,6 +1,6 @@
 use serde_json::Value as JsonValue;
 
-use crate::pull::PullEvent;
+use super::pull::PullEvent;
 
 // Convert a single JSON object representing a pull update into one or more events.
 pub(crate) fn pull_events_from_value(value: &JsonValue) -> Vec<PullEvent> {

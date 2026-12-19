@@ -16,8 +16,7 @@ sys-locale = { workspace = true, optional = true }
 clap = { workspace = true, features = ["derive", "wrap_help"], optional = true }
 savfox-core = { workspace = true, optional = true }
 savfox-gateway-shared = { workspace = true, optional = true }
-savfox-lmstudio = { workspace = true, optional = true }
-savfox-ollama = { workspace = true, optional = true }
+savfox-local-models = { workspace = true, optional = true }
 savfox-protocol = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
@@ -32,7 +31,7 @@ elapsed = []
 sandbox_summary = ["dep:savfox-protocol"]
 config-summary = ["dep:savfox-core", "sandbox_summary"]
 permission-presets = ["dep:savfox-protocol", "dep:savfox-gateway-shared"]
-local-models = ["dep:savfox-core", "dep:savfox-lmstudio", "dep:savfox-ollama"]
+local-models = ["dep:savfox-core", "dep:savfox-local-models"]
 
 [dev-dependencies]
 savfox-utils = { workspace = true }

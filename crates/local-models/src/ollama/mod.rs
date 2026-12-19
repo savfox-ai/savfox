@@ -7,12 +7,17 @@ mod url;
 
 pub use client::OllamaClient;
 pub use pull::{CliProgressReporter, PullEvent, PullProgressReporter, TuiProgressReporter};
-use savfox_core::config::Config;
-use savfox_core::{ModelProviderInfo, WireApi};
 use semver::Version;
 
 /// Default OSS model to use when `--oss` is passed without an explicit `-m`.
 pub const DEFAULT_OSS_MODEL: &str = "gpt-oss:20b";
+
+/// Ollama endpoint family supported by the detected server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WireApi {
+    Chat,
+    Responses,
+}
 
 #[derive(Debug)]
 pub struct WireApiDetection {
@@ -24,21 +29,19 @@ pub struct WireApiDetection {
 ///
 /// - Ensures a local Ollama server is reachable.
 /// - Checks if the model exists locally and pulls it if missing.
-pub async fn ensure_oss_ready(config: &Config) -> std::io::Result<()> {
-    // Only download when the requested model is the default OSS model (or when -m is not provided).
-    let model = match config.model.as_ref() {
-        Some(model) => model,
-        None => DEFAULT_OSS_MODEL,
-    };
-
-    // Verify local Ollama is reachable.
-    let ollama_client = crate::OllamaClient::try_from_oss_provider(config).await?;
+pub async fn ensure_oss_ready(
+    client: reqwest::Client,
+    base_url: &str,
+    model: Option<&str>,
+) -> std::io::Result<()> {
+    let model = model.unwrap_or(DEFAULT_OSS_MODEL);
+    let ollama_client = OllamaClient::connect(client, base_url).await?;
 
     // If the model is not present locally, pull it.
     match ollama_client.fetch_models().await {
         Ok(models) => {
             if !models.iter().any(|m| m == model) {
-                let mut reporter = crate::CliProgressReporter::new();
+                let mut reporter = CliProgressReporter::new();
                 ollama_client
                     .pull_with_reporter(model, &mut reporter)
                     .await?;
@@ -69,9 +72,10 @@ fn wire_api_for_version(version: &Version) -> WireApi {
 /// Returns `Ok(None)` when the version endpoint is missing or unparsable; callers
 /// should keep the configured default in that case.
 pub async fn detect_wire_api(
-    provider: &ModelProviderInfo,
+    http: reqwest::Client,
+    base_url: &str,
 ) -> std::io::Result<Option<WireApiDetection>> {
-    let client = crate::OllamaClient::try_from_provider(provider).await?;
+    let client = OllamaClient::connect(http, base_url).await?;
     let Some(version) = client.fetch_version().await? else {
         return Ok(None);
     };

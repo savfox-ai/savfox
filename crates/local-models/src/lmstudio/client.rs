@@ -1,9 +1,6 @@
 use std::io;
 use std::path::Path;
 
-use savfox_core::LMSTUDIO_OSS_PROVIDER_ID;
-use savfox_core::config::Config;
-
 #[derive(Clone)]
 pub struct LMStudioClient {
     client: reqwest::Client,
@@ -13,28 +10,10 @@ pub struct LMStudioClient {
 const LMSTUDIO_CONNECTION_ERROR: &str = "LM Studio is not responding. Install from https://lmstudio.ai/download and run 'lms server start'.";
 
 impl LMStudioClient {
-    pub async fn try_from_provider(config: &Config) -> std::io::Result<Self> {
-        let provider = config
-            .model_providers
-            .get(LMSTUDIO_OSS_PROVIDER_ID)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("Built-in provider {LMSTUDIO_OSS_PROVIDER_ID} not found",),
-                )
-            })?;
-        let base_url = provider.base_url.as_ref().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "oss provider must have a base_url",
-            )
-        })?;
-
-        let client = savfox_core::default_client::build_reqwest_client();
-
+    pub async fn connect(client: reqwest::Client, base_url: &str) -> io::Result<Self> {
         let client = Self {
             client,
-            base_url: base_url.clone(),
+            base_url: base_url.to_owned(),
         };
         client.check_server().await?;
 
@@ -191,7 +170,7 @@ impl LMStudioClient {
     #[cfg(test)]
     fn from_host_root(host_root: impl Into<String>) -> Self {
         Self {
-            client: savfox_core::default_client::build_reqwest_client(),
+            client: reqwest::Client::new(),
             base_url: host_root.into(),
         }
     }
@@ -204,7 +183,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_fetch_models_happy_path() {
-        core_test_support::skip_if_no_network!();
+        if std::env::var_os("SAVFOX_SANDBOX_NETWORK_DISABLED").is_some() {
+            return;
+        }
 
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
@@ -230,7 +211,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_fetch_models_no_data_array() {
-        core_test_support::skip_if_no_network!();
+        if std::env::var_os("SAVFOX_SANDBOX_NETWORK_DISABLED").is_some() {
+            return;
+        }
 
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
@@ -255,7 +238,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_fetch_models_server_error() {
-        core_test_support::skip_if_no_network!();
+        if std::env::var_os("SAVFOX_SANDBOX_NETWORK_DISABLED").is_some() {
+            return;
+        }
 
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
@@ -277,7 +262,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_check_server_happy_path() {
-        core_test_support::skip_if_no_network!();
+        if std::env::var_os("SAVFOX_SANDBOX_NETWORK_DISABLED").is_some() {
+            return;
+        }
 
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
@@ -295,7 +282,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_check_server_error() {
-        core_test_support::skip_if_no_network!();
+        if std::env::var_os("SAVFOX_SANDBOX_NETWORK_DISABLED").is_some() {
+            return;
+        }
 
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
