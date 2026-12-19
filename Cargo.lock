@@ -453,7 +453,7 @@ dependencies = [
 [[package]]
 name = "arkret-bridge-runtime"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/bridges.git?rev=b2645546addcfefa416d7a22aafbda66201ce2b4#b2645546addcfefa416d7a22aafbda66201ce2b4"
+source = "git+https://github.com/arkret-org/bridges.git?rev=2050023014b748e10e37de10e7b7b9b1f90de574#2050023014b748e10e37de10e7b7b9b1f90de574"
 dependencies = [
  "anyhow",
  "arkret",
@@ -3744,7 +3744,7 @@ dependencies = [
 [[package]]
 name = "garth"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/garth.git?rev=18979e296a849962318ad4491a2f55f112c25c41#18979e296a849962318ad4491a2f55f112c25c41"
+source = "git+https://github.com/arkret-org/garth.git?rev=c107152163cff6992bd2484603bfb7baef77152f#c107152163cff6992bd2484603bfb7baef77152f"
 dependencies = [
  "arkret-canonical",
  "arkret-crypto",
@@ -3776,6 +3776,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "url",
+ "web-time",
  "zeroize",
 ]
 
