@@ -1,8 +1,7 @@
 //! Prepare user input for model requests before serialization.
 
 use savfox_protocol::models::{
-    ContentItem, ResponseInputItem, image_close_tag_text, image_open_tag_text,
-    local_image_open_tag_text,
+    ContentItem, ResponseInputItem, image_close_tag_text, local_image_open_tag_text,
 };
 use savfox_protocol::user_input::UserInput;
 use savfox_utils::image::error::ImageProcessingError;
@@ -95,36 +94,16 @@ pub(crate) fn local_image_content_items_with_label_number(
 /// Prepare a user message, including local image reads and format diagnostics.
 #[must_use]
 pub fn prepare_user_input(items: Vec<UserInput>) -> ResponseInputItem {
-    let mut image_index = 0;
-    ResponseInputItem::Message {
-            role: "user".to_owned(),
-            content: items
-                .into_iter()
-                .flat_map(|c| match c {
-                    UserInput::Text { text, .. } => vec![ContentItem::InputText { text }],
-                    UserInput::Image { image_url } => vec![
-                        ContentItem::InputText {
-                            text: image_open_tag_text(),
-                        },
-                        ContentItem::InputImage { image_url },
-                        ContentItem::InputText {
-                            text: image_close_tag_text(),
-                        },
-                    ],
-                    UserInput::LocalImage { path } => {
-                        image_index += 1;
-                        local_image_content_items_with_label_number(&path, Some(image_index))
-                    }
-                    UserInput::Skill { .. } | UserInput::Mention { .. } => Vec::new(), // Tool bodies are injected later in core
-                })
-                .collect::<Vec<ContentItem>>(),
-        }
+    ResponseInputItem::from_user_input(items, |path, number| {
+        local_image_content_items_with_label_number(path, Some(number))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
     use pretty_assertions::assert_eq;
+    use savfox_protocol::models::image_open_tag_text;
     use tempfile::tempdir;
 
     use super::*;

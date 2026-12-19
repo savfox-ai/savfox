@@ -246,6 +246,43 @@ pub fn is_image_close_tag_text(text: &str) -> bool {
     text == IMAGE_CLOSE_TAG
 }
 
+impl ResponseInputItem {
+    /// Convert user content in order. The caller prepares local files and receives
+    /// a one-based index for each local image, including failed reads.
+    #[must_use]
+    pub fn from_user_input(
+        items: Vec<crate::user_input::UserInput>,
+        mut prepare_image: impl FnMut(&std::path::Path, usize) -> Vec<ContentItem>,
+    ) -> Self {
+        use crate::user_input::UserInput;
+
+        let mut image_index = 0;
+        ResponseInputItem::Message {
+            role: "user".to_owned(),
+            content: items
+                .into_iter()
+                .flat_map(|c| match c {
+                    UserInput::Text { text, .. } => vec![ContentItem::InputText { text }],
+                    UserInput::Image { image_url } => vec![
+                        ContentItem::InputText {
+                            text: image_open_tag_text(),
+                        },
+                        ContentItem::InputImage { image_url },
+                        ContentItem::InputText {
+                            text: image_close_tag_text(),
+                        },
+                    ],
+                    UserInput::LocalImage { path } => {
+                        image_index += 1;
+                        prepare_image(&path, image_index)
+                    }
+                    UserInput::Skill { .. } | UserInput::Mention { .. } => Vec::new(),
+                })
+                .collect::<Vec<ContentItem>>(),
+        }
+    }
+}
+
 impl From<ResponseInputItem> for ResponseItem {
     fn from(item: ResponseInputItem) -> Self {
         match item {
