@@ -21,7 +21,7 @@ pub fn test_catalog() -> Vec<ModelInfo> {
 }
 
 fn catalog_model(slug: &str, visibility: ModelVisibility, priority: i32) -> ModelInfo {
-    let mut model = savfox_model::find_model_info_for_slug(slug);
+    let mut model = savfox_model_catalog::find_model_info_for_slug(slug);
     model.name = slug.to_owned();
     model.description = Some(format!("{slug} description"));
     model.default_reasoning_level = Some(ReasoningEffort::Medium);

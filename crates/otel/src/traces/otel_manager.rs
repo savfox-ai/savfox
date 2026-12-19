@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use eventsource_stream::{Event as StreamEvent, EventStreamError as StreamError};
 use reqwest::{Error, Response};
-use savfox_api_client::{ApiError, ResponseEvent};
+use savfox_llm_client::{ApiError, ResponseEvent};
 use savfox_protocol::SessionId;
 use savfox_protocol::account::AuthMode;
 use savfox_protocol::config_types::ReasoningSummary;

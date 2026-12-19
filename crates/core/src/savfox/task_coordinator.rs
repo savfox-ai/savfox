@@ -257,6 +257,7 @@ pub(super) mod handlers {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    use savfox_mcp_client::{ElicitationAction, ElicitationResponse};
     use savfox_protocol::config_types::{CollaborationMode, ModeKind, Settings};
     use savfox_protocol::custom_prompts::CustomPrompt;
     use savfox_protocol::dynamic_tools::DynamicToolResponse;
@@ -269,7 +270,6 @@ pub(super) mod handlers {
     };
     use savfox_protocol::request_user_input::RequestUserInputResponse;
     use savfox_protocol::user_input::UserInput;
-    use savfox_rmcp_client::{ElicitationAction, ElicitationResponse};
     use tracing::{info, warn};
 
     use crate::config::Config;

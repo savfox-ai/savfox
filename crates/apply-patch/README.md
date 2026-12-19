@@ -4,7 +4,7 @@ A library and standalone binary for parsing and applying structured patch files 
 
 The crate exposes `apply_patch()` for direct patch application, `parse_patch()` for parsing patch text into `Hunk` structures, and `unified_diff_from_chunks()` for computing standard unified diffs from parsed chunks. It also provides `maybe_parse_apply_patch_verified()` which validates shell command invocations to determine if they correspond to `apply_patch` calls and pre-computes the resulting file changes without writing to disk.
 
-The `apply_patch` binary is deployed via the arg0 dispatch mechanism (see `savfox-arg0`), allowing it to be invoked as a standalone CLI tool without requiring a separate executable installation. The crate includes `APPLY_PATCH_TOOL_INSTRUCTIONS` -- a bundled instruction document describing how LLM agents should use the tool.
+The `apply_patch` binary is deployed via the arg0 dispatch mechanism (see `savfox-bootstrap`), allowing it to be invoked as a standalone CLI tool without requiring a separate executable installation. The crate includes `APPLY_PATCH_TOOL_INSTRUCTIONS` -- a bundled instruction document describing how LLM agents should use the tool.
 
 ## Failure handling
 

@@ -422,7 +422,7 @@ pub(crate) fn enrich_model_reasoning_metadata(entry: &mut Value) {
     let registry_model = provider_and_slug
         .as_ref()
         .and_then(|(provider_id, model_slug)| {
-            savfox_model::provider_model_info(provider_id, model_slug)
+            savfox_model_catalog::provider_model_info(provider_id, model_slug)
         });
     let source_supports_reasoning = model_reasoning_flag(entry);
 

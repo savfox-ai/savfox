@@ -1,7 +1,7 @@
 # Gateway Web Build and Release
 
 The browser application uses Glory's semantic UI and Sapid widgets. It lives in
-`crates/gateway-glory`; shared browser/backend models remain in
+`crates/gateway-web`; shared browser/backend models remain in
 `crates/gateway-shared`. Authentication and the existing HTTP/WebSocket protocol
 remain owned by the gateway.
 
@@ -65,7 +65,7 @@ For shell-independent builds, run `node scripts/build-web.cjs`; its options are
 
 ## Verification and deployment
 
-Run `cargo test -p savfox-gateway-glory -p savfox-gateway-shared`, a WASM build, and the gateway's ignored
+Run `cargo test -p savfox-gateway-web -p savfox-gateway-shared`, a WASM build, and the gateway's ignored
 `built_frontend_assets_are_served_with_spa_fallback` test after generating the
 bundle. Browser acceptance must cover authentication, navigation, RPC requests,
 chat streaming and reconnect behavior.

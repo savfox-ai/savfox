@@ -8,7 +8,7 @@ use savfox_protocol::SessionId;
 use savfox_protocol::protocol::{
     AskForApproval, RolloutItem, SandboxPolicy, SessionMetaLine, SessionSource,
 };
-use savfox_state::{
+use savfox_state_db::{
     BackfillStats, DB_ERROR_METRIC, DB_METRIC_BACKFILL, DB_METRIC_BACKFILL_DURATION_MS,
     ExtractionOutcome, SessionMetadataBuilder, apply_rollout_item,
 };
@@ -113,13 +113,13 @@ pub(crate) async fn extract_metadata_from_rollout(
     }
     Ok(ExtractionOutcome {
         metadata,
-        dynamic_tools: savfox_state::extract_dynamic_tools(&items).map(<[_]>::to_vec),
+        dynamic_tools: savfox_state_db::extract_dynamic_tools(&items).map(<[_]>::to_vec),
         parse_errors,
     })
 }
 
 pub(crate) async fn replay_rollout(
-    runtime: &savfox_state::StateRuntime,
+    runtime: &savfox_state_db::StateRuntime,
     path: &Path,
     default_provider: &str,
     otel: Option<&OtelManager>,
@@ -137,7 +137,7 @@ pub(crate) async fn replay_rollout(
 }
 
 pub(crate) async fn backfill_sessions(
-    runtime: &savfox_state::StateRuntime,
+    runtime: &savfox_state_db::StateRuntime,
     config: &Config,
     otel: Option<&OtelManager>,
 ) {
@@ -331,9 +331,10 @@ mod tests {
 
         assert_eq!(outcome.metadata, expected);
         assert_eq!(outcome.parse_errors, 0);
-        let state = savfox_state::StateRuntime::init(dir.path().to_owned(), "openai".into(), None)
-            .await
-            .expect("state");
+        let state =
+            savfox_state_db::StateRuntime::init(dir.path().to_owned(), "openai".into(), None)
+                .await
+                .expect("state");
         for _ in 0..2 {
             replay_rollout(&state, &path, "openai", None)
                 .await

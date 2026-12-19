@@ -22,7 +22,7 @@
 - `savfox-app-server`
 - `savfox-mcp-server`
 - `savfox-gateway-server`
-- `savfox-gateway-glory`
+- `savfox-gateway-web`
 
 它们可以处理 transport、生命周期和 UX，但不应复制核心策略逻辑。
 
@@ -47,5 +47,5 @@ core -> protocol / lower-level support crates
 避免：
 - `savfox-core` 依赖 gateway、TUI、app-server 或 Glory
 - 协议 crate 依赖 surface crate
-- `savfox-gateway-glory` 依赖 native-only runtime crate
+- `savfox-gateway-web` 依赖 native-only runtime crate
 - `savfox-channels` 依赖 TUI 或 app-server

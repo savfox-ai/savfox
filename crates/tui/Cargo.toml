@@ -31,7 +31,7 @@ jiff = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 ansi-to-tui = { workspace = true }
 savfox-app-server-protocol = { workspace = true }
-savfox-arg0 = { workspace = true }
+savfox-bootstrap = { workspace = true }
 savfox-common = { workspace = true, features = [
     "local-models",
     "permission-presets",
@@ -46,7 +46,7 @@ savfox-file-search = { workspace = true }
 savfox-login-oauth = { workspace = true }
 savfox-otel = { workspace = true }
 savfox-protocol = { workspace = true }
-savfox-state = { workspace = true }
+savfox-state-db = { workspace = true }
 savfox-utils = { workspace = true }
 color-eyre = { workspace = true }
 crossterm = { workspace = true, features = ["bracketed-paste", "event-stream"] }

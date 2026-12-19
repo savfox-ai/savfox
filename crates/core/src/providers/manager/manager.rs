@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http::HeaderMap;
-use savfox_api_client::{ModelsClient, ReqwestTransport};
+use savfox_llm_client::{ModelsClient, ReqwestTransport};
 use savfox_protocol::config_types::CollaborationModeMask;
 use savfox_protocol::openai_models::{ModelInfo, ModelPreset};
 use serde_json::Value;

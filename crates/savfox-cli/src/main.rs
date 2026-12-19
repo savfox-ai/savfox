@@ -7,7 +7,6 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser};
 use clap_complete::Shell;
-use savfox_arg0::arg0_dispatch_or_else;
 use savfox_cli::login::{
     read_api_key_from_stdin, run_login_status, run_login_with_api_key, run_login_with_chatgpt,
     run_login_with_device_code, run_logout,
@@ -592,7 +591,7 @@ fn stage_str(stage: savfox_core::features::Stage) -> &'static str {
 }
 
 fn main() -> anyhow::Result<()> {
-    arg0_dispatch_or_else(|savfox_linux_sandbox_exe| async move {
+    savfox_bootstrap::run(|savfox_linux_sandbox_exe| async move {
         cli_main(savfox_linux_sandbox_exe).await?;
         Ok(())
     })

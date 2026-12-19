@@ -78,7 +78,7 @@ write-config-schema:
 
 # Targeted tests: core/runtime crates
 test-core:
-    cargo test -p savfox-core -p savfox-config -p savfox-model -p savfox-http-client -p savfox-api-client
+    cargo test -p savfox-core -p savfox-config -p savfox-model-catalog -p savfox-http-client -p savfox-llm-client
 
 # Targeted tests: protocol and editor-facing services
 test-protocol:

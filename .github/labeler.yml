@@ -10,7 +10,7 @@ gateway:
 
 web-ui:
   - changed-files:
-      - any-glob-to-any-file: "crates/gateway-glory/**"
+      - any-glob-to-any-file: "crates/gateway-web/**"
 
 cli:
   - changed-files:

@@ -22,7 +22,7 @@ Surface crates should stay thin:
 - `savfox-app-server`
 - `savfox-mcp-server`
 - `savfox-gateway-server`
-- `savfox-gateway-glory`
+- `savfox-gateway-web`
 
 They may adapt transport, lifecycle, and UX. They should not duplicate core policy or business rules.
 
@@ -38,7 +38,7 @@ Protocol crates should carry data contracts, not runtime business logic.
 
 - `savfox-channels`: external messaging platform adapters.
 - `savfox-browser-automation`: browser automation runtime.
-- `savfox-http-client` / `savfox-api-client`: outbound HTTP and model-provider transport.
+- `savfox-http-client` / `savfox-llm-client`: outbound HTTP and model-provider transport.
 - platform sandbox crates: OS-specific execution boundaries.
 
 ## Dependency direction
@@ -54,7 +54,7 @@ core -> protocol / lower-level support crates
 Avoid these edges:
 - `savfox-core` depending on gateway, TUI, app-server, or Glory crates
 - protocol crates depending on surface crates
-- `savfox-gateway-glory` depending on native-only runtime crates
+- `savfox-gateway-web` depending on native-only runtime crates
 - `savfox-channels` depending on TUI or app-server crates
 
 ## Placement guide

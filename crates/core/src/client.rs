@@ -6,10 +6,10 @@ use eventsource_stream::{Event, EventStreamError};
 use futures::StreamExt;
 use http::{HeaderMap as ApiHeaderMap, HeaderValue, StatusCode as HttpStatusCode};
 use reqwest::StatusCode;
-use savfox_api_client::common::{Reasoning, ResponsesWsRequest};
-use savfox_api_client::error::ApiError;
-use savfox_api_client::requests::responses::Compression;
-use savfox_api_client::{
+use savfox_llm_client::common::{Reasoning, ResponsesWsRequest};
+use savfox_llm_client::error::ApiError;
+use savfox_llm_client::requests::responses::Compression;
+use savfox_llm_client::{
     AggregateStreamExt, AnthropicClient as ApiAnthropicClient, ChatClient as ApiChatClient,
     CompactClient as ApiCompactClient, CompactionInput as ApiCompactionInput, Prompt as ApiPrompt,
     RequestTelemetry, ReqwestTransport, ResponseAppendWsRequest, ResponseCreateWsRequest,
@@ -425,7 +425,7 @@ impl ModelClientSession {
         });
         let api_prompt = self.build_responses_request(&prompt)?;
         let model = self.request_model_slug();
-        let request = savfox_api_client::ResponsesRequestBuilder::new(
+        let request = savfox_llm_client::ResponsesRequestBuilder::new(
             &model,
             &api_prompt.instructions,
             &api_prompt.input,
@@ -795,7 +795,7 @@ impl ModelClientSession {
     fn log_responses_request_debug(
         &self,
         transport: &'static str,
-        api_provider: &savfox_api_client::Provider,
+        api_provider: &savfox_llm_client::Provider,
         api_auth: &CoreAuthProvider,
         api_prompt: &ApiPrompt,
         options: &ApiResponsesOptions,
@@ -848,7 +848,7 @@ impl ModelClientSession {
 
     async fn websocket_connection(
         &mut self,
-        api_provider: savfox_api_client::Provider,
+        api_provider: savfox_llm_client::Provider,
         api_auth: CoreAuthProvider,
         options: &ApiResponsesOptions,
     ) -> std::result::Result<&ApiWebSocketConnection, ApiError> {
@@ -1032,7 +1032,7 @@ impl ModelClientSession {
         if let Some(path) = &*SAVFOX_RS_SSE_FIXTURE {
             warn!(path, "Streaming from fixture");
             let stream =
-                savfox_api_client::stream_from_fixture(path, provider.stream_idle_timeout())
+                savfox_llm_client::stream_from_fixture(path, provider.stream_idle_timeout())
                     .map_err(map_api_error)?;
             return Ok(map_response_stream(stream, self.state.otel_manager.clone()));
         }

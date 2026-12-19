@@ -4,7 +4,7 @@ members = [
     "crates/utils",
     "crates/app-server/tests/common",
     "crates/core/tests/common",
-    "crates/exec-server/tests/common",
+    "crates/shell-exec-server/tests/common",
     "crates/mcp-server/tests/common",
 ]
 resolver = "3"
@@ -30,7 +30,7 @@ arkret-canonical = { version = "0.3.0", git = "https://github.com/arkret-org/ark
 savfox = { version = "0.3.1", path = "crates/savfox", default-features = true }
 savfox-app-server-protocol = { version = "0.3.1", path = "crates/app-server-protocol", default-features = true }
 savfox-app-server = { version = "0.3.1", path = "crates/app-server", default-features = true }
-savfox-arg0 = { version = "0.3.1", path = "crates/arg0", default-features = true }
+savfox-bootstrap = { version = "0.3.1", path = "crates/bootstrap", default-features = true }
 savfox-common = { version = "0.3.1", path = "crates/common", default-features = true }
 savfox-config = { version = "0.3.1", path = "crates/config", default-features = true }
 savfox-core = { version = "0.3.1", path = "crates/core", default-features = true }
@@ -41,18 +41,18 @@ savfox-file-search = { version = "0.3.1", path = "crates/file-search", default-f
 savfox-login-oauth = { version = "0.3.1", path = "crates/login-oauth", default-features = true }
 savfox-mcp-server = { version = "0.3.1", path = "crates/mcp-server", default-features = true }
 savfox-protocol = { version = "0.3.1", path = "crates/protocol", default-features = true }
-savfox-rmcp-client = { version = "0.3.1", path = "crates/rmcp-client", default-features = true }
+savfox-mcp-client = { version = "0.3.1", path = "crates/mcp-client", default-features = true }
 savfox-utils = { version = "0.3.1", path = "crates/utils", default-features = true }
-savfox-api-client = { version = "0.3.1", path = "crates/api-client", default-features = true }
+savfox-llm-client = { version = "0.3.1", path = "crates/llm-client", default-features = true }
 savfox-apply-patch = { version = "0.3.1", path = "crates/apply-patch", default-features = true }
 savfox-app-server-test-client = { version = "0.3.1", path = "crates/app-server-test-client", default-features = true }
 savfox-cli = { version = "0.3.1", path = "crates/savfox-cli", default-features = true }
 savfox-http-client = { version = "0.3.1", path = "crates/http-client", default-features = true }
 savfox-debug-client = { version = "0.3.1", path = "crates/debug-client", default-features = true }
-savfox-exec-server = { version = "0.3.1", path = "crates/exec-server", default-features = true }
+savfox-shell-exec-server = { version = "0.3.1", path = "crates/shell-exec-server", default-features = true }
 savfox-gateway-server = { version = "0.3.1", path = "crates/gateway-server", default-features = true }
 savfox-gateway-shared = { version = "0.3.1", path = "crates/gateway-shared", default-features = true }
-savfox-model = { version = "0.3.1", path = "crates/model", default-features = true }
+savfox-model-catalog = { version = "0.3.1", path = "crates/model-catalog", default-features = true }
 savfox-experimental-api-macros = { version = "0.3.1", path = "crates/experimental-api-macros", default-features = true }
 savfox-keyring-store = { version = "0.3.1", path = "crates/keyring-store", default-features = true }
 savfox-linux-sandbox = { version = "0.3.1", path = "crates/linux-sandbox", default-features = true }
@@ -60,7 +60,7 @@ savfox-lmstudio = { version = "0.3.1", path = "crates/lmstudio", default-feature
 savfox-network-proxy = { version = "0.3.1", path = "crates/network-proxy", default-features = true }
 savfox-ollama = { version = "0.3.1", path = "crates/ollama", default-features = true }
 savfox-otel = { version = "0.3.1", path = "crates/otel", default-features = true }
-savfox-state = { version = "0.3.1", path = "crates/state", default-features = true }
+savfox-state-db = { version = "0.3.1", path = "crates/state-db", default-features = true }
 savfox-stdio-to-uds = { version = "0.3.1", path = "crates/stdio-to-uds", default-features = true }
 savfox-tui = { version = "0.3.1", path = "crates/tui", default-features = true }
 savfox-windows-sandbox = { version = "0.3.1", path = "crates/windows-sandbox", default-features = true }
@@ -69,10 +69,10 @@ savfox-browser-automation = { version = "0.3.1", path = "crates/browser-automati
 savfox-memory = { version = "0.3.1", path = "crates/memory", default-features = true }
 savfox-channel-contract = { version = "0.3.1", path = "crates/channel-contract" }
 savfox-channels = { version = "0.3.1", path = "crates/channels", default-features = true }
-app_test_support = { version = "0.3.1", path = "crates/app-server/tests/common" }
-core_test_support = { version = "0.3.1", path = "crates/core/tests/common" }
-exec_server_test_support = { version = "0.3.1", path = "crates/exec-server/tests/common" }
-mcp_test_support = { version = "0.3.1", path = "crates/mcp-server/tests/common" }
+app_test_support = { package = "savfox-app-server-test-support", version = "0.3.1", path = "crates/app-server/tests/common" }
+core_test_support = { package = "savfox-core-test-support", version = "0.3.1", path = "crates/core/tests/common" }
+exec_server_test_support = { package = "savfox-shell-exec-server-test-support", version = "0.3.1", path = "crates/shell-exec-server/tests/common" }
+mcp_test_support = { package = "savfox-mcp-server-test-support", version = "0.3.1", path = "crates/mcp-server/tests/common" }
 
 aead = "0.6"
 aes-gcm = "0.11"

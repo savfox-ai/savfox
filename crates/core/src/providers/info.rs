@@ -13,11 +13,11 @@ use std::time::Duration;
 
 use http::HeaderMap;
 use http::header::{HeaderName, HeaderValue};
-use savfox_api_client::provider::RetryConfig as ApiRetryConfig;
-use savfox_api_client::{
+use savfox_llm_client::provider::RetryConfig as ApiRetryConfig;
+use savfox_llm_client::{
     Provider as ApiProvider, WireApi as ApiWireApi, is_azure_responses_wire_base_url,
 };
-use savfox_model::{
+use savfox_model_catalog::{
     DEFAULT_OPENAI_API_BASE_URL, canonical_provider_id as canonical_provider_registry_id,
     provider_default_base_url_entry as provider_default_base_url_registry_entry,
 };
@@ -351,7 +351,7 @@ impl ModelProviderInfo {
             base_delay: Duration::from_millis(200),
             // M24: a transient burst returning 429 used to kill the turn
             // even though the next attempt would have succeeded. Allow
-            // automatic retry — the api-client honours `Retry-After` and
+            // automatic retry — the llm-client honours `Retry-After` and
             // backs off exponentially capped at the provider-level retry
             // budget, so this cannot turn into a stampede.
             retry_429: true,

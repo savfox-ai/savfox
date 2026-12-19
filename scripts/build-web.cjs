@@ -15,7 +15,7 @@ const release = has('--release') || has('-Release');
 const skipCopy = has('--skip-copy') || has('-SkipCopy');
 const force = has('--force') || has('-Force');
 const profile = release ? 'release' : 'debug';
-const web = path.join(root, 'crates/gateway-glory');
+const web = path.join(root, 'crates/gateway-web');
 const destination = path.join(root, 'crates/gateway-server/static');
 const env = { ...process.env };
 env.CARGO_BUILD_JOBS ||= '4';
@@ -64,7 +64,7 @@ try {
   const stamp = path.join(buildRoot, `${profile}-frontend.stamp`);
   const before = fingerprint(inputs, version);
   if (force || !ready(output) || !matches(stamp, before)) {
-    run('cargo', ['build', '--locked', '-p', 'savfox-gateway-glory', '--lib', '--target', 'wasm32-unknown-unknown', ...(release ? ['--release'] : [])]);
+    run('cargo', ['build', '--locked', '-p', 'savfox-gateway-web', '--lib', '--target', 'wasm32-unknown-unknown', ...(release ? ['--release'] : [])]);
     const expected = fs.readFileSync(path.join(root, 'Cargo.lock'), 'utf8').match(/^name = "wasm-bindgen"\r?\nversion = "([^"]+)"/m)?.[1];
     if (version !== `wasm-bindgen ${expected}`) throw new Error(`Install wasm-bindgen-cli ${expected}; selected ${version}. Use WASM_BINDGEN or --bindgen.`);
     const staging = path.join(buildRoot, 'web', `${profile}-staging`);

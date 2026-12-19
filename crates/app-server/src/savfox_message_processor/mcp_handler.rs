@@ -9,8 +9,8 @@ use savfox_app_server_protocol::{
 use savfox_core::config::Config;
 use savfox_core::config::types::McpServerTransportConfig;
 use savfox_core::mcp::{collect_mcp_snapshot, group_tools_by_server};
+use savfox_mcp_client::perform_oauth_login_return_url;
 use savfox_protocol::protocol::{McpAuthStatus as CoreMcpAuthStatus, McpServerRefreshConfig};
-use savfox_rmcp_client::perform_oauth_login_return_url;
 
 use super::{INTERNAL_ERROR_CODE, INVALID_REQUEST_ERROR_CODE, SavfoxMessageProcessor};
 use crate::outgoing_message::OutgoingMessageSender;

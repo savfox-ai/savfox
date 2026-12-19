@@ -22,7 +22,7 @@ clap = { workspace = true, features = ["derive"] }
 clap_complete = { workspace = true }
 savfox-app-server = { workspace = true }
 savfox-app-server-protocol = { workspace = true }
-savfox-arg0 = { workspace = true }
+savfox-bootstrap = { workspace = true }
 savfox-common = { workspace = true, features = ["cli"] }
 savfox-core = { workspace = true }
 savfox-exec = { workspace = true }
@@ -32,7 +32,7 @@ savfox-http-client = { workspace = true }
 savfox-login-oauth = { workspace = true }
 savfox-mcp-server = { workspace = true }
 savfox-protocol = { workspace = true }
-savfox-rmcp-client = { workspace = true }
+savfox-mcp-client = { workspace = true }
 savfox-stdio-to-uds = { workspace = true }
 savfox-tui = { workspace = true }
 savfox-utils = { workspace = true }

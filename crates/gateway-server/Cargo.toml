@@ -49,7 +49,7 @@ savfox-utils = { workspace = true, features = ["pty"] }
 savfox-skill-registry = { workspace = true }
 savfox-browser-automation = { workspace = true }
 savfox-memory = { workspace = true }
-savfox-model = { workspace = true }
+savfox-model-catalog = { workspace = true }
 savfox-channels = { workspace = true }
 feishu-sdk = { workspace = true }
 jiff = { workspace = true }

@@ -26,7 +26,7 @@ fn publish_models(savfox_home: &TempDir, models: &[ModelInfo]) {
 }
 
 fn model(slug: &str, supported_in_api: bool) -> ModelInfo {
-    let mut model = savfox_model::find_model_info_for_slug(slug);
+    let mut model = savfox_model_catalog::find_model_info_for_slug(slug);
     model.supported_in_api = supported_in_api;
     model
 }

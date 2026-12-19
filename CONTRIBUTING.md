@@ -133,10 +133,10 @@ AI-assisted contributions are welcome. Please indicate:
 crates/
 ├── savfox-cli/             # Main binary (CLI dispatcher)
 ├── core/                   # Agent engine, config, tools, memory
-├── api-client/             # Multi-provider LLM HTTP client (OpenAI / Anthropic / Responses)
+├── llm-client/             # Multi-provider LLM HTTP client (OpenAI / Anthropic / Responses)
 ├── gateway-server/         # HTTP/WebSocket gateway + REST API + Web UI host
 ├── gateway-shared/         # Wire types shared between gateway-server and the web UI
-├── gateway-glory/         # Glory-based web UI
+├── gateway-web/         # Glory-based web UI
 ├── app-server/             # JSON-RPC daemon used by TUI / IDE plugins
 ├── app-server-protocol/    # JSON-RPC v1 wire protocol for the app-server
 ├── protocol/               # Agent ↔ engine protocol (events, sandbox policies)
@@ -160,7 +160,7 @@ Run `ls crates/` for the current full list (48 crates as of this writing).
 | CLI | `savfox-cli` | Command-line interface and dispatch |
 | Core engine | `core` | Agent loop, tools, config, memory |
 | Gateway | `gateway-server` | WebSocket / REST server, channels, web UI host |
-| API client | `api-client` | LLM provider integrations (OpenAI, Anthropic, Responses) |
+| API client | `llm-client` | LLM provider integrations (OpenAI, Anthropic, Responses) |
 | Channels | `channels` | Slack / Discord / Telegram / Matrix / etc. adapters |
 | Sandbox | `linux-sandbox`, `windows-sandbox`, `exec-policy` | Per-platform sandboxes + the policy DSL |
 
@@ -178,9 +178,9 @@ The minimal recipe (see [`docs/en/channels/adapter-contract.md`](docs/en/channel
 
 The minimal recipe (see [`docs/en/providers/custom.md`](docs/en/providers/custom.md) for the full reference):
 
-1. Pick the wire dialect (`crates/api-client/src/requests/<dialect>.rs` already covers OpenAI Chat, OpenAI Responses, Anthropic Messages).
+1. Pick the wire dialect (`crates/llm-client/src/requests/<dialect>.rs` already covers OpenAI Chat, OpenAI Responses, Anthropic Messages).
 2. Register the provider id, base URL, retry config in `crates/core/src/providers/info.rs`.
-3. If the streaming SSE shape differs from existing dialects, add a parser under `crates/api-client/src/sse/`.
+3. If the streaming SSE shape differs from existing dialects, add a parser under `crates/llm-client/src/sse/`.
 4. Add at least one happy-path SSE fixture test (see `sse::anthropic::tests::parses_text_response` for the template).
 
 ## Preparing a release

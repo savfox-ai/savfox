@@ -9,8 +9,8 @@ Review this checklist for changes touching:
 - `crates/linux-sandbox`: Landlock, seccomp, mount namespaces, user namespaces, and sandbox process setup.
 - `crates/windows-sandbox`: restricted tokens, ACL changes, process creation, firewall rules, DPAPI, and setup orchestration.
 - `crates/exec-policy`: policy loading and any Starlark/runtime integration guarded by `allow(unsafe_code)`.
-- `crates/arg0`: process re-exec, argv/env manipulation, and platform entrypoint handling.
-- `crates/exec-server/src/posix`: Unix socket FD passing, escalation client/server code, and raw descriptor ownership.
+- `crates/bootstrap`: process re-exec, argv/env manipulation, and platform entrypoint handling.
+- `crates/shell-exec-server/src/posix`: Unix socket FD passing, escalation client/server code, and raw descriptor ownership.
 - `crates/utils/src/pty`: Unix process groups, Windows ConPTY, handle inheritance, and process termination.
 - `crates/core/src/config_loader`, `crates/core/src/seatbelt`, `crates/core/src/auth`, and `crates/core/src/commands/shell_snapshot` when they add or move FFI, raw descriptors, or process-global state.
 
@@ -36,7 +36,7 @@ Use the narrowest applicable smoke test first, then broaden when behavior crosse
 | Linux sandbox | `cargo test -p savfox-linux-sandbox` on Linux |
 | Windows sandbox | `cargo test -p savfox-windows-sandbox` on Windows |
 | Exec policy | `cargo test -p savfox-exec-policy` |
-| POSIX exec server | `cargo test -p savfox-exec-server` on Linux or macOS |
+| POSIX exec server | `cargo test -p savfox-shell-exec-server` on Linux or macOS |
 | PTY/process group changes | `cargo test -p savfox-utils pty` on the affected platform |
 | Cross-surface sandbox behavior | `cargo test -p savfox-exec --test suite sandbox` |
 

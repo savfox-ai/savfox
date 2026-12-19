@@ -1,7 +1,7 @@
 # Gateway Web 构建与发布
 
 浏览器应用使用 Glory 语义 UI 与 Sapid 控件，源码位于
-`crates/gateway-glory`。前后端共享模型继续位于 `crates/gateway-shared`；
+`crates/gateway-web`。前后端共享模型继续位于 `crates/gateway-shared`；
 认证、HTTP 与 WebSocket 协议仍由 gateway 负责。
 
 ## 依赖与存储位置
@@ -64,7 +64,7 @@ just gateway-release
 `built_frontend_assets_are_served_with_spa_fallback` 测试。
 浏览器验收需覆盖认证、导航、RPC、聊天流式输出与断线重连。
 
-原生测试命令为 `cargo test -p savfox-gateway-glory -p savfox-gateway-shared`。
+原生测试命令为 `cargo test -p savfox-gateway-web -p savfox-gateway-shared`。
 `node scripts/check-web.cjs` 在 Chromium 中加载真实 bundle，连接确定性的 gateway
 测试数据，验证认证、深链、流式会话、审批与问题事件、登录取消、渠道编辑、
 刷新与移动端。可用 `SAVFOX_PLAYWRIGHT` 指定 Playwright 安装目录；默认使用

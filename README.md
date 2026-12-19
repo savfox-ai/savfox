@@ -67,7 +67,7 @@ just port=9000 token=mysecret gateway
 just gateway-release
 ```
 
-`just gateway` reuses the last Glory web build when `crates/gateway-glory/`,
+`just gateway` reuses the last Glory web build when `crates/gateway-web/`,
 `crates/gateway-shared/`, and the relevant shared frontend inputs have not changed.
 
 For automatic frontend rebuild and page reload during UI development, run two terminals:
