@@ -272,6 +272,7 @@ jobs:
         run: |
           cargo check --locked -p savfox-common --features service
           cargo check --locked -p savfox-channels --no-default-features
+          cargo check --locked -p savfox-gateway-server -p savfox-channels --all-features --all-targets
           cargo check --locked -p savfox-local-models --no-default-features --features lmstudio
           cargo check --locked -p savfox-local-models --no-default-features --features ollama
       - name: Build spawned test binaries

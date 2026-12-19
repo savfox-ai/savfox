@@ -10360,6 +10360,7 @@ dependencies = [
  "savfox-browser-automation",
  "savfox-channels",
  "savfox-common",
+ "savfox-config",
  "savfox-core",
  "savfox-exec-policy",
  "savfox-gateway-shared",
