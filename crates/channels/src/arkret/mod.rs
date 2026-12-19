@@ -106,3 +106,18 @@ pub use signer::{
 
 #[cfg(test)]
 mod crypto_fixture;
+
+/// Restrict native conformance discovery to the exact test Station and port.
+#[cfg(feature = "arkret-conformance")]
+pub fn conformance_station_port(base: &url::Url) -> Option<u16> {
+    let selected = url::Url::parse(&std::env::var("COTEST_SAVFOX_STATION_URL").ok()?).ok()?;
+    let ca = std::env::var_os("SSL_CERT_FILE")?;
+    if base != &selected
+        || selected.scheme() != "https"
+        || selected.host_str() != Some("127.0.0.1")
+        || ca.is_empty()
+    {
+        return None;
+    }
+    selected.port()
+}

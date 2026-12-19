@@ -737,7 +737,13 @@ mod tests {
             json!({
                 "strand_id": STRAND_1.as_str(),
                 "track_name": "discussion",
-                "content": {"kind":"ak.content.image","body":""}
+                "content": {
+                    "kind": "ak.content.image",
+                    "body": "Photo",
+                    "blob_ref": format!("ak:blob:sha256:{}", "a".repeat(64)),
+                    "media_type": "image/png",
+                    "size_bytes": 128
+                }
             }),
         );
         assert!(extract_message_event(&event, "x").is_none());

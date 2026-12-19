@@ -2392,9 +2392,16 @@ fn agent_client_builder(base_url: Url) -> anyhow::Result<ClientBuilder> {
         reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
     )
     .context("build Arkret Agent HTTP transport")?;
-    Ok(ClientBuilder::new(base_url)
+    #[cfg(feature = "arkret-conformance")]
+    let station_port = super::conformance_station_port(&base_url);
+    let builder = ClientBuilder::new(base_url)
         .http_client_without_redirects(http)
-        .allow_insecure_localhost())
+        .allow_insecure_localhost();
+    #[cfg(feature = "arkret-conformance")]
+    if let Some(port) = station_port {
+        return Ok(builder.loopback_service_discovery("127.0.0.1", port)?);
+    }
+    Ok(builder)
 }
 
 #[cfg(test)]

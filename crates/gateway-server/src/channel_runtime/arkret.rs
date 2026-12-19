@@ -4887,11 +4887,19 @@ pub(crate) async fn verify_agent_target(
         .strip_suffix('/')
         .unwrap_or(&channel.base_url);
     let selected = url::Url::parse(&format!("{base}/"))?;
-    let description =
-        arkret::http_client::station_connection::fetch_station_description(&selected, false)
-            .await?;
+    // Only a native conformance build may opt in to its exact run-scoped
+    // Station. TLS, the service audience, and the authority pin still apply.
+    #[cfg(feature = "arkret-conformance")]
+    let local_station = savfox_channels::arkret::conformance_station_port(&selected).is_some();
+    #[cfg(not(feature = "arkret-conformance"))]
+    let local_station = false;
+    let description = arkret::http_client::station_connection::fetch_station_description(
+        &selected,
+        local_station,
+    )
+    .await?;
     let candidate =
-        arkret::StationConnectionBinding::from_description(&selected, &description, false)?;
+        arkret::StationConnectionBinding::from_description(&selected, &description, local_station)?;
     anyhow::ensure!(
         candidate.service_id == account.actor_account_id.station_id
             && candidate.service_id.as_str() == audience,
