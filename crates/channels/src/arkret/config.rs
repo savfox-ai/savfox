@@ -1369,9 +1369,11 @@ mod strict_tests {
         };
         let candidate = verified.candidate(&state, proposal, now).unwrap();
         let exchange: EndpointAgentCandidate =
-            serde_json::from_slice(&serde_json::to_vec(&candidate).unwrap()).unwrap();
+            serde_json::from_slice(&serde_json::to_vec(candidate.request()).unwrap()).unwrap();
         let proof = sign_arkret_runtime_candidate(&account, exchange.clone(), 3, now).unwrap();
-        proof.verify().unwrap();
+        let response = serde_json::to_string(&proof).unwrap();
+        let review = candidate.review_response(&response, now).unwrap();
+        let proof = review.proof_for_issuance(&state, now).unwrap().clone();
         assert_eq!(proof.proposal, exchange.candidate);
         let issuer = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
         let issuer_key = arkret_wire::Base64UrlString::new(arkret::base64url_encode(
@@ -1388,14 +1390,7 @@ mod strict_tests {
         let certificate = proof
             .finish(&exchange.candidate, now, &issuer_key, signature)
             .unwrap();
-        let intent = garth::agent_runtime::authorize_runtime_key(
-            &verified,
-            &state,
-            arkret_wire::NonEmptyString::new("runtime-1").unwrap(),
-            certificate,
-            now,
-        )
-        .unwrap();
+        let intent = review.finish(&state, certificate, now).unwrap();
         let intent = serde_json::to_value(intent).unwrap();
         assert_eq!(intent["kind"], "ak.agent.key.authorize");
         assert_eq!(

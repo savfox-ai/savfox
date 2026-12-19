@@ -364,7 +364,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn history_custody_survives_reopen_and_competing_writers() {
+    async fn local_history_vault_survives_reopen_and_competing_writers() {
         let home = tempfile::tempdir().unwrap();
         let keyring = Arc::new(savfox_keyring_store::tests::MockKeyringStore::default());
         let open = || {

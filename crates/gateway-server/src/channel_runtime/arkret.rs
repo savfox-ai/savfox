@@ -647,7 +647,7 @@ async fn run_account_listener(
         .expire_history_requests(arkret_canonical::Timestamp::now())
         .await
     {
-        record_listener_failure(&channel, &account, "history_custody_expiry_failed", &err);
+        record_listener_failure(&channel, &account, "history_request_expiry_failed", &err);
         return;
     }
     if let Err(err) = crypto_store.ensure_created() {
