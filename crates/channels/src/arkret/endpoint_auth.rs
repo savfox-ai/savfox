@@ -261,7 +261,8 @@ mod tests {
         for persist in [false, true] {
             with_owner_pins(home.path(), &first, persist, |pins| {
                 ensure!(!pins.pins.is_revoked(&device));
-                pins.pins.record_device_revocation(device.clone());
+                pins.pins
+                    .record_device_revocation(device.clone(), arkret_canonical::Timestamp::now());
                 Ok(())
             })?;
         }
@@ -287,7 +288,10 @@ mod tests {
                 let dir = home.path();
                 scope.spawn(move || {
                     with_owner_pins(dir, account, true, |pins| {
-                        pins.pins.record_device_revocation(device.clone());
+                        pins.pins.record_device_revocation(
+                            device.clone(),
+                            arkret_canonical::Timestamp::now(),
+                        );
                         Ok(())
                     })
                     .expect("concurrent owner update")

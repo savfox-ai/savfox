@@ -110,27 +110,9 @@ fn build_reqwest_client_with_env(
         ca_path = %bundle.path.display(),
         "building HTTP client with rustls backend for custom CA bundle"
     );
-    builder = builder.use_rustls_tls();
-
-    let certificates = bundle.load_certificates()?;
-    for (idx, cert_der) in certificates.iter().enumerate() {
-        let certificate = reqwest::Certificate::from_der(cert_der).map_err(|source| {
-            warn!(
-                source_env = bundle.source_env,
-                ca_path = %bundle.path.display(),
-                certificate_index = idx + 1,
-                error = %source,
-                "failed to register CA certificate"
-            );
-            BuildCustomCaTransportError::RegisterCertificate {
-                source_env: bundle.source_env,
-                path: bundle.path.clone(),
-                certificate_index: idx + 1,
-                source,
-            }
-        })?;
-        builder = builder.add_root_certificate(certificate);
-    }
+    builder = builder
+        .tls_backend_rustls()
+        .tls_certs_merge(bundle.reqwest_certificates()?);
 
     builder.build().map_err(
         |source| BuildCustomCaTransportError::BuildClientWithCustomCa {
@@ -186,7 +168,43 @@ struct ConfiguredCaBundle {
     path: PathBuf,
 }
 
+/// Load the configured CA bundle for clients whose SDK owns its transport.
+pub fn configured_root_certificates()
+-> Result<Option<Vec<reqwest::Certificate>>, BuildCustomCaTransportError> {
+    ProcessEnv
+        .configured_ca_bundle()
+        .map(|bundle| bundle.reqwest_certificates())
+        .transpose()
+}
+
 impl ConfiguredCaBundle {
+    fn reqwest_certificates(
+        &self,
+    ) -> Result<Vec<reqwest::Certificate>, BuildCustomCaTransportError> {
+        let certificates = self.load_certificates()?;
+        let mut roots = Vec::with_capacity(certificates.len());
+        for (idx, cert_der) in certificates.iter().enumerate() {
+            let certificate = reqwest::Certificate::from_der(cert_der).map_err(|source| {
+                warn!(
+                    source_env = self.source_env,
+                    ca_path = %self.path.display(),
+                    certificate_index = idx + 1,
+                    error = %source,
+                    "failed to register CA certificate"
+                );
+                BuildCustomCaTransportError::RegisterCertificate {
+                    source_env: self.source_env,
+                    path: self.path.clone(),
+                    certificate_index: idx + 1,
+                    source,
+                }
+            })?;
+            roots.push(certificate);
+        }
+
+        Ok(roots)
+    }
+
     fn load_certificates(&self) -> Result<Vec<Vec<u8>>, BuildCustomCaTransportError> {
         let pem_data =
             fs::read(&self.path).map_err(|source| BuildCustomCaTransportError::ReadCaFile {

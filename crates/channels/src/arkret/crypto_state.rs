@@ -150,7 +150,7 @@ pub struct ArkretKeyBackupState {
 pub struct ArkretMlsIdentityStateRecord {
     pub actor_id: ActorId,
     pub endpoint: MlsEndpointIdentity,
-    pub private_state: Vec<u8>,
+    pub private_state: zeroize::Zeroizing<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keypackage_id: Option<String>,
     pub updated_at: Timestamp,
@@ -1050,7 +1050,7 @@ impl FileArkretCryptoStore {
             .encrypt_signal_payload(&binding, &plaintext)
             .map_err(|error| anyhow::anyhow!("seal Arkret presence Signal: {error}"))?;
 
-        let updated = group
+        group
             .persist_state(&mut state)
             .map_err(|error| anyhow::anyhow!("persist post-Signal MLS group: {error}"))?;
         let next_sequence = payload_sequence
@@ -1058,11 +1058,11 @@ impl FileArkretCryptoStore {
             .context("Arkret presence payload sequence exhausted")?;
         state.signal_sequences.insert(sequence_key, next_sequence);
         state.bootstrap.insert(
-            updated.group_id.to_string(),
+            group.group_id().to_string(),
             ArkretBootstrapRecord {
-                group_id: updated.group_id.to_string(),
-                required_epoch: updated.epoch,
-                local_epoch: Some(updated.epoch),
+                group_id: group.group_id().to_string(),
+                required_epoch: group.epoch(),
+                local_epoch: Some(group.epoch()),
                 group_state_ref: Some(group_state_ref),
                 action: MlsRecoveryAction::UseLocalState,
                 updated_at: sent_at,
@@ -1916,13 +1916,13 @@ impl FileArkretCryptoStore {
         )
         .map_err(anyhow::Error::msg)?;
         retain_verified_sidecar_epoch(&mut state, &group, roster, accepted)?;
-        let updated = group.persist_state(&mut state)?;
+        group.persist_state(&mut state)?;
         state.bootstrap.insert(
             group_id.as_str().to_owned(),
             ArkretBootstrapRecord {
                 group_id: group_id.as_str().to_owned(),
-                required_epoch: updated.epoch,
-                local_epoch: Some(updated.epoch),
+                required_epoch: group.epoch(),
+                local_epoch: Some(group.epoch()),
                 group_state_ref: Some(accepted.event.event_id.to_string()),
                 action: MlsRecoveryAction::UseLocalState,
                 updated_at: arkret_canonical::Timestamp::now(),
@@ -1990,13 +1990,13 @@ impl FileArkretCryptoStore {
         .map_err(anyhow::Error::msg)?;
 
         retain_verified_sidecar_epoch(&mut state, &group, roster, accepted)?;
-        let updated = group.persist_state(&mut state)?;
+        group.persist_state(&mut state)?;
         state.bootstrap.insert(
-            updated.group_id.as_str().to_owned(),
+            group.group_id().to_string(),
             ArkretBootstrapRecord {
-                group_id: updated.group_id.as_str().to_owned(),
-                required_epoch: updated.epoch,
-                local_epoch: Some(updated.epoch),
+                group_id: group.group_id().to_string(),
+                required_epoch: group.epoch(),
+                local_epoch: Some(group.epoch()),
                 group_state_ref: Some(accepted.event.event_id.to_string()),
                 action: MlsRecoveryAction::UseLocalState,
                 updated_at: arkret_canonical::Timestamp::now(),
@@ -2163,15 +2163,15 @@ impl FileArkretCryptoStore {
             )
             .map_err(anyhow::Error::msg)?;
             retain_verified_sidecar_epoch(&mut state, &group, roster, accepted_commit)?;
-            let updated = group.persist_state(&mut state)?;
+            group.persist_state(&mut state)?;
             let mut binding = ArkretMlsWelcomeConsumeBinding {
                 keypackage_ref: claim.keypackage_ref.clone(),
                 claim_id: delivery.keypackage_claim_ref.to_string(),
                 welcome_ref: Some(delivery.welcome_id.to_string()),
                 realm_id: delivery.effective_scope.realm_id().map(ToString::to_string),
                 strand_id: None,
-                mls_group_id: updated.group_id.as_str().to_owned(),
-                epoch: updated.epoch,
+                mls_group_id: group.group_id().to_string(),
+                epoch: group.epoch(),
                 group_state_ref: Some(accepted_commit.event.event_id.to_string()),
                 recipient_durable_receipt: None,
                 verified_leaf_bindings: group.verified_leaf_bindings()?,
@@ -2195,20 +2195,19 @@ impl FileArkretCryptoStore {
                 local_package.claim_id = Some(delivery.keypackage_claim_ref.to_string());
             }
             state.bootstrap.insert(
-                updated.group_id.as_str().to_owned(),
+                group.group_id().to_string(),
                 ArkretBootstrapRecord {
-                    group_id: updated.group_id.as_str().to_owned(),
-                    required_epoch: updated.epoch,
-                    local_epoch: Some(updated.epoch),
+                    group_id: group.group_id().to_string(),
+                    required_epoch: group.epoch(),
+                    local_epoch: Some(group.epoch()),
                     group_state_ref: Some(accepted_commit.event.event_id.to_string()),
                     action: MlsRecoveryAction::ConsumeWelcome,
                     updated_at: arkret_canonical::Timestamp::now(),
                 },
             );
-            state.mls_accepted_bases.insert(
-                updated.group_id.as_str().to_owned(),
-                accepted_commit.clone(),
-            );
+            state
+                .mls_accepted_bases
+                .insert(group.group_id().to_string(), accepted_commit.clone());
             self.save(&mut state)?;
         }
 
@@ -2671,17 +2670,17 @@ impl FileArkretCryptoStore {
             .map_err(|err| anyhow::anyhow!("decrypt Arkret MLS payload: {err}"))?;
         let content: Value = serde_json::from_slice(&plaintext)
             .with_context(|| "decrypted Arkret content block is not JSON")?;
-        let updated = group
+        group
             .persist_state(&mut state)
             .map_err(|err| anyhow::anyhow!("persist Arkret MLS group: {err}"))?;
         let group_state_ref =
-            group_state_ref_for_epoch(&state, payload.group_id.as_str(), updated.epoch);
+            group_state_ref_for_epoch(&state, payload.group_id.as_str(), group.epoch());
         state.bootstrap.insert(
-            updated.group_id.to_string(),
+            group.group_id().to_string(),
             ArkretBootstrapRecord {
-                group_id: updated.group_id.to_string(),
-                required_epoch: updated.epoch,
-                local_epoch: Some(updated.epoch),
+                group_id: group.group_id().to_string(),
+                required_epoch: group.epoch(),
+                local_epoch: Some(group.epoch()),
                 group_state_ref,
                 action: MlsRecoveryAction::UseLocalState,
                 updated_at: arkret_canonical::Timestamp::now(),
@@ -2691,7 +2690,7 @@ impl FileArkretCryptoStore {
             .mls_welcome_consume_bindings
             .values()
             .filter(|binding| {
-                binding.mls_group_id == payload.group_id.as_str() && binding.epoch <= updated.epoch
+                binding.mls_group_id == payload.group_id.as_str() && binding.epoch <= group.epoch()
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -2701,7 +2700,7 @@ impl FileArkretCryptoStore {
                 ArkretAcceptedDecryptionRecord {
                     accepted_ref: reference.clone(),
                     content: content.clone(),
-                    decrypted_epoch: updated.epoch,
+                    decrypted_epoch: group.epoch(),
                     saved_generation: state.generation,
                     authenticated_material: Some(payload.pre_encryption_header.material.clone()),
                 },
@@ -3024,15 +3023,15 @@ impl FileArkretCryptoStore {
             .map_err(|err| anyhow::anyhow!("build Arkret encrypted envelope: {err}"))?;
         let envelope = MlsEncryptedPayload::<T>::new(envelope)
             .map_err(|err| anyhow::anyhow!("type Arkret MLS payload: {err}"))?;
-        let updated = group
+        group
             .persist_state(&mut state)
             .map_err(|err| anyhow::anyhow!("persist Arkret MLS group: {err}"))?;
         state.bootstrap.insert(
-            updated.group_id.to_string(),
+            group.group_id().to_string(),
             ArkretBootstrapRecord {
-                group_id: updated.group_id.to_string(),
-                required_epoch: updated.epoch,
-                local_epoch: Some(updated.epoch),
+                group_id: group.group_id().to_string(),
+                required_epoch: group.epoch(),
+                local_epoch: Some(group.epoch()),
                 group_state_ref: Some(group_state_ref.to_string()),
                 action: MlsRecoveryAction::UseLocalState,
                 updated_at: arkret_canonical::Timestamp::now(),
@@ -7144,22 +7143,22 @@ mod tests {
         let mut group = identity.create_group(&scope).unwrap();
         group.install_local_creator_binding(actor, None).unwrap();
         let mut state = store.load().unwrap();
-        let record = group.persist_state(&mut state).unwrap();
+        group.persist_state(&mut state).unwrap();
         state.realm_policies.insert(
             FIXTURE_REALM.to_string(),
             ArkretRealmCryptoPolicy {
                 realm_id: FIXTURE_REALM.to_string(),
                 content_encryption_floor: ArkretContentEncryptionFloor::E2eeRequired,
                 encryption_profile: Some("mls_rfc9420".into()),
-                mls_group_id: Some(record.group_id.to_string()),
+                mls_group_id: Some(group.group_id().to_string()),
                 source: "accepted-native-fixture".into(),
                 updated_at: arkret_canonical::Timestamp::now(),
             },
         );
         state.bootstrap.insert(
-            record.group_id.to_string(),
+            group.group_id().to_string(),
             ArkretBootstrapRecord {
-                group_id: record.group_id.to_string(),
+                group_id: group.group_id().to_string(),
                 required_epoch: 0,
                 local_epoch: Some(0),
                 group_state_ref: Some(FIXTURE_EVENT_1.to_string()),

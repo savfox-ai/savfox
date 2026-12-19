@@ -2388,15 +2388,15 @@ fn agent_client_builder(base_url: Url) -> anyhow::Result<ClientBuilder> {
     // Agent conformance stacks run the resource and account authority
     // on loopback. The SDK keeps plaintext HTTP rejected for every non-loopback
     // host, including when this opt-in is enabled.
-    let http = savfox_http_client::custom_ca::build_reqwest_client_with_custom_ca(
-        reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
-    )
-    .context("build Arkret Agent HTTP transport")?;
     #[cfg(feature = "arkret-conformance")]
     let station_port = super::conformance_station_port(&base_url);
-    let builder = ClientBuilder::new(base_url)
-        .http_client_without_redirects(http)
-        .allow_insecure_localhost();
+    let builder = ClientBuilder::new(base_url).allow_insecure_localhost();
+    let builder = match savfox_http_client::custom_ca::configured_root_certificates()
+        .context("load Arkret Agent CA certificates")?
+    {
+        Some(roots) => builder.tls_certs_merge(roots),
+        None => builder,
+    };
     #[cfg(feature = "arkret-conformance")]
     if let Some(port) = station_port {
         return Ok(builder.loopback_service_discovery("127.0.0.1", port)?);
@@ -3139,13 +3139,7 @@ mod tests {
         .with_single_cert(vec![identity.cert.der().clone()], key.into())
         .unwrap();
         let tls = TlsAcceptor::from(Arc::new(config));
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .tls_certs_only([reqwest::Certificate::from_der(identity.cert.der()).unwrap()])
-            .build()
-            .unwrap();
+        let root = reqwest::Certificate::from_der(identity.cert.der()).unwrap();
         for state_kind in [
             "fresh",
             "strand_reply",
@@ -3224,8 +3218,9 @@ mod tests {
                 grant_base_url: base.clone(),
                 bootstrap: ClientBuilder::new(base.clone())
                     // Only this test uses the isolated HTTPS loopback fixture.
-                    .allow_insecure_localhost()
-                    .http_client_without_redirects(http.clone())
+                    .loopback_service_discovery("127.0.0.1", base.port_or_known_default().unwrap())
+                    .unwrap()
+                    .tls_certs_only(vec![root.clone()])
                     .auth(Auth::Dpop(DpopAuth::proof_only({
                         let expected_htu = joined_htu(&base, SESSION_GRANT_PATH).unwrap();
                         let holder_key = Arc::clone(&factory.dpop_signing_key);
