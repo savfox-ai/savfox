@@ -1341,7 +1341,7 @@ mod strict_tests {
             agent_id: account.actor_account_id.principal_id.clone(),
             principal_control_realm_id: account.principal_control_realm_id.clone(),
             requested_scope: serde_json::from_value(json!({"actions":[],"resources":[]})).unwrap(),
-            active_authorizations: vec![],
+            active_authorizations: Default::default(),
             current_signer_evidence: None,
             current_key_authorization: None,
             control_commit_id: arkret::StreamCommitId::from_digest([55; 32]),

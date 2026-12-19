@@ -285,7 +285,7 @@ mod tests {
                     arkret::GrantConstraintEffect::Allow,
                 );
                 constraint.expires_at = Some(exp);
-                vec![constraint]
+                vec![constraint].into()
             })
             .unwrap_or_default();
         let payload = arkret::CapabilityGrantPayload {

@@ -3507,7 +3507,7 @@ mod tests {
                     if index == 0 {
                         None
                     } else {
-                        Some("ak:cursor:page1")
+                        Some("ak:cursor:AAAAAAAAAAAAAAAAAAAAAA")
                     }
                 );
                 assert!(
@@ -3516,7 +3516,7 @@ mod tests {
                         .contains("authorization: dpop ")
                 );
                 let page = if index == 0 {
-                    locator_page("native-cut", 7, &[1], Some("page1"))
+                    locator_page("native-cut", 7, &[1], Some("AAAAAAAAAAAAAAAAAAAAAA"))
                 } else {
                     locator_page("native-cut", 7, &[2], None)
                 };
