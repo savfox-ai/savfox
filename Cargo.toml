@@ -152,7 +152,6 @@ hmac = { version = "0.13", default-features = false }
 hostname-validator = "1"
 html2text = "0.17"
 http = "1"
-httpdate = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["full"] }
 hyper-rustls = { version = "0.27", default-features = false, features = [
@@ -182,7 +181,6 @@ log = "0.4"
 lopdf = { version = "0.48", default-features = false, features = ["jiff", "rayon"] }
 lru = "0.19.0"
 maplit = "1.0.2"
-# Pin the reviewed Salvo 2.0.0-rc.2 appservice revision from Matrix Bot SDK main.
 matrix-bot-sdk = { version = "=0.2.4", default-features = false }
 mime = "0.3"
 mime-infer = "4"
@@ -295,7 +293,6 @@ test-case = "3.4.0"
 test-log = "0.2.21"
 textwrap = "0.16.4"
 thiserror = "2"
-# Rama 0.4's crypto crate currently pins time 0.3.47; keep our requirement flexible.
 tiny_http = "0.12"
 tokio = "1.54.1"
 tokio-native-tls = "0.3"
