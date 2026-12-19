@@ -26,7 +26,7 @@ jiff = { workspace = true }
 dirs-next = { workspace = true }
 dunce = { workspace = true }
 savfox-protocol = { workspace = true }
-savfox-utils = { workspace = true }
+savfox-utils = { workspace = true, features = ["pty"] }
 rand = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

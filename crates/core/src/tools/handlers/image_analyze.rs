@@ -1,11 +1,10 @@
-use savfox_protocol::models::{
-    ContentItem, ResponseInputItem, local_image_content_items_with_label_number,
-};
+use savfox_protocol::models::{ContentItem, ResponseInputItem};
 use serde::Deserialize;
 use tokio::fs;
 
 use super::parse_arguments;
 use crate::function_tool::{FunctionCallError, model_err};
+use crate::input::local_image_content_items_with_label_number;
 use crate::tools::context::{ToolInvocation, ToolOutput, ToolPayload};
 use crate::tools::registry::{ToolHandler, ToolKind};
 

@@ -10209,6 +10209,7 @@ dependencies = [
  "landlock",
  "libc",
  "maplit",
+ "mime_guess",
  "multimap",
  "nix 0.32.0",
  "once_cell",
@@ -10752,7 +10753,6 @@ name = "savfox-protocol"
 version = "0.3.1"
 dependencies = [
  "anyhow",
- "mime_guess",
  "pretty_assertions",
  "savfox-utils",
  "schemars 1.2.3",

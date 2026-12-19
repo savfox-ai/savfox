@@ -19,8 +19,8 @@ pub enum UserInput {
     /// Pre‑encoded data: URI image.
     Image { image_url: String },
 
-    /// Local image path provided by the user.  This will be converted to an
-    /// `Image` variant (base64 data URL) during request serialization.
+    /// Local image path provided by the user.  The input preparation layer
+    /// resolves the image before request serialization.
     LocalImage { path: std::path::PathBuf },
 
     /// Skill selected by the user (name + path to SKILL.md).

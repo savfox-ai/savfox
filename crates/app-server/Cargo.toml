@@ -48,6 +48,7 @@ tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 uuid = { workspace = true, features = ["serde", "v7"] }
 
 [dev-dependencies]
+savfox-utils = { workspace = true, features = ["test-support"] }
 app_test_support = { workspace = true }
 salvo = { workspace = true }
 base64 = { workspace = true }

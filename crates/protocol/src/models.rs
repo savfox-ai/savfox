@@ -1,15 +1,12 @@
 use std::collections::HashMap;
 
 use savfox_utils::git::GhostCommit;
-use savfox_utils::image::error::ImageProcessingError;
-use savfox_utils::image::load_and_resize_to_fit;
 use schemars::JsonSchema;
 use serde::ser::Serializer;
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
 use crate::mcp::CallToolResult;
-use crate::user_input::UserInput;
 
 /// Controls whether a command should use the session sandbox or bypass it.
 #[derive(
@@ -200,26 +197,12 @@ fn should_serialize_reasoning_content(content: &Option<Vec<ReasoningItemContent>
     }
 }
 
-fn local_image_error_placeholder(
-    path: &std::path::Path,
-    error: impl std::fmt::Display,
-) -> ContentItem {
-    ContentItem::InputText {
-        text: format!(
-            "Savfox could not read the local image at `{}`: {}",
-            path.display(),
-            error
-        ),
-    }
-}
-
 pub const VIEW_IMAGE_TOOL_NAME: &str = "view_image";
 
 const IMAGE_OPEN_TAG: &str = "<image>";
 const IMAGE_CLOSE_TAG: &str = "</image>";
 const LOCAL_IMAGE_OPEN_TAG_PREFIX: &str = "<image name=";
 const LOCAL_IMAGE_OPEN_TAG_SUFFIX: &str = ">";
-const LOCAL_IMAGE_CLOSE_TAG: &str = IMAGE_CLOSE_TAG;
 
 #[must_use]
 pub fn image_open_tag_text() -> String {
@@ -263,73 +246,39 @@ pub fn is_image_close_tag_text(text: &str) -> bool {
     text == IMAGE_CLOSE_TAG
 }
 
-fn invalid_image_error_placeholder(
-    path: &std::path::Path,
-    error: impl std::fmt::Display,
-) -> ContentItem {
-    ContentItem::InputText {
-        text: format!(
-            "Image located at `{}` is invalid: {}",
-            path.display(),
-            error
-        ),
-    }
-}
+impl ResponseInputItem {
+    /// Convert user content in order. The caller prepares local files and receives
+    /// a one-based index for each local image, including failed reads.
+    #[must_use]
+    pub fn from_user_input(
+        items: Vec<crate::user_input::UserInput>,
+        mut prepare_image: impl FnMut(&std::path::Path, usize) -> Vec<ContentItem>,
+    ) -> Self {
+        use crate::user_input::UserInput;
 
-fn unsupported_image_error_placeholder(path: &std::path::Path, mime: &str) -> ContentItem {
-    ContentItem::InputText {
-        text: format!(
-            "Savfox cannot attach image at `{}`: unsupported image format `{}`.",
-            path.display(),
-            mime
-        ),
-    }
-}
-
-#[must_use]
-pub fn local_image_content_items_with_label_number(
-    path: &std::path::Path,
-    label_number: Option<usize>,
-) -> Vec<ContentItem> {
-    match load_and_resize_to_fit(path) {
-        Ok(image) => {
-            let mut items = Vec::with_capacity(3);
-            if let Some(label_number) = label_number {
-                items.push(ContentItem::InputText {
-                    text: local_image_open_tag_text(label_number),
-                });
-            }
-            items.push(ContentItem::InputImage {
-                image_url: image.into_data_url(),
-            });
-            if label_number.is_some() {
-                items.push(ContentItem::InputText {
-                    text: LOCAL_IMAGE_CLOSE_TAG.to_owned(),
-                });
-            }
-            items
-        }
-        Err(err) => {
-            if matches!(&err, ImageProcessingError::Read { .. }) {
-                vec![local_image_error_placeholder(path, &err)]
-            } else if err.is_invalid_image() {
-                vec![invalid_image_error_placeholder(path, &err)]
-            } else {
-                let Some(mime_guess) = mime_guess::from_path(path).first() else {
-                    return vec![local_image_error_placeholder(
-                        path,
-                        "unsupported MIME type (unknown)",
-                    )];
-                };
-                let mime = mime_guess.essence_str().to_owned();
-                if !mime.starts_with("image/") {
-                    return vec![local_image_error_placeholder(
-                        path,
-                        format!("unsupported MIME type `{mime}`"),
-                    )];
-                }
-                vec![unsupported_image_error_placeholder(path, &mime)]
-            }
+        let mut image_index = 0;
+        ResponseInputItem::Message {
+            role: "user".to_owned(),
+            content: items
+                .into_iter()
+                .flat_map(|c| match c {
+                    UserInput::Text { text, .. } => vec![ContentItem::InputText { text }],
+                    UserInput::Image { image_url } => vec![
+                        ContentItem::InputText {
+                            text: image_open_tag_text(),
+                        },
+                        ContentItem::InputImage { image_url },
+                        ContentItem::InputText {
+                            text: image_close_tag_text(),
+                        },
+                    ],
+                    UserInput::LocalImage { path } => {
+                        image_index += 1;
+                        prepare_image(&path, image_index)
+                    }
+                    UserInput::Skill { .. } | UserInput::Mention { .. } => Vec::new(),
+                })
+                .collect::<Vec<ContentItem>>(),
         }
     }
 }
@@ -428,35 +377,6 @@ pub enum ReasoningItemReasoningSummary {
 pub enum ReasoningItemContent {
     ReasoningText { text: String },
     Text { text: String },
-}
-
-impl From<Vec<UserInput>> for ResponseInputItem {
-    fn from(items: Vec<UserInput>) -> Self {
-        let mut image_index = 0;
-        Self::Message {
-            role: "user".to_owned(),
-            content: items
-                .into_iter()
-                .flat_map(|c| match c {
-                    UserInput::Text { text, .. } => vec![ContentItem::InputText { text }],
-                    UserInput::Image { image_url } => vec![
-                        ContentItem::InputText {
-                            text: image_open_tag_text(),
-                        },
-                        ContentItem::InputImage { image_url },
-                        ContentItem::InputText {
-                            text: image_close_tag_text(),
-                        },
-                    ],
-                    UserInput::LocalImage { path } => {
-                        image_index += 1;
-                        local_image_content_items_with_label_number(&path, Some(image_index))
-                    }
-                    UserInput::Skill { .. } | UserInput::Mention { .. } => Vec::new(), // Tool bodies are injected later in core
-                })
-                .collect::<Vec<ContentItem>>(),
-        }
-    }
 }
 
 /// Arguments for the `shell` function tool.
@@ -694,7 +614,6 @@ mod tests {
 
     use anyhow::Result;
     use pretty_assertions::assert_eq;
-    use tempfile::tempdir;
 
     use super::*;
 
@@ -981,131 +900,6 @@ mod tests {
             },
             params
         );
-        Ok(())
-    }
-
-    #[test]
-    fn wraps_image_user_input_with_tags() -> Result<()> {
-        let image_url = "data:image/png;base64,abc".to_owned();
-
-        let item = ResponseInputItem::from(vec![UserInput::Image {
-            image_url: image_url.clone(),
-        }]);
-
-        match item {
-            ResponseInputItem::Message { content, .. } => {
-                let expected = vec![
-                    ContentItem::InputText {
-                        text: image_open_tag_text(),
-                    },
-                    ContentItem::InputImage { image_url },
-                    ContentItem::InputText {
-                        text: image_close_tag_text(),
-                    },
-                ];
-                assert_eq!(content, expected);
-            }
-            other => panic!("expected message response but got {other:?}"),
-        }
-
-        Ok(())
-    }
-
-    #[test]
-    fn local_image_read_error_adds_placeholder() -> Result<()> {
-        let dir = tempdir()?;
-        let missing_path = dir.path().join("missing-image.png");
-
-        let item = ResponseInputItem::from(vec![UserInput::LocalImage {
-            path: missing_path.clone(),
-        }]);
-
-        match item {
-            ResponseInputItem::Message { content, .. } => {
-                assert_eq!(content.len(), 1);
-                match &content[0] {
-                    ContentItem::InputText { text } => {
-                        let display_path = missing_path.display().to_string();
-                        assert!(
-                            text.contains(&display_path),
-                            "placeholder should mention missing path: {text}"
-                        );
-                        assert!(
-                            text.contains("could not read"),
-                            "placeholder should mention read issue: {text}"
-                        );
-                    }
-                    other => panic!("expected placeholder text but found {other:?}"),
-                }
-            }
-            other => panic!("expected message response but got {other:?}"),
-        }
-
-        Ok(())
-    }
-
-    #[test]
-    fn local_image_non_image_adds_placeholder() -> Result<()> {
-        let dir = tempdir()?;
-        let json_path = dir.path().join("example.json");
-        std::fs::write(&json_path, br#"{"hello":"world"}"#)?;
-
-        let item = ResponseInputItem::from(vec![UserInput::LocalImage {
-            path: json_path.clone(),
-        }]);
-
-        match item {
-            ResponseInputItem::Message { content, .. } => {
-                assert_eq!(content.len(), 1);
-                match &content[0] {
-                    ContentItem::InputText { text } => {
-                        assert!(
-                            text.contains("unsupported MIME type `application/json`"),
-                            "placeholder should mention unsupported MIME: {text}"
-                        );
-                        assert!(
-                            text.contains(&json_path.display().to_string()),
-                            "placeholder should mention path: {text}"
-                        );
-                    }
-                    other => panic!("expected placeholder text but found {other:?}"),
-                }
-            }
-            other => panic!("expected message response but got {other:?}"),
-        }
-
-        Ok(())
-    }
-
-    #[test]
-    fn local_image_unsupported_image_format_adds_placeholder() -> Result<()> {
-        let dir = tempdir()?;
-        let svg_path = dir.path().join("example.svg");
-        std::fs::write(
-            &svg_path,
-            br#"<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>"#,
-        )?;
-
-        let item = ResponseInputItem::from(vec![UserInput::LocalImage {
-            path: svg_path.clone(),
-        }]);
-
-        match item {
-            ResponseInputItem::Message { content, .. } => {
-                assert_eq!(content.len(), 1);
-                let expected = format!(
-                    "Savfox cannot attach image at `{}`: unsupported image format `image/svg+xml`.",
-                    svg_path.display()
-                );
-                match &content[0] {
-                    ContentItem::InputText { text } => assert_eq!(text, &expected),
-                    other => panic!("expected placeholder text but found {other:?}"),
-                }
-            }
-            other => panic!("expected message response but got {other:?}"),
-        }
-
         Ok(())
     }
 }

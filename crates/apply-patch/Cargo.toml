@@ -27,5 +27,5 @@ tree-sitter-bash = { workspace = true }
 anyhow = { workspace = true }
 assert_cmd = { workspace = true }
 assert_matches = { workspace = true }
-savfox-utils = { workspace = true }
+savfox-utils = { workspace = true, features = ["test-support"] }
 pretty_assertions = { workspace = true }

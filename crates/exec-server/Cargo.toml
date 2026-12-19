@@ -57,7 +57,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 
 [dev-dependencies]
-savfox-utils = { workspace = true }
+savfox-utils = { workspace = true, features = ["test-support"] }
 exec_server_test_support = { workspace = true }
 maplit = { workspace = true }
 pretty_assertions = { workspace = true }
