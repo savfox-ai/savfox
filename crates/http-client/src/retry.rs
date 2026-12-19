@@ -1,6 +1,7 @@
 use std::future::Future;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
+use jiff::{Timestamp, fmt::strtime, tz::Offset};
 use rand::RngExt;
 use tokio::time::sleep;
 
@@ -53,7 +54,26 @@ pub fn backoff(base: Duration, attempt: u64) -> Duration {
 // Surface the provider's original response when it asks for a longer cooldown.
 const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
 
-fn rate_limit_retry_after(err: &TransportError, now: SystemTime) -> Option<Duration> {
+fn parse_http_date(value: &str) -> Option<Timestamp> {
+    // HTTP recipients must also accept the obsolete RFC 850 and asctime forms.
+    let format = match value.find(',') {
+        Some(3) => "%a, %d %b %Y %T GMT",
+        Some(_) => "%A, %d-%b-%y %T GMT",
+        None => "%a %b %e %T %Y",
+    };
+    let mut parsed = strtime::parse(format, value).ok()?;
+    // Preserve the previous parser's 1970-2069 window for two-digit years.
+    if format.contains("%y") && parsed.year() == Some(1969) {
+        parsed.set_year(Some(2069)).ok()?;
+    }
+    let date = parsed.to_datetime().ok()?;
+    if date.year() < 1970 || strtime::format(format, date).ok()? != value {
+        return None;
+    }
+    Offset::UTC.to_timestamp(date).ok()
+}
+
+fn rate_limit_retry_after(err: &TransportError, now: Timestamp) -> Option<Duration> {
     let TransportError::Http {
         status: http::StatusCode::TOO_MANY_REQUESTS,
         headers: Some(headers),
@@ -71,8 +91,8 @@ fn rate_limit_retry_after(err: &TransportError, now: SystemTime) -> Option<Durat
         // A decimal value that overflows is still a request to wait longer than our budget.
         return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
     }
-    let deadline = httpdate::parse_http_date(value).ok()?;
-    Some(deadline.duration_since(now).unwrap_or_default())
+    let deadline = parse_http_date(value)?;
+    Some(deadline.duration_since(now).try_into().unwrap_or_default())
 }
 
 pub async fn run_with_retry<T, F, Fut>(
@@ -94,7 +114,7 @@ where
                     .should_retry(&err, attempt, policy.max_attempts) =>
             {
                 let server_delay =
-                    rate_limit_retry_after(&err, SystemTime::now()).unwrap_or_default();
+                    rate_limit_retry_after(&err, Timestamp::now()).unwrap_or_default();
                 if server_delay > MAX_RATE_LIMIT_WAIT {
                     return Err(err);
                 }
@@ -143,9 +163,21 @@ mod tests {
     }
 
     #[test]
+    fn accepts_legacy_http_dates() {
+        let expected = "1994-11-06T08:49:37Z".parse::<Timestamp>().unwrap();
+        for date in ["Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994"] {
+            assert_eq!(parse_http_date(date), Some(expected));
+        }
+        assert_eq!(
+            parse_http_date("Tuesday, 01-Jan-69 00:00:00 GMT"),
+            Some("2069-01-01T00:00:00Z".parse().unwrap())
+        );
+    }
+
+    #[test]
     fn retry_after_parses_http_dates_and_ignores_invalid_values() {
         let date = "Wed, 21 Oct 2015 07:28:00 GMT";
-        let deadline = httpdate::parse_http_date(date).expect("valid test date");
+        let deadline = "2015-10-21T07:28:00Z".parse::<Timestamp>().unwrap();
         let err = response(StatusCode::TOO_MANY_REQUESTS, date);
         assert_eq!(
             rate_limit_retry_after(&err, deadline - Duration::from_secs(7)),
@@ -155,7 +187,15 @@ mod tests {
             rate_limit_retry_after(&err, deadline + Duration::from_secs(7)),
             Some(Duration::ZERO)
         );
-        for bad in ["", "1.5", "-1", "+1", "tomorrow"] {
+        for bad in [
+            "",
+            "1.5",
+            "-1",
+            "+1",
+            "tomorrow",
+            "Thu, 21 Oct 2015 07:28:00 GMT",
+            "Wed, 21 Oct 2015 07:28:00 PST",
+        ] {
             assert_eq!(
                 rate_limit_retry_after(&response(StatusCode::TOO_MANY_REQUESTS, bad), deadline),
                 None

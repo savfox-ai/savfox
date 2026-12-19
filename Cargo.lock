@@ -10536,7 +10536,7 @@ dependencies = [
  "eventsource-stream",
  "futures",
  "http",
- "httpdate",
+ "jiff 1.1.1",
  "opentelemetry",
  "opentelemetry_sdk",
  "pretty_assertions",
