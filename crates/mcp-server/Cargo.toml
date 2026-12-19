@@ -19,7 +19,7 @@ workspace = true
 [dependencies]
 anyhow = { workspace = true }
 savfox-arg0 = { workspace = true }
-savfox-common = { workspace = true, features = ["cli"] }
+savfox-common = { workspace = true, features = ["service"] }
 savfox-core = { workspace = true }
 savfox-protocol = { workspace = true }
 savfox-utils = { workspace = true }

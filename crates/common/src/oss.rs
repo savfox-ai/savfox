@@ -3,10 +3,10 @@
 use std::io;
 
 use savfox_core::config::Config;
-use savfox_core::protocol::DeprecationNoticeEvent;
 use savfox_core::{
     LMSTUDIO_OSS_PROVIDER_ID, OLLAMA_CHAT_PROVIDER_ID, OLLAMA_OSS_PROVIDER_ID, WireApi,
 };
+use savfox_protocol::protocol::DeprecationNoticeEvent;
 
 /// Returns the default model for a given OSS provider.
 #[must_use]

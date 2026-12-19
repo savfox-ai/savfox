@@ -3,8 +3,7 @@
 //! The same sandbox- and feature-gating rules are used by both the composer
 //! and the command popup. Centralizing them here keeps those call sites small
 //! and ensures they stay in sync.
-use savfox_common::fuzzy_match::fuzzy_match;
-
+use crate::fuzzy_match::fuzzy_match;
 use crate::slash_command::{SlashCommand, built_in_slash_commands};
 
 /// Return the built-ins that should be visible/usable for the current input.

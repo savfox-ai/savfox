@@ -16,7 +16,7 @@ pub struct MattermostChannelConfig {
 impl MattermostChannelConfig {
     #[must_use]
     pub fn from_channel_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
+        config: &savfox_config::channel_store::ChannelConfig,
     ) -> Option<Self> {
         if !config.kind.eq_ignore_ascii_case("mattermost") {
             return None;
@@ -54,7 +54,7 @@ impl MattermostChannelConfig {
 pub async fn resolve_mattermost_outbound_config(
     savfox_home: &PathBuf,
 ) -> anyhow::Result<Option<(String, String)>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     let result = all_configs
@@ -74,7 +74,7 @@ pub async fn resolve_mattermost_outbound_config(
 pub async fn resolve_mattermost_verification_token(
     savfox_home: &PathBuf,
 ) -> anyhow::Result<Option<String>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     let result = all_configs

@@ -5,7 +5,7 @@ pub use config::{
     WhatsAppSavedConfig, resolve_whatsapp_app_secret, resolve_whatsapp_outbound_config,
     resolve_whatsapp_verify_token,
 };
-use savfox_core::channel::ChannelAction;
+use savfox_channel_contract::ChannelAction;
 use serde_json::Value;
 
 /// Metadata extracted from a WhatsApp webhook event for thread routing.

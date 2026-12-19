@@ -1,11 +1,11 @@
 use anyhow::Context;
 use matrix_bot_sdk::client::{MatrixAuth, MatrixClient};
 use reqwest::Method;
+use savfox_channels::contract::Channel;
 use savfox_channels::matrix::{
     MatrixAutoJoin, MatrixChannelConfig as MatrixPlatformConfig, MatrixInviteEvent,
     resolve_matrix_outbound_config as resolve_saved_matrix_config,
 };
-use savfox_core::channel::Channel;
 use serde_json::Value;
 use tracing::{debug, warn};
 use url::Url;

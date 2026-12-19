@@ -1,6 +1,6 @@
-use savfox_common::fuzzy_match::fuzzy_match;
 use savfox_core::skills::model::SkillMetadata;
 
+use crate::fuzzy_match::fuzzy_match;
 use crate::text_formatting::truncate_text;
 
 pub(crate) const SKILL_NAME_TRUNCATE_LEN: usize = 21;

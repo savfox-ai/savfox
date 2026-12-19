@@ -2,7 +2,7 @@
 //! Available when the `cli` feature is enabled for the crate.
 
 use clap::ValueEnum;
-use savfox_core::protocol::AskForApproval;
+use savfox_protocol::protocol::AskForApproval;
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 #[value(rename_all = "kebab-case")]

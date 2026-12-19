@@ -84,7 +84,7 @@ enum MatrixConfigSelection {
 
 impl MatrixChannelConfig {
     pub fn from_channel_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
+        config: &savfox_config::channel_store::ChannelConfig,
     ) -> Option<Self> {
         if !config.enabled || !config.kind.eq_ignore_ascii_case("matrix") {
             return None;
@@ -267,7 +267,7 @@ impl MatrixChannelConfig {
 pub async fn load_matrix_channel_configs(
     savfox_home: &PathBuf,
 ) -> anyhow::Result<Vec<MatrixChannelConfig>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
 
@@ -398,8 +398,8 @@ mod tests {
         kind: &str,
         enabled: bool,
         config: Value,
-    ) -> savfox_core::config::channel_store::ChannelConfig {
-        savfox_core::config::channel_store::ChannelConfig {
+    ) -> savfox_config::channel_store::ChannelConfig {
+        savfox_config::channel_store::ChannelConfig {
             id: id.to_owned(),
             kind: kind.to_owned(),
             slug: String::new(),

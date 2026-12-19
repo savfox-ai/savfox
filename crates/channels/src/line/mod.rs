@@ -2,7 +2,7 @@ pub mod client;
 pub mod config;
 
 pub use config::{LineChannelConfig, resolve_line_channel_secret, resolve_line_outbound_token};
-use savfox_core::channel::ChannelAction;
+use savfox_channel_contract::ChannelAction;
 use serde_json::Value;
 
 /// Metadata extracted from a LINE webhook event for thread routing.

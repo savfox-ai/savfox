@@ -10013,6 +10013,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "savfox-channel-contract"
+version = "0.3.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "serde_json",
+]
+
+[[package]]
 name = "savfox-channels"
 version = "0.3.1"
 dependencies = [
@@ -10046,7 +10055,8 @@ dependencies = [
  "rand 0.10.5",
  "rcgen",
  "reqwest 0.13.5",
- "savfox-core",
+ "savfox-channel-contract",
+ "savfox-config",
  "savfox-gateway-shared",
  "savfox-http-client",
  "savfox-keyring-store",
@@ -10138,7 +10148,6 @@ dependencies = [
  "serde_json",
  "sys-locale",
  "tokio",
- "toml 1.1.8+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
 ]
@@ -10217,6 +10226,7 @@ dependencies = [
  "savfox-api-client",
  "savfox-apply-patch",
  "savfox-arg0",
+ "savfox-channel-contract",
  "savfox-config",
  "savfox-core",
  "savfox-exec-policy",

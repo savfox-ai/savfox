@@ -26,7 +26,7 @@ mod apply_patch;
 pub mod async_utils;
 pub mod auth;
 pub mod auth_profiles;
-pub mod channel;
+pub use savfox_channel_contract as channel;
 mod client;
 mod client_common;
 pub mod commands;

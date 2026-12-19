@@ -14,7 +14,7 @@ pub struct LineChannelConfig {
 impl LineChannelConfig {
     #[must_use]
     pub fn from_channel_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
+        config: &savfox_config::channel_store::ChannelConfig,
     ) -> Option<Self> {
         if !config.kind.eq_ignore_ascii_case("line") {
             return None;
@@ -47,7 +47,7 @@ impl LineChannelConfig {
 
 /// Resolve the LINE channel token from saved channel configs.
 pub async fn resolve_line_outbound_token(savfox_home: &PathBuf) -> anyhow::Result<Option<String>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     let result = all_configs
@@ -61,7 +61,7 @@ pub async fn resolve_line_outbound_token(savfox_home: &PathBuf) -> anyhow::Resul
 
 /// Resolve the LINE channel secret from saved channel configs.
 pub async fn resolve_line_channel_secret(savfox_home: &PathBuf) -> anyhow::Result<Option<String>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     let result = all_configs

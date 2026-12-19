@@ -1,4 +1,4 @@
-pub use savfox_core::channel::ChannelAction;
+pub use savfox_channels::contract::ChannelAction;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

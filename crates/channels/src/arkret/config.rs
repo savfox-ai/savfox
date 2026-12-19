@@ -130,7 +130,7 @@ enum AuthorizationStage {
 
 impl ArkretChannelConfig {
     pub fn from_strict_agent_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
+        config: &savfox_config::channel_store::ChannelConfig,
     ) -> anyhow::Result<Self> {
         let parsed = Self::from_strict_agent_pairing_config(config)?;
         parsed.validate()?;
@@ -140,7 +140,7 @@ impl ArkretChannelConfig {
     /// Validate a pairing candidate before the controller has authorized its key.
     /// Runtime startup must use `from_strict_agent_config` instead.
     pub fn from_strict_agent_pairing_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
+        config: &savfox_config::channel_store::ChannelConfig,
     ) -> anyhow::Result<Self> {
         Self::parse_agent_config(config, AuthorizationStage::Candidate)
     }
@@ -148,13 +148,13 @@ impl ArkretChannelConfig {
     /// An issued authorization is only a lookup coordinate until the signed
     /// runtime_self projection has been matched against the local key.
     pub fn from_runtime_self_candidate(
-        config: &savfox_core::config::channel_store::ChannelConfig,
+        config: &savfox_config::channel_store::ChannelConfig,
     ) -> anyhow::Result<Self> {
         Self::parse_agent_config(config, AuthorizationStage::RuntimeSelf)
     }
 
     fn parse_agent_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
+        config: &savfox_config::channel_store::ChannelConfig,
         stage: AuthorizationStage,
     ) -> anyhow::Result<Self> {
         let raw = config
@@ -324,7 +324,7 @@ impl ArkretChannelConfig {
 
     #[must_use]
     pub fn from_channel_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
+        config: &savfox_config::channel_store::ChannelConfig,
     ) -> Option<Self> {
         if !config.enabled || !config.kind.eq_ignore_ascii_case("arkret") {
             return None;
@@ -1016,7 +1016,7 @@ fn parse_string_list(value: Option<&Value>) -> Vec<String> {
 pub async fn load_arkret_channel_configs(
     savfox_home: &PathBuf,
 ) -> anyhow::Result<Vec<ArkretChannelConfig>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs for arkret")?;
     let mut parsed = Vec::new();
@@ -1070,7 +1070,7 @@ pub async fn resolve_arkret_outbound_account_for_binding(
                 "Arkret outbound routing requires saved_channel_config_id; platform-level account fallback is disabled"
             )
         })?;
-    let Some(raw) = savfox_core::config::channel_store::get_channel_config(savfox_home, config_id)
+    let Some(raw) = savfox_config::channel_store::get_channel_config(savfox_home, config_id)
         .await
         .with_context(|| format!("failed to load routed Arkret channel config '{config_id}'"))?
     else {
@@ -1228,7 +1228,7 @@ fn build_runtime_key_claim(
 mod strict_tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD_NO_PAD;
-    use savfox_core::config::channel_store::ChannelConfig;
+    use savfox_config::channel_store::ChannelConfig;
     use serde_json::{Value, json};
 
     use super::*;
@@ -2017,7 +2017,7 @@ mod strict_tests {
             .expect("parse canonical config")
             .accounts
             .remove(0);
-        savfox_core::config::channel_store::save_channel_config(&home, &config)
+        savfox_config::channel_store::save_channel_config(&home, &config)
             .await
             .expect("save canonical config");
 
@@ -2053,7 +2053,7 @@ mod strict_tests {
         let mut config = canonical_config(default_scope());
         config.id = "arkret-agent".to_owned();
         config.config["legacyField"] = json!(true);
-        savfox_core::config::channel_store::save_channel_config(&home, &config)
+        savfox_config::channel_store::save_channel_config(&home, &config)
             .await
             .expect("save noncanonical config");
 

@@ -10,7 +10,7 @@
 //! * `client.rs` — stateless API client functions (send / edit / delete + webhook signature
 //!   verification). No per-channel state; takes a shared `&reqwest::Client` and a token.
 //! * `parse.rs` — converts an inbound webhook / polling payload into a
-//!   [`savfox_core::channel::ChannelAction`] for the rest of the system.
+//!   [`savfox_channel_contract::ChannelAction`] for the rest of the system.
 //! * `config.rs` — typed wrapper around the platform's saved `ChannelConfig` JSON.
 //! * `mod.rs` — re-exports + the `Channel` trait impl glue.
 //!
@@ -18,6 +18,8 @@
 //! template) and [`http`] (response checking + constant-time HMAC verify).
 
 #![allow(clippy::if_same_then_else, clippy::manual_let_else)]
+
+pub use savfox_channel_contract as contract;
 
 #[cfg(feature = "arkret")]
 pub mod arkret;

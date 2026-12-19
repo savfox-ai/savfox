@@ -6,7 +6,7 @@ pub use config::{
     MattermostChannelConfig, resolve_mattermost_outbound_config,
     resolve_mattermost_verification_token,
 };
-use savfox_core::channel::{Channel, ChannelAction};
+use savfox_channel_contract::{Channel, ChannelAction};
 use serde_json::{Value, json};
 use tracing::info;
 

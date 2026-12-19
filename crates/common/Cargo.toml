@@ -9,32 +9,31 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-icu_decimal = { workspace = true }
-icu_locale_core = { workspace = true }
-icu_provider = { workspace = true, features = ["sync"] }
-sys-locale = { workspace = true }
+icu_decimal = { workspace = true, optional = true }
+icu_locale_core = { workspace = true, optional = true }
+icu_provider = { workspace = true, optional = true, features = ["sync"] }
+sys-locale = { workspace = true, optional = true }
 clap = { workspace = true, features = ["derive", "wrap_help"], optional = true }
-savfox-core = { workspace = true }
-savfox-gateway-shared = { workspace = true }
-savfox-lmstudio = { workspace = true }
-savfox-ollama = { workspace = true }
-savfox-protocol = { workspace = true }
+savfox-core = { workspace = true, optional = true }
+savfox-gateway-shared = { workspace = true, optional = true }
+savfox-lmstudio = { workspace = true, optional = true }
+savfox-ollama = { workspace = true, optional = true }
+savfox-protocol = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["io-std", "io-util", "rt", "sync"], optional = true }
-toml = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"], optional = true }
 
 [features]
-# Separate feature so that `clap` is not a mandatory dependency.
-cli = ["clap", "serde", "serde_json", "tokio", "toml", "tracing", "tracing-subscriber"]
+service = ["dep:serde", "dep:serde_json", "dep:tokio", "dep:tracing", "dep:tracing-subscriber"]
+cli = ["dep:clap", "dep:savfox-protocol", "dep:icu_decimal", "dep:icu_locale_core", "dep:icu_provider", "dep:sys-locale"]
 elapsed = []
-sandbox_summary = []
+sandbox_summary = ["dep:savfox-protocol"]
+config-summary = ["dep:savfox-core", "sandbox_summary"]
+permission-presets = ["dep:savfox-protocol", "dep:savfox-gateway-shared"]
+local-models = ["dep:savfox-core", "dep:savfox-lmstudio", "dep:savfox-ollama"]
 
 [dev-dependencies]
-clap = { workspace = true, features = ["derive", "wrap_help"] }
 savfox-utils = { workspace = true }
 pretty_assertions = { workspace = true }
-serde = { workspace = true }
-toml = { workspace = true }

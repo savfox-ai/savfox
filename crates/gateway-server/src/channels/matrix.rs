@@ -10,12 +10,12 @@ use matrix_bot_sdk::client::{MatrixAuth, MatrixClient};
 use reqwest::Method;
 use salvo::http::StatusCode;
 use salvo::prelude::*;
+use savfox_channels::contract::{Channel, ChannelAction, RichMessage};
 use savfox_channels::matrix::{
     MatrixAutoJoin, MatrixChannelConfig as MatrixPlatformConfig, MatrixCommandEvent,
     MatrixInviteEvent, parse_appservice_message_event_for_user, parse_inbound_payload_for_user,
     parse_invite_event,
 };
-use savfox_core::channel::{Channel, ChannelAction, RichMessage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;

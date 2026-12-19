@@ -1,4 +1,4 @@
-use savfox_core::protocol::{NetworkAccess, SandboxPolicy};
+use savfox_protocol::protocol::{NetworkAccess, SandboxPolicy};
 
 #[must_use]
 pub fn summarize_sandbox_policy(sandbox_policy: &SandboxPolicy) -> String {

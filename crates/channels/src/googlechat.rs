@@ -15,7 +15,7 @@ pub struct GoogleChatChannelConfig {
 impl GoogleChatChannelConfig {
     #[must_use]
     pub fn from_channel_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
+        config: &savfox_config::channel_store::ChannelConfig,
     ) -> Option<Self> {
         if !config.kind.eq_ignore_ascii_case("googlechat") {
             return None;
@@ -56,7 +56,7 @@ impl GoogleChatChannelConfig {
 pub async fn resolve_googlechat_webhook_url(
     savfox_home: &PathBuf,
 ) -> anyhow::Result<Option<String>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     let result = all_configs
@@ -69,7 +69,7 @@ pub async fn resolve_googlechat_webhook_url(
 }
 
 pub async fn resolve_googlechat_space_id(savfox_home: &PathBuf) -> anyhow::Result<Option<String>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     let result = all_configs
@@ -83,7 +83,7 @@ pub async fn resolve_googlechat_space_id(savfox_home: &PathBuf) -> anyhow::Resul
 pub async fn resolve_googlechat_verification_token(
     savfox_home: &PathBuf,
 ) -> anyhow::Result<Option<String>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     let result = all_configs

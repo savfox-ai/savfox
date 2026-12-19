@@ -1,4 +1,4 @@
-use savfox_core::channel::ChannelAction;
+use savfox_channel_contract::ChannelAction;
 use serde_json::Value;
 
 fn inbound_message(payload: &Value) -> Option<&Value> {
@@ -226,7 +226,7 @@ pub fn parse_display_name(payload: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use savfox_core::channel::ChannelAction;
+    use savfox_channel_contract::ChannelAction;
     use serde_json::json;
 
     use super::parse_update_with_resolver;

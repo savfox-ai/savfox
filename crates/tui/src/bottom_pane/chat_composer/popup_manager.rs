@@ -7,7 +7,6 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use savfox_common::fuzzy_match::fuzzy_match;
 use savfox_core::connectors;
 use savfox_core::connectors::AppInfo;
 use savfox_file_search::FileMatch;
@@ -24,6 +23,7 @@ use crate::bottom_pane::footer::{esc_hint_mode, reset_mode_after_activity};
 use crate::bottom_pane::prompt_args::{expand_if_numeric_with_positional_args, parse_slash_name};
 use crate::bottom_pane::skill_popup::{MentionItem, SkillPopup};
 use crate::bottom_pane::slash_commands;
+use crate::fuzzy_match::fuzzy_match;
 use crate::slash_command::SlashCommand;
 
 impl ChatComposer {

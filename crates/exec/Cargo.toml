@@ -21,6 +21,8 @@ anyhow = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 savfox-arg0 = { workspace = true }
 savfox-common = { workspace = true, features = [
+    "local-models",
+    "config-summary",
     "cli",
     "elapsed",
     "sandbox_summary",

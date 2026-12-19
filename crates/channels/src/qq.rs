@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::Context;
-use savfox_core::channel::ChannelAction;
+use savfox_channel_contract::ChannelAction;
 use serde_json::{Value, json};
 
 use crate::base::non_empty;
@@ -16,7 +16,7 @@ pub struct QQChannelConfig {
 impl QQChannelConfig {
     #[must_use]
     pub fn from_channel_config(
-        config: &savfox_core::config::channel_store::ChannelConfig,
+        config: &savfox_config::channel_store::ChannelConfig,
     ) -> Option<Self> {
         if !config.kind.eq_ignore_ascii_case("qq") {
             return None;
@@ -49,7 +49,7 @@ impl QQChannelConfig {
 }
 
 pub async fn resolve_qq_webhook_url(savfox_home: &PathBuf) -> anyhow::Result<Option<String>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     let result = all_configs
@@ -62,7 +62,7 @@ pub async fn resolve_qq_webhook_url(savfox_home: &PathBuf) -> anyhow::Result<Opt
 }
 
 pub async fn resolve_qq_verify_token(savfox_home: &PathBuf) -> anyhow::Result<Option<String>> {
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home)
+    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
         .await
         .context("failed to load channel configs")?;
     let result = all_configs

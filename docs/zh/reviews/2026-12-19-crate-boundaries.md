@@ -19,7 +19,7 @@
 
 ### 1. 让通道适配器能够脱离引擎测试
 
-在 [channels/src/base.rs](../../../crates/channels/src/base.rs) 和各平台实现中，直接引用 core 的路径集中在 `config::channel_store` 和 `channel`。前者已经由 [config](../../../crates/config/src/lib.rs) 实现，后者定义在 [core/src/channel.rs](../../../crates/core/src/channel.rs)。工作区中显式使用 `savfox_core::channel` 的是 channels 和 gateway-server。
+在 [channels/src/base.rs](../../../crates/channels/src/base.rs) 和各平台实现中，直接引用 core 的路径集中在 `config::channel_store` 和 `channel`。前者已经由 [config](../../../crates/config/src/lib.rs) 实现，后者定义在 [core/src/channel.rs](../../../crates/channel-contract/src/lib.rs)。工作区中显式使用 `savfox_core::channel` 的是 channels 和 gateway-server。
 
 1. 将配置访问改为 `savfox_config::channel_store`。保留 core 原有配置重导出。
 2. 若可以调整 Rust 公共 API，把 Channel、ChannelAction、RichMessage、CodeBlock 等放进 `channels::contract`，同步迁移网关。若必须保留旧导入路径，抽出轻量的 `channel-contract`，由 core 和 channels 同时引用。避免 core 反向依赖带平台 SDK 的 channels。

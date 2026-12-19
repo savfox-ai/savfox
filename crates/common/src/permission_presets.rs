@@ -3,9 +3,10 @@
 //! Each preset maps to a complete [`PermissionPolicy`] that captures sandbox,
 //! approval, and tool access settings in a single value.
 
-use savfox_core::protocol::{AskForApproval, SandboxPolicy};
 use savfox_gateway_shared::{AgentApprovalMode, AgentSandboxMode, agent_preset_boundary};
-use savfox_protocol::protocol::{PermissionPolicy, ToolAccessPolicy};
+use savfox_protocol::protocol::{
+    AskForApproval, PermissionPolicy, SandboxPolicy, ToolAccessPolicy,
+};
 
 /// A named permission preset pairing a display label with a full policy.
 #[derive(Debug, Clone)]
