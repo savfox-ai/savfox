@@ -1330,48 +1330,82 @@ mod strict_tests {
         };
         let account = account_with_retained_signer_evidence();
         let now = "2026-09-16T00:00:00.000Z".parse::<Timestamp>().unwrap();
-        let key = ed25519_dalek::SigningKey::from_bytes(&[37; 32]);
-        let candidate_for = |action: &str| {
-            let scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope =
-                serde_json::from_value(json!({
-                    "actions":[action], "resources":[{"kind":"operation","operation":action}]
-                }))
-                .unwrap();
-            EndpointAgentCandidate {
-                candidate: EndpointCapabilityProposal {
-                    account_id: account.controller_account_id.clone(),
-                    device_generation: 3,
-                    delegation_depth: 1,
-                    issuer_device_id: arkret_wire::DeviceId::new(
-                        "ak:device:01904100-0000-7000-8000-000000000006",
-                    )
-                    .unwrap(),
-                    endpoint_subject: arkret_wire::EndpointSubject::OwnedAgentRuntime {
-                        agent_id: account.actor_account_id.principal_id.clone(),
-                        key_id: arkret_wire::AgentKeyId::new("runtime-1").unwrap(),
-                        verification_method: DidUrl::new(
-                            account.verification_method.clone().unwrap(),
-                        )
-                        .unwrap(),
-                        signing_key: arkret_wire::Base64UrlString::new(arkret::base64url_encode(
-                            key.verifying_key().to_bytes(),
-                        ))
-                        .unwrap(),
-                        agent_key_scope_digest: arkret_wire::Hash::new(
-                            arkret::canonical::canonical_sha256(&scope).unwrap(),
-                        )
-                        .unwrap(),
-                    },
-                    not_before: now,
-                    expires_at: now + jiff::SignedDuration::from_hours((30) * 24),
-                },
-                agent_key_scope: scope,
-            }
+        let claim = build_runtime_key_claim(&account, now, None).unwrap();
+        let action = &account.requested_scope[0];
+        let selected = serde_json::from_value(json!({
+            "actions":[action], "resources":[{"kind":"operation","operation":action}]
+        }))
+        .unwrap();
+        let state = arkret::KeyState {
+            controller_account_id: account.controller_account_id.clone(),
+            agent_id: account.actor_account_id.principal_id.clone(),
+            principal_control_realm_id: account.principal_control_realm_id.clone(),
+            requested_scope: serde_json::from_value(json!({"actions":[],"resources":[]})).unwrap(),
+            active_authorizations: vec![],
+            current_signer_evidence: None,
+            current_key_authorization: None,
+            control_commit_id: arkret::StreamCommitId::from_digest([55; 32]),
         };
-        let exchange = candidate_for(&account.requested_scope[0]);
+        let verified = garth::agent_runtime::verify_imported_agent_claim(
+            &serde_json::to_string(&claim).unwrap(),
+            &state,
+            &account.controller_account_id,
+            selected,
+            now,
+        )
+        .unwrap();
+        let proposal = EndpointCapabilityProposal {
+            account_id: account.controller_account_id.clone(),
+            device_generation: 3,
+            delegation_depth: 1,
+            issuer_device_id: arkret_wire::DeviceId::new(
+                "ak:device:01904100-0000-7000-8000-000000000006",
+            )
+            .unwrap(),
+            endpoint_subject: garth::agent_runtime::runtime_subject(&verified, &state, "runtime-1")
+                .unwrap(),
+            not_before: now,
+            expires_at: now + jiff::SignedDuration::from_hours(30 * 24),
+        };
+        let candidate = verified.candidate(&state, proposal, now).unwrap();
+        let exchange: EndpointAgentCandidate =
+            serde_json::from_slice(&serde_json::to_vec(&candidate).unwrap()).unwrap();
         let proof = sign_arkret_runtime_candidate(&account, exchange.clone(), 3, now).unwrap();
         proof.verify().unwrap();
         assert_eq!(proof.proposal, exchange.candidate);
+        let issuer = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+        let issuer_key = arkret_wire::Base64UrlString::new(arkret::base64url_encode(
+            issuer.verifying_key().to_bytes(),
+        ))
+        .unwrap();
+        let signature = arkret_signatures::endpoint_auth::sign_endpoint_input(
+            &proof
+                .issuer_signing_input(&exchange.candidate, now)
+                .unwrap(),
+            &issuer.to_bytes(),
+        )
+        .unwrap();
+        let certificate = proof
+            .finish(&exchange.candidate, now, &issuer_key, signature)
+            .unwrap();
+        let intent = garth::agent_runtime::authorize_runtime_key(
+            &verified,
+            &state,
+            arkret_wire::NonEmptyString::new("runtime-1").unwrap(),
+            certificate,
+            now,
+        )
+        .unwrap();
+        let intent = serde_json::to_value(intent).unwrap();
+        assert_eq!(intent["kind"], "ak.agent.key.authorize");
+        assert_eq!(
+            intent["payload"]["agent_key_scope"],
+            serde_json::to_value(verified.scope()).unwrap()
+        );
+        assert_eq!(
+            intent["payload"]["expected_control_commit_id"],
+            serde_json::to_value(&state.control_commit_id).unwrap()
+        );
         assert!(sign_arkret_runtime_candidate(&account, exchange.clone(), 4, now).is_err());
         assert!(
             sign_arkret_runtime_candidate(

@@ -3728,7 +3728,7 @@ dependencies = [
 [[package]]
 name = "garth"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/garth.git?rev=51a7a581a8d629af1607b38dace91c9625a25902#51a7a581a8d629af1607b38dace91c9625a25902"
+source = "git+https://github.com/arkret-org/garth.git?rev=1ee8299e234b1edae493bbec9c99278aa4a8d58c#1ee8299e234b1edae493bbec9c99278aa4a8d58c"
 dependencies = [
  "arkret-canonical",
  "arkret-crypto",
@@ -3745,6 +3745,7 @@ dependencies = [
  "arkret-models-identity",
  "arkret-models-kernel",
  "arkret-retry",
+ "arkret-schema",
  "arkret-signatures",
  "arkret-wire",
  "chacha20poly1305",
