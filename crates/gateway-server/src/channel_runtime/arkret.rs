@@ -2359,8 +2359,8 @@ fn build_signed_keypackage_upload_request(
         let key = savfox_channels::arkret::runtime_verifying_key_bytes(key_ref)?;
         anyhow::ensure!(
             leaf.signature_key.as_slice() == key.as_slice()
-                && arkret::mls::endpoint_auth_bundle_id_from_key_package_bytes(&bytes)?.as_ref()
-                    == Some(&entry.endpoint_auth_bundle_id),
+                && arkret::mls::endpoint_bundle_id_from_key_package_bytes(&bytes)?.as_ref()
+                    == Some(&entry.endpoint_bundle_id),
             "KeyPackage does not belong to the verified runtime key and user chain"
         );
     }

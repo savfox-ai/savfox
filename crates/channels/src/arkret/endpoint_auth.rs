@@ -106,7 +106,6 @@ pub async fn reconfirm_offline_runtime(
     station: &arkret::StationConnectionBinding,
     account: &super::ArkretAccountConfig,
 ) -> Result<()> {
-    use arkret_signatures::endpoint_auth::candidate::EndpointAgentCandidate;
     use arkret_signatures::endpoint_auth::verify_endpoint_auth_bundle;
     use arkret_signatures::reconfirmation::sign_exchange;
     use arkret_wire::{EndpointAuthBundleEntry, EndpointSubject};
@@ -162,9 +161,13 @@ pub async fn reconfirm_offline_runtime(
     let pending = client
         .exchange_endpoint_reconfirmation(&sign(None)?)
         .await?;
+    arkret_signatures::reconfirmation::verify_response_binding(
+        &pending,
+        arkret_canonical::Timestamp::now(),
+    )?;
     let bundle = pending.current_endpoint_auth_bundle;
     let entry = EndpointAuthBundleEntry {
-        endpoint_auth_bundle_id: bundle.content_id()?,
+        endpoint_bundle_id: bundle.content_id()?,
         bundle,
     };
     let now = arkret_canonical::Timestamp::now();
@@ -196,33 +199,65 @@ pub async fn reconfirm_offline_runtime(
                 .reducer_input()
                 .context("Missing prior authorization event")?,
         )?;
-    let exchange = EndpointAgentCandidate {
-        candidate: pending.candidate.into(),
-        agent_key_scope: payload.agent_key_scope,
+    let EndpointSubject::OwnedAgentRuntime {
+        agent_id,
+        verification_method,
+        signing_key,
+        agent_key_scope_digest,
+        key_id,
+        ..
+    } = &subject
+    else {
+        anyhow::bail!("Expected a verified runtime endpoint");
     };
+    ensure!(
+        &pending.candidate.account_id == owner
+            && pending.candidate.endpoint_subject == subject
+            && pending.candidate.device_generation == anchor.device_generation
+            && agent_id == &account.actor_account_id.principal_id
+            && verification_method
+                .as_str()
+                .split_once('#')
+                .map(|(_, id)| id)
+                == Some(key_id.as_str())
+            && account
+                .verification_method
+                .as_deref()
+                .is_none_or(|id| id == verification_method.as_str())
+            && signing_key.as_str() == arkret::base64url_encode(key.verifying_key().to_bytes())
+            && agent_key_scope_digest.as_str()
+                == arkret_canonical::canonical_sha256(&payload.agent_key_scope)?
+            && payload
+                .agent_key_scope
+                .actions
+                .iter()
+                .all(|action| account.has_requested_scope(action)),
+        "Reconfirmation differs from the verified runtime or local scope"
+    );
     ensure!(
         runtime_owner_pins(home, owner).await? == pins,
         "Concurrent owner authority update"
     );
-    let proof = super::config::sign_arkret_runtime_candidate(
-        account,
-        exchange,
-        anchor.device_generation,
-        now,
+    let pop = arkret_signatures::endpoint_auth::sign_endpoint_input(
+        &arkret_signatures::reconfirmation::candidate_pop_signing_input(&pending.candidate)?,
+        &key.to_bytes(),
     )?;
-    ensure!(
-        pending.candidate_digest == proof.candidate_digest,
-        "Changed candidate digest"
-    );
     let returned = client
         .exchange_endpoint_reconfirmation(&sign(Some((
-            proof.candidate_digest,
-            proof.candidate_pop_signature,
+            pending.candidate_digest.clone(),
+            pop.clone(),
         )))?)
         .await?;
+    arkret_signatures::reconfirmation::verify_response_binding(
+        &returned,
+        arkret_canonical::Timestamp::now(),
+    )?;
     ensure!(
-        returned.current_endpoint_auth_bundle == entry.bundle,
-        "Station changed generation during reconfirmation"
+        returned.current_endpoint_auth_bundle == entry.bundle
+            && returned.candidate == pending.candidate
+            && returned.candidate_digest == pending.candidate_digest
+            && returned.candidate_pop_signature.as_ref() == Some(&pop),
+        "Station changed the reconfirmation binding"
     );
     let home = home.to_owned();
     let owner = owner.clone();

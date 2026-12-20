@@ -563,8 +563,8 @@ fn original_runtime_key(
             anyhow::bail!("runtime cannot take over a Device creator");
         };
         anyhow::ensure!(
-            authority.endpoint_auth_bundle_id()
-                == &store.runtime_endpoint()?.endpoint_auth_bundle_id
+            authority.endpoint_bundle_id()
+                == &store.runtime_endpoint()?.endpoint_bundle_id
                 && arkret::base64url_encode(key.verifying_key().to_bytes())
                     == authority.key().public_key_base64url.as_str(),
             "creator recovery requires its original runtime key and endpoint authority"
@@ -737,8 +737,8 @@ impl ArkretHttpClient {
                     anyhow::ensure!(
                         response.value()?.endpoint_auth_bundles.as_slice()
                             == std::slice::from_ref(store.runtime_endpoint()?)
-                            && authority.endpoint_auth_bundle_id()
-                                == &store.runtime_endpoint()?.endpoint_auth_bundle_id
+                            && authority.endpoint_bundle_id()
+                                == &store.runtime_endpoint()?.endpoint_bundle_id
                             && authority.key().public_key_base64url.as_str()
                                 == arkret::base64url_encode(key.verifying_key().to_bytes()),
                         "current creator Agent key differs from local original"
@@ -1269,7 +1269,7 @@ mod tests {
             .unwrap();
         bundle.capability_certificates.push(cert);
         arkret_wire::EndpointAuthBundleEntry {
-            endpoint_auth_bundle_id: bundle.content_id().unwrap(),
+            endpoint_bundle_id: bundle.content_id().unwrap(),
             bundle,
         }
     }
@@ -1368,7 +1368,7 @@ mod tests {
         let authority = MlsCreatorBootstrapAgentAuthority::from_current_signer_query(
             intent,
             arkret::SignerKeyResolution::CurrentResolved {
-                endpoint_auth_bundle_id: endpoint.endpoint_auth_bundle_id.clone(),
+                endpoint_bundle_id: endpoint.endpoint_bundle_id.clone(),
                 selector: arkret::SignerKeyQuerySelector::CurrentAdmission {
                     sender: arkret::CurrentSignerKeyQuerySender::Agent {
                         actor: intent.owner_actor_id().clone(),

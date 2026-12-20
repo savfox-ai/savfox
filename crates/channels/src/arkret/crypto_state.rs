@@ -5130,7 +5130,7 @@ mod tests {
         proposal.extend(arkret::base64url_decode(&package.keypackage).unwrap());
         let leaf = arkret::mls::verify_add_proposal_leaf_at(&proposal, now).unwrap();
         let mut proof = arkret_wire::KeyPackageClaimAttestation {
-            endpoint_auth_bundle_id: arkret::mls::endpoint_auth_bundle_id_from_key_package_bytes(
+            endpoint_bundle_id: arkret::mls::endpoint_bundle_id_from_key_package_bytes(
                 &proposal[2..],
             )
             .unwrap(),
@@ -5333,7 +5333,7 @@ mod tests {
             sign_endpoint_input(&capability_candidate_pop_input(&cert).unwrap(), &seed).unwrap();
         countersign_endpoint_capability(&mut cert, &owner.device_signing_key.to_bytes()).unwrap();
         entry.bundle.capability_certificates.push(cert);
-        entry.endpoint_auth_bundle_id = entry.bundle.content_id().unwrap();
+        entry.endpoint_bundle_id = entry.bundle.content_id().unwrap();
         let identity = ArkretMlsIdentity::new_agent(
             ActorId::account(account.clone()),
             method.clone(),
