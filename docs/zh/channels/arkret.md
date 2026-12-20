@@ -207,10 +207,10 @@ Applet host 可在验证 authoring completion 后，为本地创建的每个 Bot
 当 `device.mls` 已启用，且 `device.actions` 包含 `ak.message.create` 或
 `ak.strand.create` 时，必须显式配置以下全部四个备份动作：
 
-- `ak.self.keys.backups.resource.replace.v1`
-- `ak.self.keys.backups.read.list.v1`
-- `ak.self.keys.backups.command.issue_unlock_challenge.v1`
-- `ak.self.keys.backups.command.unlock.v1`
+- `ak.self.keys.backup.resource.replace.v1`
+- `ak.self.keys.backup.read.list.v1`
+- `ak.self.keys.backup.unlock_challenge.command.issue.v1`
+- `ak.self.keys.backup.command.unlock.v1`
 
 该 Device 在相同 exact scope 的实际权限授予也必须包含这些相同动作。
 配置列表不会授予权限，也不会自动补齐缺失动作。仅接收的 Device 不会因启用 MLS

@@ -299,10 +299,10 @@ Device acceptance do not supply business permission or membership.
 When `device.mls` is enabled and `device.actions` includes `ak.message.create`
 or `ak.strand.create`, explicitly include all four backup actions:
 
-- `ak.self.keys.backups.resource.replace.v1`
-- `ak.self.keys.backups.read.list.v1`
-- `ak.self.keys.backups.command.issue_unlock_challenge.v1`
-- `ak.self.keys.backups.command.unlock.v1`
+- `ak.self.keys.backup.resource.replace.v1`
+- `ak.self.keys.backup.read.list.v1`
+- `ak.self.keys.backup.unlock_challenge.command.issue.v1`
+- `ak.self.keys.backup.command.unlock.v1`
 
 The actual permission grant for that Device and exact scope must include these
 same actions. Configuration neither grants permissions nor appends missing actions.
