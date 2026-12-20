@@ -2422,37 +2422,51 @@ async fn recipient_page_with_content_session(
     for realm in crypto_store.presence_ready_realm_ids()? {
         cached.insert(RealmId::new(realm)?);
     }
-    let cached = cached.into_iter().collect::<Vec<_>>();
-    for realm in &cached {
-        let Ok(content) = service.for_realm(realm).await else {
-            continue;
+    let mut last_error = None;
+    // Preserve the scoped failure when every candidate fails. The initial
+    // service-only refusal is expected for a queue headed by a Welcome.
+    for discover in [false, true] {
+        let candidates = if discover {
+            service
+                .content_realm_candidates(&account.controller_account_id)
+                .await?
+                .into_iter()
+                .filter(|realm| !cached.contains(realm))
+                .collect::<Vec<_>>()
+        } else {
+            cached.iter().cloned().collect()
         };
-        if let Ok(page) = content
-            .inner()
-            .receive_device_messages(cursor, Some(1))
-            .await
-        {
-            return Ok((content, page));
+        for realm in candidates {
+            let content = match service.for_realm(&realm).await {
+                Ok(content) => content,
+                Err(error) => {
+                    last_error = Some(error.context("open scoped device queue session"));
+                    continue;
+                }
+            };
+            match content
+                .inner()
+                .receive_device_messages(cursor, Some(1))
+                .await
+            {
+                Ok(page) => return Ok((content, page)),
+                Err(error) => {
+                    last_error = Some(anyhow::Error::new(error).context("read scoped device queue"))
+                }
+            }
         }
     }
-    for realm in service
-        .content_realm_candidates(&account.controller_account_id)
-        .await?
-        .into_iter()
-        .filter(|realm| !cached.contains(realm))
-    {
-        let Ok(content) = service.for_realm(&realm).await else {
-            continue;
-        };
-        if let Ok(page) = content
-            .inner()
-            .receive_device_messages(cursor, Some(1))
-            .await
-        {
-            return Ok((content, page));
-        }
-    }
-    Err(refusal.into())
+    Err(last_error.unwrap_or_else(|| refusal.into()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeviceQueueStart {
+    Stored,
+    FirstUnconfirmed,
+}
+
+fn durable_page_ack(contiguous: bool, deliveries: usize, token: Option<&str>) -> Option<&str> {
+    token.filter(|value| contiguous && deliveries != 0 && !value.is_empty())
 }
 
 async fn drain_account_device_messages_from_cursor(
@@ -2461,7 +2475,7 @@ async fn drain_account_device_messages_from_cursor(
     account: &ArkretAccountConfig,
     account_store: &garth::FileStore,
     crypto_store: &FileArkretCryptoStore,
-    initial_cursor: Option<String>,
+    start: DeviceQueueStart,
     reason: &'static str,
 ) {
     if !account.has_requested_scope(DEVICE_MESSAGES_LIST_SCOPE) {
@@ -2474,8 +2488,8 @@ async fn drain_account_device_messages_from_cursor(
         );
         return;
     }
-    let mut cursor = if let Some(cursor) = initial_cursor {
-        Some(cursor)
+    let mut cursor = if start == DeviceQueueStart::FirstUnconfirmed {
+        None
     } else {
         let scope = receive::delivery_scope(channel, account);
         match scope {
@@ -2517,11 +2531,17 @@ async fn drain_account_device_messages_from_cursor(
         {
             Ok(outcome) => outcome,
             Err(err) => {
+                let (failure, status) = match err.downcast_ref::<arkret::http_client::Error>() {
+                    Some(arkret::http_client::Error::Api { status, .. }) => ("api", Some(*status)),
+                    Some(arkret::http_client::Error::Wire(_)) => ("wire", None),
+                    Some(_) => ("transport", None),
+                    None => ("session", None),
+                };
                 warn!(
                     channel_id = %channel.id,
                     account_id = %account.id,
-                    reason,
-                    "arkret: standard device_messages pull failed: {err}"
+                    reason, failure, ?status,
+                    "arkret: standard device_messages pull failed"
                 );
                 return;
             }
@@ -2606,7 +2626,12 @@ async fn drain_account_device_messages_from_cursor(
             }
             return;
         }
-        if !outcome.deliveries.is_empty() && outcome.acknowledgement_token.is_none() {
+        if !outcome.deliveries.is_empty()
+            && outcome
+                .acknowledgement_token
+                .as_deref()
+                .is_none_or(str::is_empty)
+        {
             warn!(
                 channel_id = %channel.id,
                 account_id = %account.id,
@@ -2615,10 +2640,18 @@ async fn drain_account_device_messages_from_cursor(
             );
             return;
         }
-        if contiguous_complete
-            && let Some(acknowledgement_token) = outcome.acknowledgement_token.as_deref()
-            && !ack_account_device_messages(client, channel, account, acknowledgement_token, reason)
-                .await
+        if let Some(acknowledgement_token) = durable_page_ack(
+            contiguous_complete,
+            outcome.deliveries.len(),
+            outcome.acknowledgement_token.as_deref(),
+        ) && !ack_account_device_messages(
+            client,
+            channel,
+            account,
+            acknowledgement_token,
+            reason,
+        )
+        .await
         {
             return;
         }
@@ -2864,132 +2897,28 @@ async fn handle_sync_updates_for_account(
     account_store: &garth::FileStore,
     crypto_store: &FileArkretCryptoStore,
 ) -> anyhow::Result<()> {
-    let to_device_lost = updates.to_device_lost;
-    let saw_to_device_messages = updates.to_device_ack_token.is_some();
-    let to_device_ack_token = updates.to_device_ack_token.clone();
-    let to_device_limited = updates.to_device_limited;
-    let to_device_next_cursor = updates.to_device_next_cursor.clone();
-    // Typed account notifications carry Agent runtime-approval state. They are
-    // not Realm events and must not wake the channel's chat agent.
-    match account_to_device_ack_plan(
-        saw_to_device_messages,
-        to_device_lost,
-        to_device_ack_token.as_deref(),
-        to_device_limited,
-        to_device_next_cursor.as_deref(),
-    ) {
-        AccountToDeviceAckPlan::None => {}
-        AccountToDeviceAckPlan::Pull(pull) => {
-            if pull.reason == "to_device_lost" {
-                warn!(
-                    account_id = %account.id,
-                    "arkret: account sync reported lost to-device messages; pulling standard device_messages queue"
-                );
-            }
-            drain_account_device_messages_from_cursor(
-                client,
-                channel,
-                account,
-                account_store,
-                crypto_store,
-                pull.initial_cursor,
-                pull.reason,
-            )
-            .await;
-        }
-        AccountToDeviceAckPlan::Ack {
-            acknowledgement_token,
-            followup,
-        } => {
-            if !ack_account_device_messages(
-                client,
-                channel,
-                account,
-                acknowledgement_token.as_str(),
-                "to_device_sync",
-            )
-            .await
-            {
-                drain_account_device_messages(
-                    client,
-                    channel,
-                    account,
-                    account_store,
-                    crypto_store,
-                    "to_device_sync_ack_fallback",
-                )
-                .await;
-                return Ok(());
-            }
-            if let Some(pull) = followup {
-                if pull.initial_cursor.is_none() {
-                    warn!(
-                        channel_id = %channel.id,
-                        account_id = %account.id,
-                        "arkret: account subscribe to-device batch was limited without next_cursor; falling back to stored device_messages cursor"
-                    );
-                }
-                drain_account_device_messages_from_cursor(
-                    client,
-                    channel,
-                    account,
-                    account_store,
-                    crypto_store,
-                    pull.initial_cursor,
-                    pull.reason,
-                )
-                .await;
-            }
-        }
+    // Garth emits AccountUpdates before the individual recipient events.
+    // A subscription token is not evidence of durable Welcome admission.
+    // Read from the first unconfirmed delivery and ACK only the list tokens
+    // whose covered entries the local admission path actually persisted.
+    if let Some(start) = subscription_queue_start(&updates) {
+        drain_account_device_messages_from_cursor(
+            client,
+            channel,
+            account,
+            account_store,
+            crypto_store,
+            start,
+            "to_device_sync",
+        )
+        .await;
     }
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct AccountDeviceMessagesPull {
-    initial_cursor: Option<String>,
-    reason: &'static str,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum AccountToDeviceAckPlan {
-    None,
-    Pull(AccountDeviceMessagesPull),
-    Ack {
-        acknowledgement_token: String,
-        followup: Option<AccountDeviceMessagesPull>,
-    },
-}
-
-fn account_to_device_ack_plan(
-    saw_to_device_messages: bool,
-    to_device_lost: bool,
-    to_device_ack_token: Option<&str>,
-    to_device_limited: bool,
-    to_device_next_cursor: Option<&str>,
-) -> AccountToDeviceAckPlan {
-    if to_device_lost {
-        return AccountToDeviceAckPlan::Pull(AccountDeviceMessagesPull {
-            initial_cursor: None,
-            reason: "to_device_lost",
-        });
-    }
-    if !saw_to_device_messages {
-        return AccountToDeviceAckPlan::None;
-    }
-    let Some(acknowledgement_token) = to_device_ack_token else {
-        return AccountToDeviceAckPlan::Pull(AccountDeviceMessagesPull {
-            initial_cursor: None,
-            reason: "to_device_sync_missing_ack_token",
-        });
-    };
-    AccountToDeviceAckPlan::Ack {
-        acknowledgement_token: acknowledgement_token.to_owned(),
-        followup: to_device_limited.then(|| AccountDeviceMessagesPull {
-            initial_cursor: to_device_next_cursor.map(str::to_owned),
-            reason: "to_device_sync_limited",
-        }),
-    }
+fn subscription_queue_start(updates: &garth::AccountUpdateContext) -> Option<DeviceQueueStart> {
+    (updates.to_device_lost || updates.to_device_limited || updates.to_device_ack_token.is_some())
+        .then_some(DeviceQueueStart::FirstUnconfirmed)
 }
 
 async fn drain_account_device_messages(
@@ -3006,7 +2935,7 @@ async fn drain_account_device_messages(
         account,
         account_store,
         crypto_store,
-        None,
+        DeviceQueueStart::Stored,
         reason,
     )
     .await;
@@ -7056,44 +6985,43 @@ mod tests {
     }
 
     #[test]
-    fn account_to_device_ack_plan_continues_limited_batch_from_next_cursor() {
+    fn subscription_token_never_skips_unadmitted_deliveries() {
+        let mut updates = garth::AccountUpdateContext::default();
+        assert_eq!(subscription_queue_start(&updates), None);
+        updates.to_device_ack_token = Some("subscription".into());
         assert_eq!(
-            account_to_device_ack_plan(
-                true,
-                false,
-                Some("ack-1"),
-                true,
-                Some("ak:cursor:device-next")
-            ),
-            AccountToDeviceAckPlan::Ack {
-                acknowledgement_token: "ack-1".to_owned(),
-                followup: Some(AccountDeviceMessagesPull {
-                    initial_cursor: Some("ak:cursor:device-next".to_owned()),
-                    reason: "to_device_sync_limited",
-                }),
-            }
+            subscription_queue_start(&updates),
+            Some(DeviceQueueStart::FirstUnconfirmed)
+        );
+        updates.to_device_limited = true;
+        updates.to_device_next_cursor = Some("ak:cursor:after-unprocessed".into());
+        assert_eq!(
+            subscription_queue_start(&updates),
+            Some(DeviceQueueStart::FirstUnconfirmed)
         );
     }
 
     #[test]
-    fn account_to_device_ack_plan_falls_back_without_ack_token() {
-        assert_eq!(
-            account_to_device_ack_plan(true, false, None, false, None),
-            AccountToDeviceAckPlan::Pull(AccountDeviceMessagesPull {
-                initial_cursor: None,
-                reason: "to_device_sync_missing_ack_token",
-            })
-        );
+    fn subscription_gap_or_truncation_requires_a_fresh_pull_even_without_token() {
+        for (lost, limited) in [(true, false), (false, true), (true, true)] {
+            let updates = garth::AccountUpdateContext {
+                to_device_lost: lost,
+                to_device_limited: limited,
+                ..Default::default()
+            };
+            assert_eq!(
+                subscription_queue_start(&updates),
+                Some(DeviceQueueStart::FirstUnconfirmed)
+            );
+        }
     }
 
     #[test]
-    fn account_to_device_ack_plan_prioritizes_loss_recovery() {
-        assert_eq!(
-            account_to_device_ack_plan(true, true, Some("ack-1"), false, None),
-            AccountToDeviceAckPlan::Pull(AccountDeviceMessagesPull {
-                initial_cursor: None,
-                reason: "to_device_lost",
-            })
-        );
+    fn recipient_ack_requires_a_complete_durable_prefix_and_nonempty_page() {
+        assert_eq!(durable_page_ack(true, 2, Some("list")), Some("list"));
+        assert_eq!(durable_page_ack(false, 2, Some("list")), None);
+        assert_eq!(durable_page_ack(true, 0, Some("list")), None);
+        assert_eq!(durable_page_ack(true, 1, Some("")), None);
+        assert_eq!(durable_page_ack(true, 1, None), None);
     }
 }
