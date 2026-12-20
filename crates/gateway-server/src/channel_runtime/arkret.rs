@@ -22,8 +22,7 @@ use std::time::Duration;
 use anyhow::Context;
 use arkret::{
     DeviceId, DeviceMessagesAcknowledgementRequestBody, DidCoreId, EventId,
-    KeyPackagesConsumeResponseBody, KeyPackagesUploadRequestBody, MlsKeyPackageRecord, RealmId,
-    ServiceOperationId,
+    KeyPackagesUploadRequestBody, MlsKeyPackageRecord, RealmId, ServiceOperationId,
 };
 use garth::{
     ClientEvent, CursorStore, DurableInboxStore, EventCacheStore, OutboundEngine,
@@ -2223,33 +2222,23 @@ async fn upload_account_mls_key_packages(
     }
 }
 
-fn consume_outcome_acknowledges_binding(
-    outcome: &KeyPackagesConsumeResponseBody,
+fn current_agent_receipt(
+    account: &ArkretAccountConfig,
     request: &arkret::RecipientMlsDurableReceipt,
 ) -> bool {
-    let Ok(receipt) = outcome.consume_receipt.reconstruct(request.clone()) else {
+    let arkret::RecipientMlsDurableSigner::Agent {
+        recipient_agent_id,
+        recipient_agent_verification_method,
+        agent_key_authorize_event_id,
+    } = &request.recipient
+    else {
         return false;
     };
-    let key = &outcome.consume_signing_key;
-    if key.verification_method.as_str() != receipt.signature.kid.as_str() {
-        return false;
-    }
-    let Ok(did) = arkret::verification_method_did(key.verification_method.as_str()) else {
-        return false;
-    };
-    let Ok(bytes) = arkret::canonical::base64url_decode(key.public_key_base64url.as_str()) else {
-        return false;
-    };
-    let Ok(transcript) = receipt.canonical_signing_bytes() else {
-        return false;
-    };
-    bytes.len() == 32
-        && arkret::project_did_to_core_id(&did).is_ok_and(|station| station == request.recipient_id)
-        && arkret::signatures::verify_detached_ed25519_signature(
-            &arkret::signatures::PublicKeyMaterial::Ed25519Raw { bytes },
-            &transcript,
-            receipt.signature.signature.as_str(),
-        )
+    request.recipient_id == account.actor_account_id.station_id
+        && recipient_agent_id == &account.actor_account_id.principal_id
+        && Some(recipient_agent_verification_method.as_str())
+            == account.verification_method.as_deref()
+        && Some(agent_key_authorize_event_id.as_str()) == account.authorized_event_ref.as_deref()
 }
 
 /// Outcome of an explicit Agent runtime unbind, surfaced to the RPC caller.
@@ -2395,7 +2384,6 @@ fn build_signed_keypackage_upload_request(
 
 async fn recipient_page_with_content_session(
     service: &ArkretHttpClient,
-    cursor: Option<&str>,
     account: &ArkretAccountConfig,
     crypto_store: &FileArkretCryptoStore,
 ) -> anyhow::Result<(ArkretHttpClient, arkret::DeviceMessagesGetResponseBody)> {
@@ -2403,11 +2391,7 @@ async fn recipient_page_with_content_session(
     let service = &current;
     // The queue and ACK are cumulative, while a content grant names one
     // resource. Never read a mixed-resource page or skip a blocked queue head.
-    let refusal = match service
-        .inner()
-        .receive_device_messages(cursor, Some(1))
-        .await
-    {
+    let refusal = match service.inner().receive_device_messages(None, Some(1)).await {
         Ok(page) => return Ok((service.clone(), page)),
         Err(error) => error,
     };
@@ -2444,11 +2428,7 @@ async fn recipient_page_with_content_session(
                     continue;
                 }
             };
-            match content
-                .inner()
-                .receive_device_messages(cursor, Some(1))
-                .await
-            {
+            match content.inner().receive_device_messages(None, Some(1)).await {
                 Ok(page) => return Ok((content, page)),
                 Err(error) => {
                     last_error = Some(anyhow::Error::new(error).context("read scoped device queue"))
@@ -2459,23 +2439,12 @@ async fn recipient_page_with_content_session(
     Err(last_error.unwrap_or_else(|| refusal.into()))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DeviceQueueStart {
-    Stored,
-    FirstUnconfirmed,
-}
-
-fn durable_page_ack(contiguous: bool, deliveries: usize, token: Option<&str>) -> Option<&str> {
-    token.filter(|value| contiguous && deliveries != 0 && !value.is_empty())
-}
-
-async fn drain_account_device_messages_from_cursor(
+async fn drain_account_device_messages(
     client: &ArkretHttpClient,
     channel: &ArkretChannelConfig,
     account: &ArkretAccountConfig,
     account_store: &garth::FileStore,
     crypto_store: &FileArkretCryptoStore,
-    start: DeviceQueueStart,
     reason: &'static str,
 ) {
     if !account.has_requested_scope(DEVICE_MESSAGES_LIST_SCOPE) {
@@ -2488,72 +2457,43 @@ async fn drain_account_device_messages_from_cursor(
         );
         return;
     }
-    let mut cursor = if start == DeviceQueueStart::FirstUnconfirmed {
-        None
-    } else {
-        let scope = receive::delivery_scope(channel, account);
-        match scope {
-            Ok(scope) => match account_store.load(scope).await {
-                Ok(cursor) => cursor,
-                Err(err) => {
-                    warn!(
-                        channel_id = %channel.id,
-                        account_id = %account.id,
-                        reason,
-                        "arkret: failed to load device-message cursor: {err}"
-                    );
-                    None
-                }
-            },
-            Err(err) => {
-                warn!(
-                    channel_id = %channel.id,
-                    account_id = %account.id,
-                    reason,
-                    "arkret: invalid device-message cursor scope: {err}"
-                );
-                None
-            }
-        }
-    };
-
-    // The ACK is cumulative. Once a delivery is pending, later deliveries
-    // may be processed but neither their ACK nor scan cursor can cross it.
-    let mut contiguous_complete = true;
-    for page in 0..DEVICE_MESSAGES_PULL_MAX_PAGES {
-        let (page_client, outcome) = match recipient_page_with_content_session(
-            client,
-            cursor.as_deref(),
-            account,
-            crypto_store,
-        )
-        .await
-        {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                let (failure, status) = match err.downcast_ref::<arkret::http_client::Error>() {
-                    Some(arkret::http_client::Error::Api { status, .. }) => ("api", Some(*status)),
-                    Some(arkret::http_client::Error::Wire(_)) => ("wire", None),
-                    Some(_) => ("transport", None),
-                    None => ("session", None),
-                };
-                warn!(
-                    channel_id = %channel.id,
-                    account_id = %account.id,
-                    reason, failure, ?status,
-                    "arkret: standard device_messages pull failed"
-                );
+    // The first authorized page pins one service or content session. Cursors
+    // and cumulative tokens never survive that session or a new pull.
+    let runtime_current = account_runtime_fence(&channel.id, &account.id);
+    let (client, mut outcome) =
+        match recipient_page_with_content_session(client, account, crypto_store).await {
+            Ok(page) => page,
+            Err(error) => {
+                warn!(channel_id = %channel.id, account_id = %account.id, reason,
+                    "arkret: recipient queue read failed: {error:#}");
                 return;
             }
         };
-        let client = &page_client;
-
+    let client = &client;
+    let session_is_current = || {
+        runtime_current()
+            && client
+                .own_station()
+                .is_ok_and(|source| source.check_session().is_ok())
+    };
+    let mut window = garth::device_delivery::DurableWindow::default();
+    for page in 0..DEVICE_MESSAGES_PULL_MAX_PAGES {
+        let mut durable = true;
+        let after = window.next_cursor().map(str::to_owned);
+        if !session_is_current() {
+            return;
+        }
+        if outcome.lost == Some(true) || outcome.validate().is_err() {
+            warn!(channel_id = %channel.id, account_id = %account.id, reason, page,
+                "arkret: invalid or lost device message page");
+            break;
+        }
         for delivery in &outcome.deliveries {
             match delivery {
                 arkret::RecipientDelivery::DeviceMessage { .. } => {
                     warn!(channel_id = %channel.id, account_id = %account.id,
                         "arkret: Agent DeviceMessage handler is unavailable; retaining the recipient queue without ACK");
-                    contiguous_complete = false;
+                    durable = false;
                 }
                 arkret::RecipientDelivery::MlsWelcome { mls_welcome } => {
                     match governance::admit_owned_agent_welcome_delivery(
@@ -2577,7 +2517,7 @@ async fn drain_account_device_messages_from_cursor(
                             {
                                 warn!(channel_id = %channel.id, account_id = %account.id,
                                     "arkret: Welcome stream checkpoint pending; retaining queue: {error:#}");
-                                contiguous_complete = false;
+                                durable = false;
                                 continue;
                             }
                             debug!(
@@ -2596,107 +2536,46 @@ async fn drain_account_device_messages_from_cursor(
                                 welcome_id = %mls_welcome.welcome_id,
                                 "arkret: MLS Welcome admission pending; preserving the queue: {error:#}"
                             );
-                            contiguous_complete = false;
+                            durable = false;
                         }
                     }
                 }
             }
         }
-        if outcome.lost == Some(true) {
-            warn!(
-                channel_id = %channel.id,
-                account_id = %account.id,
-                reason,
-                page,
-                "arkret: device_messages reported cursor loss; clearing local cursor without ack"
-            );
-            let clear = receive::delivery_scope(channel, account);
-            if let Err(err) = match clear {
-                Ok(scope) => account_store
-                    .clear(scope)
-                    .await
-                    .map_err(anyhow::Error::from),
-                Err(err) => Err(err),
-            } {
-                warn!(
-                    channel_id = %channel.id,
-                    account_id = %account.id,
-                    "arkret: failed to clear lost device-message cursor: {err}"
-                );
-            }
-            return;
-        }
-        if !outcome.deliveries.is_empty()
-            && outcome
-                .acknowledgement_token
-                .as_deref()
-                .is_none_or(str::is_empty)
-        {
-            warn!(
-                channel_id = %channel.id,
-                account_id = %account.id,
-                reason,
-                "arkret: device_messages returned messages without acknowledgement_token; leaving cursor unchanged"
-            );
-            return;
-        }
-        if let Some(acknowledgement_token) = durable_page_ack(
-            contiguous_complete,
-            outcome.deliveries.len(),
-            outcome.acknowledgement_token.as_deref(),
-        ) && !ack_account_device_messages(
-            client,
-            channel,
-            account,
-            acknowledgement_token,
-            reason,
-        )
-        .await
-        {
-            return;
-        }
-        if outcome.has_more
-            && outcome
-                .next_cursor
-                .as_ref()
-                .is_none_or(|next| next.is_empty() || Some(next) == cursor.as_ref())
-        {
+        // Later pages can still install unrelated Welcomes after a gap, but
+        // their tokens cannot cover the unprocessed item.
+        let recorded = if durable {
+            window.record(after.as_deref(), &outcome)
+        } else {
+            window.defer(after.as_deref(), &outcome)
+        };
+        if let Err(error) = recorded {
             warn!(channel_id = %channel.id, account_id = %account.id, reason, page,
-                "arkret: device message page has no advancing cursor");
-            return;
+                "arkret: invalid recipient queue continuation: {error}");
+            break;
         }
-        if let Some(next_cursor) = outcome.next_cursor {
-            if contiguous_complete {
-                let save = receive::delivery_scope(channel, account);
-                if let Err(err) = match save {
-                    Ok(scope) => account_store
-                        .save(scope, next_cursor.clone())
-                        .await
-                        .map_err(anyhow::Error::from),
-                    Err(err) => Err(err),
-                } {
-                    warn!(
-                        channel_id = %channel.id,
-                        account_id = %account.id,
-                        reason,
-                        "arkret: failed to persist device-message cursor: {err}"
-                    );
-                    return;
-                }
+        if window.complete() || page + 1 == DEVICE_MESSAGES_PULL_MAX_PAGES || !session_is_current()
+        {
+            break;
+        }
+        match client
+            .inner()
+            .receive_device_messages(window.next_cursor(), Some(1))
+            .await
+        {
+            Ok(next) => outcome = next,
+            Err(error) => {
+                warn!(channel_id = %channel.id, account_id = %account.id, reason, page,
+                    "arkret: device queue continuation pending: {error}");
+                break;
             }
-            cursor = Some(next_cursor);
-        }
-        if !outcome.has_more {
-            return;
         }
     }
-    warn!(
-        channel_id = %channel.id,
-        account_id = %account.id,
-        reason,
-        max_pages = DEVICE_MESSAGES_PULL_MAX_PAGES,
-        "arkret: stopped device_messages pull after page cap"
-    );
+    if let Some(token) = window.token()
+        && session_is_current()
+    {
+        ack_account_device_messages(client, channel, account, token, reason).await;
+    }
 }
 
 async fn ack_account_device_messages(
@@ -2705,7 +2584,7 @@ async fn ack_account_device_messages(
     account: &ArkretAccountConfig,
     acknowledgement_token: &str,
     reason: &'static str,
-) -> bool {
+) {
     if !account.has_requested_scope(DEVICE_MESSAGES_ACK_SCOPE) {
         warn!(
             channel_id = %channel.id,
@@ -2714,7 +2593,7 @@ async fn ack_account_device_messages(
             reason,
             "arkret: cannot ack standard device messages without requested scope"
         );
-        return false;
+        return;
     }
     let request = DeviceMessagesAcknowledgementRequestBody {
         acknowledgement_token: acknowledgement_token.to_owned(),
@@ -2728,7 +2607,6 @@ async fn ack_account_device_messages(
                 pruned_count = outcome.pruned_count,
                 "arkret: acknowledged standard device messages"
             );
-            true
         }
         Err(err) => {
             warn!(
@@ -2737,7 +2615,6 @@ async fn ack_account_device_messages(
                 reason,
                 "arkret: device_messages ack failed: {err}"
             );
-            false
         }
     }
 }
@@ -2795,8 +2672,14 @@ async fn consume_account_mls_key_packages(
             continue;
         };
         let request = recipient_durable_receipt;
-        if request.recipient_id != account.actor_account_id.station_id
+        if !current_agent_receipt(account, &request)
             || request.claim_id.as_str() != binding.claim_id
+            || Some(request.welcome_ref.as_str()) != binding.welcome_ref.as_deref()
+            || request.mls_epoch != binding.epoch
+            || !request
+                .effective_scope
+                .canonical_mls_group_id()
+                .is_ok_and(|id| id.as_str() == binding.mls_group_id)
             || request.keypackage_ref.as_str() != binding.keypackage_ref
             || verify_keypackages_consume_request(key_ref, verification_method, &request).is_err()
         {
@@ -2808,7 +2691,9 @@ async fn consume_account_mls_key_packages(
         }
         match client.inner().keypackages_consume(&request).await {
             Ok(_) if !still_current() => return,
-            Ok(outcome) if consume_outcome_acknowledges_binding(&outcome, &request) => {
+            // The SDK reconstructs the full receipt from this frozen request
+            // and verifies its digest, Station identity, method and signature.
+            Ok(_) => {
                 if let Err(err) = crypto_store.mark_mls_key_package_consumed(binding) {
                     warn!(
                         channel_id = %channel.id,
@@ -2826,15 +2711,6 @@ async fn consume_account_mls_key_packages(
                     account_id = %account.id,
                     keypackage_ref = %binding.keypackage_ref,
                     "arkret: consumed MLS KeyPackage after Welcome decrypt"
-                );
-            }
-            Ok(outcome) => {
-                warn!(
-                    channel_id = %channel.id,
-                    account_id = %account.id,
-                    keypackage_ref = %binding.keypackage_ref,
-                    receipt = ?outcome.consume_receipt,
-                    "arkret: MLS KeyPackage consume receipt does not match the pending binding"
                 );
             }
             Err(err) => warn!(
@@ -2897,18 +2773,15 @@ async fn handle_sync_updates_for_account(
     account_store: &garth::FileStore,
     crypto_store: &FileArkretCryptoStore,
 ) -> anyhow::Result<()> {
-    // Garth emits AccountUpdates before the individual recipient events.
-    // A subscription token is not evidence of durable Welcome admission.
-    // Read from the first unconfirmed delivery and ACK only the list tokens
-    // whose covered entries the local admission path actually persisted.
-    if let Some(start) = subscription_queue_start(&updates) {
-        drain_account_device_messages_from_cursor(
+    // AccountUpdates is persisted before its Welcome events and can be
+    // replayed by another session. It can wake the queue, never authorize an ACK.
+    if should_pull_device_messages(&updates) {
+        drain_account_device_messages(
             client,
             channel,
             account,
             account_store,
             crypto_store,
-            start,
             "to_device_sync",
         )
         .await;
@@ -2916,29 +2789,11 @@ async fn handle_sync_updates_for_account(
     Ok(())
 }
 
-fn subscription_queue_start(updates: &garth::AccountUpdateContext) -> Option<DeviceQueueStart> {
-    (updates.to_device_lost || updates.to_device_limited || updates.to_device_ack_token.is_some())
-        .then_some(DeviceQueueStart::FirstUnconfirmed)
-}
-
-async fn drain_account_device_messages(
-    client: &ArkretHttpClient,
-    channel: &ArkretChannelConfig,
-    account: &ArkretAccountConfig,
-    account_store: &garth::FileStore,
-    crypto_store: &FileArkretCryptoStore,
-    reason: &'static str,
-) {
-    drain_account_device_messages_from_cursor(
-        client,
-        channel,
-        account,
-        account_store,
-        crypto_store,
-        DeviceQueueStart::Stored,
-        reason,
-    )
-    .await;
+fn should_pull_device_messages(updates: &garth::AccountUpdateContext) -> bool {
+    updates.to_device_lost
+        || updates.to_device_limited
+        || updates.to_device_ack_token.is_some()
+        || updates.to_device_next_cursor.is_some()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -5996,107 +5851,53 @@ mod tests {
         assert!(!queued_message_matches_runtime(&event, &account, &crypto).unwrap());
     }
 
-    /// Signed consume receipt every `KeyPackagesConsumeResponseBody` now carries.
-    fn consume_receipt_fixture(
-        claim_id: &str,
-        keypackage_ref: &str,
-    ) -> arkret::KeyPackageConsumeReceipt {
-        let device_verification_method = "did:web:station.example#key-1";
-        arkret::KeyPackageConsumeReceipt {
-            domain: arkret::NonEmptyString::new("ak.keypackage.consume_receipt.v1").unwrap(),
-            request_digest: arkret::Hash::new(format!("sha256:{}", "22".repeat(32))).unwrap(),
-            recipient_durable_receipt: arkret::RecipientMlsDurableReceipt {
-                claim_id: arkret::identifiers::KeypackageClaimId::new(claim_id.to_owned()).unwrap(),
-                domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1").unwrap(),
-                claim_request_id: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
-                keypackage_ref: arkret::NonEmptyString::new(keypackage_ref).unwrap(),
-                recipient: arkret::RecipientMlsDurableSigner::Device {
-                    recipient_account_id: arkret::AccountId::new(
-                        actor_id(),
-                        arkret::DidCoreId::new("ak:did_core:web:station.example".to_owned())
-                            .unwrap(),
-                    ),
-                    recipient_device_id: arkret::DeviceId::new(
-                        "ak:device:01904100-0000-7000-8000-000000000006".to_owned(),
-                    )
-                    .unwrap(),
-                    device_verification_method: arkret::DidUrl::new(
-                        device_verification_method.to_owned(),
-                    )
-                    .unwrap(),
-                },
-                recipient_id: arkret::DidCoreId::new("ak:did_core:web:station.example".to_owned())
-                    .unwrap(),
-                effective_scope: arkret::ScopeRef::Realm {
-                    realm_id: realm_id(),
-                },
-                mls_epoch: 1,
-                welcome_ref: arkret::identifiers::MlsWelcomeDeliveryId::new(
-                    "ak:mls_welcome_delivery:01904100-0000-7000-8000-000000000007",
-                )
+    #[test]
+    fn pending_welcome_consume_requires_the_original_agent_authorization() {
+        let mut account = make_account();
+        let method = arkret::DidUrl::new("did:web:agent.example#runtime").unwrap();
+        let authorization = EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [77; 32]);
+        account.verification_method = Some(method.to_string());
+        account.authorized_event_ref = Some(authorization.to_string());
+        let request = arkret::RecipientMlsDurableReceipt {
+            claim_id: arkret::identifiers::KeypackageClaimId::new(
+                "ak:keypackage_claim:01904100-0000-7000-8000-000000000008",
+            )
+            .unwrap(),
+            domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1").unwrap(),
+            claim_request_id: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
+            keypackage_ref: arkret::NonEmptyString::new(format!("sha256:{}", "a1".repeat(32)))
                 .unwrap(),
-                welcome_digest: arkret::Hash::new(format!("sha256:{}", "11".repeat(32))).unwrap(),
-                durable_at: arkret_canonical::Timestamp::now(),
-                signature: arkret::KeyOperationSignature {
-                    kid: arkret::NonEmptyString::new(device_verification_method).unwrap(),
-                    signature_algorithm: Some(arkret::NonEmptyString::new("Ed25519").unwrap()),
-                    signature: arkret::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
-                },
+            recipient: arkret::RecipientMlsDurableSigner::Agent {
+                recipient_agent_id: account.actor_account_id.principal_id.clone(),
+                recipient_agent_verification_method: method.clone(),
+                agent_key_authorize_event_id: authorization,
             },
-            consumed_at: arkret_canonical::Timestamp::now(),
+            recipient_id: account.actor_account_id.station_id.clone(),
+            effective_scope: arkret::ScopeRef::Realm {
+                realm_id: realm_id(),
+            },
+            mls_epoch: 1,
+            welcome_ref: arkret::identifiers::MlsWelcomeDeliveryId::new(
+                "ak:mls_welcome_delivery:01904100-0000-7000-8000-000000000007",
+            )
+            .unwrap(),
+            welcome_digest: arkret::Hash::new(format!("sha256:{}", "11".repeat(32))).unwrap(),
+            durable_at: arkret_canonical::Timestamp::now(),
             signature: arkret::KeyOperationSignature {
-                kid: arkret::NonEmptyString::new(device_verification_method).unwrap(),
-                signature_algorithm: Some(arkret::NonEmptyString::new("Ed25519").unwrap()),
+                kid: arkret::NonEmptyString::new(method.as_str()).unwrap(),
+                signature_algorithm: None,
                 signature: arkret::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
             },
-        }
-    }
-
-    #[test]
-    fn pending_welcome_consume_accepts_only_its_own_receipt_binding() {
-        let claim_id = "ak:keypackage_claim:01904100-0000-7000-8000-000000000008";
-        let keypackage_ref = &format!("sha256:{}", "a1".repeat(32));
-        let mut consume_receipt = consume_receipt_fixture(claim_id, keypackage_ref);
-        let request = consume_receipt.recipient_durable_receipt.clone();
-        consume_receipt.request_digest =
-            arkret::Hash::new(arkret::canonical::canonical_sha256(&request).unwrap()).unwrap();
-        use ed25519_dalek::Signer as _;
-        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[53; 32]);
-        let signature = signing_key.sign(&consume_receipt.canonical_signing_bytes().unwrap());
-        consume_receipt.signature.signature =
-            arkret::Base64UrlString::new(arkret::canonical::base64url_encode(signature.to_bytes()))
-                .unwrap();
-        let mut outcome = KeyPackagesConsumeResponseBody {
-            consume_receipt: arkret::KeyPackageConsumeReceiptProjection::from_receipt(
-                &consume_receipt,
-            ),
-            consume_signing_key: arkret::KeyPackageConsumeSigningKey {
-                verification_method: arkret::DidUrl::new(consume_receipt.signature.kid.to_string())
-                    .unwrap(),
-                public_key_base64url: arkret::Base64UrlString::new(
-                    arkret::canonical::base64url_encode(signing_key.verifying_key().as_bytes()),
-                )
-                .unwrap(),
-            },
         };
-        assert!(consume_outcome_acknowledges_binding(&outcome, &request));
-        let mut other = request.clone();
-        other.keypackage_ref =
-            arkret::NonEmptyString::new(arkret::canonical::sha256_digest(b"another-keypackage"))
-                .unwrap();
-        assert!(!consume_outcome_acknowledges_binding(&outcome, &other));
-        let mut other = request.clone();
-        other.claim_id = arkret::identifiers::KeypackageClaimId::new(
-            "ak:keypackage_claim:01904100-0000-7000-8000-000000000009",
-        )
-        .unwrap();
-        assert!(!consume_outcome_acknowledges_binding(&outcome, &other));
-        let mut other = request.clone();
-        other.mls_epoch += 1;
-        assert!(!consume_outcome_acknowledges_binding(&outcome, &other));
-        outcome.consume_signing_key.public_key_base64url =
-            arkret::Base64UrlString::new(arkret::canonical::base64url_encode([7; 32])).unwrap();
-        assert!(!consume_outcome_acknowledges_binding(&outcome, &request));
+        assert!(current_agent_receipt(&account, &request));
+        let mut replaced = account.clone();
+        replaced.authorized_event_ref = Some(
+            EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [78; 32]).to_string(),
+        );
+        assert!(!current_agent_receipt(&replaced, &request));
+        account.actor_account_id.station_id =
+            DidCoreId::new("ak:did_core:web:other.example").unwrap();
+        assert!(!current_agent_receipt(&account, &request));
     }
 
     #[test]
@@ -6813,10 +6614,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    fn actor_id() -> DidCoreId {
-        DidCoreId::new("ak:did_core:webvh:z6mkfixture:alice.example".to_owned()).unwrap()
-    }
-
     fn principal_server_id() -> DidCoreId {
         DidCoreId::new("ak:did_core:webvh:z6mkfixture:principal-server.example".to_owned()).unwrap()
     }
@@ -6985,20 +6782,20 @@ mod tests {
     }
 
     #[test]
-    fn subscription_token_never_skips_unadmitted_deliveries() {
+    fn replayed_account_updates_only_wake_a_new_recipient_queue_read() {
         let mut updates = garth::AccountUpdateContext::default();
-        assert_eq!(subscription_queue_start(&updates), None);
-        updates.to_device_ack_token = Some("subscription".into());
-        assert_eq!(
-            subscription_queue_start(&updates),
-            Some(DeviceQueueStart::FirstUnconfirmed)
-        );
+        assert!(!should_pull_device_messages(&updates));
         updates.to_device_limited = true;
+        assert!(should_pull_device_messages(&updates));
+        updates.to_device_limited = false;
+        updates.to_device_ack_token = Some("old-session-token".into());
+        assert!(should_pull_device_messages(&updates));
+        updates.to_device_ack_token = None;
         updates.to_device_next_cursor = Some("ak:cursor:after-unprocessed".into());
-        assert_eq!(
-            subscription_queue_start(&updates),
-            Some(DeviceQueueStart::FirstUnconfirmed)
-        );
+        assert!(should_pull_device_messages(&updates));
+        updates.to_device_next_cursor = None;
+        updates.to_device_lost = true;
+        assert!(should_pull_device_messages(&updates));
     }
 
     #[test]
@@ -7009,19 +6806,24 @@ mod tests {
                 to_device_limited: limited,
                 ..Default::default()
             };
-            assert_eq!(
-                subscription_queue_start(&updates),
-                Some(DeviceQueueStart::FirstUnconfirmed)
-            );
+            assert!(should_pull_device_messages(&updates));
         }
     }
 
     #[test]
     fn recipient_ack_requires_a_complete_durable_prefix_and_nonempty_page() {
-        assert_eq!(durable_page_ack(true, 2, Some("list")), Some("list"));
-        assert_eq!(durable_page_ack(false, 2, Some("list")), None);
-        assert_eq!(durable_page_ack(true, 0, Some("list")), None);
-        assert_eq!(durable_page_ack(true, 1, Some("")), None);
-        assert_eq!(durable_page_ack(true, 1, None), None);
+        use garth::device_delivery::DurableWindow;
+        for (nonempty, lost, token, expected) in [
+            (true, false, Some("list"), Some("list")),
+            (true, true, Some("list"), None),
+            (false, false, Some("list"), None),
+            (true, false, Some(""), None),
+            (true, false, None, None),
+        ] {
+            let mut window = DurableWindow::default();
+            let result = window.record_frame(nonempty, lost, false, token, None);
+            assert_eq!(result.is_ok(), !nonempty || expected.is_some());
+            assert_eq!(window.token(), expected);
+        }
     }
 }

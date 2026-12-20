@@ -94,29 +94,6 @@ pub(super) async fn seed_welcome_checkpoint(
     Ok(())
 }
 
-pub(super) fn delivery_scope(
-    channel: &ArkretChannelConfig,
-    account: &ArkretAccountConfig,
-) -> anyhow::Result<garth::CursorScope> {
-    Ok(garth::CursorScope::AgentDeliveries {
-        service_id: account_subscription_service_id(channel, account)?,
-        actor_id: arkret::ActorId::account(account.actor_account_id.clone()),
-        verification_method: arkret::DidUrl::new(
-            account
-                .verification_method
-                .clone()
-                .context("Agent delivery key is unavailable")?,
-        )
-        .map_err(anyhow::Error::msg)?,
-        authorization_event_ref: EventId::new(
-            account
-                .authorized_event_ref
-                .clone()
-                .context("Agent delivery authorization is unavailable")?,
-        )?,
-    })
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn drive(
     provider: &ArkretAgentSessionProvider,

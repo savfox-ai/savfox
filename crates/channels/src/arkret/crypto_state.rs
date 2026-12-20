@@ -1448,24 +1448,48 @@ impl FileArkretCryptoStore {
         &self,
         binding: &ArkretMlsWelcomeConsumeBinding,
     ) -> anyhow::Result<()> {
-        self.update_cached_mls_key_package(&binding.keypackage_ref, |record| {
-            anyhow::ensure!(
-                record.keypackage_ref.as_str() == binding.keypackage_ref
-                    && record.claim_id.as_deref() == Some(binding.claim_id.as_str())
-                    && matches!(
-                        record.state,
-                        MlsKeyPackageState::Claimed | MlsKeyPackageState::Consumed
-                    ),
-                "MLS consume acknowledgement does not match the local claim"
-            );
-            if !record.last_resort {
-                record.state = MlsKeyPackageState::Consumed;
-            }
-            Ok(())
-        })?
-        .ok_or_else(|| {
-            anyhow::anyhow!("missing local MLS KeyPackage for consume acknowledgement")
-        })?;
+        let _guard = self.acquire_mutation()?;
+        let mut state = self.load()?;
+        let stored = state
+            .mls_welcome_consume_bindings
+            .get(&binding.cache_key())
+            .context("missing durable Welcome binding for consume acknowledgement")?;
+        let frozen = binding
+            .recipient_durable_receipt
+            .as_ref()
+            .context("consume acknowledgement requires a signed Welcome receipt")?;
+        anyhow::ensure!(
+            stored.welcome_ref == binding.welcome_ref
+                && stored.group_state_ref == binding.group_state_ref
+                && stored.welcome_ref.as_deref() == Some(frozen.welcome_ref.as_str())
+                && frozen.claim_id.as_str() == binding.claim_id
+                && frozen.keypackage_ref.as_str() == binding.keypackage_ref
+                && frozen.mls_epoch == binding.epoch
+                && frozen.effective_scope.canonical_mls_group_id()?.as_str()
+                    == binding.mls_group_id
+                && arkret_canonical::canonical_json_bytes(&stored.recipient_durable_receipt)?
+                    == arkret_canonical::canonical_json_bytes(&binding.recipient_durable_receipt)?,
+            "consume acknowledgement differs from the pending signed Welcome"
+        );
+        let key = find_mls_key_package_cache_key(&state.mls_key_packages, &binding.keypackage_ref)
+            .context("missing local MLS KeyPackage for consume acknowledgement")?;
+        let record = state
+            .mls_key_packages
+            .get_mut(&key)
+            .context("local MLS KeyPackage disappeared")?;
+        anyhow::ensure!(
+            record.keypackage_ref.as_str() == binding.keypackage_ref
+                && record.claim_id.as_deref() == Some(binding.claim_id.as_str())
+                && matches!(
+                    record.state,
+                    MlsKeyPackageState::Claimed | MlsKeyPackageState::Consumed
+                ),
+            "MLS consume acknowledgement does not match the local claim"
+        );
+        if !record.last_resort && record.state != MlsKeyPackageState::Consumed {
+            record.state = MlsKeyPackageState::Consumed;
+            self.save(&mut state)?;
+        }
         Ok(())
     }
 
@@ -2137,13 +2161,34 @@ impl FileArkretCryptoStore {
                 && local_package.endpoint == claimed_record.endpoint,
             "MLS Welcome claim differs from the locally held KeyPackage"
         );
-        if local_package.state == MlsKeyPackageState::Consumed
-            && local_package.claim_id.as_deref() == Some(delivery.keypackage_claim_ref.as_str())
+        if let Some(binding) = state.mls_welcome_consume_bindings.get(&binding_key)
+            && let Some(receipt) = &binding.recipient_durable_receipt
         {
-            // A stored consume ACK already completed this exact single-use
-            // claim. Never manufacture a new receipt timestamp on replay.
+            // Even after consume, a reused id is not sufficient to ACK a
+            // redelivery. Verify the entire frozen original and local signer.
+            anyhow::ensure!(
+                binding.welcome_ref.as_deref() == Some(delivery.welcome_id.as_str())
+                    && binding.group_state_ref.as_deref()
+                        == Some(accepted_commit.event.event_id.as_str())
+                    && receipt.welcome_ref == delivery.welcome_id
+                    && receipt.welcome_digest == delivery.durable_receipt_digest()?
+                    && receipt.effective_scope == delivery.effective_scope
+                    && receipt.mls_epoch == payload.next_epoch()
+                    && &receipt.recipient_id == local_station
+                    && receipt.keypackage_ref.as_str() == claim.keypackage_ref
+                    && receipt.claim_request_id == claim_outcome.claim_request_id,
+                "MLS Welcome replay differs from its signed durable original"
+            );
+            identity.signed_key_packages_consume_request(
+                delivery.keypackage_claim_ref.clone(),
+                receipt.clone(),
+            )?;
             return Ok(false);
         }
+        anyhow::ensure!(
+            local_package.state != MlsKeyPackageState::Consumed,
+            "consumed MLS KeyPackage is missing the original signed Welcome receipt"
+        );
         let local_epoch = state
             .mls_group_states
             .get(group_id.as_str())
@@ -2237,9 +2282,6 @@ impl FileArkretCryptoStore {
                     == Some(accepted_commit.event.event_id.as_str()),
             "MLS Welcome durable binding names another delivery or Commit"
         );
-        if binding.recipient_durable_receipt.is_some() {
-            return Ok(!already_joined);
-        }
         anyhow::ensure!(
             durable
                 .mls_group_states
@@ -7557,16 +7599,57 @@ mod tests {
         store
             .mark_mls_key_package_claimed(package.keypackage_ref.as_str(), claim)
             .unwrap();
+        let scope = arkret::ScopeRef::Realm {
+            realm_id: RealmId::from_event_id(&EventId::from_digest(
+                arkret::canonical::DigestSuite::Sha256,
+                [33; 32],
+            )),
+        };
+        let identity = ArkretMlsIdentity::new_human_device(
+            ActorId::account(account.clone()),
+            owner.device_id.clone(),
+            ArkretMlsSigner::from_ed25519_signing_key(owner.device_signing_key.clone()),
+        )
+        .unwrap();
+        let receipt = identity
+            .sign_recipient_mls_durable_receipt(arkret::RecipientMlsDurableReceipt {
+                claim_id: arkret::identifiers::KeypackageClaimId::new(claim).unwrap(),
+                domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1").unwrap(),
+                claim_request_id: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
+                keypackage_ref: arkret::NonEmptyString::new(package.keypackage_ref.as_str())
+                    .unwrap(),
+                recipient: arkret::RecipientMlsDurableSigner::Device {
+                    recipient_account_id: account.clone(),
+                    recipient_device_id: owner.device_id.clone(),
+                    device_verification_method: owner.device_verification_method.clone(),
+                },
+                recipient_id: account.station_id.clone(),
+                effective_scope: scope.clone(),
+                mls_epoch: 1,
+                welcome_ref: arkret::identifiers::MlsWelcomeDeliveryId::new(
+                    "ak:mls_welcome_delivery:01904100-0000-7000-8000-000000000007",
+                )
+                .unwrap(),
+                welcome_digest: arkret::Hash::new(format!("sha256:{}", "11".repeat(32))).unwrap(),
+                durable_at: arkret_canonical::Timestamp::now(),
+                signature: arkret::KeyOperationSignature {
+                    kid: arkret::NonEmptyString::new(owner.device_verification_method.as_str())
+                        .unwrap(),
+                    signature_algorithm: None,
+                    signature: arkret::Base64UrlString::new("AA").unwrap(),
+                },
+            })
+            .unwrap();
         let binding = ArkretMlsWelcomeConsumeBinding {
             keypackage_ref: package.keypackage_ref.to_string(),
             claim_id: claim.to_owned(),
-            welcome_ref: None,
+            welcome_ref: Some(receipt.welcome_ref.to_string()),
             realm_id: None,
             strand_id: None,
-            mls_group_id: "fixture-group".to_owned(),
+            mls_group_id: scope.canonical_mls_group_id().unwrap().to_string(),
             epoch: 1,
             group_state_ref: None,
-            recipient_durable_receipt: None,
+            recipient_durable_receipt: Some(receipt),
             verified_leaf_bindings: Vec::new(),
         };
         let mut state = store.load().unwrap();
@@ -7578,6 +7661,13 @@ mod tests {
             store.pending_mls_welcome_consume_bindings().unwrap().len(),
             1
         );
+        let mut unrelated = binding.clone();
+        unrelated
+            .recipient_durable_receipt
+            .as_mut()
+            .unwrap()
+            .welcome_digest = arkret::Hash::new(format!("sha256:{}", "33".repeat(32))).unwrap();
+        assert!(store.mark_mls_key_package_consumed(&unrelated).is_err());
         let mut unrelated = binding.clone();
         unrelated.claim_id = "ak:keypackage_claim:01904100-0000-7000-8000-000000000020".to_owned();
         assert!(store.mark_mls_key_package_consumed(&unrelated).is_err());

@@ -428,7 +428,7 @@ dependencies = [
 [[package]]
 name = "arkret-bridge-identity-control"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/bridges.git?rev=6683dece0f3a90cc2e5b67a2349c1d717cbea7ac#6683dece0f3a90cc2e5b67a2349c1d717cbea7ac"
+source = "git+https://github.com/arkret-org/bridges.git?rev=6ba8d0fb43a13512b4226a6d9a78e2bddb8ffa3b#6ba8d0fb43a13512b4226a6d9a78e2bddb8ffa3b"
 dependencies = [
  "arkret",
  "arkret-canonical",
@@ -444,7 +444,7 @@ dependencies = [
 [[package]]
 name = "arkret-bridge-manager-archive"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/bridges.git?rev=6683dece0f3a90cc2e5b67a2349c1d717cbea7ac#6683dece0f3a90cc2e5b67a2349c1d717cbea7ac"
+source = "git+https://github.com/arkret-org/bridges.git?rev=6ba8d0fb43a13512b4226a6d9a78e2bddb8ffa3b#6ba8d0fb43a13512b4226a6d9a78e2bddb8ffa3b"
 dependencies = [
  "arkret-canonical",
  "arkret-crypto",
@@ -462,7 +462,7 @@ dependencies = [
 [[package]]
 name = "arkret-bridge-runtime"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/bridges.git?rev=6683dece0f3a90cc2e5b67a2349c1d717cbea7ac#6683dece0f3a90cc2e5b67a2349c1d717cbea7ac"
+source = "git+https://github.com/arkret-org/bridges.git?rev=6ba8d0fb43a13512b4226a6d9a78e2bddb8ffa3b#6ba8d0fb43a13512b4226a6d9a78e2bddb8ffa3b"
 dependencies = [
  "anyhow",
  "arkret",
@@ -514,7 +514,7 @@ dependencies = [
 [[package]]
 name = "arkret-bridge-scheduling"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/bridges.git?rev=6683dece0f3a90cc2e5b67a2349c1d717cbea7ac#6683dece0f3a90cc2e5b67a2349c1d717cbea7ac"
+source = "git+https://github.com/arkret-org/bridges.git?rev=6ba8d0fb43a13512b4226a6d9a78e2bddb8ffa3b#6ba8d0fb43a13512b4226a6d9a78e2bddb8ffa3b"
 dependencies = [
  "arkret-retry",
  "parking_lot 0.12.5",
@@ -3725,7 +3725,7 @@ dependencies = [
 [[package]]
 name = "garth"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/garth.git?rev=44722574a68bd9c1ecc018df2dbabc279fc54afa#44722574a68bd9c1ecc018df2dbabc279fc54afa"
+source = "git+https://github.com/arkret-org/garth.git?rev=2517ddd60ee6ccc767cd8e1e9a35132de131e92c#2517ddd60ee6ccc767cd8e1e9a35132de131e92c"
 dependencies = [
  "arkret-canonical",
  "arkret-crypto",
