@@ -95,22 +95,6 @@ fn account_runtime_fence(
     })
 }
 
-fn known_revoked_authorizations() -> &'static StdMutex<HashSet<(String, String, String)>> {
-    static REVOKED: OnceLock<StdMutex<HashSet<(String, String, String)>>> = OnceLock::new();
-    REVOKED.get_or_init(|| StdMutex::new(HashSet::new()))
-}
-
-fn authorization_fence_key(
-    channel: &ArkretChannelConfig,
-    account: &ArkretAccountConfig,
-) -> Option<(String, String, String)> {
-    Some((
-        channel.id.clone(),
-        account.id.clone(),
-        account.authorized_event_ref.clone()?,
-    ))
-}
-
 #[derive(Debug, Clone)]
 struct ArkretListenerDiagnostic {
     channel_id: String,
@@ -2047,6 +2031,7 @@ async fn publish_account_mls_key_packages(
         );
         return;
     };
+    let still_current = account_runtime_fence(&channel.id, &account.id);
     let checked = async {
         let home = crypto_store.home();
         let station = verify_agent_target(home, channel, account, false).await?;
@@ -2065,6 +2050,10 @@ async fn publish_account_mls_key_packages(
                 &pins,
             )
             .await?;
+        anyhow::ensure!(
+            still_current(),
+            "Agent changed during KeyPackage authorization"
+        );
         savfox_channels::arkret::advance_runtime_owner_pins(
             home,
             &target.controller_account_id,
@@ -2078,7 +2067,8 @@ async fn publish_account_mls_key_packages(
     }
     .await;
     let bound = match checked {
-        Ok(store) => store,
+        Ok(store) if still_current() => store,
+        Ok(_) => return,
         Err(error) => {
             warn!(account_id=%account.id,"arkret: KeyPackage authorization unavailable: {error:#}");
             return;
@@ -2152,6 +2142,7 @@ async fn publish_account_mls_key_packages(
         crypto_store,
         key_ref,
         verification_method,
+        &*still_current,
         authorized_event_ref,
     )
     .await;
@@ -2167,6 +2158,7 @@ async fn upload_account_mls_key_packages(
     crypto_store: &FileArkretCryptoStore,
     key_ref: &ArkretKeyRef,
     verification_method: &str,
+    still_current: &(dyn Fn() -> bool + Send + Sync),
     authorized_event_ref: &str,
 ) {
     let Ok(entry) = crypto_store.runtime_endpoint() else {
@@ -2193,14 +2185,13 @@ async fn upload_account_mls_key_packages(
         }
     };
 
+    if !still_current() {
+        return;
+    }
     match client.inner().keypackages_upload(&request).await {
+        Ok(_) if !still_current() => return,
         Ok(outcome) => {
-            let accepted_refs = outcome
-                .keypackage_refs
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>();
-            if let Err(error) = crypto_store.confirm_key_package_uploads(&accepted_refs) {
+            if let Err(error) = crypto_store.confirm_key_package_uploads(records, &outcome) {
                 warn!(channel_id = %channel.id, account_id = %account.id, "arkret: upload receipt persistence failed: {error:#}");
                 return;
             }
@@ -2755,6 +2746,7 @@ async fn consume_account_mls_key_packages(
         return;
     };
 
+    let still_current = account_runtime_fence(&channel.id, &account.id);
     let mut consumed_any = false;
     for binding in bindings {
         // The signed receipt follows durable Welcome processing. Consuming it
@@ -2778,19 +2770,22 @@ async fn consume_account_mls_key_packages(
             warn!(channel_id = %channel.id, account_id = %account.id, "arkret: invalid or mismatched durable MLS receipt");
             continue;
         }
+        if !still_current() {
+            return;
+        }
         match client.inner().keypackages_consume(&request).await {
+            Ok(_) if !still_current() => return,
             Ok(outcome) if consume_outcome_acknowledges_binding(&outcome, &request) => {
-                consumed_any = true;
-                if let Err(err) =
-                    crypto_store.mark_mls_key_package_consumed(&binding.keypackage_ref)
-                {
+                if let Err(err) = crypto_store.mark_mls_key_package_consumed(binding) {
                     warn!(
                         channel_id = %channel.id,
                         account_id = %account.id,
                         keypackage_ref = %binding.keypackage_ref,
                         "arkret: failed to mark local MLS KeyPackage consumed after server ack: {err:#}"
                     );
+                    continue;
                 }
+                consumed_any = true;
                 // Keep the exact durable receipt for replay. The confirmed
                 // single-use consumed state removes it from pending work.
                 debug!(
@@ -5025,14 +5020,8 @@ async fn construct_native_account_provider_inner(
             &pins,
         )
         .await?;
-    let revoked = authorization_fence_key(channel, account).is_none_or(|key| {
-        known_revoked_authorizations()
-            .lock()
-            .map_or(true, |known| known.contains(&key))
-    });
     anyhow::ensure!(
-        !revoked
-            && still_current()
+        still_current()
             && provider
                 .session()
                 .current_state()
@@ -5102,15 +5091,6 @@ pub(crate) async fn send_to_arkret_account(
             account.id
         )
     })?;
-    if authorization_fence_key(&channel, &account).is_some_and(|key| {
-        known_revoked_authorizations()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .contains(&key)
-    }) {
-        anyhow::bail!("Arkret runtime authorization is known revoked");
-    }
-
     // One-shot send restores the same keyring-backed session grant as the
     // listener and participates in the shared refresh/client rebuild path.
     let private_route = if let Some(context) = sidecar_exchange {

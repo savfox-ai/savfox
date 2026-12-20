@@ -1305,7 +1305,7 @@ impl FileArkretCryptoStore {
 
         if restored_matches_authorization
             && let Some(record) = state.mls_key_packages.get(&cache_key).cloned()
-            && local_key_package_can_be_published(&record)
+            && local_key_package_can_be_published(&record, arkret_canonical::Timestamp::now())
         {
             if let Some(seed) = signing_seed.as_mut() {
                 seed.zeroize();
@@ -1416,7 +1416,8 @@ impl FileArkretCryptoStore {
         Ok(())
     }
 
-    pub fn mark_mls_key_package_claimed(
+    #[cfg(test)]
+    fn mark_mls_key_package_claimed(
         &self,
         keypackage_ref_or_id: &str,
         claim_id: &str,
@@ -1441,23 +1442,31 @@ impl FileArkretCryptoStore {
         })
     }
 
+    /// Only the exact claimed package can be retired by a consume acknowledgement.
+    /// A delayed response must not change another claim or restore a revoked leaf.
     pub fn mark_mls_key_package_consumed(
         &self,
-        keypackage_ref_or_id: &str,
-    ) -> anyhow::Result<Option<MlsKeyPackageRecord>> {
-        self.update_cached_mls_key_package(keypackage_ref_or_id, |record| {
-            if record.last_resort {
-                return Ok(());
+        binding: &ArkretMlsWelcomeConsumeBinding,
+    ) -> anyhow::Result<()> {
+        self.update_cached_mls_key_package(&binding.keypackage_ref, |record| {
+            anyhow::ensure!(
+                record.keypackage_ref.as_str() == binding.keypackage_ref
+                    && record.claim_id.as_deref() == Some(binding.claim_id.as_str())
+                    && matches!(
+                        record.state,
+                        MlsKeyPackageState::Claimed | MlsKeyPackageState::Consumed
+                    ),
+                "MLS consume acknowledgement does not match the local claim"
+            );
+            if !record.last_resort {
+                record.state = MlsKeyPackageState::Consumed;
             }
-            if record.state == MlsKeyPackageState::Revoked {
-                anyhow::bail!(
-                    "refusing to consume revoked Arkret MLS KeyPackage '{}'",
-                    record.keypackage_id
-                );
-            }
-            record.state = MlsKeyPackageState::Consumed;
             Ok(())
-        })
+        })?
+        .ok_or_else(|| {
+            anyhow::anyhow!("missing local MLS KeyPackage for consume acknowledgement")
+        })?;
+        Ok(())
     }
 
     /// Estimate the refill needed from Savfox's client-private inventory.
@@ -1473,10 +1482,7 @@ impl FileArkretCryptoStore {
             .mls_key_packages
             .values()
             .filter(|record| {
-                &record.endpoint == endpoint
-                    && !record.last_resort
-                    && record.state == MlsKeyPackageState::Published
-                    && record.expires_at.is_none_or(|expires_at| expires_at > now)
+                &record.endpoint == endpoint && local_key_package_can_be_published(record, now)
             })
             .count();
         Ok(low_water.saturating_sub(usable))
@@ -1487,12 +1493,13 @@ impl FileArkretCryptoStore {
         endpoint: &MlsEndpointIdentity,
     ) -> anyhow::Result<Vec<MlsKeyPackageRecord>> {
         let state = self.load()?;
+        let now = arkret_canonical::Timestamp::now();
         Ok(state
             .mls_key_packages
             .values()
             .filter(|record| {
                 &record.endpoint == endpoint
-                    && record.state == MlsKeyPackageState::Published
+                    && local_key_package_can_be_published(record, now)
                     && state
                         .pending_key_package_uploads
                         .contains(record.keypackage_ref.as_str())
@@ -1502,10 +1509,15 @@ impl FileArkretCryptoStore {
     }
 
     /// A lost response leaves these exact public bytes pending for retry.
-    pub fn confirm_key_package_uploads(&self, accepted_refs: &[String]) -> anyhow::Result<()> {
+    pub fn confirm_key_package_uploads(
+        &self,
+        records: &[MlsKeyPackageRecord],
+        outcome: &arkret::KeyPackagesUploadResponseBody,
+    ) -> anyhow::Result<()> {
+        let accepted_refs = garth::mls::key_package::accepted_key_package_refs(records, outcome)?;
         let _guard = self.acquire_mutation()?;
         let mut state = self.load()?;
-        for reference in accepted_refs {
+        for reference in &accepted_refs {
             state.pending_key_package_uploads.remove(reference);
         }
         self.save(&mut state)
@@ -3592,8 +3604,13 @@ fn mls_fresh_key_package_cache_key(identity_key: &str, keypackage_id: &str) -> S
     format!("{identity_key}#single_use#{keypackage_id}")
 }
 
-fn local_key_package_can_be_published(record: &MlsKeyPackageRecord) -> bool {
-    !record.last_resort && record.is_usable() && record.state == MlsKeyPackageState::Published
+fn local_key_package_can_be_published(
+    record: &MlsKeyPackageRecord,
+    now: arkret_canonical::Timestamp,
+) -> bool {
+    !record.last_resort
+        && record.state == MlsKeyPackageState::Published
+        && record.expires_at.is_some_and(|expires_at| expires_at > now)
 }
 
 fn find_mls_key_package_cache_key(
@@ -4561,6 +4578,61 @@ mod tests {
     }
 
     #[test]
+    fn reopen_retains_expired_private_keys_but_never_republishes_them() {
+        let home = temp_home("expired-keypackage-pool");
+        let store = FileArkretCryptoStore::for_account(&home, "c1", "agent");
+        let seed = [11_u8; 32];
+        let key_ref = crate::arkret::ArkretKeyRef::InlineSeedBase64 {
+            value: base64::engine::general_purpose::STANDARD_NO_PAD.encode(seed),
+        };
+        let principal = "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG";
+        let verification_method =
+            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1";
+        let authorized_event_ref = "ak:event:ARELvWOpF6BRrks3DlbQy-9XIE6aAQQumDQp7fA4ApeM";
+        let initial = store
+            .ensure_codec_package(
+                &test_account(principal),
+                &key_ref,
+                verification_method,
+                authorized_event_ref,
+            )
+            .unwrap();
+        let mut state = store.load().unwrap();
+        let old = state.mls_key_packages.values_mut().next().unwrap();
+        old.expires_at = Some(arkret_canonical::Timestamp::now());
+        store.save(&mut state).unwrap();
+        let reopened = FileArkretCryptoStore::for_account(&home, "c1", "agent");
+        assert_eq!(
+            reopened
+                .mls_key_package_maintenance_deficit(&initial.endpoint, 1)
+                .unwrap(),
+            1
+        );
+        assert!(
+            reopened
+                .pending_key_package_uploads(&initial.endpoint)
+                .unwrap()
+                .is_empty()
+        );
+        let replacement = reopened
+            .ensure_codec_package(
+                &test_account(principal),
+                &key_ref,
+                verification_method,
+                authorized_event_ref,
+            )
+            .unwrap();
+        assert_ne!(replacement.keypackage_ref, initial.keypackage_ref);
+        let pending = reopened
+            .pending_key_package_uploads(&initial.endpoint)
+            .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].keypackage_ref, replacement.keypackage_ref);
+        assert_eq!(reopened.load().unwrap().mls_key_packages.len(), 2);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn agent_keypackage_replenishment_keeps_distinct_private_material() {
         let home = temp_home("agent-keypackage-pool");
         let store = FileArkretCryptoStore::for_account(&home, "c1", "agent");
@@ -4618,8 +4690,26 @@ mod tests {
                 .len(),
             9
         );
+        let partial = arkret::KeyPackagesUploadResponseBody {
+            accepted_count: 8,
+            keypackage_refs: accepted[..8].to_vec(),
+            rejections: Default::default(),
+        };
+        // A response from another batch must leave even the matching prefix pending.
+        assert!(
+            reopened
+                .confirm_key_package_uploads(&pending[1..], &partial)
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .pending_key_package_uploads(&initial.endpoint)
+                .unwrap()
+                .len(),
+            9
+        );
         reopened
-            .confirm_key_package_uploads(&accepted[..8])
+            .confirm_key_package_uploads(&pending, &partial)
             .unwrap();
         assert_eq!(
             reopened
@@ -4629,7 +4719,14 @@ mod tests {
             1
         );
         reopened
-            .confirm_key_package_uploads(&accepted[8..])
+            .confirm_key_package_uploads(
+                &pending[8..],
+                &arkret::KeyPackagesUploadResponseBody {
+                    accepted_count: 1,
+                    keypackage_refs: Vec::new(),
+                    rejections: Default::default(),
+                },
+            )
             .unwrap();
         assert!(
             store
@@ -7481,9 +7578,15 @@ mod tests {
             store.pending_mls_welcome_consume_bindings().unwrap().len(),
             1
         );
-        store
-            .mark_mls_key_package_consumed(package.keypackage_ref.as_str())
-            .unwrap();
+        let mut unrelated = binding.clone();
+        unrelated.claim_id = "ak:keypackage_claim:01904100-0000-7000-8000-000000000020".to_owned();
+        assert!(store.mark_mls_key_package_consumed(&unrelated).is_err());
+        assert_eq!(
+            store.pending_mls_welcome_consume_bindings().unwrap().len(),
+            1
+        );
+        store.mark_mls_key_package_consumed(&binding).unwrap();
+        store.mark_mls_key_package_consumed(&binding).unwrap();
         let next = store
             .ensure_mls_key_package(&account, device, &owner.device_signing_key)
             .unwrap();
