@@ -28,7 +28,7 @@ use futures_util::Stream;
 use garth::session::BoxSessionFuture;
 use garth::{
     AuthenticatedTransportFactory, NoopSessionGrantStore, SessionEngine, SessionGrantState,
-    SessionGrantStore, SessionGrantTransport, SessionRefreshOptions, SessionTransportProvider,
+    SessionGrantTransport, SessionRefreshOptions, SessionTransportProvider,
 };
 use url::Url;
 
@@ -1595,10 +1595,6 @@ impl ArkretHttpClient {
             &verification_method,
         )
         .map_err(|error| anyhow::anyhow!("Agent session identity binding: {error}"))?;
-        // Keep the short-lived opaque grant and its original public issuance
-        // context in provider memory; the long-lived runtime key stays in
-        // platform-protected key custody.
-        let grant_store = NoopSessionGrantStore;
         let resource_url =
             Url::parse(base_url).with_context(|| format!("invalid Arkret base_url: {base_url}"))?;
         anyhow::ensure!(
@@ -1717,36 +1713,6 @@ impl ArkretHttpClient {
             request: None,
             expected_dpop_jkt: Some(dpop_jkt),
         };
-        let restored = SessionTransportProvider::restore(
-            session_transport.clone(),
-            factory.clone(),
-            refresh_options.clone(),
-            grant_store,
-        )
-        .map_err(|error| anyhow::anyhow!("restore agent session grant: {error}"))?;
-        if let Some(state) = restored.session().current_state() {
-            if state.account_id == account_id
-                && state.audience_id == audience
-                && state.expires_at > arkret_canonical::Timestamp::now()
-            {
-                factory
-                    .build(&state)
-                    .map_err(|error| anyhow::anyhow!("restored Agent grant scope: {error}"))?;
-                let session = arkret_session_from_state(&state);
-                return Ok((
-                    restored.clone(),
-                    session,
-                    ArkretNativeCredentialSource {
-                        provider: restored,
-                        factory,
-                    },
-                ));
-            }
-            grant_store
-                .clear()
-                .map_err(|error| anyhow::anyhow!("clear stale agent session grant: {error}"))?;
-        }
-
         let session_engine = SessionEngine::new(session_transport);
         session_engine
             .login_request(login_request, garth::SystemClock)
@@ -1759,14 +1725,10 @@ impl ArkretHttpClient {
             .build(&state)
             .map_err(|error| anyhow::anyhow!("issued Agent grant scope: {error}"))?;
 
-        let provider = SessionTransportProvider::with_store(
-            session_engine,
-            factory.clone(),
-            refresh_options,
-            grant_store,
-        )
-        .await
-        .map_err(|error| anyhow::anyhow!("persist agent session grant: {error}"))?;
+        // Agent grants live only in this provider. The runtime key remains in
+        // platform custody and a new process must authenticate again.
+        let provider =
+            SessionTransportProvider::new(session_engine, factory.clone(), refresh_options);
         Ok((
             provider.clone(),
             arkret_session_from_state(&state),
