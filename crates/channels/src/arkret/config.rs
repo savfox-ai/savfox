@@ -1369,6 +1369,7 @@ mod strict_tests {
             .unwrap(),
             endpoint_subject: garth::agent_runtime::runtime_subject(&verified, &state, "runtime-1")
                 .unwrap(),
+            candidate_issued_at: now,
             not_before: now,
             expires_at: now + jiff::SignedDuration::from_hours(30 * 24),
         };

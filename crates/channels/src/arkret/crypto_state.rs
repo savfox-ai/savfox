@@ -5324,6 +5324,7 @@ mod tests {
                 )
                 .unwrap(),
             },
+            candidate_issued_at: anchor.issued_at,
             not_before: anchor.issued_at,
             expires_at: anchor.issued_at + jiff::SignedDuration::from_hours((7) * 24),
             candidate_pop_signature: placeholder.clone(),

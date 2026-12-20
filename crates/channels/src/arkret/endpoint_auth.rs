@@ -242,23 +242,30 @@ pub async fn reconfirm_offline_runtime(
         &arkret_signatures::reconfirmation::candidate_pop_signing_input(&pending.candidate)?,
         &key.to_bytes(),
     )?;
-    let returned = client
-        .exchange_endpoint_reconfirmation(&sign(Some((
-            pending.candidate_digest.clone(),
-            pop.clone(),
-        )))?)
-        .await?;
-    arkret_signatures::reconfirmation::verify_response_binding(
-        &returned,
-        arkret_canonical::Timestamp::now(),
-    )?;
-    ensure!(
-        returned.current_endpoint_auth_bundle == entry.bundle
-            && returned.candidate == pending.candidate
-            && returned.candidate_digest == pending.candidate_digest
-            && returned.candidate_pop_signature.as_ref() == Some(&pop),
-        "Station changed the reconfirmation binding"
-    );
+    if let Some(existing) = pending.candidate_pop_signature {
+        ensure!(
+            existing == pop,
+            "Stored proof differs from the runtime holder signature"
+        );
+    } else {
+        let returned = client
+            .exchange_endpoint_reconfirmation(&sign(Some((
+                pending.candidate_digest.clone(),
+                pop.clone(),
+            )))?)
+            .await?;
+        arkret_signatures::reconfirmation::verify_response_binding(
+            &returned,
+            arkret_canonical::Timestamp::now(),
+        )?;
+        ensure!(
+            returned.current_endpoint_auth_bundle == entry.bundle
+                && returned.candidate == pending.candidate
+                && returned.candidate_digest == pending.candidate_digest
+                && returned.candidate_pop_signature.as_ref() == Some(&pop),
+            "Station changed the reconfirmation binding"
+        );
+    }
     let home = home.to_owned();
     let owner = owner.clone();
     tokio::task::spawn_blocking(move || {

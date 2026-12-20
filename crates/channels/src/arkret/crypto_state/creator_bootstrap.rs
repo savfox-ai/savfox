@@ -1249,6 +1249,7 @@ mod tests {
                 )
                 .unwrap(),
             },
+            candidate_issued_at: at,
             not_before: at - jiff::SignedDuration::from_mins(2),
             expires_at: at + jiff::SignedDuration::from_hours(2),
         };
