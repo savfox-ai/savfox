@@ -179,6 +179,8 @@ Genesis 消除 pending。仅在 controller 明确授权解绑且远端确认后�
 
 ### Applet 管理与执行身份
 
+新增治理站点时，在 `trusted_station_domains` 中登记已验证的服务标识与信任域，例如 `{"ak:did_core:web:station.example":"ak:trust_domain:partner.example"}`。反向代理须保留 Applet 公开 Host。同域请求省略两个信任域头，跨域请求同时签署两者。
+
 安装只接纳 Service，必须提供被 registration epoch 绑定的 HTTPS `baseUrl`，用于发现、主体 authoring 与签名 completion。该地址不能订阅群 Event／Signal。管理 transaction 接收方逐次验证 Station RFC9421 签名，不再要求 Applet bearer session；出站管理请求使用 SDK Service HTTP 签名，原生 Event producer proof 仍独立。
 
 安装不创建默认 Bot。需要以 Bot 执行时，单个 runtime 配置独立接受的完整 `bot_actor_id`：`kind` 为 `realm`，`realm_actor_id` 包含 `realm_id` 和 `principal_id`。同一 Service 可管理多个 Realm 主体，各执行配置选择一个明确的 Bot。未配置 Bot 时只提供 Service 管理。Account 形式的 Bot 配置、仅有 Principal 的字符串和从 Service 拼接 Ghost DID 的机制均拒绝；尚未接线的 Ghost 查询不能广告虚假身份。
@@ -207,10 +209,10 @@ Applet host 可在验证 authoring completion 后，为本地创建的每个 Bot
 当 `device.mls` 已启用，且 `device.actions` 包含 `ak.message.create` 或
 `ak.strand.create` 时，必须显式配置以下全部四个备份动作：
 
-- `ak.self.keys.backup.resource.replace.v1`
-- `ak.self.keys.backup.read.list.v1`
-- `ak.self.keys.backup.unlock_challenge.command.issue.v1`
-- `ak.self.keys.backup.command.unlock.v1`
+- `ak.self.keys.backups.resource.replace.v1`
+- `ak.self.keys.backups.read.list.v1`
+- `ak.self.keys.backups.unlock_challenge.command.issue.v1`
+- `ak.self.keys.backups.command.unlock.v1`
 
 该 Device 在相同 exact scope 的实际权限授予也必须包含这些相同动作。
 配置列表不会授予权限，也不会自动补齐缺失动作。仅接收的 Device 不会因启用 MLS

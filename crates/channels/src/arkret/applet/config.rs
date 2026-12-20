@@ -42,6 +42,8 @@ pub struct ArkretAppletConfig {
     /// Resolvable Applet service DID; its projected core must equal service_id.
     pub service_did: Did,
     pub trust_domain: TrustDomainId,
+    /// Station identities and their configured trust domains for signed requests.
+    pub trusted_station_domains: std::collections::BTreeMap<DidCoreId, TrustDomainId>,
     /// JSON file containing the SDK authenticated public Service history.
     pub service_resolution_path: PathBuf,
     /// Explicit runtime identity-custody settings; never synthesized from the Bot.
@@ -146,6 +148,13 @@ impl ArkretAppletConfig {
                 "trusted_server_did",
             ],
         );
+        let trusted_station_domains = raw
+            .get("trusted_station_domains")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .ok()?
+            .unwrap_or_default();
         let trusted_verification_methods = parse_trusted_verification_methods(
             raw.get("trustedVerificationMethods")
                 .or_else(|| raw.get("trusted_verification_methods")),
@@ -203,6 +212,7 @@ impl ArkretAppletConfig {
             managed_actor_authoring,
             arkret_server_url,
             arkret_server_did,
+            trusted_station_domains,
             trusted_verification_methods,
             namespaces,
             protocols,
@@ -698,6 +708,29 @@ mod tests {
             .validate()
             .expect_err("service identity is not a controller principal");
         assert!(error.to_string().contains("cannot reuse service_id"));
+    }
+
+    #[test]
+    fn applet_station_domains_are_typed_and_invalid_pins_fail_closed() {
+        let mut body = valid_body();
+        let station = "ak:did_core:webvh:z6mkstation";
+        let domain = "ak:trust_domain:other.example";
+        body["trusted_station_domains"] = json!({(station): domain});
+        let parsed =
+            ArkretAppletConfig::from_channel_config(&make_channel_config(body.clone())).unwrap();
+        let key: arkret::DidCoreId = station.parse().unwrap();
+        assert_eq!(parsed.trusted_station_domains[&key].as_str(), domain);
+        for invalid in [
+            json!(null),
+            json!({"wrong":domain}),
+            json!({(station):"bad"}),
+        ] {
+            body["trusted_station_domains"] = invalid;
+            assert!(
+                ArkretAppletConfig::from_channel_config(&make_channel_config(body.clone()))
+                    .is_none()
+            );
+        }
     }
 
     #[test]

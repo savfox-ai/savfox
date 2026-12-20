@@ -524,6 +524,7 @@ async fn build_applet_edge(
             "applet_base_url": cfg.base_url,
             "service_did": cfg.service_did,
             "trust_domain": cfg.trust_domain,
+            "trusted_station_domains": cfg.trusted_station_domains,
             "applet_id": cfg.applet_id,
             "signing_key_seed_hex": savfox_channels::arkret::load_ed25519_seed_hex(key_ref)?,
             "verification_method_fragment": verification_method_fragment,

@@ -242,6 +242,8 @@ controller explicitly authorizes unbinding and the remote operation is confirmed
 
 ### Applet management and execution identity
 
+For an additional governance Station, map its verified Service ID to its trust domain in `trusted_station_domains`, for example `{"ak:did_core:web:station.example":"ak:trust_domain:partner.example"}`. Preserve the public Host when proxying the Applet. Same-domain requests omit both domain headers. Cross-domain requests sign both.
+
 A Service-only installation requires an HTTPS `baseUrl` bound by the accepted
 registration epoch. The URL supplies discovery, authoring and signed completion
 management APIs. It never subscribes to group Events or Signals. The management
@@ -299,10 +301,10 @@ Device acceptance do not supply business permission or membership.
 When `device.mls` is enabled and `device.actions` includes `ak.message.create`
 or `ak.strand.create`, explicitly include all four backup actions:
 
-- `ak.self.keys.backup.resource.replace.v1`
-- `ak.self.keys.backup.read.list.v1`
-- `ak.self.keys.backup.unlock_challenge.command.issue.v1`
-- `ak.self.keys.backup.command.unlock.v1`
+- `ak.self.keys.backups.resource.replace.v1`
+- `ak.self.keys.backups.read.list.v1`
+- `ak.self.keys.backups.unlock_challenge.command.issue.v1`
+- `ak.self.keys.backups.command.unlock.v1`
 
 The actual permission grant for that Device and exact scope must include these
 same actions. Configuration neither grants permissions nor appends missing actions.
