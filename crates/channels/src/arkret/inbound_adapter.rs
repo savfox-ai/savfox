@@ -628,13 +628,13 @@ mod tests {
         )
         .unwrap();
         // Inbound shape tests require the complete producer-proof grammar.
-        // The shared structural JWS does not claim native signer authentication.
+        // The placeholder is never used as evidence of signer authentication.
         let did = if let Some(scid) = actor.strip_prefix("ak:did_core:webvh:") {
             format!("did:webvh:{scid}:fixture.example")
         } else {
             format!("did:{}", actor.strip_prefix("ak:did_core:").unwrap())
         };
-        let digest = arkret::Hash::new(format!("sha256:{}", "00".repeat(32))).unwrap();
+        let digest = event.event_id.event_digest();
         event.producer_proof = Some(arkret_wire::ProducerEventProof {
             verification_method: arkret::DidUrl::new(format!(
                 "{did}#ak:device:01904100-0000-7000-8000-000000000001"
@@ -644,10 +644,10 @@ mod tests {
             domain: Some("arkret-event-v1".to_owned()),
             audience: None,
             proof_purpose: None,
-            signature: None,
-            jws: Some(arkret_wire::test_support::structural_only_detached_jws(
+            signature: Some(arkret_wire::test_support::structural_only_event_signature(
                 &digest,
             )),
+            jws: None,
         });
         serde_json::to_value(event).unwrap()
     }

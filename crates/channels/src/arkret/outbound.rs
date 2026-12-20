@@ -241,12 +241,8 @@ mod tests {
             bytes: signer.verifying_key().to_bytes().to_vec(),
         };
         let verify = |event: &Event| {
-            let bytes =
-                arkret::canonical::canonical_json_bytes(&event.digest_payload().unwrap()).unwrap();
-            arkret::signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
-                event.producer_proof.as_ref().unwrap(),
-                &bytes,
-                event.actual_signer(),
+            arkret::signatures::verify_event_producer_proof(
+                event,
                 &public_key,
                 event.event_id.digest_suite_code().digest_suite(),
             )

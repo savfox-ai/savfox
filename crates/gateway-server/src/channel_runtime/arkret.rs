@@ -1233,7 +1233,9 @@ fn queued_message_matches_runtime(
     crypto_store: &FileArkretCryptoStore,
 ) -> anyhow::Result<bool> {
     crypto_store.require_creator_ready(&event.scope_ref)?;
-    if event.actor_id != arkret::ActorId::account(account.actor_account_id.clone()) {
+    if event.executed_by.is_some()
+        || event.actor_id != arkret::ActorId::account(account.actor_account_id.clone())
+    {
         return Ok(false);
     }
     let Some(proof) = event.producer_proof.as_ref() else {
@@ -1262,11 +1264,8 @@ fn queued_message_matches_runtime(
     let public_key = arkret::signatures::PublicKeyMaterial::Jwk {
         value: serde_json::to_value(&evidence.authenticated_signer_evidence.public_key_jwk)?,
     };
-    let bytes = arkret::canonical::canonical_json_bytes(&event.digest_payload()?)?;
-    if arkret::signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
-        proof,
-        &bytes,
-        event.actual_signer(),
+    if arkret::signatures::verify_event_producer_proof(
+        event,
         &public_key,
         event.event_id.digest_suite_code().digest_suite(),
     )

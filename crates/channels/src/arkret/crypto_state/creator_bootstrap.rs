@@ -579,15 +579,12 @@ fn verify_frozen_creator_producer(
 ) -> anyhow::Result<()> {
     if let Some(queued) = record.queued_genesis() {
         let event = queued.signed_genesis().event();
-        let proof = event
-            .producer_proof
-            .as_ref()
-            .context("creator original has no producer proof")?;
-        let input = arkret::canonical::canonical_json_bytes(&event.digest_payload()?)?;
-        arkret::signatures::verify_ed25519_detached_jws_proof_with_digest_suite(
-            proof,
-            &input,
-            record.intent().owner_actor_id(),
+        anyhow::ensure!(
+            &event.actor_id == record.intent().owner_actor_id(),
+            "creator original differs from the frozen owner"
+        );
+        arkret::signatures::verify_event_producer_proof(
+            event,
             &arkret::signatures::PublicKeyMaterial::Ed25519Raw {
                 bytes: key.verifying_key().to_bytes().to_vec(),
             },
