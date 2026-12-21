@@ -2176,7 +2176,7 @@ impl FileArkretCryptoStore {
                     && receipt.mls_epoch == payload.next_epoch()
                     && &receipt.recipient_id == local_station
                     && receipt.keypackage_ref.as_str() == claim.keypackage_ref
-                    && receipt.claim_request_id == claim_outcome.claim_request_id,
+                    && receipt.claim_request_token == claim_outcome.claim_request_token,
                 "MLS Welcome replay differs from its signed durable original"
             );
             identity.signed_key_packages_consume_request(
@@ -2313,7 +2313,7 @@ impl FileArkretCryptoStore {
             claim_id: delivery.keypackage_claim_ref.clone(),
             domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1")
                 .map_err(anyhow::Error::msg)?,
-            claim_request_id: claim_outcome.claim_request_id.clone(),
+            claim_request_token: claim_outcome.claim_request_token.clone(),
             keypackage_ref: arkret::NonEmptyString::new(&claim.keypackage_ref)
                 .map_err(anyhow::Error::msg)?,
             recipient,
@@ -5095,7 +5095,7 @@ mod tests {
         let expires = now + jiff::SignedDuration::from_mins(10);
         let request_id = arkret::base64url_encode(rand::random::<[u8; 16]>());
         let mut request = json!({
-            "claim_request_id":request_id, "requester_account_id":requester.as_account_id(),
+            "claim_request_token":request_id, "requester_account_id":requester.as_account_id(),
             "intended_scope":scope,
             "mls_group_id":scope.canonical_mls_group_id().unwrap(), "claim_kind":"realm_membership",
             "required_capabilities":[arkret_models_crypto::ARKRET_CONTENT_V1],
@@ -5136,7 +5136,7 @@ mod tests {
             .unwrap(),
             issuer_station_id: package.actor_id.as_account_id().unwrap().station_id.clone(),
             source_station_id: requester.as_account_id().unwrap().station_id.clone(),
-            claim_request_id: request.claim_request_id.clone(),
+            claim_request_token: request.claim_request_token.clone(),
             request_digest: Hash::new(arkret::canonical::canonical_sha256(&request).unwrap())
                 .unwrap(),
             claim_id: arkret_wire::KeypackageClaimId::new(package.claim_id.as_deref().unwrap())
@@ -6161,7 +6161,7 @@ mod tests {
                         .unwrap();
                         let mut value = serde_json::to_value(&payload).unwrap();
                         value["governance_binding"]["key_access_revision"] = serde_json::json!("1");
-                        value["covers_key_access_revision"] = serde_json::json!("1");
+                        value["covered_key_access_revision"] = serde_json::json!("1");
                         let payload: MlsCommitPayload = serde_json::from_value(value).unwrap();
                         payload.validate().unwrap();
                         predecessor.event.payload =
@@ -6272,7 +6272,7 @@ mod tests {
             let mut wrong_gce = next_accepted.clone();
             let mut payload = serde_json::to_value(&wrong_gce.event.payload).unwrap();
             payload["governance_binding"]["key_access_revision"] = serde_json::json!("1");
-            payload["covers_key_access_revision"] = serde_json::json!("1");
+            payload["covered_key_access_revision"] = serde_json::json!("1");
             // Keep this a valid wire payload so rejection exercises the
             // authenticated GroupContext rather than decimal-string parsing.
             let payload: MlsCommitPayload = serde_json::from_value(payload).unwrap();
@@ -7616,7 +7616,7 @@ mod tests {
             .sign_recipient_mls_durable_receipt(arkret::RecipientMlsDurableReceipt {
                 claim_id: arkret::identifiers::KeypackageClaimId::new(claim).unwrap(),
                 domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1").unwrap(),
-                claim_request_id: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
+                claim_request_token: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
                 keypackage_ref: arkret::NonEmptyString::new(package.keypackage_ref.as_str())
                     .unwrap(),
                 recipient: arkret::RecipientMlsDurableSigner::Device {

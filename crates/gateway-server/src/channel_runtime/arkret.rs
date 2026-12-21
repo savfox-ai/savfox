@@ -5477,7 +5477,7 @@ mod tests {
         };
         let outcome = |entry| ExactCurrentStateReadResponseBody::Present {
             attribution: None,
-
+            carrier_event_ref: None,
             governance_generation: 1,
             effective_stream_head: head.clone(),
             current_state: ExactCurrentState::AgentInteraction(entry),
@@ -5863,7 +5863,7 @@ mod tests {
             )
             .unwrap(),
             domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1").unwrap(),
-            claim_request_id: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
+            claim_request_token: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
             keypackage_ref: arkret::NonEmptyString::new(format!("sha256:{}", "a1".repeat(32)))
                 .unwrap(),
             recipient: arkret::RecipientMlsDurableSigner::Agent {

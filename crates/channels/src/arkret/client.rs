@@ -792,7 +792,7 @@ pub fn build_mls_key_packages_claim_request(
         ArkretMlsClaimEvidence::Independent => (None, None),
     };
     let mut request = KeyPackagesClaimRequestBody {
-        claim_request_id: fields.claim_request_id,
+        claim_request_token: fields.claim_request_token,
         target_account_id: fields.target_account_id,
         target_actor_id: fields.target_actor_id,
         requester_account_id: fields.requester_account_id,
@@ -1872,7 +1872,7 @@ impl ArkretHttpClient {
         }
         let receipt = &outcome.claim_receipt;
         anyhow::ensure!(
-            receipt.claim_request_id == request.claim_request_id
+            receipt.claim_request_token == request.claim_request_token
                 && receipt.source_id == request.service_binding.source_id
                 && receipt.destination_id == request.service_binding.destination_id
                 && receipt.request_digest == claim_original_digest(request)?,

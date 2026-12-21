@@ -1348,7 +1348,7 @@ mod tests {
             root,
         )
         .unwrap();
-        let absence = arkret::RealmStateSnapshot {
+        let mut absence = arkret::RealmStateSnapshot {
             purpose: arkret::RealmSnapshotPurpose::FullRecovery,
             history_basis: None,
             snapshot_id: arkret::RealmSnapshotId::from_digest([3; 32]),
@@ -1366,6 +1366,13 @@ mod tests {
             created_at: now,
             signature: signature(),
         };
+        let body =
+            arkret::canonical::canonical::unsigned_value(&absence, &["snapshot_id", "signature"])
+                .unwrap();
+        absence.snapshot_id =
+            arkret::RealmSnapshotId::from_digest(arkret::canonical::sha256_bytes(
+                arkret::canonical::canonical_json_bytes(&body).unwrap(),
+            ));
         let authority = MlsCreatorBootstrapAgentAuthority::from_current_signer_query(
             intent,
             arkret::SignerKeyResolution::CurrentResolved {
@@ -1389,7 +1396,7 @@ mod tests {
                         stream_ref: commit.stream_ref,
                         stream_position: 0,
                     },
-                    revision: arkret::CurrentRevision {
+                    revision_anchor: arkret::CurrentRevision {
                         commit_id: commit.commit_id,
                         stream_position: 0,
                     },
@@ -1524,6 +1531,7 @@ mod tests {
                 .unwrap()
         );
         let queued = read();
+        assert!(queued.quarantine_diagnostic().is_none());
         verify_frozen_creator_producer(&queued, &key).unwrap();
         let request = creator_submission(&queued).unwrap();
         let SelfAuthoritySubmitRequestBody::Event(ref submission) = request else {

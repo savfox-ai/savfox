@@ -2360,7 +2360,15 @@ mod recovery_tests {
             &ed25519_dalek::SigningKey::from_bytes(&[83; 32]),
         )
         .unwrap();
-        serde_json::to_value(snapshot).unwrap()
+        serde_json::json!({
+            "manifest": snapshot,
+            "page": arkret_wire::SnapshotPage {
+                snapshot_id: snapshot.snapshot_id.clone(),
+                page_index: 0,
+                entries: Vec::new(),
+                next_cursor: None,
+            }
+        })
     }
 
     #[tokio::test]
@@ -2702,7 +2710,7 @@ mod recovery_tests {
                 stream_ref: authorization.stream_ref.clone(),
                 stream_position: authorization.stream_position,
             },
-            revision: arkret::CurrentRevision {
+            revision_anchor: arkret::CurrentRevision {
                 commit_id: authorization.commit_id.clone(),
                 stream_position: authorization.stream_position,
             },

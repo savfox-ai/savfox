@@ -390,7 +390,7 @@ mod tests {
             )
             .unwrap(),
             domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1").unwrap(),
-            claim_request_id: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
+            claim_request_token: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
             keypackage_ref: arkret::NonEmptyString::new(arkret::canonical::sha256_digest(
                 b"recipient-keypackage",
             ))

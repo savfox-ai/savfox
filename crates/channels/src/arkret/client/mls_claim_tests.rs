@@ -56,7 +56,7 @@ fn fixture() -> ClaimFixture {
         unreachable!()
     };
     let fields = serde_json::from_value(serde_json::json!({
-        "claim_request_id": arkret::base64url_encode([1; 16]),
+        "claim_request_token": arkret::base64url_encode([1; 16]),
         "claim_kind": "realm_membership",
         "requester_account_id": committer.actor_id.as_account_id().unwrap(),
         "target_account_id": target.actor_id.as_account_id().unwrap(),
@@ -205,6 +205,9 @@ fn ordinary_device_claim_signs_the_winning_receipt_and_generation() {
         expires_at: f.fields.expires_at,
         signature: signature(f.target.verification_method.as_str(), 8, b""),
         post_join_claim_max_count: Some(1),
+        timeout_authorization: Some(
+            arkret_wire::MlsTimeoutAuthorization::LeaveIfNoAdmittedAddAndNoActiveLeaf,
+        ),
     };
     let signing_input = reservation.signing_bytes().unwrap();
     let signing_json = signing_input
@@ -212,6 +215,10 @@ fn ordinary_device_claim_signs_the_winning_receipt_and_generation() {
         .unwrap();
     let transcript: serde_json::Value = serde_json::from_slice(signing_json).unwrap();
     assert_eq!(transcript["post_join_claim_max_count"], 1);
+    assert_eq!(
+        transcript["timeout_authorization"],
+        "leave_if_no_admitted_add_and_no_active_leaf"
+    );
     reservation.signature = signature(f.target.verification_method.as_str(), 8, &signing_input);
     let mut commitment = MlsJoinCommitment {
         reservation_digest: claim_original_digest(&reservation).unwrap(),
