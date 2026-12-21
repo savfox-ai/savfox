@@ -168,7 +168,7 @@ indexmap = "2"
 indoc = "2.0"
 insta = "1.49.0"
 inventory = "0.3.25"
-itertools = "0.15.0"
+itertools = "0.16.0"
 jsonwebtoken = "11"
 keyring = { package = "keyring-core", version = "1.0.1" }
 apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
@@ -183,7 +183,7 @@ lru = "0.19.0"
 maplit = "1.0.2"
 matrix-bot-sdk = { version = "=0.2.4", default-features = false }
 mime = "0.3"
-mime-infer = "4"
+mime-infer = "6"
 mime_guess = "2.0.5"
 moka = "0.12"
 multer = "3"
@@ -212,16 +212,16 @@ percent-encoding = "2"
 pin-project = "1"
 portable-pty = "0.9.0"
 predicates = "3"
-rama-core = { version = "=0.4.0" }
-rama-dns = "0.4.0"
-rama-http = { version = "=0.4.0" }
+rama-core = { version = "=0.5.0" }
+rama-dns = "0.5.0"
+rama-http = { version = "=0.5.0" }
 rama-http-backend = { version = "=0.4.0" }
 rama-net = { version = "=0.4.0" }
-rama-socks5 = { version = "=0.4.0" }
-rama-tcp = { version = "=0.4.0" }
+rama-socks5 = { version = "=0.5.0" }
+rama-tcp = { version = "=0.5.0" }
 rama-tls-boring = { version = "=0.4.0" }
 rama-tls = { version = "0.4.0" }
-rama-unix = { version = "=0.4.0" }
+rama-unix = { version = "=0.5.0" }
 pretty_assertions = "1.4.1"
 proc-macro-crate = { version = ">= 2, <= 4" }
 proc-macro2 = "1"
@@ -361,9 +361,9 @@ arkret-bridge-runtime = { version = "0.3.0", git = "https://github.com/arkret-or
 arkret-test-kit = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "ab589654c496b83021a5609d9c447c359753e3fc" }
 
 # Browser UI: use exact crates.io releases with checksums pinned in Cargo.lock.
-glory = { version = "=0.13.0", default-features = false, features = ["web", "ssr"] }
+glory = { version = "=0.13.1", default-features = false, features = ["web", "ssr"] }
 kartis = "=0.13.0"
-sapid = { version = "=0.13.0", features = ["code", "json", "dates", "files"] }
+sapid = { version = "=0.13.1", features = ["code", "json", "dates", "files"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = "0.3"
