@@ -108,7 +108,6 @@ dependencies = [
  "cfg-if",
  "getrandom 0.3.4",
  "once_cell",
- "serde",
  "version_check",
  "zerocopy",
 ]
@@ -396,7 +395,7 @@ dependencies = [
 [[package]]
 name = "arkret"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-crypto",
@@ -524,7 +523,7 @@ dependencies = [
 [[package]]
 name = "arkret-canonical"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -542,7 +541,7 @@ dependencies = [
 [[package]]
 name = "arkret-crypto"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "aes-gcm 0.11.1",
  "argon2",
@@ -571,7 +570,7 @@ dependencies = [
 [[package]]
 name = "arkret-egress-policy"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "thiserror 2.0.21",
  "url",
@@ -580,7 +579,7 @@ dependencies = [
 [[package]]
 name = "arkret-egress-reqwest"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-egress-policy",
  "reqwest 0.13.5",
@@ -592,7 +591,7 @@ dependencies = [
 [[package]]
 name = "arkret-event-draft"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-identifiers",
@@ -610,7 +609,7 @@ dependencies = [
 [[package]]
 name = "arkret-http-client"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-egress-policy",
@@ -649,7 +648,7 @@ dependencies = [
 [[package]]
 name = "arkret-identifiers"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "base64 0.23.1",
@@ -665,7 +664,7 @@ dependencies = [
 [[package]]
 name = "arkret-identity"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-crypto",
@@ -695,7 +694,7 @@ dependencies = [
 [[package]]
 name = "arkret-keystore"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "atomic-write-file",
  "chacha20poly1305",
@@ -711,7 +710,7 @@ dependencies = [
 [[package]]
 name = "arkret-locale"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "serde",
 ]
@@ -719,7 +718,7 @@ dependencies = [
 [[package]]
 name = "arkret-mls"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "aes-gcm 0.11.1",
  "arkret-canonical",
@@ -751,7 +750,7 @@ dependencies = [
 [[package]]
 name = "arkret-models-applet"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-models-collaboration",
@@ -768,7 +767,7 @@ dependencies = [
 [[package]]
 name = "arkret-models-collaboration"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-identifiers",
@@ -776,6 +775,7 @@ dependencies = [
  "arkret-models-identity",
  "arkret-models-kernel",
  "arkret-wire",
+ "fluent-uri 0.4.1",
  "hmac 0.13.0",
  "jiff 1.1.1",
  "regex",
@@ -790,7 +790,7 @@ dependencies = [
 [[package]]
 name = "arkret-models-crypto"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-wire",
@@ -809,7 +809,7 @@ dependencies = [
 [[package]]
 name = "arkret-models-discovery"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-models-identity",
@@ -823,7 +823,7 @@ dependencies = [
 [[package]]
 name = "arkret-models-identity"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-locale",
@@ -839,7 +839,7 @@ dependencies = [
 [[package]]
 name = "arkret-models-kernel"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-identifiers",
@@ -860,7 +860,7 @@ dependencies = [
 [[package]]
 name = "arkret-policy"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-event-draft",
@@ -876,7 +876,7 @@ dependencies = [
 [[package]]
 name = "arkret-push"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-models-identity",
@@ -891,28 +891,25 @@ dependencies = [
 [[package]]
 name = "arkret-retry"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 
 [[package]]
 name = "arkret-schema"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-identifiers",
  "arkret-wire",
- "jsonschema",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "tracing",
- "web-time",
 ]
 
 [[package]]
 name = "arkret-server"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-models-applet",
@@ -929,7 +926,7 @@ dependencies = [
 [[package]]
 name = "arkret-signatures"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-models-collaboration",
@@ -958,7 +955,7 @@ dependencies = [
 [[package]]
 name = "arkret-test-kit"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "anyhow",
  "arkret-canonical",
@@ -985,7 +982,7 @@ dependencies = [
 [[package]]
 name = "arkret-wire"
 version = "0.3.0"
-source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=fb9a088f9b622f07632b790a87f5eb517a0db6a2#fb9a088f9b622f07632b790a87f5eb517a0db6a2"
+source = "git+https://github.com/arkret-org/arkret-rust-sdk.git?rev=703ebcff517c5f5ff8cc3f3c731e120301a89d15#703ebcff517c5f5ff8cc3f3c731e120301a89d15"
 dependencies = [
  "arkret-canonical",
  "arkret-identifiers",
@@ -1623,12 +1620,6 @@ name = "by_address"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64fa3c856b712db6612c019f14756e64e4bcea13337a6b33b696333a9eaa2d06"
-
-[[package]]
-name = "bytecount"
-version = "0.6.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "175812e0be2bccb6abe50bb8d566126198344f707e304f45c648fd8f2cc0365e"
 
 [[package]]
 name = "bytemuck"
@@ -3067,15 +3058,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "email_address"
-version = "0.2.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ab6bbd053d3cdc62ba3de82aae11530a97bbd5b3a572fbdbcd0f0e545e3ff21"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "embedded-io"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3330,17 +3312,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fancy-regex"
-version = "0.19.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d301f5bf187b3c295fce6468d3875037a0bccc5f6b151c63cac2f85babf21912"
-dependencies = [
- "bit-set 0.8.0",
- "regex-automata",
- "regex-syntax",
-]
-
-[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3585,16 +3556,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fraction"
-version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e246562084dde8ebbcc943b261c406ce4f68e5032ec28029a251a47d6a295500"
-dependencies = [
- "num",
- "num-bigint",
-]
-
-[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3828,11 +3789,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -5332,60 +5291,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jsonschema"
-version = "0.60.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a42a11b47492e6a2cc76e9c7bcc8077776cb31dac444e0795d7f61bcc6441c08"
-dependencies = [
- "ahash",
- "bytecount",
- "data-encoding",
- "email_address",
- "fancy-regex 0.19.2",
- "fraction",
- "getrandom 0.3.4",
- "itoa",
- "jsonschema-regex",
- "jsonschema-value",
- "num-cmp",
- "num-traits",
- "percent-encoding",
- "referencing",
- "regex",
- "serde",
- "serde_json",
- "strum",
- "unicode-general-category",
- "uuid-simd",
-]
-
-[[package]]
-name = "jsonschema-regex"
-version = "0.60.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "107aeb6ff14b8deb5610096a8ce5c554ec89806b521147eaeb3cae05b07edb7a"
-dependencies = [
- "regex-syntax",
-]
-
-[[package]]
-name = "jsonschema-value"
-version = "0.60.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e281d6b177bb4834f2ffd6f92aa0443cffe29c996b251c8d94eb6f456186feba"
-dependencies = [
- "ahash",
- "bytecount",
- "fraction",
- "getrandom 0.3.4",
- "memchr",
- "num-cmp",
- "num-traits",
- "serde_json",
- "zmij",
-]
-
-[[package]]
 name = "k256"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6151,12 +6056,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "micromap"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2a86d3146ed3995b5913c414f6664344b9617457320782e64f0bb44afd49d74"
-
-[[package]]
 name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6521,12 +6420,6 @@ dependencies = [
  "num-traits",
  "serde",
 ]
-
-[[package]]
-name = "num-cmp"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63335b2e2c34fae2fb0aa2cecfd9f0832a1e24b3b32ecec612c3426d46dc8aaa"
 
 [[package]]
 name = "num-complex"
@@ -9054,23 +8947,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "referencing"
-version = "0.60.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f42818036d3b37cda6bd4c494543158a36e431cb717015ef7c93acc6ba214d3b"
-dependencies = [
- "ahash",
- "fluent-uri 0.4.1",
- "getrandom 0.3.4",
- "hashbrown 0.17.1",
- "itoa",
- "micromap",
- "parking_lot 0.12.5",
- "percent-encoding",
- "serde_json",
 ]
 
 [[package]]
@@ -13611,16 +13487,6 @@ dependencies = [
  "serde_core",
  "sha1_smol",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "uuid-simd"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23b082222b4f6619906941c17eb2297fff4c2fb96cb60164170522942a200bd8"
-dependencies = [
- "outref",
- "vsimd",
 ]
 
 [[package]]
