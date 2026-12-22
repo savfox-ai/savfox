@@ -2955,7 +2955,8 @@ async fn apply_account_accepted_mls_commit(
     .await?;
     for transition in prefix {
         client.own_station()?.check_session()?;
-        let roster = governance::accepted_commit_roster(client, &transition, account).await?;
+        let roster =
+            governance::accepted_commit_roster(client, crypto_store, &transition, account).await?;
         client.own_station()?.check_session()?;
         crypto_store.install_historical_mls_commit_with_roster(
             &transition,

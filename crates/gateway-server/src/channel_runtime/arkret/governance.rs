@@ -324,13 +324,14 @@ async fn welcome_roster(
             && accepted.event.stream_ref()? == accepted.commit.stream_ref,
         "MLS roster target differs from accepted Realm"
     );
-    accepted_commit_roster(http, accepted, account).await
+    accepted_commit_roster(http, store, accepted, account).await
 }
 
 /// Obtain the exact accepted transition's complete Add provenance through the
 /// authenticated own-Station reader, including the original recipient signatures.
 pub(super) async fn accepted_commit_roster(
     http: &savfox_channels::arkret::ArkretHttpClient,
+    store: &savfox_channels::arkret::FileArkretCryptoStore,
     accepted: &arkret::CommittedEventFullView,
     account: &savfox_channels::arkret::ArkretAccountConfig,
 ) -> anyhow::Result<savfox_channels::arkret::ArkretMlsRosterMaterial> {
@@ -347,14 +348,13 @@ pub(super) async fn accepted_commit_roster(
         "MLS roster target payload differs from its accepted scope"
     );
     let mut request = arkret::MlsMemberRosterAuthorityReadRequestBody {
-        installation_nonce: None,
-        full_manifest_digest: None,
         effective_scope: accepted.event.scope_ref.clone(),
         target_commit_event_ref: accepted.event.event_id.clone(),
         target_epoch: payload.next_epoch(),
         caller_actor_id: arkret::ActorId::account(account.actor_account_id.clone()),
         cursor: None,
     };
+    store.require_roster_available(&request)?;
     let first_request = request.clone();
     let mut pages = Vec::new();
     let mut seen_cursors = std::collections::BTreeSet::new();
@@ -381,7 +381,14 @@ pub(super) async fn accepted_commit_roster(
             break;
         }
     }
-    let peer = arkret::verify_mls_member_roster_authority_pages(&pages, &first_request)?;
+    let peer = match arkret::verify_mls_member_roster_authority_pages(&pages, &first_request) {
+        Ok(peer) => peer,
+        Err(error) => {
+            http.own_station()?.check_session()?;
+            store.record_roster_conflict(&first_request)?;
+            return Err(error.into());
+        }
+    };
     let material_request =
         arkret::mls_roster_genesis_material_request(&peer, &pages[0].roster.manifest);
     let material = http
@@ -396,7 +403,25 @@ pub(super) async fn accepted_commit_roster(
     } else {
         None
     };
+    let mut recovery_material = std::collections::BTreeMap::new();
+    for record in pages.iter().flat_map(|page| &page.roster.records) {
+        if let arkret::MlsRosterRecord::Recovery { commit_event, .. } = record {
+            let request = arkret::mls_roster_recovery_material_request(record, &peer)?;
+            let original = http
+                .own_station()?
+                .self_mls_group_state_material(&request)
+                .await?
+                .into_value()?;
+            anyhow::ensure!(
+                recovery_material
+                    .insert(commit_event.event_id.clone(), original)
+                    .is_none(),
+                "duplicate MLS recovery target"
+            );
+        }
+    }
     Ok(savfox_channels::arkret::ArkretMlsRosterMaterial {
+        recovery_material,
         sidecar_origin,
         request: first_request,
         pages,

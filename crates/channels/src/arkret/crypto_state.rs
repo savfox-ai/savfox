@@ -221,6 +221,8 @@ pub struct ArkretMlsRosterMaterial {
     pub request: arkret::MlsMemberRosterAuthorityReadRequestBody,
     pub pages: Vec<arkret::MlsSelfRosterAuthorityReadResponseBody>,
     pub genesis_material: arkret::MlsGroupStateMaterialResponseBody,
+    pub recovery_material:
+        std::collections::BTreeMap<arkret::EventId, arkret::MlsGroupStateMaterialResponseBody>,
 }
 
 impl PartialEq for ArkretMlsWelcomeConsumeBinding {
@@ -287,6 +289,8 @@ pub struct ArkretCryptoStateFile {
     pub generation: u64,
     #[serde(default)]
     history_secrets: BTreeMap<String, HistorySecret>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    roster_conflicts: BTreeMap<String, u64>,
     /// The native replacement's authenticated private census. It records discovery only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement_inventory: Option<arkret_models_crypto::ContentRecoveryInventory>,
@@ -381,6 +385,7 @@ impl ArkretCryptoStateFile {
             scope_id,
             generation: 0,
             history_secrets: BTreeMap::new(),
+            roster_conflicts: BTreeMap::new(),
             replacement_inventory: None,
             creator_bootstrap_records: BTreeMap::new(),
             creator_bootstrap_queue: BTreeMap::new(),
@@ -683,6 +688,42 @@ impl FileArkretCryptoStore {
             }
             Err(err) => Err(err).with_context(|| format!("read {}", self.path.display())),
         }
+    }
+
+    /// Keep the first failed authenticated target across restarts and manifest changes.
+    pub fn record_roster_conflict(
+        &self,
+        request: &arkret::MlsMemberRosterAuthorityReadRequestBody,
+    ) -> anyhow::Result<()> {
+        let key = request
+            .effective_scope
+            .canonical_mls_group_id()?
+            .to_string();
+        let mut state = self.load()?;
+        state
+            .roster_conflicts
+            .entry(key)
+            .and_modify(|epoch| *epoch = (*epoch).min(request.target_epoch))
+            .or_insert(request.target_epoch);
+        self.save(&mut state)
+    }
+
+    pub fn require_roster_available(
+        &self,
+        request: &arkret::MlsMemberRosterAuthorityReadRequestBody,
+    ) -> anyhow::Result<()> {
+        let key = request
+            .effective_scope
+            .canonical_mls_group_id()?
+            .to_string();
+        anyhow::ensure!(
+            self.load()?
+                .roster_conflicts
+                .get(&key)
+                .is_none_or(|epoch| request.target_epoch < *epoch),
+            "MLS roster requires independent repair before full verification"
+        );
+        Ok(())
     }
 
     pub fn save(&self, state: &mut ArkretCryptoStateFile) -> anyhow::Result<()> {
@@ -1944,11 +1985,12 @@ impl FileArkretCryptoStore {
             epoch == payload.next_epoch(),
             "historical MLS transition epoch mismatch"
         );
-        arkret::install_verified_mls_self_roster_bindings(
+        arkret::install_verified_mls_self_roster_bindings_with_recovery(
             &mut group,
             &roster.pages,
             &roster.request,
             &roster.genesis_material,
+            &roster.recovery_material,
         )
         .map_err(anyhow::Error::msg)?;
         retain_verified_sidecar_epoch(&mut state, &group, roster, accepted)?;
@@ -2017,11 +2059,12 @@ impl FileArkretCryptoStore {
             applied_epoch == payload.next_epoch(),
             "accepted MLS Commit produced an unexpected epoch"
         );
-        arkret::install_verified_mls_self_roster_bindings(
+        arkret::install_verified_mls_self_roster_bindings_with_recovery(
             &mut group,
             &roster.pages,
             &roster.request,
             &roster.genesis_material,
+            &roster.recovery_material,
         )
         .map_err(anyhow::Error::msg)?;
 
@@ -2212,11 +2255,12 @@ impl FileArkretCryptoStore {
                 delivery,
                 accepted_commit,
             )?;
-            arkret::install_verified_mls_self_roster_bindings(
+            arkret::install_verified_mls_self_roster_bindings_with_recovery(
                 &mut group,
                 &roster.pages,
                 &roster.request,
                 &roster.genesis_material,
+                &roster.recovery_material,
             )
             .map_err(anyhow::Error::msg)?;
             retain_verified_sidecar_epoch(&mut state, &group, roster, accepted_commit)?;
@@ -3836,6 +3880,29 @@ mod tests {
     }
 
     #[test]
+    fn authenticated_roster_conflicts_survive_reopening_and_manifest_changes() {
+        let home = tempfile::tempdir().unwrap();
+        let open = || FileArkretCryptoStore::for_account(home.path(), "roster-conflict", "agent");
+        let store = open();
+        store.ensure_created().unwrap();
+        let mut request = arkret::MlsMemberRosterAuthorityReadRequestBody {
+            effective_scope: ScopeRef::Realm {
+                realm_id: arkret::RealmId::from_event_id(&FIXTURE_EVENT_1),
+            },
+            target_commit_event_ref: FIXTURE_EVENT_13.clone(),
+            target_epoch: 4,
+            caller_actor_id: ActorId::account(test_account("ak:did_core:web:actor.example")),
+            cursor: None,
+        };
+        store.require_roster_available(&request).unwrap();
+        store.record_roster_conflict(&request).unwrap();
+        request.target_commit_event_ref = FIXTURE_EVENT_14.clone();
+        assert!(open().require_roster_available(&request).is_err());
+        request.target_epoch = 3;
+        open().require_roster_available(&request).unwrap();
+    }
+
+    #[test]
     fn crypto_state_is_wrapped_at_rest_and_rejects_stale_generation() {
         let home = tempfile::tempdir().expect("tempdir");
         let store = FileArkretCryptoStore::for_account(home.path(), "wrapped", "agent");
@@ -5199,7 +5266,6 @@ mod tests {
             .map(|(index, record)| {
                 let page = arkret::MlsRosterAuthorityReadResponseBody {
                     endpoint_auth_bundles: vec![(*bundles[index]).clone()],
-                    installation: None,
                     manifest: manifest.clone(),
                     page_index: index as u64,
                     records: vec![record.clone()],
@@ -5350,8 +5416,8 @@ mod tests {
     fn accepted_add_roster_fixture(historical: bool) {
         use arkret::{
             Base64UrlString, CommittedEventFullView, DetachedObjectSignature, DidUrl, EndpointId,
-            Event, EventKind, Hash, MlsGovernanceBindingPayload, StreamCommit,
-            StreamCommitAuthorityRef, StreamCommitId, StreamRef,
+            Event, EventKind, MlsGovernanceBindingPayload, StreamCommit, StreamCommitAuthorityRef,
+            StreamCommitId, StreamRef,
         };
         use arkret_wire::{KeypackageClaimId, MlsWelcomeDeliveryId};
         // A real two-member RFC fixture. Structural Commit signatures here are
@@ -5363,13 +5429,10 @@ mod tests {
             realm_id: arkret::RealmId::from_event_id(&FIXTURE_EVENT_1),
         };
         let seed = [41u8; 32];
-        let signer = ed25519_dalek::SigningKey::from_bytes(&seed);
-        let multibase = arkret::canonical::ed25519_pubkey_to_did_key_multibase(
-            signer.verifying_key().as_bytes(),
-        );
-        let did = arkret::Did::new(format!("did:key:{multibase}")).unwrap();
-        let station = arkret::project_did_to_core_id(&did).unwrap();
-        let method = format!("{}#{multibase}", did.as_str());
+        let fixture = arkret_test_kit::service_identity::ServiceIdentityFixture::station(41);
+        let station = fixture.service_id;
+        let method = fixture.verification_method.to_string();
+        let resolution = fixture.resolution;
         let alice_device = DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001").unwrap();
         let owner = human_originals(&station, alice_device.clone());
         let alice_account = owner.account.clone();
@@ -5530,7 +5593,6 @@ mod tests {
         let accepted: CommittedEventFullView =
             serde_json::from_value(serde_json::to_value(&accepted).unwrap()).unwrap();
 
-        use arkret::DidResolver as _;
         use arkret_models_kernel::mls_roster_authority::{
             MlsRosterAuthorityManifest, MlsRosterRecord,
         };
@@ -5556,48 +5618,6 @@ mod tests {
             .find(|p| p.proposal_type == 1)
             .unwrap();
         let leaf = proposal.target_after.as_ref().unwrap();
-        let document = arkret::DidKeyResolver::new()
-            .resolve_did(&did)
-            .unwrap()
-            .document;
-        let digest = arkret::canonical::sha256_digest(did.as_str().as_bytes());
-        let version = format!(
-            "synthetic-did-sha256:{}",
-            digest.trim_start_matches("sha256:")
-        );
-        let mut resolution = arkret::AuthenticatedServiceResolution {
-            service_id: station.clone(),
-            service_kind: "station".to_owned(),
-            normalized_did_document: document.try_into().unwrap(),
-            method_history_evidence: arkret::ResolutionMethodHistoryEvidence::DidKeyExpansion {
-                boundary: arkret::ResolutionMethodEvidenceBoundary {
-                    from_method_history_head: digest.clone(),
-                    to_method_history_head: digest,
-                    from_version_id: version.clone(),
-                    to_version_id: version,
-                },
-                evidence: arkret::DidBindingEvidenceReceipt {
-                    kind: arkret::DidBindingEvidenceKind::AkDidBindingEvidenceV1,
-                    method: "key".to_owned(),
-                    document_digest: Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
-                    method_proofs: Vec::new(),
-                },
-            },
-        };
-        // AuthenticatedServiceResolution owns the canonical normalized DID
-        // projection serializer; raw W3cDidDocument serialization is a different
-        // carrier and must not be parsed as that projection.
-        let projection = serde_json::to_value(&resolution).unwrap();
-        let document_digest = Hash::new(
-            arkret::canonical::canonical_sha256(&projection["normalized_did_document"]).unwrap(),
-        )
-        .unwrap();
-        let arkret::ResolutionMethodHistoryEvidence::DidKeyExpansion { evidence, .. } =
-            &mut resolution.method_history_evidence
-        else {
-            unreachable!()
-        };
-        evidence.document_digest = document_digest;
         let round_trip: arkret::AuthenticatedServiceResolution =
             serde_json::from_value(serde_json::to_value(&resolution).unwrap()).unwrap();
         assert_eq!(round_trip.service_id, station);
@@ -5631,8 +5651,6 @@ mod tests {
             },
         ];
         let request = arkret::MlsMemberRosterAuthorityReadRequestBody {
-            installation_nonce: None,
-            full_manifest_digest: None,
             effective_scope: scope.clone(),
             target_commit_event_ref: accepted.event.event_id.clone(),
             target_epoch: 1,
@@ -5657,6 +5675,7 @@ mod tests {
             sidecar_origin: Some(sidecar_origin.clone()),
             request: request.clone(),
             pages: pages.clone(),
+            recovery_material: Default::default(),
             genesis_material: material.clone(),
         };
         assert!(
@@ -5668,6 +5687,7 @@ mod tests {
                         sidecar_origin: Some(sidecar_origin.clone()),
                         request: roster.request.clone(),
                         pages: Vec::new(),
+                        recovery_material: Default::default(),
                         genesis_material: roster.genesis_material.clone(),
                     }
                 )
@@ -5678,6 +5698,7 @@ mod tests {
                 sidecar_origin: Some(sidecar_origin.clone()),
                 request: request.clone(),
                 pages: pages.clone(),
+                recovery_material: Default::default(),
                 genesis_material: material.clone(),
             };
             match change {
@@ -5742,11 +5763,12 @@ mod tests {
         };
         let mut bob_group =
             ArkretMlsGroup::join_from_verified_welcome_delivery(bob, &delivery, &accepted).unwrap();
-        arkret::install_verified_mls_self_roster_bindings(
+        arkret::install_verified_mls_self_roster_bindings_with_recovery(
             &mut bob_group,
             &roster.pages,
             &roster.request,
             &roster.genesis_material,
+            &roster.recovery_material,
         )
         .unwrap();
         let header = EventContentPreEncryptionHeader::reconstruct(
@@ -5871,11 +5893,12 @@ mod tests {
                         &historical_predecessor.event.event_id,
                     )
                     .unwrap();
-                arkret::install_verified_mls_self_roster_bindings(
+                arkret::install_verified_mls_self_roster_bindings_with_recovery(
                     &mut bob_group,
                     &self_roster.pages,
                     &self_roster.request,
                     &self_roster.genesis_material,
+                    &self_roster.recovery_material,
                 )
                 .unwrap();
                 historical_predecessor = transition;
@@ -6055,6 +6078,7 @@ mod tests {
                 &method,
             ),
             request: next_request.clone(),
+            recovery_material: Default::default(),
             genesis_material: roster.genesis_material.clone(),
         };
         let observer_checkpoint =
@@ -6118,6 +6142,7 @@ mod tests {
                         sidecar_origin: Some(sidecar_origin.clone()),
                         request: next_roster.request.clone(),
                         pages: Vec::new(),
+                        recovery_material: Default::default(),
                         genesis_material: next_roster.genesis_material.clone(),
                     }
                 )
@@ -6346,11 +6371,12 @@ mod tests {
         bob_group
             .install_recovered_own_commit(&next_accepted, &historical_predecessor.event.event_id)
             .unwrap();
-        arkret::install_verified_mls_self_roster_bindings(
+        arkret::install_verified_mls_self_roster_bindings_with_recovery(
             &mut bob_group,
             &next_roster.pages,
             &next_roster.request,
             &next_roster.genesis_material,
+            &next_roster.recovery_material,
         )
         .unwrap();
         let next_header = EventContentPreEncryptionHeader::reconstruct(
@@ -6713,8 +6739,6 @@ mod tests {
         let roster = ArkretMlsRosterMaterial {
             sidecar_origin: Some(sidecar_origin.clone()),
             request: arkret::MlsMemberRosterAuthorityReadRequestBody {
-                installation_nonce: None,
-                full_manifest_digest: None,
                 effective_scope: scope.clone(),
                 target_commit_event_ref: FIXTURE_EVENT_6.clone(),
                 target_epoch: 2,
@@ -6722,6 +6746,7 @@ mod tests {
                 cursor: None,
             },
             pages: Vec::new(),
+            recovery_material: Default::default(),
             genesis_material: arkret::MlsGroupStateMaterialResponseBody {
                 effective_scope: scope.clone(),
                 epoch: Default::default(),
@@ -7616,7 +7641,8 @@ mod tests {
             .sign_recipient_mls_durable_receipt(arkret::RecipientMlsDurableReceipt {
                 claim_id: arkret::identifiers::KeypackageClaimId::new(claim).unwrap(),
                 domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1").unwrap(),
-                claim_request_token: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
+                claim_request_token: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x")
+                    .unwrap(),
                 keypackage_ref: arkret::NonEmptyString::new(package.keypackage_ref.as_str())
                     .unwrap(),
                 recipient: arkret::RecipientMlsDurableSigner::Device {

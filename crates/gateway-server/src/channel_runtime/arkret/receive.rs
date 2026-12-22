@@ -2269,7 +2269,9 @@ mod recovery_tests {
                     request.extend_from_slice(&buffer[..count]);
                 }
                 let body = if let Some(expected) = body.get("__expected_scan") {
-                    assert!(headers.starts_with("post /_arkret/self/streams/scan "));
+                    assert!(headers.starts_with(
+                        "post /_arkret/self/streams/scan?include_authority_signatures=true "
+                    ));
                     let wire: Value =
                         serde_json::from_slice(&request[header_end..header_end + len]).unwrap();
                     assert_eq!(&wire, expected);
@@ -2729,9 +2731,7 @@ mod recovery_tests {
         );
         let original_fact =
             arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
-                endpoint_bundle_id: historical_device()
-                    .endpoint_auth_bundle
-                    .endpoint_bundle_id,
+                endpoint_bundle_id: historical_device().endpoint_auth_bundle.endpoint_bundle_id,
                 event_id: event.event_id.clone(),
                 actor: event.actual_signer().clone(),
                 device_id: human.device_id,
