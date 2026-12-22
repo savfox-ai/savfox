@@ -2269,7 +2269,9 @@ mod recovery_tests {
                     request.extend_from_slice(&buffer[..count]);
                 }
                 let body = if let Some(expected) = body.get("__expected_scan") {
-                    assert!(headers.starts_with("post /_arkret/self/streams/scan "));
+                    assert!(headers.starts_with(
+                        "post /_arkret/self/streams/scan?include_authority_signatures=true "
+                    ));
                     let wire: Value =
                         serde_json::from_slice(&request[header_end..header_end + len]).unwrap();
                     assert_eq!(&wire, expected);

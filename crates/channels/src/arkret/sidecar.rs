@@ -1703,11 +1703,11 @@ mod tests {
     fn exchange_binding_rejects_invalid_opaque_identity_at_consumer_boundary() {
         for identity in ["short".to_owned(), "x".repeat(129), "x".repeat(22) + ":"] {
             let mut binding = request_binding(&[AGENT_DID]);
+            let mut plaintext = metadata_plaintext_with_binding(&binding);
+            assert!(sidecar_binding_from_metadata_plaintext(&plaintext).is_some());
+            plaintext["sidecar_exchange_binding"]["exchange_id"] = json!(&identity);
+            assert!(sidecar_binding_from_metadata_plaintext(&plaintext).is_none());
             binding.exchange_id = identity;
-            assert!(
-                sidecar_binding_from_metadata_plaintext(&metadata_plaintext_with_binding(&binding))
-                    .is_none()
-            );
             assert_eq!(
                 gate_inbound_request_binding(
                     &binding,

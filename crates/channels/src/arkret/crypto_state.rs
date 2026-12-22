@@ -5199,7 +5199,6 @@ mod tests {
             .map(|(index, record)| {
                 let page = arkret::MlsRosterAuthorityReadResponseBody {
                     endpoint_auth_bundles: vec![(*bundles[index]).clone()],
-                    installation: None,
                     manifest: manifest.clone(),
                     page_index: index as u64,
                     records: vec![record.clone()],
@@ -5631,8 +5630,6 @@ mod tests {
             },
         ];
         let request = arkret::MlsMemberRosterAuthorityReadRequestBody {
-            installation_nonce: None,
-            full_manifest_digest: None,
             effective_scope: scope.clone(),
             target_commit_event_ref: accepted.event.event_id.clone(),
             target_epoch: 1,
@@ -6713,8 +6710,6 @@ mod tests {
         let roster = ArkretMlsRosterMaterial {
             sidecar_origin: Some(sidecar_origin.clone()),
             request: arkret::MlsMemberRosterAuthorityReadRequestBody {
-                installation_nonce: None,
-                full_manifest_digest: None,
                 effective_scope: scope.clone(),
                 target_commit_event_ref: FIXTURE_EVENT_6.clone(),
                 target_epoch: 2,

@@ -347,8 +347,6 @@ pub(super) async fn accepted_commit_roster(
         "MLS roster target payload differs from its accepted scope"
     );
     let mut request = arkret::MlsMemberRosterAuthorityReadRequestBody {
-        installation_nonce: None,
-        full_manifest_digest: None,
         effective_scope: accepted.event.scope_ref.clone(),
         target_commit_event_ref: accepted.event.event_id.clone(),
         target_epoch: payload.next_epoch(),
