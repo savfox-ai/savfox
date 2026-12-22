@@ -1704,6 +1704,7 @@ mod tests {
         for identity in ["short".to_owned(), "x".repeat(129), "x".repeat(22) + ":"] {
             let mut binding = request_binding(&[AGENT_DID]);
             let mut plaintext = metadata_plaintext_with_binding(&binding);
+            assert!(sidecar_binding_from_metadata_plaintext(&plaintext).is_some());
             plaintext["sidecar_exchange_binding"]["exchange_id"] = json!(&identity);
             binding.exchange_id = identity;
             let mut malformed = MessageMetadata::default();
