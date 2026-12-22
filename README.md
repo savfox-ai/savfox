@@ -101,6 +101,18 @@ just help          # list all recipes
 > each synced Glory WASM build. `scripts/build-web.ps1` skips the web rebuild and static
 > copy when the tracked frontend inputs have not changed.
 
+## Container images
+
+Pull `ghcr.io/savfox-ai/savfox:edge` for Linux amd64 or arm64.
+The current `main` commit publishes `:main` and `:edge`. Each build also
+publishes `:sha-<full-commit>`. A published GitHub Release such as `v1.2.3`
+gets `:1.2.3`. Only the highest stable SemVer marked latest on GitHub can
+update `:latest`. Use `:edge` before the first stable release and pin a digest
+for reproducible deployments.
+
+Local builds with `scripts/docker/build.sh` default to `:local`. Use an explicit
+test tag with `--push`. The release workflows manage the floating tags.
+
 ## Documentation
 
 ### English

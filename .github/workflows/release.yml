@@ -184,6 +184,9 @@ jobs:
   # ─── Create GitHub Release with changelog and artifacts ───────────
   release:
     name: Publish release
+    permissions:
+      contents: write
+      actions: write
     needs: [changelog, build]
     runs-on: ubuntu-latest
     steps:
@@ -199,6 +202,13 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
           body_path: artifacts/CHANGELOG.md
           files: |
             artifacts/savfox-*
+
+      # A release created with GITHUB_TOKEN does not trigger release.published.
+      - name: Publish images for the completed GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run docker-release.yml -R "$GITHUB_REPOSITORY" --ref main -f "release_tag=$GITHUB_REF_NAME"

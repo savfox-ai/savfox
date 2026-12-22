@@ -3,7 +3,7 @@
 # Usage: ./scripts/docker/build.sh [--push] [--tag TAG]
 set -euo pipefail
 
-TAG="${TAG:-latest}"
+TAG="${TAG:-}"
 PUSH=false
 REGISTRY="${REGISTRY:-ghcr.io/savfox-ai/savfox}"
 
@@ -16,6 +16,14 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [[ "$PUSH" == true ]]; then
+    case "$TAG" in
+        ""|local|main|edge|latest)
+            echo "Specify a non-channel tag with --tag for manual pushes." >&2
+            exit 2 ;;
+    esac
+fi
+TAG="${TAG:-local}"
 IMAGE="${REGISTRY}:${TAG}"
 
 echo "Building Docker image: ${IMAGE}"

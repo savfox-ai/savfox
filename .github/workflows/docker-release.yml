@@ -1,19 +1,44 @@
 name: Docker Release
 
 on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published release tag (empty for a branch snapshot)
+        type: string
+        required: false
   push:
     branches: [main]
 
 concurrency:
-  group: docker-main
+  group: docker-${{ github.event.release.tag_name || inputs.release_tag || github.ref }}
   cancel-in-progress: false
 
 env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag || '' }}
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 .ci/test_image_policy.py
+      - name: Resolve the published release or branch commit
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .ci/image_policy.py prepare
+
   build-amd64:
+    needs: prepare
     name: Build amd64 image
     runs-on: ubuntu-24.04
     permissions:
@@ -22,6 +47,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
       - uses: ./.github/actions/ui-sources
 
       - name: Log in to ghcr.io
@@ -36,16 +63,17 @@ jobs:
             --label "org.opencontainers.image.description=Savfox AI gateway and agent runtime" \
             --label "org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}" \
             --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
-            --label "org.opencontainers.image.version=sha-${{ github.sha }}" \
-            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            --label "org.opencontainers.image.version=sha-${{ needs.prepare.outputs.sha }}" \
+            --label "org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}" \
             --label org.opencontainers.image.licenses=MIT \
-            --tag "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}-amd64" \
+            --tag "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ needs.prepare.outputs.sha }}-amd64" \
             .
 
       - name: Push amd64 image
-        run: docker push "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}-amd64"
+        run: docker push "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ needs.prepare.outputs.sha }}-amd64"
 
   build-arm64:
+    needs: prepare
     name: Build arm64 image
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -54,6 +82,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
       - uses: ./.github/actions/ui-sources
 
       - name: Log in to ghcr.io
@@ -68,19 +98,23 @@ jobs:
             --label "org.opencontainers.image.description=Savfox AI gateway and agent runtime" \
             --label "org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}" \
             --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
-            --label "org.opencontainers.image.version=sha-${{ github.sha }}" \
-            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            --label "org.opencontainers.image.version=sha-${{ needs.prepare.outputs.sha }}" \
+            --label "org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}" \
             --label org.opencontainers.image.licenses=MIT \
-            --tag "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}-arm64" \
+            --tag "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ needs.prepare.outputs.sha }}-arm64" \
             .
 
       - name: Push arm64 image
-        run: docker push "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}-arm64"
+        run: docker push "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ needs.prepare.outputs.sha }}-arm64"
 
   publish-manifest:
+    concurrency:
+      group: publish-images-${{ github.event_name == 'release' || inputs.release_tag != '' }}
+      cancel-in-progress: false
     name: Publish multi-arch manifest
     runs-on: ubuntu-24.04
     needs:
+      - prepare
       - build-amd64
       - build-arm64
     permissions:
@@ -91,34 +125,22 @@ jobs:
       - name: Log in to ghcr.io
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login "${{ env.REGISTRY }}" -u "${{ github.actor }}" --password-stdin
 
-      - name: Publish version manifest
+      - uses: docker/setup-buildx-action@v4
+      - uses: actions/checkout@v7
+      - name: Publish multi-platform tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
         run: |
-          docker manifest rm "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}" || true
-          docker manifest create "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}" \
-            "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}-amd64" \
-            "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}-arm64"
-          docker manifest annotate "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}" \
-            "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}-amd64" \
-            --os linux \
-            --arch amd64
-          docker manifest annotate "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}" \
-            "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}-arm64" \
-            --os linux \
-            --arch arm64
-          docker manifest push "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}"
-
-      - name: Publish latest manifest
-        run: |
-          docker manifest rm "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest" || true
-          docker manifest create "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest" \
-            "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}-amd64" \
-            "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}-arm64"
-          docker manifest annotate "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest" \
-            "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}-amd64" \
-            --os linux \
-            --arch amd64
-          docker manifest annotate "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest" \
-            "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}-arm64" \
-            --os linux \
-            --arch arm64
-          docker manifest push "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags=$(python3 .ci/image_policy.py tags)
+          args=()
+          for tag in $tags; do args+=(--tag "$image:$tag"); done
+          sources=("$image:sha-$SOURCE_SHA-amd64" "$image:sha-$SOURCE_SHA-arm64")
+          docker buildx imagetools create "${args[@]}" "${sources[@]}"
+          for tag in $tags; do
+            docker buildx imagetools inspect "$image:$tag" --raw | jq -e '
+              [.manifests[].platform | select(.os == "linux") | .architecture]
+              | contains(["amd64", "arm64"])' >/dev/null
+          done
