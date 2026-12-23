@@ -112,12 +112,80 @@ mod crypto_fixture;
 pub fn conformance_station_port(base: &url::Url) -> Option<u16> {
     let selected = url::Url::parse(&std::env::var("COTEST_SAVFOX_STATION_URL").ok()?).ok()?;
     let ca = std::env::var_os("SSL_CERT_FILE")?;
-    if base != &selected
-        || selected.scheme() != "https"
-        || selected.host_str() != Some("127.0.0.1")
-        || ca.is_empty()
+    if ca.is_empty() || base != &selected {
+        return None;
+    }
+    station_scope(&selected).map(|(_, port)| port)
+}
+
+#[cfg(feature = "arkret-conformance")]
+fn station_scope(selected: &url::Url) -> Option<(&'static str, u16)> {
+    let namespace = match selected.host_str()? {
+        "127.0.0.1" => "127.0.0.1",
+        "coland-server1.localhost" => "localhost",
+        _ => return None,
+    };
+    if selected.scheme() != "https"
+        || !selected.username().is_empty()
+        || selected.password().is_some()
+        || selected.query().is_some()
+        || selected.fragment().is_some()
+        || selected.path() != "/"
     {
         return None;
     }
-    selected.port()
+    Some((namespace, selected.port()?))
+}
+
+#[cfg(feature = "arkret-conformance")]
+fn conformance_client_scope(base: &url::Url) -> Option<(&'static str, u16)> {
+    let selected = url::Url::parse(&std::env::var("COTEST_SAVFOX_STATION_URL").ok()?).ok()?;
+    conformance_station_port(&selected)?;
+    let authority = std::env::var("COTEST_SAVFOX_ACCOUNT_AUTHORITY_URL").ok();
+    client_scope(base, &selected, authority.as_deref())
+}
+
+#[cfg(feature = "arkret-conformance")]
+fn client_scope(
+    base: &url::Url,
+    selected: &url::Url,
+    authority: Option<&str>,
+) -> Option<(&'static str, u16)> {
+    let scope = station_scope(selected)?;
+    if base == selected {
+        return Some(scope);
+    }
+    // Only the explicitly selected Account Authority on this same TLS proxy
+    // may bootstrap the Agent grant. The Station pin is checked separately.
+    if scope.0 != "localhost" {
+        return None;
+    }
+    let mut paired = selected.clone();
+    paired.set_host(Some("coauth-server1.localhost")).ok()?;
+    (base == &paired && url::Url::parse(authority?).ok()? == paired).then_some(scope)
+}
+
+#[cfg(all(test, feature = "arkret-conformance"))]
+#[test]
+fn joint_agent_discovery_requires_the_exact_tls_endpoints() {
+    let parse = |value: &str| url::Url::parse(value).expect("fixture URL");
+    let station = parse("https://coland-server1.localhost:29553");
+    let gate = parse("https://coauth-server1.localhost:29553");
+    let scope = Some(("localhost", 29553));
+    assert_eq!(client_scope(&station, &station, None), scope);
+    assert_eq!(client_scope(&gate, &station, Some(gate.as_str())), scope);
+    assert_eq!(client_scope(&gate, &station, None), None);
+    for unknown in [
+        "http://coland-server1.localhost:29553",
+        "https://coland-server2.localhost:29553",
+        "https://coauth-server1.localhost:29554",
+        "https://coauth-server1.localhost:29553/mount",
+        "https://coland-server1.localhost.example:29553",
+    ] {
+        assert_eq!(client_scope(&parse(unknown), &station, Some(unknown)), None);
+    }
+    assert_eq!(
+        station_scope(&parse("https://127.0.0.1:8811")),
+        Some(("127.0.0.1", 8811))
+    );
 }

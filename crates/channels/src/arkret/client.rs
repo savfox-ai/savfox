@@ -2351,7 +2351,7 @@ fn agent_client_builder(base_url: Url) -> anyhow::Result<ClientBuilder> {
     // on loopback. The SDK keeps plaintext HTTP rejected for every non-loopback
     // host, including when this opt-in is enabled.
     #[cfg(feature = "arkret-conformance")]
-    let station_port = super::conformance_station_port(&base_url);
+    let discovery = super::conformance_client_scope(&base_url);
     let builder = ClientBuilder::new(base_url).allow_insecure_localhost();
     let builder = match savfox_http_client::custom_ca::configured_root_certificates()
         .context("load Arkret Agent CA certificates")?
@@ -2360,8 +2360,8 @@ fn agent_client_builder(base_url: Url) -> anyhow::Result<ClientBuilder> {
         None => builder,
     };
     #[cfg(feature = "arkret-conformance")]
-    if let Some(port) = station_port {
-        return Ok(builder.loopback_service_discovery("127.0.0.1", port)?);
+    if let Some((namespace, port)) = discovery {
+        return Ok(builder.loopback_service_discovery(namespace, port)?);
     }
     Ok(builder)
 }
