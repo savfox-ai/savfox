@@ -74,6 +74,9 @@ pub fn default_agent_runtime_scope() -> Result<Vec<String>, String> {
         "ak.event.read",
         "ak.object.read",
         "ak.message.create",
+        // Inkson's Reply as agent preset pairs posting and reacting. Both
+        // must be requested before the runtime can sign that exact proposal.
+        arkret_wire::CapabilityActionId::REACTION_ADD,
     ])
     .map_err(|error| error.to_string())
 }
@@ -127,6 +130,13 @@ mod tests {
     fn agent_scope_candidate_is_registered_complete_and_minimal() {
         let actions = default_agent_runtime_scope().expect("complete default scope");
         validate_agent_runtime_scope(&actions).expect("valid default scope");
+        for required in [
+            arkret_wire::CapabilityActionId::MESSAGE_CREATE,
+            arkret_wire::CapabilityActionId::REACTION_ADD,
+            ServiceOperationId::SELF_KEYS_KEYPACKAGE_DISPOSAL_READ_RESOLVE_V1,
+        ] {
+            assert!(actions.iter().any(|action| action == required));
+        }
         assert!(
             actions
                 .iter()
@@ -228,6 +238,10 @@ mod tests {
         let mut reduced = requested.clone();
         reduced.retain(|action| action != ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1);
         assert!(!session_scope_matches_request(&requested, &reduced));
+        let mut previous = requested.clone();
+        previous.retain(|action| action != arkret_wire::CapabilityActionId::REACTION_ADD);
+        assert!(session_scope_matches_request(&previous, &previous));
+        assert!(!session_scope_matches_request(&previous, &requested));
         let mut content_narrowed = requested.clone();
         content_narrowed.retain(|action| action != "ak.message.create");
         assert!(session_scope_matches_request(&requested, &content_narrowed));
