@@ -2111,10 +2111,7 @@ async fn verify_arkret_runtime_self(
             .as_str()
             .filter(|value| !value.trim().is_empty())
             .ok_or("Runtime-self verification omitted authorized_event_ref")?;
-        let evidence = payload
-            .pointer("/current_signer_evidence/signer_resolution_evidence_ref")
-            .filter(|value| !value.is_null())
-            .ok_or("Runtime-self verification omitted signer_resolution_evidence_ref")?;
+        let evidence = arkret_runtime_signer_ref(&payload, &patch)?;
         let signer = payload
             .get("current_signer_evidence")
             .filter(|value| !value.is_null())

@@ -1514,6 +1514,28 @@ fn arkret_unbind_confirmed(result: &Value) -> bool {
     result.get("unbound").and_then(Value::as_bool) == Some(true)
 }
 
+// The gateway verifies runtime_self. Bind its result to the still-selected
+// connection and derive the local content address from the compact wire root.
+fn arkret_runtime_signer_ref(payload: &Value, patch: &Value) -> Result<Value, String> {
+    let signer: arkret_models_collaboration::agent_operations::KeyStateCurrentSignerEvidence =
+        serde_json::from_value(payload["current_signer_evidence"].clone())
+            .map_err(|error| format!("Invalid current signer evidence: {error}"))?;
+    let root = signer.authenticated_signer_evidence;
+    root.validate().map_err(|error| error.to_string())?;
+    if payload["authorized_event_ref"] != patch["authorizedEventRef"]
+        || payload["verification_method"] != patch["verificationMethod"]
+        || json!(root.signer_kind) != "agent"
+        || json!(root.subject_id) != patch["agentId"]
+        || json!(root.verification_method) != patch["verificationMethod"]
+        || json!(root.authority_commit_id) != patch["authorityCommitId"]
+    {
+        return Err("Runtime-self evidence does not match the approved connection".into());
+    }
+    root.signer_evidence_ref()
+        .map(|reference| json!(reference))
+        .map_err(|error| error.to_string())
+}
+
 fn remember_arkret_scope_candidate(
     channel_id: &str,
     patch: &Value,
@@ -3561,6 +3583,14 @@ mod tests {
         });
         values.insert(field_value_key(id, "runtimeTarget"), approved.to_string());
         import_arkret_runtime_delivery(id, &mut values).unwrap();
+        let fields = arkret_fields();
+        values.insert(
+            field_value_key(id, "keyRef"),
+            json!({"kind":"keyring", "service":"savfox-arkret", "account":"runtime"}).to_string(),
+        );
+        let mut snapshot = values.clone();
+        let request = build_channel_patch(id, &fields, &snapshot).unwrap();
+        remember_arkret_scope_candidate(id, &request, &mut snapshot, &mut values).unwrap();
         approved["authorized_event_id"] =
             json!("ak:event:ARTzU1T6HTPffn8VGBicK6XWx4KIC4PXvv0NX-EMSj4G");
         approved["authority_commit_id"] = json!(arkret_wire::StreamCommitId::from_digest([9; 32]));
@@ -3569,6 +3599,50 @@ mod tests {
         let key = field_value_key(id, "authorizationResult");
         values.insert(key.clone(), approved.to_string());
         import_arkret_runtime_delivery(id, &mut values).unwrap();
+        let patch = build_channel_patch(id, &fields, &values).unwrap();
+        assert_eq!(patch["requestedScope"], request["requestedScope"]);
+        let mut result = json!({
+            "authorized_event_ref": approved["authorized_event_id"],
+            "verification_method": approved["verification_method"],
+            "current_signer_evidence": {"authenticated_signer_evidence": {
+                "signer_kind": "agent",
+                "subject_id": approved["agent_account_id"]["principal_id"],
+                "verification_method": approved["verification_method"],
+                "authority_commit_id": approved["authority_commit_id"],
+                "public_key_jwk": {"kty":"OKP","crv":"Ed25519","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"},
+                "resolved_at": "2026-09-16T00:00:00.000Z"
+            }}
+        });
+        let reference = arkret_runtime_signer_ref(&result, &patch).unwrap();
+        assert!(
+            reference
+                .as_str()
+                .unwrap()
+                .starts_with("ak:signer_evidence:sha256:")
+        );
+        values.insert(
+            field_value_key(id, "signerResolutionEvidenceRef"),
+            reference.to_string(),
+        );
+        values.insert(
+            field_value_key(id, "currentSignerEvidence"),
+            result["current_signer_evidence"].to_string(),
+        );
+        let saved = build_channel_patch(id, &fields, &values).unwrap();
+        assert_eq!(saved["signerResolutionEvidenceRef"], reference);
+        assert_eq!(
+            saved["currentSignerEvidence"],
+            result["current_signer_evidence"]
+        );
+        result["current_signer_evidence"]["signer_resolution_evidence_ref"] = reference;
+        assert!(arkret_runtime_signer_ref(&result, &patch).is_err());
+        result["current_signer_evidence"]
+            .as_object_mut()
+            .unwrap()
+            .remove("signer_resolution_evidence_ref");
+        result["current_signer_evidence"]["authenticated_signer_evidence"]["authority_commit_id"] =
+            json!(arkret_wire::StreamCommitId::from_digest([10; 32]));
+        assert!(arkret_runtime_signer_ref(&result, &patch).is_err());
         for invalid in [
             json!({"nested":approved}).to_string(),
             approved
