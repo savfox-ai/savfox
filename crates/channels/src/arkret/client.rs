@@ -36,6 +36,7 @@ use super::config::ArkretAccountConfig;
 use super::session::ArkretSession;
 use super::signer::{ArkretKeyRef, load_ed25519_signing_key};
 mod history;
+mod replacement;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -1050,7 +1051,16 @@ impl ArkretHttpClient {
                     .context("read inventory")?;
             source.check_session()?;
             state.replacement_inventory = Some(inventory);
+            state.replacement_ready_submission = None;
             store.save(&mut state).context("save recovery state")?;
+        }
+        let inventory = state
+            .replacement_inventory
+            .as_ref()
+            .context("missing prepared inventory")?;
+        if inventory.entries.is_empty() {
+            self.confirm_empty_replacement(account, store, inventory)
+                .await?;
         }
         Ok(true)
     }

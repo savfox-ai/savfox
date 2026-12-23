@@ -294,6 +294,9 @@ pub struct ArkretCryptoStateFile {
     /// The native replacement's authenticated private census. It records discovery only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement_inventory: Option<arkret_models_crypto::ContentRecoveryInventory>,
+    /// Exact runtime-signed submission retained across ambiguous delivery and restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_ready_submission: Option<arkret::Event>,
     /// Authenticated raw records permit lossless quarantine of damaged units.
     #[serde(default)]
     pub creator_bootstrap_records: BTreeMap<String, Value>,
@@ -387,6 +390,7 @@ impl ArkretCryptoStateFile {
             history_secrets: BTreeMap::new(),
             roster_conflicts: BTreeMap::new(),
             replacement_inventory: None,
+            replacement_ready_submission: None,
             creator_bootstrap_records: BTreeMap::new(),
             creator_bootstrap_queue: BTreeMap::new(),
             creator_bootstrap_ready: BTreeMap::new(),
