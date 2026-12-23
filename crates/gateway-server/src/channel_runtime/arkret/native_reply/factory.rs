@@ -321,7 +321,6 @@ impl NativeReceiver {
                     client.project_for_stream(delta.stream_ref()).await?
                         != event.require_realm_id()?
                         || event_declares_direct_conversation_realm(event)
-                        || event.kind == "ak.direct_conversation.bound"
                         || crypto
                             .realm_is_direct_conversation(event.scope_ref.effective_scope_key()?)?
                 }

@@ -61,7 +61,7 @@ channel_methods! {
         {"platform":"matrix","id":"matrix-main"} => {"platform":"matrix","ok":true};
     "arkret.inspect" Write handle_channels_arkret_inspect(params, channel)
         {"id":"arkret-main"} => {"platform":"arkret","instance_id":"arkret-main"};
-    "arkret.runtime_key_claim" Write handle_channels_arkret_runtime_key_claim(params, channel)
+    "arkret.runtime_enrollment" Write handle_channels_arkret_runtime_enrollment(params, channel)
         {"config":{},"account_id":"main"} => {"ok":true,"agent_runtime_key_claim":{}};
     "arkret.verify_runtime_self" Write handle_channels_arkret_verify_runtime_self(params, channel)
         {"config":{},"account_id":"main"} => {"ok":true,"ready":false};

@@ -8,9 +8,8 @@ Station。运行时 discovery 在读取私钥或提交 Agent proof 前检查保�
 
 新频道默认 `interactive_chat`；明确选择的 `task_delivery` 仍保留检查点交付。首次创建
 自有 Agent 私聊时，普通聊天等待已接受的 participant binding 后才启用发送。
-resolver 的 provisional 结果在 peer MLS admission 已 durable 时，只允许完成 founding
-binding，不能继续发送 provisional 应用消息（v1 contact-and-direct-conversation §7.2）。
-运行时仍须在 binding 前消费 Welcome，不能反过来等待首条聊天才入群。回归验收应使用
+首个覆盖双方的 MLS Commit 获接纳时自动建立绑定。运行时独立安装 Welcome，
+持久化后立即提交消费回执。回归验收应使用
 隔离的空数据库验证新配对及首次发送，测试不能手动更改默认回复模式或修补会话状态。
 
 新建加密监听候选会明确申请 `ak.object.read` 和 `ak.event.read`，以读取当前会话快照所需的元数据。
@@ -37,29 +36,18 @@ DPAPI 保护加密仓库，不再占用 Windows Credential Manager 条目。`key
 继续表示平台保护的存储位置，私钥不进入 channel JSON。旧 Windows 凭据库条目不导入，
 需要重新配对以授权新的 runtime key。macOS、Linux 继续使用各自的原生 keyring。
 
-配对核对码为八位数字，显示为两组四位，保留前导零。批准前应确认 Inkson 与 Savfox 显示相同核对码。权限用途和授权期限在主视图显示，授权引用、运行密钥标识与完整错误链位于可展开的技术详情中。
+## 接入 Agent 运行时
 
-审批状态查询失败后，**Check approval** 恢复同一请求的查询；过期与否以 Station 的正式状态为准。手动停止等待不会撤销已批准请求或丢弃同一运行密钥，不必重发已消费的配对链接。
+在 Inkson 选择权限并导出 Agent 的运行目标。目标中包含预分配的密钥标识、控制者设备代次和权限范围。在 Savfox 选择对应站点并导入目标，用本地运行密钥一次签署完整的入驻包。包内含独立签名的运行密钥声明和端点持钥证明。将入驻包交给 Inkson 核准，最后在 Savfox 导入获批连接并验证运行时。修改目标或权限后需要重新签署。
 
-提交审批和轮询审批状态时，校验的是尚未获批的配对配置，不要求提前提供
-`authorizedEventRef`。该引用在 Inkson 批准运行时密钥后返回；保存后的频道启动时
-仍必须具备该引用。配对错误会显示具体的校验失败原因。
-
-Agent 模式下粘贴 Inkson pairing link 后即可点击 **Start pairing**。Controller Account ID
-和 Runtime key DID URL 是内部字段，由链接解析响应中的 `runtime_identity` 自动提供，
-随后 Savfox 生成本地密钥并请求 Inkson 审批。若服务仍只返回旧的六字段 bootstrap，
-需更新配对服务；界面会明确报告身份信息缺失，不要求手填身份，也不会让按钮一直禁用。
-已有保存的完整绑定仍可使用。
+在个人 Sidecar 首次提问时，主人核准展示的受众即可发送原草稿。当前 Agent 运行密钥已加入 MLS 群且 Welcome 已在归属站耐久入队时，主人即可发出密文。运行时上线后需先安装 Welcome 并完成消费，才能读取和回复。
 
 Savfox 的 Arkret Agent 运行时处理已授权的消息订阅、回复和加密在线状态心跳。
 Agent Signal 不携带设备 ID；当前运行时的原始 Ed25519 公钥摘要标识序列端点，
 运行时密钥同时签署 Signal proof。每个 Realm 的 MLS nonce 与 payload sequence 都在
 HTTP 提交前持久化，因此不确定的提交可以跳号，但不会复用 nonce 或倒退序列。
 
-配对 bootstrap 的 `agent_id` 承载稳定的 `ak:did_core:*` 身份；运行时密钥 DID URL
-是 Agent/controller 身份流程另行提供的完整 `did:<method>:...#<fragment>`。Savfox
-通过共享 DID method adapter 校验该 DID controller 能投影到 bootstrap 的 `agent_id`，
-不会把它拼成 `agent_id#device_id`，也不会把本地或会话设备标识当成 Agent MLS actor。
+运行目标中的 `agent_account_id.principal_id` 标识 Agent。Savfox 根据该目标校验获批连接中的 Agent 身份及密钥片段，再接纳授权事件。
 
 审批完成后，Agent MLS endpoint 精确绑定
 `(agent_id, verificationMethod, authorizedEventRef)`。SessionGrant 以及所有
@@ -101,10 +89,10 @@ session 缺项时须在当前 key 上限内重新 issue；refresh 只能收窄�
 
 自有 Agent 私聊必须先完成已验证的 MLS Welcome 入群，运行时才能解密消息或发布
 加密在线状态。Savfox 验证治理闭包与 controller/Agent 成员密钥归属，将入群状态
-持久化并回读后才签署接收端持久回执，并立即提交 KeyPackage consume。Direct Conversation binding 要等该 consume 完成，运行时不能反过来等待 binding 才确认 Welcome。内容加密方案由 accepted 治理绑定决定；
+持久化并回读后才签署接收端持久回执，并立即提交 KeyPackage consume。私聊绑定由首个覆盖双方的 MLS Commit 建立，与消费回执相互独立。内容加密方案由 accepted 治理绑定决定；
 exporter AEAD 回复在提交前保留并持久化计数器，重启后也不会复用计数器。
 
-Agent runtime 显式创建加密 Realm 时，先持久保存 SDK 封闭 creator intent，再提交原签 Create。`begin_creator_bootstrap`／`resume_creator_bootstrap` 在现有受保护 crypto store 内保留精确 runtime 授权、epoch-zero 私态恢复单元、public material 与原签 Genesis；native listener 在重启后续接未完成记录。只有 exact accepted 原件和完整耐久 artifact 安装完成后，才原子发布 ready 与发送门；读面不可用不改变当前步骤。ready／发送门还须匹配最新 accepted epoch、Commit、public tree 与已覆盖的 key-access revision；旧私态等待 native 恢复。superseded 必须独立取得 winner 私态，隔离记录保留原恢复材料。Sidecar 沿用独立握手。
+普通协作群加密创世由创建者的授权设备提交。Agent Runtime 通过已接受的成员资格和本地 MLS 私态参与加密通信。Sidecar 沿用独立握手。
 
 Standard MLS 消息以完整 sender ActorId（包含 Station）作为 AAD 身份，不使用 device/runtime 验签方法的选择器。signed RealmGenesis purpose 识别私聊，普通消息无需提及即可触发。解密失败或尚无 binding 的新触发保留在持久 inbox，历史恢复仍验证正式 accepted stream。回复在加密和签名前携带 exact participant binding；重新入群使用同组 fresh verified Welcome 推进 epoch，不重置群组或复活过期领取。
 

@@ -11,11 +11,9 @@ previous pairing's key material.
 
 New channels default to `interactive_chat`; explicit `task_delivery` settings
 retain checkpoint delivery. A fresh owned-Agent Direct Conversation waits for
-the accepted participant binding before enabling ordinary chat. A provisional
-resolver result with durable peer MLS admission permits only founding binding
-completion, not provisional application messages (v1 contact-and-direct-
-conversation §7.2). The runtime must still consume its Welcome before binding;
-it must not wait for the first chat message to join. Validate fresh pairing and
+the accepted participant binding before enabling ordinary chat. The first accepted MLS Commit covering both
+participants establishes the binding automatically. The runtime independently
+installs its Welcome and submits the durable receipt as soon as it joins. Validate fresh pairing and
 the first send on isolated empty databases, without changing the delivery mode
 in the test or repairing the conversation manually.
 
@@ -52,21 +50,11 @@ platform-protected location; the key never enters channel JSON. Earlier Windows
 Credential Manager entries are not imported: pair again to authorize a fresh
 runtime key. macOS and Linux continue to use their native keyrings.
 
-The comparison code contains eight decimal digits, displayed in two groups of four with leading zeros preserved. Compare the Inkson and Savfox codes before approval. Permission purposes and authorization duration stay visible; authorization references, runtime-key identifiers, and full error chains are under expandable technical details.
+## Enroll an Agent runtime
 
-After a status-query failure, **Check approval** resumes polling the same request. The Station determines expiry. Stopping the local wait does not revoke an approved request or discard its runtime key, and a consumed pairing link need not be submitted again.
+In Inkson, choose the Agent permissions and export its runtime target. Import that target on the matching Station in Savfox. The target pins the Agent key identifier, controller device generation and proposed scope. Sign the enrollment package once with the local runtime key. The package contains both the runtime claim and a separate endpoint possession proof. Return it to Inkson for review and authorization. Import the approved connection and verify the runtime against the Station. A changed target or scope requires a new package.
 
-Approval submission and status polling validate a pending pairing candidate without
-requiring `authorizedEventRef`. That reference is returned after Inkson approves
-the runtime key; it is still mandatory before the saved channel can run. Pairing
-errors include the underlying validation reason.
-
-In Agent mode, paste the Inkson pairing link and click **Start pairing**. Controller
-Account ID and Runtime key DID URL are internal values obtained automatically from
-the resolver's `runtime_identity` object. Savfox then generates the local key and
-requests Inkson approval. A resolver returning only the older six-field bootstrap
-must be upgraded; Savfox reports the missing identity instead of requiring manual
-identity entry or leaving the button disabled. Existing saved bindings remain usable.
+For a private Sidecar request, the owner approves the displayed audience and sends the draft in one action. The Station can accept encrypted messages after the current Agent key has joined the MLS group and its Welcome is durably queued. The runtime must install the Welcome and complete consumption before reading or replying.
 
 Savfox's Arkret Agent runtime handles authorized message subscription, replies,
 and encrypted presence heartbeats. Agent Signals omit the device id. The digest
@@ -75,13 +63,9 @@ that runtime key also signs the Signal proof. Each Realm's MLS nonce and payload
 sequence are persisted before HTTP submit, so an uncertain request may skip a
 value but cannot reuse a nonce or roll the sequence back.
 
-The pairing bootstrap carries the Agent's stable `ak:did_core:*` identity in
-`agent_id`. The runtime-key DID URL is a separate, complete
-`did:<method>:...#<fragment>` value supplied by the Agent/controller identity flow.
-Savfox verifies through the shared DID-method adapter that the DID controller
-projects to the bootstrap `agent_id`; it never constructs a verification method
-as `agent_id#device_id` or treats a local/session device identifier as the Agent
-MLS actor.
+The enrollment target carries the Agent's stable identity in
+`agent_account_id.principal_id`. Savfox verifies the identity and key fragment
+in the approved connection against this target before accepting the authorized Event.
 
 After approval, the Agent MLS endpoint is exactly the tuple
 `(agent_id, verificationMethod, authorizedEventRef)`. Session grants and every
@@ -138,12 +122,12 @@ marker is written; unrelated state and other Agents' keys are preserved.
 Owned-Agent direct conversations require a verified accepted MLS Welcome before
 the runtime can decrypt messages or publish encrypted presence. Savfox verifies
 the governance closure and the controller/Agent leaf attribution, persists and
-reads back the joined state, then signs the recipient durable receipt and submits KeyPackage consume. Direct Conversation binding depends on that consumption; confirming a durable Welcome must never wait for the binding. The
+reads back the joined state, then signs the recipient durable receipt and submits KeyPackage consume. The first accepted pair Commit establishes Direct Conversation binding independently of this acknowledgement. The
 accepted governance binding selects the content encryption scheme; exporter AEAD
 replies reserve and persist their counter before submission, including across
 runtime restarts.
 
-Agent runtimes that explicitly create an encrypted Realm persist the SDK's closed creator intent before submitting the original signed Create. `begin_creator_bootstrap` and `resume_creator_bootstrap` retain the exact runtime authorization, epoch-zero private recovery unit, public material and signed Genesis in the existing protected crypto store. The native listener resumes unfinished records after restart. Exact accepted originals and the durable artifact install precede one atomic ready/send-gate publication; an unavailable read leaves the current step unchanged. Ready and send gates match the latest accepted epoch, Commit, public tree and covered key-access revision; a stale private state waits for native recovery. Superseded attempts require independently installed winning state, and quarantined records retain their recovery material. Sidecar keeps its separate handshake.
+The creator’s authorized device submits encrypted collaboration Realm genesis. Agent runtimes participate through accepted membership and installed MLS private state. Sidecar uses its own handshake.
 
 Standard MLS content authenticates the complete sender ActorId credential, including its Station, rather than a device/runtime verification-method selector. Signed RealmGenesis purpose identifies a Direct Conversation, so ordinary messages trigger without a mention. Decryption and unbound Direct Conversation triggers stay in the durable inbox; only a verified accepted stream read can recover previously deferred content. Replies carry the exact accepted participant binding before encryption and signing. A fresh verified Welcome advances the same group after endpoint replacement without resetting its epoch or reviving an expired claim.
 

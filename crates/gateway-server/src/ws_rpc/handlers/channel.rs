@@ -1884,7 +1884,7 @@ async fn handle_arkret_channel_test(
 }
 
 #[cfg(not(feature = "arkret"))]
-pub(crate) async fn handle_channels_arkret_runtime_key_claim(
+pub(crate) async fn handle_channels_arkret_runtime_enrollment(
     _params: &Value,
     _channel: &Arc<GatewayChannel>,
 ) -> RpcResult {
@@ -1895,7 +1895,7 @@ pub(crate) async fn handle_channels_arkret_runtime_key_claim(
 }
 
 #[cfg(feature = "arkret")]
-pub(crate) async fn handle_channels_arkret_runtime_key_claim(
+pub(crate) async fn handle_channels_arkret_runtime_enrollment(
     parameters: &Value,
     channel: &Arc<GatewayChannel>,
 ) -> RpcResult {
@@ -1938,38 +1938,22 @@ pub(crate) async fn handle_channels_arkret_runtime_key_claim(
     .await
     .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
     let now = arkret_canonical::Timestamp::now();
-    if let Some(proposal) = parameters.get("endpoint_candidate") {
-        let proposal = serde_json::from_value(proposal.clone()).map_err(|error| {
-            (
-                INVALID_REQUEST,
-                format!("Invalid endpoint candidate: {error}"),
-            )
-        })?;
-        let pins = savfox_channels::arkret::runtime_owner_pins(
-            &channel.config().savfox_home,
-            &account.controller_account_id,
-        )
-        .await
-        .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
-        let proof = savfox_channels::arkret::sign_arkret_runtime_candidate(
-            account,
-            proposal,
-            pins.current_generation(),
-            now,
-        )
-        .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
-        return Ok(
-            json!({"ok":true,"platform":"arkret","account_id":account.id.as_str(),"endpoint_candidate_proof":proof}),
-        );
-    }
-    let claim = savfox_channels::arkret::build_arkret_recoverable_runtime_key_claim(
+    let pins = savfox_channels::arkret::runtime_owner_pins(
+        &channel.config().savfox_home,
+        &account.controller_account_id,
+    )
+    .await
+    .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
+    let package = savfox_channels::arkret::build_arkret_runtime_enrollment(
         account,
         now,
-        &channel.config().savfox_home,
+        pins.current_generation(),
+        Some(&channel.config().savfox_home),
     )
     .map_err(|err| (INVALID_REQUEST, format!("{err:#}")))?;
+    let claim = &package.agent_runtime_key_claim;
     let (_, public_key_digest) =
-        arkret::signatures::agent::verify_agent_runtime_key_claim(&claim, now).map_err(|err| {
+        arkret::signatures::agent::verify_agent_runtime_key_claim(claim, now).map_err(|err| {
             (
                 INVALID_REQUEST,
                 format!("verify signed runtime key claim: {err}"),
@@ -1981,8 +1965,8 @@ pub(crate) async fn handle_channels_arkret_runtime_key_claim(
         "mode": "agent",
         "account_id": account.id.as_str(),
         "public_key_digest": public_key_digest.as_str(),
-        "agent_runtime_key_claim": claim,
-        "message": "Signed AgentRuntimeKeyClaim locally; authorize it on the controller before verifying runtime-self",
+        "agent_runtime_enrollment_package": package,
+        "message": "Signed AgentRuntimeEnrollmentPackage locally; authorize it on the controller before verifying runtime-self",
     }))
 }
 
@@ -3287,6 +3271,16 @@ mod tests {
         config.config["authorityCommitId"] = json!(evidence.authority_commit_id);
         config.config["authBaseUrl"] = json!("https://account.example.org/");
         config.config["controllerAccountId"]["station_id"] = config.config["serviceId"].clone();
+        config.config["runtimeTarget"] = json!({
+            "agent_account_id":{"principal_id":config.config["agentId"],"station_id":config.config["serviceId"]},
+            "controller_account_id":config.config["controllerAccountId"],
+            "station_base_url":config.config["baseUrl"],
+            "account_authority_base_url":config.config["authBaseUrl"],
+            "principal_control_realm_id":config.config["principalControlRealmId"],
+            "key_id":"runtime-1",
+            "controller_device_generation":1,
+            "proposed_key_scope":{"actions":config.config["requestedScope"],"resources":[]}
+        });
         config.config["signerResolutionEvidenceRef"] = json!(reference);
         config.config["currentSignerEvidence"] = json!(arkret::KeyStateCurrentSignerEvidence {
             authenticated_signer_evidence: evidence,

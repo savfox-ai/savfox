@@ -1,7 +1,6 @@
 use arkret_canonical::Timestamp;
 use arkret_wire::{
-    EndpointId, KeyOperationSignature, MlsJoinAdmissionReceipt, MlsJoinCommitment,
-    MlsJoinReservation, MlsJoinSigner, MlsLeafAllocation, StreamCommitId,
+    EndpointId, KeyOperationSignature, MlsJoinSigner, MlsLeafAllocation, StreamCommitId,
 };
 
 use super::*;
@@ -182,82 +181,9 @@ fn authorized_agent_requester_signs_its_native_identity_and_target_generation() 
 }
 
 #[test]
-fn ordinary_device_claim_signs_the_winning_receipt_and_generation() {
+fn ordinary_device_claim_signs_the_membership_generation() {
     let f = fixture();
-    assert!(f.authorize(ArkretMlsClaimEvidence::Independent).is_err());
-    let station_method = "did:web:source.example#station";
-    let mut reservation = MlsJoinReservation {
-        admission_id: "018efe18-6042-7000-8000-000000000002".to_owned(),
-        join_event_ref: EventId::from_digest(crate::arkret::DIGEST_SUITE, [13; 32]),
-        join_event_envelope_digest: claim_original_digest(&"join").unwrap(),
-        realm_id: f.fields.intended_scope.require_realm_id().unwrap().clone(),
-        effective_scope: f.fields.intended_scope.clone(),
-        governance_generation: 1,
-        base_group_state_ref: EventId::from_digest(crate::arkret::DIGEST_SUITE, [12; 32]),
-        previous_epoch: 1,
-        key_access_revision: 1,
-        cipher_suite: NonEmptyString::new("MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519").unwrap(),
-        target: f.target.clone(),
-        committer: f.committer.clone(),
-        successor: f.committer.clone(),
-        issuer_station_id: f.binding.source_id.clone(),
-        issued_at: f.now,
-        expires_at: f.fields.expires_at,
-        signature: signature(f.target.verification_method.as_str(), 8, b""),
-        post_join_claim_max_count: Some(1),
-        timeout_authorization: Some(
-            arkret_wire::MlsTimeoutAuthorization::LeaveIfNoAdmittedAddAndNoActiveLeaf,
-        ),
-    };
-    let signing_input = reservation.signing_bytes().unwrap();
-    let signing_json = signing_input
-        .strip_prefix(b"ak.mls_join_reservation.v1\n")
-        .unwrap();
-    let transcript: serde_json::Value = serde_json::from_slice(signing_json).unwrap();
-    assert_eq!(transcript["post_join_claim_max_count"], 1);
-    assert_eq!(
-        transcript["timeout_authorization"],
-        "leave_if_no_admitted_add_and_no_active_leaf"
-    );
-    reservation.signature = signature(f.target.verification_method.as_str(), 8, &signing_input);
-    let mut commitment = MlsJoinCommitment {
-        reservation_digest: claim_original_digest(&reservation).unwrap(),
-        claim_attestation: None,
-        signature: signature(f.committer.verification_method.as_str(), 7, b""),
-    };
-    commitment.signature = signature(
-        f.committer.verification_method.as_str(),
-        7,
-        &commitment.signing_bytes().unwrap(),
-    );
-    let mut receipt = arkret_wire::MlsJoinSignedReceipt {
-        commitment_digest: claim_original_digest(&commitment).unwrap(),
-        issued_at: f.now,
-        signature: signature(station_method, 9, b""),
-    };
-    receipt.signature = signature(station_method, 9, &receipt.signing_bytes().unwrap());
-    let receipt = MlsJoinAdmissionReceipt {
-        reservation,
-        commitment,
-        receipt,
-    };
-    let request = f
-        .authorize(ArkretMlsClaimEvidence::JoinReceipt(Box::new(
-            receipt.clone(),
-        )))
-        .unwrap();
-    assert_eq!(
-        request.mls_join_admission_receipt.as_deref(),
-        Some(&receipt)
-    );
-    receipt
-        .commitment
-        .validate_for(&receipt.reservation)
-        .unwrap();
-    assert_eq!(
-        receipt.receipt.commitment_digest,
-        claim_original_digest(&receipt.commitment).unwrap()
-    );
+    let request = f.authorize(ArkretMlsClaimEvidence::Independent).unwrap();
     assert_eq!(request.target_membership_commit_id, Some(f.generation));
     verify_request(&request, &request.unsigned_request()).unwrap();
     let mut wrong = request.unsigned_request();
@@ -274,7 +200,9 @@ fn leaf_claim_signs_only_the_authorized_device_and_generation() {
         target_membership_commit_id: f.generation.clone(),
         effective_scope: f.fields.intended_scope.clone(),
         target: f.target.clone(),
-        committer: f.committer.clone(),
+        committer: arkret_wire::MlsLeafCommitter::Current(
+            arkret_wire::MlsScopeMember::AnyCurrentScopeMember,
+        ),
         issued_at: f.now,
         expires_at: f.fields.expires_at,
         replaced_leaf: None,

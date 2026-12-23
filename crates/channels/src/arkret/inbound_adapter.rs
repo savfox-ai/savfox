@@ -527,6 +527,7 @@ mod tests {
 
     fn make_account(_realm: Option<&str>) -> ArkretAccountConfig {
         ArkretAccountConfig {
+            runtime_target: None,
             mode: crate::arkret::ArkretAccountMode::Agent,
             id: "support".into(),
             principal_id: "ak:did_core:web:example.org:agents:support".into(),

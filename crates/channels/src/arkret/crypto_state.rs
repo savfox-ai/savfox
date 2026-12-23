@@ -13,7 +13,7 @@ use anyhow::Context;
 use arkret::mls::{ArkretMlsGroup, ArkretMlsIdentity, ArkretMlsSigner};
 use arkret::{
     AccountId, ActorId, CommittedEventRef, ContentBlock, CurrentState, DeviceId, DidCoreId,
-    DirectConversationBoundPayload, EncryptedPayload, EncryptedPayloadScheme,
+    DirectConversationBindingFacts, EncryptedPayload, EncryptedPayloadScheme,
     EventContentPreEncryptionHeader, EventContentRoutingContext, EventId, MessageMetadata,
     MlsCommitPayload, MlsEncryptedPayload, MlsEndpointIdentity, MlsKeyPackageRecord,
     MlsKeyPackageState, MlsPayloadType, MlsWelcomeDelivery, PresencePlaintext, PresenceState,
@@ -31,7 +31,6 @@ use serde_json::Value;
 
 use super::signer::{ArkretKeyRef, load_ed25519_signing_key};
 
-mod creator_bootstrap;
 mod history;
 mod sidecar_root;
 use history::HistorySecret;
@@ -248,23 +247,13 @@ impl ArkretMlsWelcomeConsumeBinding {
     }
 }
 
-/// Coordinates endorsed by an accepted `ak.direct_conversation.bound`.
-///
-/// The payload names no Welcome Event and no permanent MLS group — the binding
-/// is written once for the pair and participant authority reads the *current*
-/// active generation — so the Realm is what a pending Welcome consume is
-/// matched on. A record written by an older build carries `welcome_ref` /
-/// `mls_group_id`; those keys are simply dropped on read.
+/// Stable pair coordinates from the first accepted exact-pair MLS Commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ArkretDirectConversationWelcomeBinding {
     pub realm_id: String,
     pub strand_id: String,
-    /// Accepted `ak.direct_conversation.bound` Event that authorizes messages.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub binding_event_ref: Option<String>,
-    /// `generation 1` activation Event: the first exact-pair MLS generation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub initial_exact_pair_generation_ref: Option<String>,
+    pub binding_event_ref: EventId,
 }
 
 /// A verified delivery's plaintext and authenticated material, saved atomically.
@@ -297,16 +286,6 @@ pub struct ArkretCryptoStateFile {
     /// Exact runtime-signed submission retained across ambiguous delivery and restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement_ready_submission: Option<arkret::Event>,
-    /// Authenticated raw records permit lossless quarantine of damaged units.
-    #[serde(default)]
-    pub creator_bootstrap_records: BTreeMap<String, Value>,
-    #[serde(default)]
-    pub creator_bootstrap_queue: BTreeMap<EventId, Vec<u8>>,
-    #[serde(default)]
-    pub creator_bootstrap_ready: BTreeMap<
-        String,
-        arkret_models_collaboration::mls_creator_bootstrap::MlsCreatorBootstrapReadyReceipt,
-    >,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted_station: Option<arkret::StationConnectionBinding>,
     pub unable_to_decrypt: BTreeMap<EventId, UnableToDecryptRecord>,
@@ -391,9 +370,6 @@ impl ArkretCryptoStateFile {
             roster_conflicts: BTreeMap::new(),
             replacement_inventory: None,
             replacement_ready_submission: None,
-            creator_bootstrap_records: BTreeMap::new(),
-            creator_bootstrap_queue: BTreeMap::new(),
-            creator_bootstrap_ready: BTreeMap::new(),
             accepted_station: None,
             unable_to_decrypt: BTreeMap::new(),
             accepted_decryptions: BTreeMap::new(),
@@ -2388,40 +2364,9 @@ impl FileArkretCryptoStore {
         Ok(!already_joined)
     }
 
-    /// Consume the outer Event of a Garth-verified committed delivery. Nested
-    /// user content cannot inherit the enclosing Event's admission authority.
-    pub fn record_committed_direct_conversation_binding(
-        &self,
-        delta: &garth::CommittedDelta,
-    ) -> anyhow::Result<usize> {
-        let Some(event) = delta.event() else {
-            return Ok(0);
-        };
-        if event.kind != arkret::EventKind::DirectConversationBound {
-            return Ok(0);
-        }
-        delta.view.validate_shape()?;
-        let payload: DirectConversationBoundPayload =
-            serde_json::from_value(serde_json::to_value(&event.payload)?)?;
-        payload.validate_shape()?;
-        let ScopeRef::Realm { realm_id } = &event.scope_ref else {
-            anyhow::bail!("Direct binding requires a Realm-scoped Event")
-        };
-        anyhow::ensure!(
-            delta.stream_ref().realm_id() == Some(realm_id)
-                && delta.commit().event_ref == event.event_id
-                && payload.unordered_participant_ids.contains(&event.actor_id),
-            "Direct binding differs from its accepted outer Event or covering Commit"
-        );
-        self.record_direct_conversation_bindings(
-            realm_id,
-            &[(payload, Some(event.event_id.to_string()))],
-        )
-    }
-
     /// Restore participant authority from an independently verified Snapshot
     /// cut. A replacement runtime starts scanning after its Welcome Add, so
-    /// the lifetime binding Event can precede its receive checkpoint.
+    /// the first exact-pair MLS Commit can precede its receive checkpoint.
     fn record_verified_direct_conversation_current_entries(
         &self,
         realm_id: &RealmId,
@@ -2446,7 +2391,7 @@ impl FileArkretCryptoStore {
                     && binding.binding.unordered_participant_ids.contains(actor),
                 "Direct binding current does not authorize this Realm participant"
             );
-            payloads.push((binding.binding, Some(binding.binding_event_ref.to_string())));
+            payloads.push(binding.binding);
         }
         self.record_direct_conversation_bindings(realm_id, &payloads)
     }
@@ -2454,7 +2399,7 @@ impl FileArkretCryptoStore {
     fn record_direct_conversation_bindings(
         &self,
         realm_id: &RealmId,
-        payloads: &[(DirectConversationBoundPayload, Option<String>)],
+        payloads: &[DirectConversationBindingFacts],
     ) -> anyhow::Result<usize> {
         if payloads.is_empty() {
             return Ok(0);
@@ -2462,45 +2407,21 @@ impl FileArkretCryptoStore {
         let _guard = self.acquire_mutation()?;
         let mut state = self.load()?;
         let mut changed = false;
-        for (payload, binding_event_ref) in payloads {
+        for payload in payloads {
             let binding = ArkretDirectConversationWelcomeBinding {
                 realm_id: realm_id.to_string(),
                 strand_id: payload.main_strand_id.to_string(),
-                binding_event_ref: binding_event_ref.clone(),
-                initial_exact_pair_generation_ref: Some(
-                    payload.initial_exact_pair_group_state_ref.to_string(),
-                ),
+                binding_event_ref: payload.initial_exact_pair_group_state_ref.clone(),
             };
-            // Binding and initial MLS Events each commit to one Realm in
-            // their outer scope. Never rehome either via a later snapshot.
             for previous in state.direct_conversation_welcome_bindings.values() {
-                if previous.realm_id == binding.realm_id {
-                    continue;
-                }
                 anyhow::ensure!(
-                    !(binding.binding_event_ref.is_some()
-                        && previous.binding_event_ref == binding.binding_event_ref)
-                        && previous.initial_exact_pair_generation_ref
-                            != binding.initial_exact_pair_generation_ref,
-                    "Direct founding Event already belongs to a different Realm"
+                    previous.realm_id == binding.realm_id || previous.binding_event_ref != binding.binding_event_ref,
+                    "Direct founding Commit already belongs to a different Realm"
                 );
             }
-            if let Some(previous) = state
-                .direct_conversation_welcome_bindings
-                .get(&binding.realm_id)
-            {
-                anyhow::ensure!(
-                    previous.strand_id == binding.strand_id
-                        && previous.initial_exact_pair_generation_ref
-                            == binding.initial_exact_pair_generation_ref
-                        && (previous.binding_event_ref.is_none()
-                            || binding.binding_event_ref.is_none()
-                            || previous.binding_event_ref == binding.binding_event_ref),
-                    "Direct binding cannot replace its original Event or founding coordinates"
-                );
-                if previous.binding_event_ref.is_some() || binding.binding_event_ref.is_none() {
-                    continue;
-                }
+            if let Some(previous) = state.direct_conversation_welcome_bindings.get(&binding.realm_id) {
+                anyhow::ensure!(previous == &binding, "Direct binding cannot replace its founding coordinates");
+                continue;
             }
             changed = true;
             state
@@ -2524,24 +2445,14 @@ impl FileArkretCryptoStore {
         &self,
         realm_id: &str,
     ) -> anyhow::Result<Option<EventId>> {
-        self.load()?
-            .direct_conversation_welcome_bindings
-            .get(realm_id)
-            .and_then(|binding| binding.binding_event_ref.as_deref())
-            .map(|reference| {
-                EventId::new(reference.to_owned()).map_err(|error| {
-                    anyhow::anyhow!("stored Direct Conversation binding is invalid: {error}")
-                })
-            })
-            .transpose()
+        Ok(self.load()?.direct_conversation_welcome_bindings.get(realm_id).map(|binding| binding.binding_event_ref.clone()))
     }
 
     pub fn realm_is_direct_conversation(&self, realm_id: &str) -> anyhow::Result<bool> {
         let state = self.load()?;
         Ok(state
             .direct_conversation_welcome_bindings
-            .get(realm_id)
-            .is_some_and(|binding| binding.binding_event_ref.is_some())
+            .contains_key(realm_id)
             || state.realm_policies.get(realm_id).is_some_and(|policy| {
                 matches!(
                     policy.source.as_str(),
@@ -2999,7 +2910,6 @@ impl FileArkretCryptoStore {
         let _guard = self.acquire_mutation()?;
         let mut state = self.load()?;
         let realm_id = scope.effective_scope_key()?;
-        self.require_creator_ready(scope)?;
         match scope {
             ScopeRef::Realm { realm_id: id }
                 if state.sidecar_content_strategies.contains_key(id) => {}
@@ -4039,7 +3949,7 @@ mod tests {
         ))
     }
 
-    fn direct_conversation_bound_payload(strand_id: &str) -> Value {
+    fn direct_conversation_binding_facts(strand_id: &str) -> Value {
         json!({
             "pair_key": format!("sha256:{}", "aa".repeat(32)),
             "unordered_participant_ids": [
@@ -4065,177 +3975,15 @@ mod tests {
         })
     }
 
-    // Host-projection fixture only: Garth owns signature/admission verification.
-    // These tests exercise which outer object the host consumes, not that verifier.
-    fn direct_projection_fixture(
-        kind: arkret::EventKind,
-        realm: &RealmId,
-        payload: Value,
-    ) -> garth::CommittedDelta {
-        let at =
-            arkret::canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-        let actor = serde_json::from_value(
-            direct_conversation_bound_payload(FIXTURE_STRAND.as_str())["unordered_participant_ids"]
-                [0]
-            .clone(),
-        )
-        .unwrap();
-        let event = arkret_wire::test_support::raw_event_for_actor_at(
-            kind.as_str(),
-            ScopeRef::Realm {
-                realm_id: realm.clone(),
-            },
-            actor,
-            payload,
-            at,
-        )
-        .unwrap();
-        let commit = arkret::StreamCommit {
-            commit_id: arkret::StreamCommitId::from_digest([3; 32]),
-
-            stream_ref: arkret::StreamRef::Realm {
-                realm_id: realm.clone(),
-            },
-            stream_position: 15,
-            previous_commit_ref: Some(arkret::StreamCommitId::from_digest([2; 32])),
-            event_ref: event.event_id.clone(),
-            governance_generation: 0,
-            authority_ref: arkret::StreamCommitAuthorityRef::GenesisOrChangeEvent(realm.event_id()),
-            committed_at: at,
-            producer_signer_fact_digest: None,
-            signature: arkret::DetachedObjectSignature {
-                verification_method: arkret::DidUrl::new("did:web:station.example#authority")
-                    .unwrap(),
-                created_at: at,
-                signature: arkret::Base64UrlString::new(arkret::base64url_encode([0_u8; 64]))
-                    .unwrap(),
-            },
-        };
-        garth::CommittedDelta {
-            view: arkret::CommittedEventView::Full(arkret::CommittedEventFullView {
-                event,
-                commit,
-            }),
-        }
-    }
-
-    #[test]
-    fn nested_message_content_cannot_install_or_replace_a_direct_binding() {
-        let home = tempfile::tempdir().unwrap();
-        let store = FileArkretCryptoStore::for_account(home.path(), "nested-bound", "agent");
-        store.ensure_created().unwrap();
-        let bound = direct_projection_fixture(
-            arkret::EventKind::DirectConversationBound,
-            &FIXTURE_REALM_B,
-            direct_conversation_bound_payload(FIXTURE_STRAND.as_str()),
-        );
-        for installed in [false, true] {
-            if installed {
-                assert_eq!(
-                    store
-                        .record_committed_direct_conversation_binding(&bound)
-                        .unwrap(),
-                    1
-                );
-            }
-            let before = std::fs::read(store.path()).unwrap();
-            for target in [&*FIXTURE_REALM_B, &*FIXTURE_REALM] {
-                let payload = direct_conversation_bound_payload(FIXTURE_STRAND.as_str());
-                for nested in [
-                    payload.clone(),
-                    json!({
-                        "kind":"ak.direct_conversation.bound", "event_id":FIXTURE_EVENT_13.as_str(), "payload":payload,
-                    }),
-                ] {
-                    let message = direct_projection_fixture(
-                        arkret::EventKind::MessageCreate,
-                        target,
-                        json!({
-                            "strand_id":FIXTURE_STRAND.as_str(),"track_name":"discussion",
-                            "content":{"kind":"ak.content.text","body":"untrusted extra","extra_binding":nested},
-                        }),
-                    );
-                    assert_eq!(
-                        store
-                            .record_committed_direct_conversation_binding(&message)
-                            .unwrap(),
-                        0
-                    );
-                    assert_eq!(std::fs::read(store.path()).unwrap(), before);
-                }
-            }
-        }
-        let reopened = FileArkretCryptoStore::for_account(home.path(), "nested-bound", "agent");
-        assert_eq!(
-            reopened
-                .direct_conversation_binding_event_ref(FIXTURE_REALM_B.as_str())
-                .unwrap(),
-            Some(bound.commit().event_ref.clone())
-        );
-        let mut wrong_commit = bound;
-        match &mut wrong_commit.view {
-            arkret::CommittedEventView::Full(full) => {
-                full.commit.event_ref = FIXTURE_EVENT_13.clone()
-            }
-            _ => unreachable!(),
-        }
-        let before = std::fs::read(store.path()).unwrap();
-        assert!(
-            store
-                .record_committed_direct_conversation_binding(&wrong_commit)
-                .is_err()
-        );
-        assert_eq!(std::fs::read(store.path()).unwrap(), before);
-    }
-
-    #[test]
-    fn direct_binding_event_must_match_its_realm_scope() {
-        let home = tempfile::tempdir().unwrap();
-        let store = FileArkretCryptoStore::for_account(home.path(), "carrier", "agent");
-        store.ensure_created().unwrap();
-        let original = std::fs::read(store.path()).unwrap();
-        let bound = direct_projection_fixture(
-            arkret::EventKind::DirectConversationBound,
-            &FIXTURE_REALM_B,
-            direct_conversation_bound_payload(FIXTURE_STRAND.as_str()),
-        );
-        for wrong_scope in [false, true] {
-            let mut delta = bound.clone();
-            let arkret::CommittedEventView::Full(full) = &mut delta.view else {
-                unreachable!();
-            };
-            if wrong_scope {
-                full.event.scope_ref = ScopeRef::Realm {
-                    realm_id: FIXTURE_REALM.clone(),
-                };
-            } else {
-                full.commit.stream_ref = arkret::StreamRef::Realm {
-                    realm_id: FIXTURE_REALM.clone(),
-                };
-            }
-            assert!(
-                store
-                    .record_committed_direct_conversation_binding(&delta)
-                    .is_err()
-            );
-            assert_eq!(std::fs::read(store.path()).unwrap(), original);
-        }
-    }
-
     #[test]
     fn replacement_runtime_restores_old_direct_binding_from_verified_current_cut() {
         let home = tempfile::tempdir().unwrap();
         let store = FileArkretCryptoStore::for_account(home.path(), "current", "new-runtime");
-        let payload: DirectConversationBoundPayload =
-            serde_json::from_value(direct_conversation_bound_payload(FIXTURE_STRAND.as_str()))
+        let payload: DirectConversationBindingFacts =
+            serde_json::from_value(direct_conversation_binding_facts(FIXTURE_STRAND.as_str()))
                 .unwrap();
         let actor = payload.unordered_participant_ids[1].clone();
-        let bound = direct_projection_fixture(
-            arkret::EventKind::DirectConversationBound,
-            &FIXTURE_REALM_B,
-            serde_json::to_value(&payload).unwrap(),
-        );
-        let binding_ref = bound.commit().event_ref.clone();
+        let binding_ref = payload.initial_exact_pair_group_state_ref.clone();
         let current = arkret::DirectConversationBindingCurrentValue {
             binding_event_ref: binding_ref.clone(),
             binding: payload.clone(),
@@ -4309,12 +4057,6 @@ mod tests {
             );
             assert_eq!(store.load().unwrap().generation, generation);
         }
-        assert_eq!(
-            store
-                .record_committed_direct_conversation_binding(&bound)
-                .unwrap(),
-            1
-        );
         let reopened = FileArkretCryptoStore::for_account(home.path(), "current", "new-runtime");
         assert_eq!(reopened.load().unwrap().generation, generation);
         assert_eq!(
@@ -4407,16 +4149,12 @@ mod tests {
             .save(&mut state)
             .expect("pending binding should persist");
 
-        let bound = direct_conversation_bound_payload(strand_id);
-        let committed = direct_projection_fixture(
-            arkret::EventKind::DirectConversationBound,
-            &FIXTURE_REALM_B,
-            bound,
-        );
-        let binding_event_ref = committed.commit().event_ref.as_str();
+        let bound = direct_conversation_binding_facts(strand_id);
+        let payload: DirectConversationBindingFacts = serde_json::from_value(bound).unwrap();
+        let binding_event_ref = payload.initial_exact_pair_group_state_ref.as_str();
         assert_eq!(
             store
-                .record_committed_direct_conversation_binding(&committed)
+                .record_direct_conversation_bindings(&FIXTURE_REALM_B, std::slice::from_ref(&payload))
                 .expect("typed Direct Conversation binding should persist"),
             1
         );
@@ -5163,7 +4901,7 @@ mod tests {
     ) -> arkret_wire::KeyPackageClaimAttestation {
         let now =
             arkret::canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-        let expires = now + jiff::SignedDuration::from_mins(10);
+        let expires = now + jiff::SignedDuration::from_mins(5);
         let request_id = arkret::base64url_encode(rand::random::<[u8; 16]>());
         let mut request = json!({
             "claim_request_token":request_id, "requester_account_id":requester.as_account_id(),

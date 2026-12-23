@@ -1240,7 +1240,6 @@ fn queued_message_matches_runtime(
     account: &ArkretAccountConfig,
     crypto_store: &FileArkretCryptoStore,
 ) -> anyhow::Result<bool> {
-    crypto_store.require_creator_ready(&event.scope_ref)?;
     if event.executed_by.is_some()
         || event.actor_id != arkret::ActorId::account(account.actor_account_id.clone())
     {
@@ -1833,7 +1832,6 @@ async fn handle_account_client_event(
                     updated_at: arkret_canonical::Timestamp::now(),
                 })?;
             }
-            crypto_store.record_committed_direct_conversation_binding(&delta)?;
             let accepted_ref = delta.committed_ref();
             let accepted_view = arkret::CommittedEventFullView {
                 event: event.clone(),
@@ -5493,6 +5491,7 @@ mod tests {
 
     fn make_account() -> ArkretAccountConfig {
         ArkretAccountConfig {
+            runtime_target: None,
             mode: savfox_channels::arkret::ArkretAccountMode::Agent,
             id: "support".into(),
             principal_id: "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG".into(),
@@ -5668,7 +5667,7 @@ mod tests {
         let head = presence_head_fixture();
         let pair_key = arkret::Hash::new(format!("sha256:{}", "12".repeat(32))).unwrap();
         let event = |byte| EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [byte; 32]);
-        let payload = arkret::DirectConversationBoundPayload {
+        let payload = arkret::DirectConversationBindingFacts {
             pair_key: pair_key.clone(),
             unordered_participant_ids: vec![
                 arkret::ActorId::account(account.actor_account_id.clone()),
@@ -5683,7 +5682,7 @@ mod tests {
             initial_exact_pair_group_state_ref: event(93),
         };
         let mut value = arkret::DirectConversationBindingCurrentValue {
-            binding_event_ref: event(94),
+            binding_event_ref: event(93),
             binding: payload,
         };
         let row = |value| arkret::CurrentState::Value {

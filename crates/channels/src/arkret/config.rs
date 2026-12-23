@@ -67,6 +67,7 @@ impl ArkretAccountMode {
 
 #[derive(Debug, Clone)]
 pub struct ArkretAccountConfig {
+    pub runtime_target: Option<arkret::AgentRuntimeTargetConfig>,
     pub mode: ArkretAccountMode,
     pub id: String,
     pub principal_id: String,
@@ -174,6 +175,7 @@ impl ArkretChannelConfig {
             "serviceId",
             "agentId",
             "principalControlRealmId",
+            "runtimeTarget",
             "keyRef",
             "verificationMethod",
             "authorizedEventRef",
@@ -382,7 +384,20 @@ impl ArkretChannelConfig {
             derive_agent_runtime_account_id(&config.id, &principal_id, service_id.as_str());
         let actor_account_id = AccountId::new(agent_id, service_id.clone());
         let controller_account_id = parse_controller_account_id(raw)?;
+        let runtime_target: arkret::AgentRuntimeTargetConfig =
+            serde_json::from_value(raw.get("runtimeTarget")?.clone()).ok()?;
+        if runtime_target.agent_account_id != actor_account_id
+            || runtime_target.controller_account_id != controller_account_id
+            || runtime_target.principal_control_realm_id != principal_control_realm_id
+            || runtime_target.station_base_url.trim_end_matches('/')
+                != base_url.trim_end_matches('/')
+            || Some(runtime_target.auth_base_url.as_str())
+                != raw.get("authBaseUrl").and_then(Value::as_str)
+        {
+            return None;
+        }
         let account = ArkretAccountConfig {
+            runtime_target: Some(runtime_target),
             mode: ArkretAccountMode::Agent,
             id: account_id,
             principal_id,
@@ -558,13 +573,18 @@ impl ArkretAccountConfig {
         arkret::AgentRuntimeTargetConfig,
         arkret::AgentRuntimeConnectionConfig,
     )> {
-        let target = arkret::AgentRuntimeTargetConfig {
-            station_base_url: station_base_url.to_owned(),
-            auth_base_url: self.auth_base_url.clone(),
-            agent_account_id: self.actor_account_id.clone(),
-            controller_account_id: self.controller_account_id.clone(),
-            principal_control_realm_id: self.principal_control_realm_id.clone(),
-        };
+        let target = self
+            .runtime_target
+            .clone()
+            .context("Missing controller enrollment target")?;
+        anyhow::ensure!(
+            target.station_base_url.trim_end_matches('/') == station_base_url.trim_end_matches('/')
+                && target.auth_base_url == self.auth_base_url
+                && target.agent_account_id == self.actor_account_id
+                && target.controller_account_id == self.controller_account_id
+                && target.principal_control_realm_id == self.principal_control_realm_id,
+            "Controller enrollment target changed"
+        );
         let approved = arkret::AgentRuntimeConnectionConfig {
             station_base_url: target.station_base_url.clone(),
             auth_base_url: target.auth_base_url.clone(),
@@ -1113,76 +1133,45 @@ pub async fn resolve_arkret_outbound_account_for_binding(
     Ok(Some((channel, account)))
 }
 
-/// Build and sign a target-bound `0940` `AgentRuntimeKeyClaim` from the local
-/// runtime key without attaching a recovery HPKE attestation.
-pub fn build_arkret_runtime_key_claim(
+/// Produce both domain-separated signatures with the same local runtime key.
+pub fn build_arkret_runtime_enrollment(
     account: &ArkretAccountConfig,
     now: Timestamp,
-) -> anyhow::Result<arkret_wire::AgentRuntimeKeyClaim> {
-    build_runtime_key_claim(account, now, None)
-}
-
-/// Build and sign a target-bound `0940` `AgentRuntimeKeyClaim`, attaching the
-/// local HPKE recovery recipient key from `savfox_home`.
-pub fn build_arkret_recoverable_runtime_key_claim(
-    account: &ArkretAccountConfig,
-    now: Timestamp,
-    savfox_home: &std::path::Path,
-) -> anyhow::Result<arkret_wire::AgentRuntimeKeyClaim> {
-    build_runtime_key_claim(account, now, Some(savfox_home))
-}
-
-/// Sign only an explicitly approved, owner-bound candidate. A claim alone
-/// cannot authorize an endpoint, and this proof never installs the certificate.
-pub fn sign_arkret_runtime_candidate(
-    account: &ArkretAccountConfig,
-    exchange: arkret_signatures::endpoint_auth::candidate::EndpointAgentCandidate,
     min_generation: u64,
-    now: Timestamp,
-) -> anyhow::Result<arkret_signatures::endpoint_auth::candidate::EndpointCapabilityCandidateProof> {
-    exchange.validate_exchange(now, min_generation)?;
+    home: Option<&std::path::Path>,
+) -> anyhow::Result<arkret::AgentRuntimeEnrollmentPackage> {
+    let target = account
+        .runtime_target
+        .as_ref()
+        .context("Missing runtime target")?;
     anyhow::ensure!(
-        exchange
-            .agent_key_scope
-            .actions
-            .iter()
-            .all(|action| account.has_requested_scope(action)),
-        "Agent candidate exceeds the locally requested actions"
+        target.controller_device_generation >= min_generation
+            && target
+                .proposed_key_scope
+                .actions
+                .iter()
+                .all(|a| account.has_requested_scope(a)),
+        "Controller generation or proposed scope differs from local authorization"
     );
-    let proposal = exchange.candidate;
-    let arkret_wire::EndpointSubject::OwnedAgentRuntime {
-        agent_id,
-        verification_method,
-        signing_key,
-        key_id,
-        ..
-    } = &proposal.endpoint_subject
-    else {
-        anyhow::bail!("An Agent can sign only its own runtime candidate");
-    };
-    let (did, fragment) = verification_method
-        .as_str()
-        .split_once('#')
-        .context("Missing runtime method fragment")?;
+    let now = arkret_canonical::normalize_timestamp_canonical(now);
+    let claim = build_runtime_key_claim(account, now, home)?;
+    let candidate = target.enrollment_candidate(&claim, now)?;
     let key = load_ed25519_signing_key(account.key_ref.as_ref().context("Missing runtime key")?)?;
     anyhow::ensure!(
-        proposal.account_id == account.controller_account_id
-            && proposal.account_id.station_id == account.actor_account_id.station_id
-            && agent_id == &account.actor_account_id.principal_id
-            && did.starts_with("did:key:")
-            && arkret_wire::project_did_to_core_id(&arkret_wire::Did::new(did)?)? == *agent_id
-            && account
-                .verification_method
-                .as_deref()
-                .is_none_or(|expected| expected == verification_method.as_str())
-            && fragment == key_id.as_str()
-            && signing_key.as_str() == arkret::base64url_encode(key.verifying_key().to_bytes())
-            && now < proposal.expires_at,
-        "Agent candidate owner, method, key or validity window differs from this runtime"
+        claim.public_key.key.as_str() == arkret::base64url_encode(key.verifying_key().to_bytes()),
+        "Runtime key changed while signing enrollment"
     );
-    let input = proposal.signing_input()?;
-    let signature = arkret_signatures::endpoint_auth::sign_endpoint_input(&input, &key.to_bytes())?;
-    Ok(proposal.with_candidate_pop(signature)?)
+    let input =
+        arkret_signatures::endpoint_auth::reconfirmation::candidate_pop_signing_input(&candidate)?;
+    let candidate_pop_signature =
+        arkret_signatures::endpoint_auth::sign_endpoint_input(&input, &key.to_bytes())?;
+    Ok(arkret::AgentRuntimeEnrollmentPackage {
+        agent_runtime_key_claim: claim,
+        endpoint_capability_candidate_pop: arkret::AgentRuntimeCandidatePop {
+            candidate,
+            candidate_pop_signature,
+        },
+    })
 }
 
 fn build_runtime_key_claim(
@@ -1252,6 +1241,13 @@ mod strict_tests {
                 "baseUrl": "https://arkret.example.org",
                 "serviceId": "ak:did_core:web:arkret.example.org",
                 "agentId": principal_id,
+                "runtimeTarget":{
+                    "agent_account_id":{"principal_id":principal_id,"station_id":"ak:did_core:web:arkret.example.org"},
+                    "controller_account_id":{"principal_id":"ak:did_core:web:controller.example","station_id":"ak:did_core:web:arkret.example.org"},
+                    "station_base_url":"https://arkret.example.org","account_authority_base_url":"https://account.example.org/",
+                    "principal_control_realm_id": RealmId::from_event_id(&arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256,[0x11;32])),
+                    "key_id":"runtime-1","controller_device_generation":1,"proposed_key_scope":{"actions":scope,"resources":[]}
+                },
                 "principalControlRealmId": RealmId::from_event_id(&arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [0x11; 32])),
                 "keyRef": {
                     "kind": "keyring",
@@ -1329,114 +1325,22 @@ mod strict_tests {
     }
 
     #[test]
-    fn runtime_candidate_requires_local_key_owner_method_generation_and_requested_actions() {
-        use arkret_signatures::endpoint_auth::candidate::{
-            EndpointAgentCandidate, EndpointCapabilityProposal,
-        };
+    fn enrollment_uses_frozen_target_and_local_runtime_key() {
         let account = account_with_retained_signer_evidence();
         let now = "2026-09-16T00:00:00.000Z".parse::<Timestamp>().unwrap();
-        let claim = build_runtime_key_claim(&account, now, None).unwrap();
-        let action = &account.requested_scope[0];
-        let selected = serde_json::from_value(json!({
-            "actions":[action], "resources":[{"kind":"operation","operation":action}]
-        }))
-        .unwrap();
-        let state = arkret::KeyState {
-            controller_account_id: account.controller_account_id.clone(),
-            agent_id: account.actor_account_id.principal_id.clone(),
-            principal_control_realm_id: account.principal_control_realm_id.clone(),
-            requested_scope: serde_json::from_value(json!({"actions":[],"resources":[]})).unwrap(),
-            active_authorizations: Default::default(),
-            current_signer_evidence: None,
-            current_key_authorization: None,
-            control_commit_id: arkret::StreamCommitId::from_digest([55; 32]),
-        };
-        let verified = garth::agent_runtime::verify_imported_agent_claim(
-            &serde_json::to_string(&claim).unwrap(),
-            &state,
-            &account.controller_account_id,
-            selected,
-            now,
-        )
-        .unwrap();
-        let proposal = EndpointCapabilityProposal {
-            account_id: account.controller_account_id.clone(),
-            device_generation: 3,
-            delegation_depth: 1,
-            issuer_device_id: arkret_wire::DeviceId::new(
-                "ak:device:01904100-0000-7000-8000-000000000006",
-            )
-            .unwrap(),
-            endpoint_subject: garth::agent_runtime::runtime_subject(&verified, &state, "runtime-1")
-                .unwrap(),
-            candidate_issued_at: now,
-            not_before: now,
-            expires_at: now + jiff::SignedDuration::from_hours(30 * 24),
-        };
-        let candidate = verified.candidate(&state, proposal, now).unwrap();
-        let exchange: EndpointAgentCandidate =
-            serde_json::from_slice(&serde_json::to_vec(candidate.request()).unwrap()).unwrap();
-        let proof = sign_arkret_runtime_candidate(&account, exchange.clone(), 3, now).unwrap();
-        proof.verify().unwrap();
-        assert_eq!(proof.proposal, exchange.candidate);
-        let reviewed = candidate
-            .review_response(&serde_json::to_string(&proof).unwrap(), now)
-            .unwrap();
-        let mut changed = state.clone();
-        changed.control_commit_id = arkret::StreamCommitId::from_digest([56; 32]);
-        assert!(reviewed.proof_for_issuance(&changed, now).is_err());
-        let proof = reviewed.proof_for_issuance(&state, now).unwrap().clone();
-        let issuer = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
-        let issuer_key = arkret_wire::Base64UrlString::new(arkret::base64url_encode(
-            issuer.verifying_key().to_bytes(),
-        ))
-        .unwrap();
-        let signature = arkret_signatures::endpoint_auth::sign_endpoint_input(
-            &proof
-                .issuer_signing_input(&exchange.candidate, now)
-                .unwrap(),
-            &issuer.to_bytes(),
-        )
-        .unwrap();
-        let certificate = proof
-            .finish(&exchange.candidate, now, &issuer_key, signature)
-            .unwrap();
-        let intent = reviewed.finish(&state, certificate, now).unwrap();
-        let intent = serde_json::to_value(intent).unwrap();
-        assert_eq!(intent["kind"], "ak.agent.key.authorize");
+        let package = build_arkret_runtime_enrollment(&account, now, 1, None).unwrap();
+        let claim = &package.agent_runtime_key_claim;
+        arkret::signatures::agent::verify_agent_runtime_key_claim(claim, now).unwrap();
         assert_eq!(
-            intent["payload"]["agent_key_scope"],
-            serde_json::to_value(verified.scope()).unwrap()
+            package.endpoint_capability_candidate_pop.candidate,
+            account
+                .runtime_target
+                .as_ref()
+                .unwrap()
+                .enrollment_candidate(claim, now)
+                .unwrap()
         );
-        assert_eq!(
-            intent["payload"]["expected_control_commit_id"],
-            serde_json::to_value(&state.control_commit_id).unwrap()
-        );
-        assert!(sign_arkret_runtime_candidate(&account, exchange.clone(), 4, now).is_err());
-        assert!(
-            sign_arkret_runtime_candidate(
-                &account,
-                exchange.clone(),
-                3,
-                now + jiff::SignedDuration::from_secs(901)
-            )
-            .is_err()
-        );
-        let mut other = account.clone();
-        other.verification_method =
-            Some("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#other".into());
-        assert!(sign_arkret_runtime_candidate(&other, exchange.clone(), 3, now).is_err());
-        other = account.clone();
-        other.requested_scope.clear();
-        assert!(sign_arkret_runtime_candidate(&other, exchange.clone(), 3, now).is_err());
-        other = account.clone();
-        other.controller_account_id = account.actor_account_id.clone();
-        assert!(sign_arkret_runtime_candidate(&other, exchange.clone(), 3, now).is_err());
-        other = account.clone();
-        other.key_ref = Some(ArkretKeyRef::InlineSeedBase64 {
-            value: STANDARD_NO_PAD.encode([38_u8; 32]),
-        });
-        assert!(sign_arkret_runtime_candidate(&other, exchange, 3, now).is_err());
+        assert!(build_arkret_runtime_enrollment(&account, now, 2, None).is_err());
     }
 
     #[test]
@@ -1548,6 +1452,11 @@ mod strict_tests {
             replacement_config.config["serviceId"].clone();
         replacement_config.config["verificationMethod"] =
             json!("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#replacement-runtime");
+        replacement_config.config["runtimeTarget"]["agent_account_id"]["station_id"] =
+            replacement_config.config["serviceId"].clone();
+        replacement_config.config["runtimeTarget"]["controller_account_id"] =
+            replacement_config.config["controllerAccountId"].clone();
+        replacement_config.config["runtimeTarget"]["key_id"] = json!("replacement-runtime");
         install_approved_evidence(&mut replacement_config);
         let replacement = ArkretChannelConfig::from_strict_agent_config(&replacement_config)
             .expect("replacement pairing parses");
@@ -1970,8 +1879,9 @@ mod strict_tests {
             .parse::<Timestamp>()
             .expect("now");
 
-        let claim =
-            build_arkret_runtime_key_claim(&parsed.accounts[0], now).expect("runtime key claim");
+        let claim = build_arkret_runtime_enrollment(&parsed.accounts[0], now, 1, None)
+            .expect("runtime enrollment")
+            .agent_runtime_key_claim;
 
         assert_eq!(
             arkret::canonical::format_timestamp_canonical(claim.proof_of_possession.created_at),
@@ -1998,7 +1908,9 @@ mod strict_tests {
             .parse::<Timestamp>()
             .expect("now");
 
-        let claim = build_arkret_runtime_key_claim(account, now).expect("claim");
+        let claim = build_arkret_runtime_enrollment(account, now, 1, None)
+            .expect("enrollment")
+            .agent_runtime_key_claim;
         let (_, claim_digest) =
             arkret_signatures::agent::verify_agent_runtime_key_claim(&claim, now)
                 .expect("claim verifies");

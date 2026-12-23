@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, ensure};
 use savfox_channels::arkret::{
-    ArkretChannelConfig, ArkretKeyRef, FileArkretCryptoStore, build_arkret_runtime_key_claim,
+    ArkretChannelConfig, ArkretKeyRef, FileArkretCryptoStore, build_arkret_runtime_enrollment,
     default_agent_runtime_scope, delete_ed25519_key_ref_from_keyring,
     get_or_generate_ed25519_key_ref_in_keyring,
 };
@@ -131,6 +131,7 @@ async fn run() -> Result<()> {
                 "authBaseUrl": auth_base_url,
                 "serviceId": service_id,
                 "agentId": agent_id,
+                "runtimeTarget": input["target"],
                 "principalControlRealmId": principal_control_realm_id,
                 "keyRef": key,
                 "controllerAccountId": controller,
@@ -157,24 +158,11 @@ async fn run() -> Result<()> {
                 .await?
                 .context("saved channel missing")?
         }
-        "load" | "lose_key" | "endpoint-candidate" => existing.context("worker channel missing")?,
+        "load" | "lose_key" => existing.context("worker channel missing")?,
         _ => anyhow::bail!("unknown owned binding worker operation"),
     };
     let parsed = ArkretChannelConfig::from_strict_agent_pairing_config(&config)?;
     let runtime = parsed.accounts.first().context("runtime account missing")?;
-    if operation == "endpoint-candidate" {
-        let exchange: savfox_channels::arkret::EndpointAgentCandidate =
-            serde_json::from_slice(&std::fs::read(home.join("endpoint-proposal.json"))?)?;
-        let generation = exchange.candidate.device_generation;
-        let proof = savfox_channels::arkret::sign_arkret_runtime_candidate(
-            runtime,
-            exchange,
-            generation,
-            arkret_canonical::Timestamp::now(),
-        )?;
-        std::fs::write(output, arkret::canonical::canonical_json_bytes(&proof)?)?;
-        return Ok(());
-    }
     if operation == "lose_key" {
         let key = runtime
             .key_ref
@@ -185,13 +173,19 @@ async fn run() -> Result<()> {
             "owned key was not deleted"
         );
         ensure!(
-            build_arkret_runtime_key_claim(runtime, arkret_canonical::Timestamp::now()).is_err(),
+            build_arkret_runtime_enrollment(runtime, arkret_canonical::Timestamp::now(), 1, None)
+                .is_err(),
             "runtime generated a replacement while the bound key was absent"
         );
         std::fs::write(output, b"{\"bound_key_missing_stopped_request\":true}")?;
         return Ok(());
     }
-    let claim = build_arkret_runtime_key_claim(runtime, arkret_canonical::Timestamp::now())?;
+    let claim = savfox_channels::arkret::build_arkret_runtime_enrollment(
+        runtime,
+        arkret_canonical::Timestamp::now(),
+        1,
+        None,
+    )?;
     std::fs::write(output, arkret::canonical::canonical_json_bytes(&claim)?)?;
     Ok(())
 }

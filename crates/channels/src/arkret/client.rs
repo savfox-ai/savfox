@@ -740,7 +740,6 @@ pub type ArkretAgentSessionProvider = SessionTransportProvider<
 /// endpoint or purpose (for example, an enrolled Agent runtime).
 #[derive(Debug, Clone)]
 pub enum ArkretMlsClaimEvidence {
-    JoinReceipt(Box<arkret_wire::MlsJoinAdmissionReceipt>),
     LeafAllocation(Box<arkret_wire::MlsLeafAllocation>),
     Independent,
 }
@@ -783,8 +782,8 @@ fn validate_mls_claim_request(request: &KeyPackagesClaimRequestBody) -> anyhow::
         )
     {
         anyhow::ensure!(
-            request.mls_join_admission_receipt.is_some() || request.leaf_allocation.is_some(),
-            "A Human Realm device claim needs its winning join receipt or private leaf allocation"
+            request.target_membership_commit_id.is_some(),
+            "A Human Realm device claim needs the accepted membership commit"
         );
     }
     Ok(())
@@ -799,10 +798,9 @@ pub fn build_mls_key_packages_claim_request(
     requester_authorization: PeerKeyPackageRequesterAuthorization,
     key_ref: &ArkretKeyRef,
 ) -> anyhow::Result<KeyPackagesClaimRequestBody> {
-    let (receipt, allocation) = match evidence {
-        ArkretMlsClaimEvidence::JoinReceipt(value) => (Some(value), None),
-        ArkretMlsClaimEvidence::LeafAllocation(value) => (None, Some(value)),
-        ArkretMlsClaimEvidence::Independent => (None, None),
+    let allocation = match evidence {
+        ArkretMlsClaimEvidence::LeafAllocation(value) => Some(value),
+        ArkretMlsClaimEvidence::Independent => None,
     };
     let mut request = KeyPackagesClaimRequestBody {
         claim_request_token: fields.claim_request_token,
@@ -828,7 +826,6 @@ pub fn build_mls_key_packages_claim_request(
         last_resort_allowed: fields.last_resort_allowed,
         service_binding,
         requester_authorization,
-        mls_join_admission_receipt: receipt,
         leaf_allocation: allocation,
     };
     validate_mls_claim_request(&request)?;

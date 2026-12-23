@@ -613,7 +613,7 @@ fn build_channel_types() -> Vec<ChannelTypeInfo> {
                     placeholder: "agent".into(),
                     secret: false,
                     required: true,
-                    help: "Agent consumes a local 0940 AgentRuntimeKeyClaim and verifies runtime-self. Applet exposes Savfox as a registered Arkret Applet endpoint.",
+                    help: "Agent consumes a local 0940 AgentRuntimeEnrollmentPackage and verifies runtime-self. Applet exposes Savfox as a registered Arkret Applet endpoint.",
                 },
                 ConfigField {
                     key: "baseUrl".into(),
@@ -649,7 +649,7 @@ fn build_channel_types() -> Vec<ChannelTypeInfo> {
                     placeholder: "ak:realm:01904100-0000-7000-8000-000000000001".into(),
                     secret: false,
                     required: false,
-                    help: "Control realm of the Agent principal bound into AgentRuntimeKeyClaim.",
+                    help: "Control realm of the Agent principal bound into AgentRuntimeEnrollmentPackage.",
                 },
                 ConfigField {
                     key: "deviceId".into(),
@@ -1560,7 +1560,7 @@ fn remember_arkret_scope_candidate(
     }
     // Keep the target that produced the local claim distinct from the
     // editable text fields and the later controller connection.
-    let target_key = field_value_key(channel_id, "__claimTarget");
+    let target_key = field_value_key(channel_id, "__enrollmentTarget");
     let target = json!([
         patch["baseUrl"],
         patch["authBaseUrl"],
@@ -1568,6 +1568,7 @@ fn remember_arkret_scope_candidate(
         patch["agentId"],
         patch["controllerAccountId"],
         patch["principalControlRealmId"],
+        patch["runtimeTarget"],
         patch["keyRef"]
     ])
     .to_string();
@@ -1741,6 +1742,7 @@ fn restore_arkret_derived_values(
         "keyRef",
         "trustedVerificationMethods",
         "managed_actor_authoring",
+        "runtimeTarget",
         "requestedScope",
         "signerResolutionEvidenceRef",
         "currentSignerEvidence",
@@ -2568,6 +2570,12 @@ fn apply_arkret_hidden_agent_runtime_values(
     values: &std::collections::HashMap<String, String>,
     patch: &mut Value,
 ) -> Result<(), String> {
+    if let Some(raw) = values
+        .get(&field_value_key(channel_id, "runtimeTarget"))
+        .filter(|v| !v.trim().is_empty())
+    {
+        patch["runtimeTarget"] = parse_json_config_field("Runtime Target", raw)?;
+    }
     if let Some(value) = values
         .get(&field_value_key(channel_id, "controllerAccountId"))
         .map(|value| value.trim())
@@ -2675,7 +2683,7 @@ fn validate_arkret_agent_runtime_request_inputs(
         .is_none_or(|object| object.is_empty())
     {
         return Err(
-            "Arkret agent mode needs a generated local runtime key. Sign AgentRuntimeKeyClaim so Savfox can generate it automatically."
+            "Arkret agent mode needs a generated local runtime key. Sign AgentRuntimeEnrollmentPackage so Savfox can generate it automatically."
                 .to_string(),
         );
     }
@@ -2840,20 +2848,10 @@ fn import_arkret_runtime_delivery(
     if let Some(raw) = read(values, "authorizationResult") {
         let approved: AgentRuntimeConnectionConfig = serde_json::from_str(&raw)
             .map_err(|e| format!("Invalid controller connection: {e}"))?;
-        let controller = read(values, "controllerAccountId")
-            .and_then(|s| serde_json::from_str::<arkret_wire::AccountId>(&s).ok())
-            .ok_or("Select an exact controller Account before importing approval.")?;
-        let target: AgentRuntimeTargetConfig = serde_json::from_value(json!({
-            "station_base_url": read(values, "baseUrl"),
-            "account_authority_base_url": read(values, "authBaseUrl"),
-            "agent_account_id": {
-                "station_id": read(values, "serviceId"),
-                "principal_id": read(values, "agentId"),
-            },
-            "controller_account_id": controller,
-            "principal_control_realm_id": read(values, "principalControlRealmId"),
-        }))
-        .map_err(|e| format!("Incomplete trusted Agent target: {e}"))?;
+        let target: AgentRuntimeTargetConfig = serde_json::from_str(
+            &read(values, "runtimeTarget").ok_or("Missing signed enrollment target")?,
+        )
+        .map_err(|e| format!("Invalid enrollment target: {e}"))?;
         approved
             .require_target(&target)
             .map_err(|e| e.to_string())?;
@@ -2937,7 +2935,7 @@ fn arkret_agent_is_bound(
             .is_some_and(|saved| saved == "true")
 }
 
-fn arkret_runtime_key_claim_can_sign(
+fn arkret_runtime_enrollment_can_sign(
     channel_id: &str,
     values: &std::collections::HashMap<String, String>,
 ) -> bool {
@@ -2947,6 +2945,7 @@ fn arkret_runtime_key_claim_can_sign(
     }
     let values = &fields;
     [
+        "runtimeTarget",
         "baseUrl",
         "authBaseUrl",
         "serviceId",
@@ -2972,7 +2971,7 @@ fn arkret_runtime_self_can_verify(
         return false;
     }
     let values = &fields;
-    arkret_runtime_key_claim_can_sign(channel_id, values)
+    arkret_runtime_enrollment_can_sign(channel_id, values)
         && [
             "keyRef",
             "verificationMethod",
@@ -3581,7 +3580,12 @@ mod tests {
             "controller_account_id": {"principal_id":"ak:did_core:web:owner.example","station_id":station},
             "principal_control_realm_id":"ak:realm:Ac1aCK8aQdnkYImvdH3DFjq4jDCP198pXYWCGzGuVyj5"
         });
-        values.insert(field_value_key(id, "runtimeTarget"), approved.to_string());
+        let mut target = approved.clone();
+        target["key_id"] = json!("runtime");
+        target["controller_device_generation"] = json!(1);
+        target["proposed_key_scope"] =
+            json!({"actions":["ak.self.agent.resource.get.v1"],"resources":[]});
+        values.insert(field_value_key(id, "runtimeTarget"), target.to_string());
         import_arkret_runtime_delivery(id, &mut values).unwrap();
         let fields = arkret_fields();
         values.insert(
@@ -3764,10 +3768,10 @@ mod tests {
     }
 
     #[test]
-    fn arkret_runtime_key_claim_can_sign_from_target_config_without_authorization_fields() {
+    fn arkret_runtime_enrollment_can_sign_from_target_config_without_authorization_fields() {
         let fields = arkret_fields();
         let mut values = default_channel_values("arkret", &fields);
-        insert_controller_account(&mut values);
+
         values.insert(
             field_value_key("arkret", "baseUrl"),
             "https://arkret.example.org".to_owned(),
@@ -3782,14 +3786,23 @@ mod tests {
         );
         values.insert(
             field_value_key("arkret", "principalControlRealmId"),
-            "ak:realm:01904100-0000-7000-8000-000000000001".to_owned(),
+            "ak:realm:Ac1aCK8aQdnkYImvdH3DFjq4jDCP198pXYWCGzGuVyj5".to_owned(),
         );
-        assert!(!arkret_runtime_key_claim_can_sign("arkret", &values));
+        assert!(!arkret_runtime_enrollment_can_sign("arkret", &values));
         values.insert(
             field_value_key("arkret", "authBaseUrl"),
             "https://auth.example/".into(),
         );
-        assert!(arkret_runtime_key_claim_can_sign("arkret", &values));
+        values.insert(field_value_key("arkret","runtimeTarget"),json!({
+            "agent_account_id":{"principal_id":"ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG","station_id":"ak:did_core:web:arkret.example.org"},
+            "controller_account_id":{"principal_id":"ak:did_core:web:controller.example","station_id":"ak:did_core:web:arkret.example.org"},
+            "station_base_url":"https://arkret.example.org",
+            "account_authority_base_url":"https://auth.example/",
+            "principal_control_realm_id":"ak:realm:Ac1aCK8aQdnkYImvdH3DFjq4jDCP198pXYWCGzGuVyj5",
+            "key_id":"runtime-1","controller_device_generation":1,
+            "proposed_key_scope":{"actions":["ak.self.agent.resource.get.v1"],"resources":[]}
+        }).to_string());
+        assert!(arkret_runtime_enrollment_can_sign("arkret", &values));
         assert!(!arkret_runtime_self_can_verify("arkret", &values));
         values.insert(
             field_value_key("arkret", "keyRef"),
