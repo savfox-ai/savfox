@@ -2069,8 +2069,7 @@ pub(crate) async fn handle_channels_arkret_generate_runtime_key_ref(
     parameters: &Value,
     channel: &Arc<GatewayChannel>,
 ) -> RpcResult {
-    let _ = channel;
-    let keyring_account = arkret_runtime_key_account(parameters)
+    let keyring_account = arkret_runtime_key_account(parameters, &channel.config().savfox_home)
         .map_err(|message| (INVALID_REQUEST, message.to_owned()))?;
     let source_key_ref = parameters
         .get("key_ref")
@@ -2111,7 +2110,10 @@ pub(crate) async fn handle_channels_arkret_generate_runtime_key_ref(
 }
 
 #[cfg(feature = "arkret")]
-fn arkret_runtime_key_account(parameters: &Value) -> Result<String, &'static str> {
+fn arkret_runtime_key_account(
+    parameters: &Value,
+    home: &std::path::Path,
+) -> Result<String, &'static str> {
     if parameters.get("pairing_request_id").is_some()
         || parameters.get("pairingRequestId").is_some()
     {
@@ -2127,8 +2129,14 @@ fn arkret_runtime_key_account(parameters: &Value) -> Result<String, &'static str
     if arkret_canonical::ed25519_pubkey_to_did_key_multibase(&public) != key {
         return Err("Non-canonical Arkret Agent birth identity");
     }
-    // Preserve the existing keyring name for the exact authorized target.
-    Ok(format!("runtime-ak-did_core-key-{key}"))
+    // The OS vault is shared by all gateways of one user. A second home must
+    // never adopt a stopped gateway's signing key as a replacement endpoint.
+    // Explicit saved key references continue to resolve under their own names.
+    let home = home
+        .canonicalize()
+        .map_err(|_| "Cannot resolve Savfox home")?;
+    let namespace = arkret_canonical::sha256_hex(home.as_os_str().as_encoded_bytes());
+    Ok(format!("runtime-{namespace}-ak-did_core-key-{key}"))
 }
 
 fn matrix_test_channel_config(
@@ -3304,9 +3312,18 @@ mod tests {
     fn arkret_runtime_key_account_requires_the_exact_agent_without_pairing_handles() {
         let key = "z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG";
         let id = format!("ak:did_core:key:{key}");
+        let old = tempfile::tempdir().unwrap();
+        let new = tempfile::tempdir().unwrap();
+        let params = json!({"agent_id": id});
+        let account = arkret_runtime_key_account(&params, old.path()).unwrap();
+        assert!(account.ends_with(&format!("-ak-did_core-key-{key}")));
         assert_eq!(
-            arkret_runtime_key_account(&json!({"agent_id": id})).unwrap(),
-            format!("runtime-ak-did_core-key-{key}")
+            account,
+            arkret_runtime_key_account(&params, &old.path().join(".")).unwrap()
+        );
+        assert_ne!(
+            account,
+            arkret_runtime_key_account(&params, new.path()).unwrap()
         );
         for params in [
             json!({}),
@@ -3316,7 +3333,7 @@ mod tests {
             json!({"agent_id": id, "pairing_request_id": "retired"}),
             json!({"agent_id": id, "pairingRequestId": "retired"}),
         ] {
-            assert!(arkret_runtime_key_account(&params).is_err());
+            assert!(arkret_runtime_key_account(&params, old.path()).is_err());
         }
     }
 
