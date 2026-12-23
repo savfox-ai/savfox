@@ -103,15 +103,8 @@ just help          # list all recipes
 
 ## Container images
 
-Pull `ghcr.io/savfox-ai/savfox:edge` for Linux amd64 or arm64.
-The current `main` commit publishes `:main` and `:edge`. Each build also
-publishes `:sha-<full-commit>`. A published GitHub Release such as `v1.2.3`
-gets `:1.2.3`. Only the highest stable SemVer marked latest on GitHub can
-update `:latest`. Use `:edge` before the first stable release and pin a digest
-for reproducible deployments.
-
-Local builds with `scripts/docker/build.sh` default to `:local`. Use an explicit
-test tag with `--push`. The release workflows manage the floating tags.
+Build images locally with `scripts/docker/build.sh`. The default tag is `:local`.
+To publish manually, specify `--registry`, `--tag` and `--push`.
 
 ## Documentation
 

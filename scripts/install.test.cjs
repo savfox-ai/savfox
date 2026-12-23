@@ -24,11 +24,11 @@ function run(script, env = {}) {
 }
 
 for (const [system, arch, target, ext] of [
-  ['Linux', 'x86_64', 'x86_64-unknown-linux-gnu', 'tar.gz'],
-  ['Linux', 'aarch64', 'aarch64-unknown-linux-gnu', 'tar.gz'],
-  ['Darwin', 'x86_64', 'x86_64-apple-darwin', 'tar.gz'],
-  ['Darwin', 'arm64', 'aarch64-apple-darwin', 'tar.gz'],
-  ['MINGW64_NT', 'x86_64', 'x86_64-pc-windows-msvc', 'zip'],
+  ['Linux', 'x86_64', 'linux-x86_64-gnu', 'tar.gz'],
+  ['Linux', 'aarch64', 'linux-aarch64-gnu', 'tar.gz'],
+  ['Darwin', 'x86_64', 'macos-x86_64', 'tar.gz'],
+  ['Darwin', 'arm64', 'macos-aarch64', 'tar.gz'],
+  ['MINGW64_NT', 'x86_64', 'windows-x86_64-msvc', 'zip'],
 ]) {
   test(`installer selects release target ${target}`, () => {
     const result = run(`uname() { if [ "$1" = -s ]; then echo ${system}; else echo ${arch}; fi; }; detect_platform; get_download_url 0.3.1`);
@@ -43,11 +43,11 @@ test('latest follows the effective URL and keeps diagnostics out of the URL', ()
       [ "\${@: -1}" = '%{url_effective}' ] || return 9
       echo https://github.com/savfox-ai/savfox/releases/tag/v0.3.1
     }
-    TARGET=x86_64-unknown-linux-gnu; ARCHIVE_EXT=tar.gz
+    RELEASE_PLATFORM=linux-x86_64-gnu; ARCHIVE_EXT=tar.gz
     get_download_url latest
   `);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout.trim(), 'https://github.com/savfox-ai/savfox/releases/download/v0.3.1/savfox-v0.3.1-x86_64-unknown-linux-gnu.tar.gz');
+  assert.equal(result.stdout.trim(), 'https://github.com/savfox-ai/savfox/releases/download/v0.3.1/savfox-v0.3.1-linux-x86_64-gnu.tar.gz');
   assert.match(result.stderr, /Latest version: v0.3.1/);
 });
 
@@ -68,7 +68,7 @@ test('unsupported Windows ARM64 fails before attempting a download', () => {
   assert.match(result.stderr, /No release binary/);
 });
 
-for (const scenario of ['valid', 'mismatch', 'missing-checksum', 'missing-archive']) {
+for (const scenario of ['valid', 'legacy', 'mismatch', 'missing-checksum', 'missing-archive']) {
   test(`installation verifies the downloaded archive: ${scenario}`, () => {
     const dir = fs.mkdtempSync(path.join(tempRoot, 'savfox-install-'));
     try {
@@ -80,16 +80,20 @@ for (const scenario of ['valid', 'mismatch', 'missing-checksum', 'missing-archiv
         if command -v sha256sum >/dev/null; then sha256sum "$fixture/release.tar.gz"; else shasum -a 256 "$fixture/release.tar.gz"; fi > "$fixture/checksum"
         if [ "$SCENARIO" = mismatch ]; then printf '%064d archive\\n' 0 > "$fixture/checksum"; fi
         download() {
+          if [ "$SCENARIO" = legacy ]; then
+            [[ "$1" == */savfox-v0.3.1-x86_64-unknown-linux-gnu.tar.gz* ]] || return 1
+          fi
           case "$1" in
             *.sha256) [ "$SCENARIO" != missing-checksum ] && cp "$fixture/checksum" "$2" ;;
             *) [ "$SCENARIO" != missing-archive ] && cp "$fixture/release.tar.gz" "$2" ;;
           esac
         }
         INSTALL_DIR="$fixture/installed"; BINARY_NAME=savfox; ARCHIVE_EXT=tar.gz
-        install https://example.test/release.tar.gz
+        RELEASE_PLATFORM=linux-x86_64-gnu; LEGACY_TARGET=x86_64-unknown-linux-gnu
+        install https://example.test/savfox-v0.3.1-linux-x86_64-gnu.tar.gz
       `, { FIXTURE_DIR: dir, SCENARIO: scenario });
       const installed = path.join(dir, 'installed', 'savfox');
-      if (scenario === 'valid') {
+      if (scenario === 'valid' || scenario === 'legacy') {
         assert.equal(result.status, 0, result.stderr);
         assert.match(fs.readFileSync(installed, 'utf8'), /fixture-savfox/);
       } else {

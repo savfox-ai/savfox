@@ -52,9 +52,18 @@ detect_platform() {
     ARCH="${arch}"
 
     case "${os}/${arch}" in
-        linux/*) TARGET="${arch}-unknown-linux-gnu" ;;
-        darwin/*) TARGET="${arch}-apple-darwin" ;;
-        windows/x86_64) TARGET="x86_64-pc-windows-msvc" ;;
+        linux/*)
+            LEGACY_TARGET="${arch}-unknown-linux-gnu"
+            RELEASE_PLATFORM="linux-${arch}-gnu"
+            ;;
+        darwin/*)
+            LEGACY_TARGET="${arch}-apple-darwin"
+            RELEASE_PLATFORM="macos-${arch}"
+            ;;
+        windows/x86_64)
+            LEGACY_TARGET="x86_64-pc-windows-msvc"
+            RELEASE_PLATFORM="windows-${arch}-msvc"
+            ;;
         *) error "No release binary for ${os}/${arch}"; return 1 ;;
     esac
 
@@ -89,7 +98,7 @@ get_download_url() {
         return 1
     fi
     [[ "$version" == v* ]] || version="v${version}"
-    local filename="savfox-${version}-${TARGET}.${ARCHIVE_EXT}"
+    local filename="savfox-${version}-${RELEASE_PLATFORM}.${ARCHIVE_EXT}"
     echo "${base_url}/download/${version}/${filename}"
 }
 
@@ -114,7 +123,12 @@ install() (
 
     info "Downloading from ${url}..."
 
-    download "$url" "${tmpdir}/savfox-archive" || return 1
+    if ! download "$url" "${tmpdir}/savfox-archive"; then
+        # Older releases used the Rust target triple in the filename.
+        url="${url/%$RELEASE_PLATFORM.$ARCHIVE_EXT/$LEGACY_TARGET.$ARCHIVE_EXT}"
+        info "Trying legacy archive ${url}..."
+        download "$url" "${tmpdir}/savfox-archive" || return 1
+    fi
     download "${url}.sha256" "${tmpdir}/savfox-archive.sha256" || return 1
 
     local expected actual checksum_filename
