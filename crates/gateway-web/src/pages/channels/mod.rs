@@ -2823,7 +2823,7 @@ fn import_arkret_runtime_delivery(
             .ok_or("Select an exact controller Account before importing approval.")?;
         let target: AgentRuntimeTargetConfig = serde_json::from_value(json!({
             "station_base_url": read(values, "baseUrl"),
-            "auth_base_url": read(values, "authBaseUrl"),
+            "account_authority_base_url": read(values, "authBaseUrl"),
             "agent_account_id": {
                 "station_id": read(values, "serviceId"),
                 "principal_id": read(values, "agentId"),
@@ -3554,14 +3554,14 @@ mod tests {
         values.insert(field_value_key(id, "serviceId"), station.into());
         let mut approved = json!({
             "station_base_url": "https://station.example/a/",
-            "auth_base_url": "https://auth.example/b/",
+            "account_authority_base_url": "https://auth.example/b/",
             "agent_account_id": {"principal_id":"ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG","station_id":station},
             "controller_account_id": {"principal_id":"ak:did_core:web:owner.example","station_id":station},
             "principal_control_realm_id":"ak:realm:Ac1aCK8aQdnkYImvdH3DFjq4jDCP198pXYWCGzGuVyj5"
         });
         values.insert(field_value_key(id, "runtimeTarget"), approved.to_string());
         import_arkret_runtime_delivery(id, &mut values).unwrap();
-        approved["authorized_event_ref"] =
+        approved["authorized_event_id"] =
             json!("ak:event:ARTzU1T6HTPffn8VGBicK6XWx4KIC4PXvv0NX-EMSj4G");
         approved["authority_commit_id"] = json!(arkret_wire::StreamCommitId::from_digest([9; 32]));
         approved["verification_method"] =
@@ -3573,7 +3573,15 @@ mod tests {
             json!({"nested":approved}).to_string(),
             approved
                 .to_string()
-                .replacen('{', r#"{"auth_base_url":"https://auth.example/b/","#, 1),
+                .replace("authorized_event_id", "authorized_event_ref"),
+            approved
+                .to_string()
+                .replace("account_authority_base_url", "auth_base_url"),
+            approved.to_string().replacen(
+                '{',
+                r#"{"account_authority_base_url":"https://auth.example/b/","#,
+                1,
+            ),
             approved.to_string().replace("/b/", "/c/"),
         ] {
             values.insert(key.clone(), invalid);
