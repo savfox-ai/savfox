@@ -1055,6 +1055,20 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
         &peek_ambient_messages(&gateway_channel.config().savfox_home, &tracked.session_id).await,
     );
     let effective_prompt = prepend_ambient_context(&effective_prompt, ambient_context.as_deref());
+    #[cfg(feature = "arkret")]
+    let effective_prompt = start_meta
+        .arkret_history
+        .as_ref()
+        .filter(|_| !arkret_private_source)
+        .zip(arkret_binding.as_ref())
+        .and_then(|(history, binding)| {
+            history.prompt(
+                &binding.conversation,
+                start_meta.remote_event_id.as_deref(),
+                &effective_prompt,
+            )
+        })
+        .unwrap_or(effective_prompt);
     // Set up streaming for channels that support progressive message editing.
     // Supported: Telegram, Discord, Slack, Mattermost, Feishu/Lark, DingTalk.
     use super::channel_stream::{

@@ -182,7 +182,7 @@ impl FileArkretCryptoStore {
             }))
     }
 
-    fn retained_history_key(
+    pub(crate) fn retained_history_key(
         &self,
         input: &super::super::ArkretEventContent,
     ) -> anyhow::Result<Option<RetainedHistoryContentKey>> {
@@ -246,7 +246,7 @@ impl FileArkretCryptoStore {
         Ok(())
     }
 
-    pub(super) fn decrypt_retained_history(
+    pub(crate) fn decrypt_retained_history(
         &self,
         reference: &CommittedEventRef,
         input: &super::super::ArkretEventContent,

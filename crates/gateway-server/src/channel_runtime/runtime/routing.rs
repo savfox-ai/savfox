@@ -47,6 +47,8 @@ pub(crate) struct StartThreadMeta {
     pub remote_strand_id: Option<String>,
     #[cfg(feature = "arkret")]
     pub remote_stream_ref: Option<arkret::StreamRef>,
+    #[cfg(feature = "arkret")]
+    pub arkret_history: Option<crate::channel_runtime::arkret::GrantedHistory>,
     pub remote_event_id: Option<String>,
     pub remote_agent_did: Option<String>,
     pub delivery_mode: Option<String>,

@@ -21,6 +21,82 @@ fn reference(full: &arkret::CommittedEventFullView) -> CommittedEventRef {
 }
 
 impl ArkretHttpClient {
+    /// Open granted bodies for this conversation without replaying old MLS
+    /// messages through the live ratchet or recording delivery acknowledgments.
+    pub async fn granted_conversation_history(
+        &self,
+        store: &FileArkretCryptoStore,
+        account: &super::ArkretAccountConfig,
+        cut: &CommittedEventRef,
+        strand: &str,
+        rows: &[arkret::Event],
+    ) -> anyhow::Result<Vec<(EventId, serde_json::Value)>> {
+        let Some(end) = rows.iter().position(|event| event.event_id == cut.event_id) else {
+            return Ok(Vec::new());
+        };
+        let mut changed = std::collections::BTreeSet::new();
+        for event in rows {
+            match event.kind {
+                arkret::EventKind::MessageRevise => {
+                    changed.insert(event.as_message_revise()?.message_id);
+                }
+                arkret::EventKind::MessageRedact => {
+                    changed.insert(event.as_message_redact()?.message_id);
+                }
+                _ => {}
+            }
+        }
+        let mut selected = Vec::new();
+        for event in rows[..end].iter().rev() {
+            if event.kind != arkret::EventKind::MessageCreate
+                || event.stream_ref()? != cut.stream_ref
+                || changed.contains(&arkret_wire::MessageId::from_event_id(&event.event_id))
+            {
+                continue;
+            }
+            let message = event.as_message_create()?;
+            if message.strand_id.as_str() == strand && message.encrypted_content.is_some() {
+                selected.push(event.clone());
+                if selected.len() == 128 {
+                    break;
+                }
+            }
+        }
+        selected.reverse();
+        self.recover_ordinary_history(store, account, cut, &selected)
+            .await?;
+        let source = self.own_station()?;
+        let mut opened = Vec::new();
+        for event in selected {
+            let envelope = event
+                .as_message_create()?
+                .encrypted_content
+                .context("missing historical message body")?;
+            let input = crate::arkret::ArkretEventContent::from_original(&event, &envelope)?;
+            if store.retained_history_key(&input)?.is_none() {
+                continue;
+            }
+            let original = garth::own_station_results::read_window_dependency_by_event_id(
+                source,
+                &event.event_id,
+            )
+            .await?;
+            let full = original.full()?;
+            anyhow::ensure!(
+                full.event == event
+                    && full.commit.stream_ref == cut.stream_ref
+                    && full.commit.stream_position < cut.stream_position,
+                "granted history differs from the accepted conversation prefix"
+            );
+            if let Some(body) = store.decrypt_retained_history(&reference(full), &input)? {
+                opened.push((event.event_id, body));
+            }
+            original.session()?;
+        }
+        source.check_session()?;
+        Ok(opened)
+    }
+
     /// Scan rows are hints only. Each grant and selected original is admitted
     /// again through the live native read boundary before any key is retained.
     pub async fn recover_ordinary_history(
