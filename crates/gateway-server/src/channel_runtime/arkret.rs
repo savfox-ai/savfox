@@ -1066,6 +1066,14 @@ async fn verified_realm_presence_head(
             account,
         );
     }
+    verified_public_interaction_head(http, account, realm_id).await
+}
+
+async fn verified_public_interaction_head(
+    http: &ArkretHttpClient,
+    account: &ArkretAccountConfig,
+    realm_id: &RealmId,
+) -> anyhow::Result<Option<arkret::CommitStreamHead>> {
     let outcome = garth::own_station_results::read_own_station_agent_interaction(
         http.own_station()?,
         realm_id,
@@ -1386,6 +1394,18 @@ async fn check_message_route(
             "private route authority mismatch"
         );
     }
+    let direct = store.realm_is_direct_conversation(realm.as_str())?;
+    if scope.realm_id() == Some(realm) && !direct {
+        // The reply session may cover only the Strand. Re-read the current
+        // interaction with the independent Realm reader, including on replay.
+        let reader = client.for_realm(realm).await?;
+        anyhow::ensure!(
+            verified_public_interaction_head(&reader, account, realm)
+                .await?
+                .is_some(),
+            "shared Agent execution authority is unavailable"
+        );
+    }
     if let Some(observation) = client.participation_observation()? {
         anyhow::ensure!(
             observed_message_selection(
@@ -1408,23 +1428,28 @@ async fn check_message_route(
         client.require_reply_strand(strand)?;
         return Ok(());
     }
-    // Opaque issuance supplies no private overlay. Owner Direct has its own
-    // authenticated pair and main Strand. Final admission still checks current.
+    // Opaque grants carry no private participation overlay. Bind the target
+    // to this Realm's verified snapshot. Direct also requires the owner pair.
     anyhow::ensure!(
-        matches!(scope, arkret::ScopeRef::Realm { realm_id } if realm_id == realm)
-            && store.realm_is_direct_conversation(realm.as_str())?,
+        matches!(scope, arkret::ScopeRef::Realm { realm_id } if realm_id == realm),
         "Agent route requires verified execution authority"
     );
-    let (snapshot, _) = governance::verified_scope_snapshot(client, realm).await?;
+    let reader = client.for_realm(realm).await?;
+    let (snapshot, _) = governance::verified_scope_snapshot(&reader, realm).await?;
     let entries = &snapshot.current_state_entries;
-    let main = owner_direct_main_strand(entries, account)?
-        .context("Direct reply has no accepted owner pair")?;
+    if direct {
+        let main = owner_direct_main_strand(entries, account)?
+            .context("Direct reply has no accepted owner pair")?;
+        if &main == strand {
+            return Ok(());
+        }
+    }
     // verified_scope_snapshot binds every current selector to this Realm.
     anyhow::ensure!(
-        &main == strand || entries.iter().any(|entry| matches!(entry,
+        entries.iter().any(|entry| matches!(entry,
             arkret::CurrentState::Value { selector: arkret::CurrentSelector::Strand { strand_id }, .. }
                 if strand_id == strand)),
-        "Direct reply Chat is outside its accepted Realm"
+        "reply Chat is outside its accepted Realm"
     );
     Ok(())
 }
@@ -5016,19 +5041,6 @@ pub(crate) async fn send_to_arkret_account(
         &account.id,
         ACCOUNT_EVENT_DEDUPE_MAX,
     )?;
-    if private_route.is_none() && !crypto_store.realm_is_direct_conversation(realm_id)? {
-        let current = garth::own_station_results::read_own_station_agent_interaction(
-            client.own_station()?,
-            &realm_id_typed,
-            &account.actor_account_id,
-        )
-        .await?
-        .into_value()?;
-        if !matches!(current, arkret::exact_current_state::ExactCurrentStateReadResponseBody::Present { current_state: arkret::exact_current_state::ExactCurrentState::AgentInteraction(entry), .. } if entry.value.controller_account_id == account.controller_account_id && entry.value.interaction_mode == arkret::AgentInteractionMode::Public)
-        {
-            anyhow::bail!("shared Agent execution authority is unavailable");
-        }
-    }
     let conversation = crate::arkret_delivery::RemoteConversationKey {
         private_exchange: private_route.is_some(),
         channel_config_id: channel.id.clone(),

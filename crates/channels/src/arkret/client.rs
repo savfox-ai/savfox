@@ -346,6 +346,18 @@ fn content_actions_cover(actions: &[String], reply_strand: Option<&StrandId>) ->
     }
 }
 
+fn reply_selector<'a>(
+    scope: &arkret::ScopeRef,
+    realm: &RealmId,
+    strand: &'a StrandId,
+    realm_actions: &[String],
+) -> Option<&'a StrandId> {
+    // A narrower resource may have an independent grant. Never widen or
+    // refresh the Realm reader into a writer, or reuse it for private replies.
+    (scope.realm_id() != Some(realm) || !content_actions_cover(realm_actions, Some(strand)))
+        .then_some(strand)
+}
+
 fn mint_agent_session_refresh_proof(
     state: &SessionGrantState,
     agent_key_authorization_ref: &EventId,
@@ -1349,25 +1361,32 @@ impl ArkretHttpClient {
         self.for_realm(&project).await
     }
 
-    /// Use a separate signed Strand intent for private replies. A cached Realm
-    /// read credential cannot be refreshed into a Strand write credential.
+    /// A private reply or a Strand-only grant needs a separate signed intent.
     pub async fn for_message_route(
         &self,
         scope: &arkret::ScopeRef,
         realm: &RealmId,
         strand: &StrandId,
     ) -> anyhow::Result<Self> {
+        let reader = self.for_realm(realm).await?;
         anyhow::ensure!(
-            &self
-                .for_realm(realm)
-                .await?
+            &reader
                 .project_for_stream(&arkret::StreamRef::from_scope(scope, None)?)
                 .await?
                 == realm,
             "message scope has a different project"
         );
-        let reply_strand = (scope.realm_id() != Some(realm)).then_some(strand);
-        self.for_content(realm, reply_strand).await
+        let state = reader
+            .session_provider
+            .as_ref()
+            .context("Agent content provider is unavailable")?
+            .session()
+            .current_state()
+            .context("Agent Realm session is unavailable")?;
+        match reply_selector(scope, realm, strand, &state.granted_scope) {
+            Some(target) => self.for_content(realm, Some(target)).await,
+            None => Ok(reader),
+        }
     }
 
     async fn for_content(
@@ -1473,10 +1492,19 @@ impl ArkretHttpClient {
         }
         let scoped = self.for_stream(&event.stream_ref()?).await?;
         if event.kind == "ak.message.create" {
+            use arkret::EventPayloadExt as _;
+            let realm = event.require_realm_id()?;
             anyhow::ensure!(
-                scoped.content_project()? == &event.require_realm_id()?,
+                scoped.content_project()? == &realm,
                 "private message requires an open verified request"
             );
+            return scoped
+                .for_message_route(
+                    &event.scope_ref,
+                    &realm,
+                    &event.as_message_create()?.strand_id,
+                )
+                .await;
         }
         Ok(scoped)
     }
@@ -3066,6 +3094,42 @@ mod tests {
         other.account_id.principal_id = DidCoreId::new("ak:did_core:web:other.example").unwrap();
         assert!(factory.refresh_options(&other, &fallback).is_err());
         assert!(factory.build(&other).is_err());
+    }
+
+    #[test]
+    fn reply_uses_a_distinct_signed_strand_when_realm_grant_is_narrowed() {
+        let factory = content_test_factory();
+        let realm = RealmId::new("ak:realm:AY789mrKRCQEVlbVgiTgLdjVO5oCMJiUCrF-D-JlRNxI").unwrap();
+        let scope = arkret::ScopeRef::Realm {
+            realm_id: realm.clone(),
+        };
+        let strand =
+            StrandId::new("ak:strand:AT_TSQZlyY7Fu85J33nzo3fSau9RjJOeu21RspghP1gC").unwrap();
+        let mut actions = vec![
+            "ak.event.read".to_owned(),
+            arkret::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1.to_owned(),
+        ];
+        let selector = reply_selector(&scope, &realm, &strand, &actions);
+        assert_eq!(selector, Some(&strand));
+        assert!(!content_actions_cover(&actions, selector));
+        let arkret::SessionGrantRequestBody::Agent(request) =
+            factory.fresh_content_request(&realm, selector).unwrap()
+        else {
+            panic!("Agent issue required")
+        };
+        request.validate().unwrap();
+        assert!(request.agent_scope_request.realm_ids.is_empty());
+        assert_eq!(
+            request.agent_scope_request.strand_ids.as_slice(),
+            std::slice::from_ref(&strand)
+        );
+        actions.push("ak.message.create".to_owned());
+        assert_eq!(reply_selector(&scope, &realm, &strand, &actions), None);
+        actions.remove(1);
+        assert_eq!(
+            reply_selector(&scope, &realm, &strand, &actions),
+            Some(&strand)
+        );
     }
 
     #[test]
