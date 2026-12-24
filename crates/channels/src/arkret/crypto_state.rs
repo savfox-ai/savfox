@@ -1555,6 +1555,10 @@ impl FileArkretCryptoStore {
         records: &[MlsKeyPackageRecord],
         outcome: &arkret::KeyPackagesUploadResponseBody,
     ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            outcome.accepted_count as usize == records.len(),
+            "KeyPackage receipt does not acknowledge the full upload batch"
+        );
         let accepted_refs = garth::mls::key_package::accepted_key_package_refs(records, outcome)?;
         let _guard = self.acquire_mutation()?;
         let mut state = self.load()?;
@@ -4433,43 +4437,27 @@ mod tests {
                 .len(),
             9
         );
-        let partial = arkret::KeyPackagesUploadResponseBody {
-            accepted_count: 8,
-            keypackage_refs: accepted[..8].to_vec(),
-            rejections: Default::default(),
-        };
-        // A response from another batch must leave even the matching prefix pending.
-        assert!(
-            reopened
-                .confirm_key_package_uploads(&pending[1..], &partial)
-                .is_err()
-        );
-        assert_eq!(
-            store
-                .pending_key_package_uploads(&initial.endpoint)
-                .unwrap()
-                .len(),
-            9
-        );
+        let partial = serde_json::from_value(serde_json::json!({
+            "accepted_count": 8,
+            "keypackage_refs": &accepted[..8],
+        }))
+        .unwrap();
+        // Neither a foreign receipt nor a matching prefix can settle this batch.
+        for records in [&pending[1..], &pending[..]] {
+            assert!(
+                reopened
+                    .confirm_key_package_uploads(records, &partial)
+                    .is_err()
+            );
+            let retained = store.pending_key_package_uploads(&initial.endpoint).unwrap();
+            assert_eq!(
+                serde_json::to_value(&retained).unwrap(),
+                serde_json::to_value(&pending).unwrap()
+            );
+        }
+        let complete = serde_json::from_value(serde_json::json!({ "accepted_count": 9 })).unwrap();
         reopened
-            .confirm_key_package_uploads(&pending, &partial)
-            .unwrap();
-        assert_eq!(
-            reopened
-                .pending_key_package_uploads(&initial.endpoint)
-                .unwrap()
-                .len(),
-            1
-        );
-        reopened
-            .confirm_key_package_uploads(
-                &pending[8..],
-                &arkret::KeyPackagesUploadResponseBody {
-                    accepted_count: 1,
-                    keypackage_refs: Vec::new(),
-                    rejections: Default::default(),
-                },
-            )
+            .confirm_key_package_uploads(&pending, &complete)
             .unwrap();
         assert!(
             store

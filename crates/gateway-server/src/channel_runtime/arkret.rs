@@ -2189,23 +2189,13 @@ async fn upload_account_mls_key_packages(
                 warn!(channel_id = %channel.id, account_id = %account.id, "arkret: upload receipt persistence failed: {error:#}");
                 return;
             }
-            if !outcome.rejections.is_empty() {
-                warn!(
-                    channel_id = %channel.id,
-                    account_id = %account.id,
-                    accepted_count = outcome.accepted_count,
-                    rejected = ?outcome.rejections,
-                    "arkret: MLS KeyPackage upload returned rejected entries"
-                );
-            } else {
-                debug!(
-                    channel_id = %channel.id,
-                    account_id = %account.id,
-                    accepted_count = outcome.accepted_count,
-                    refs = outcome.keypackage_refs.len(),
-                    "arkret: published MLS KeyPackages"
-                );
-            }
+            debug!(
+                channel_id = %channel.id,
+                account_id = %account.id,
+                accepted_count = outcome.accepted_count,
+                refs = outcome.keypackage_refs.len(),
+                "arkret: published MLS KeyPackages"
+            );
         }
         Err(err) => {
             warn!(
@@ -2360,21 +2350,15 @@ fn build_signed_keypackage_upload_request(
             "KeyPackage does not belong to the verified runtime key and user chain"
         );
     }
-    let upload = KeyPackagesUploadRequestBody {
-        endpoint_auth_bundles: vec![entry.clone()],
-        actor_id,
-        device_id: None,
-        agent_verification_method: Some(
-            arkret::DidUrl::new(verification_method.to_owned()).map_err(anyhow::Error::msg)?,
-        ),
-        agent_key_authorize_event_id: Some(EventId::new(authorized_event_ref.to_owned())?),
-        keypackages: key_packages,
-        expires_at: None,
-        strand_id: None,
-        mls_group_id: None,
-    };
-    upload.validate_shape().map_err(anyhow::Error::msg)?;
-    Ok(upload)
+    // Decode the closed Agent upload shape through the SDK's wire validator.
+    Ok(serde_json::from_value(serde_json::json!({
+        "endpoint_auth_bundles": [entry],
+        "actor_id": actor_id,
+        "agent_verification_method": arkret::DidUrl::new(verification_method.to_owned())
+            .map_err(anyhow::Error::msg)?,
+        "agent_key_authorize_event_id": EventId::new(authorized_event_ref.to_owned())?,
+        "keypackages": key_packages,
+    }))?)
 }
 
 async fn recipient_page_with_content_session(
@@ -2384,9 +2368,9 @@ async fn recipient_page_with_content_session(
 ) -> anyhow::Result<(ArkretHttpClient, arkret::DeviceMessagesGetResponseBody)> {
     let current = service.current().await?;
     let service = &current;
-    // The queue and ACK are cumulative, while a content grant names one
-    // resource. Never read a mixed-resource page or skip a blocked queue head.
-    let refusal = match service.inner().receive_device_messages(None, Some(100)).await {
+    // Probe a single item because each content grant covers one resource.
+    // An ACK always refers to the exact page issued under that session.
+    let refusal = match service.inner().receive_device_messages(None, Some(1)).await {
         Ok(page) => return Ok((service.clone(), page)),
         Err(error) => error,
     };
@@ -2423,7 +2407,7 @@ async fn recipient_page_with_content_session(
                     continue;
                 }
             };
-            match content.inner().receive_device_messages(None, Some(100)).await {
+            match content.inner().receive_device_messages(None, Some(1)).await {
                 Ok(page) => return Ok((content, page)),
                 Err(error) => {
                     last_error = Some(anyhow::Error::new(error).context("read scoped device queue"))
@@ -2453,7 +2437,7 @@ async fn drain_account_device_messages(
         return;
     }
     // The first authorized page pins one service or content session. Cursors
-    // and cumulative tokens never survive that session or a new pull.
+    // select subsequent pages. Never carry an index across page boundaries.
     let runtime_current = account_runtime_fence(&channel.id, &account.id);
     let (client, mut outcome) =
         match recipient_page_with_content_session(client, account, crypto_store).await {
@@ -2488,7 +2472,6 @@ async fn drain_account_device_messages(
                 arkret::RecipientDelivery::DeviceMessage { .. } => {
                     warn!(channel_id = %channel.id, account_id = %account.id,
                         "arkret: Agent DeviceMessage handler is unavailable; leaving this item unacknowledged");
-
                 }
                 arkret::RecipientDelivery::MlsWelcome { mls_welcome } => {
                     match governance::admit_owned_agent_welcome_delivery(
@@ -2512,7 +2495,6 @@ async fn drain_account_device_messages(
                             {
                                 warn!(channel_id = %channel.id, account_id = %account.id,
                                     "arkret: Welcome stream checkpoint pending; retaining queue: {error:#}");
-
                                 continue;
                             }
                             durable.push(index as u8);
@@ -2532,7 +2514,6 @@ async fn drain_account_device_messages(
                                 welcome_id = %mls_welcome.welcome_id,
                                 "arkret: MLS Welcome admission pending; preserving the queue: {error:#}"
                             );
-
                         }
                     }
                 }
@@ -2542,7 +2523,9 @@ async fn drain_account_device_messages(
         // block independent durable deliveries or be included in their ACK.
         if !durable.is_empty() && session_is_current() {
             match outcome.acknowledgement(durable) {
-                Ok(request) => ack_account_device_messages(client, channel, account, request, reason).await,
+                Ok(request) => {
+                    ack_account_device_messages(client, channel, account, request, reason).await;
+                }
                 Err(error) => {
                     warn!(channel_id = %channel.id, account_id = %account.id, reason, page,
                         "arkret: invalid page acknowledgement: {error}");
@@ -2556,7 +2539,7 @@ async fn drain_account_device_messages(
         }
         match client
             .inner()
-            .receive_device_messages(window.next_cursor(), Some(100))
+            .receive_device_messages(window.next_cursor(), Some(1))
             .await
         {
             Ok(next) => outcome = next,
@@ -2778,7 +2761,8 @@ async fn handle_sync_updates_for_account(
 }
 
 fn should_pull_device_messages(updates: &garth::AccountUpdateContext) -> bool {
-    updates.to_device_lost
+    updates.to_device_nonempty
+        || updates.to_device_lost
         || updates.to_device_limited
         || updates.to_device_next_cursor.is_some()
 }
@@ -6742,6 +6726,9 @@ mod tests {
     fn replayed_account_updates_only_wake_a_new_recipient_queue_read() {
         let mut updates = garth::AccountUpdateContext::default();
         assert!(!should_pull_device_messages(&updates));
+        updates.to_device_nonempty = true;
+        assert!(should_pull_device_messages(&updates));
+        updates.to_device_nonempty = false;
         updates.to_device_limited = true;
         assert!(should_pull_device_messages(&updates));
         updates.to_device_limited = false;

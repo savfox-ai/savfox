@@ -131,7 +131,7 @@ The creator’s authorized device submits encrypted collaboration Realm genesis.
 
 Standard MLS content authenticates the complete sender ActorId credential, including its Station, rather than a device/runtime verification-method selector. Signed RealmGenesis purpose identifies a Direct Conversation, so ordinary messages trigger without a mention. Decryption and unbound Direct Conversation triggers stay in the durable inbox; only a verified accepted stream read can recover previously deferred content. Replies carry the exact accepted participant binding before encryption and signing. A fresh verified Welcome advances the same group after endpoint replacement without resetting its epoch or reviving an expired claim.
 
-A pending recipient delivery does not block processing later deliveries. Cumulative ACK and the durable queue cursor remain before the first incomplete delivery. Welcome allocation removes the matching single-use KeyPackage from available private inventory before claim admission, so expired allocations still trigger replenishment. Replacing the initial pool entry preserves prior records; repairing a missing public record requires a verified claim and its exact private bundle already held locally.
+A pending recipient delivery does not block processing later deliveries. Each ACK selects only verified, durably processed deliveries by their original zero-based indices on that page. A later page cannot acknowledge earlier deliveries. Welcome allocation removes the matching single-use KeyPackage from available private inventory before claim admission, so expired allocations still trigger replenishment. Replacing the initial pool entry preserves prior records; repairing a missing public record requires a verified claim and its exact private bundle already held locally.
 
 ## Native Public replies on the governing Station
 
@@ -180,10 +180,10 @@ exactly-once model execution or replies after a process crash. Inspect the model
 session and accepted outbound reply instead of treating inbound/dispatched counts
 as proof that the complete chain succeeded.
 
-The local inbox completion checkpoint and Arkret's cumulative to-device ACK are
-separate boundaries. The latter follows v1 `client-sync` section 10.1 and must not
-advance beyond an incompletely persisted Welcome/DeviceMessage. Do not combine
-them into one receipt or cursor.
+The local inbox checkpoint records local processing. The Arkret to-device ACK
+uses a page token and strictly increasing indices under v1 `client-sync` section 10.1.
+After restart, match durable identities on the new page and recompute indices.
+An incomplete Welcome or DeviceMessage stays pending.
 
 The gateway WebSocket first completes typed `connectChallenge`/`connect`
 authentication, then accepts bare requests with a root `jsonrpc` discriminator.

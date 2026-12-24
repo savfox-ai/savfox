@@ -96,7 +96,7 @@ exporter AEAD 回复在提交前保留并持久化计数器，重启后也不会
 
 Standard MLS 消息以完整 sender ActorId（包含 Station）作为 AAD 身份，不使用 device/runtime 验签方法的选择器。signed RealmGenesis purpose 识别私聊，普通消息无需提及即可触发。解密失败或尚无 binding 的新触发保留在持久 inbox，历史恢复仍验证正式 accepted stream。回复在加密和签名前携带 exact participant binding；重新入群使用同组 fresh verified Welcome 推进 epoch，不重置群组或复活过期领取。
 
-待处理的接收项不阻断后续投递，但累计 ACK 和持久队列 cursor 不跨过首个未完成项。Welcome 分配先从本机可用库存扣除对应一次性 KeyPackage，因此过期领取也会触发补充。替换初始库存项时保留旧记录；缺失的公开记录只能根据已验证 claim 恢复，并要求本机已持有逐字匹配的私钥包。
+待处理的接收项不阻断后续投递。每次 ACK 只按原页从零开始的下标选择已经验证并耐久处理的条目，后页确认不覆盖前页。Welcome 分配先从本机可用库存扣除对应一次性 KeyPackage，因此过期领取也会触发补充。替换初始库存项时保留旧记录；缺失的公开记录只能根据已验证 claim 恢复，并要求本机已持有逐字匹配的私钥包。
 
 ## 治理 Station 上的 Native Public 回复
 
@@ -132,8 +132,8 @@ worker 复用同一验证。内存 coordinator 接纳不是模型完成，也不
 路径不能据此承诺进程崩溃后的模型执行或回复“恰好一次”。检查模型会话与实际 accepted 回复，
 不能只以 inbound/dispatched 计数判断完整链路成功。
 
-本地 inbox 完成位点与 Arkret to-device 累计 ACK 是不同边界；后者遵循 v1 `client-sync` §10.1，
-不能越过未耐久处理的 Welcome/DeviceMessage。不要把二者混成一个 receipt 或游标。
+本地 inbox 完成位点记录本机处理进度。Arkret to-device ACK 遵循 v1 `client-sync` §10.1，
+使用单页令牌和严格递增的下标。重启后按耐久条目身份匹配新页并重新计算下标，未完成的 Welcome 或 DeviceMessage 继续保留。
 
 网关 WebSocket 先完成 typed `connectChallenge`/`connect` 认证，之后可直接发送顶层带 `jsonrpc`
 的 JSON-RPC 请求，不需要 `type` 包装。JSON 字段顺序不影响分类；即使 `parameters` 很大或含非 ASCII
