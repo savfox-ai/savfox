@@ -93,7 +93,7 @@ pub async fn advance_runtime_owner_pins(
                     let prior=arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(prior)?;
                     ensure!(after.stream_position > before.stream_position
                         && payload.agent_id == prior.agent_id
-                        && payload.verification_method == prior.verification_method
+                        && view.verification_method == old.verification_method
                         && payload.key_id == prior.key_id
                         && payload.expected_control_commit_id != after.commit_id,
                         "Agent authorization changed identity or failed to advance control");
@@ -258,7 +258,7 @@ pub async fn reconfirm_offline_runtime(
     } else {
         let returned = client
             .exchange_endpoint_reconfirmation(&sign(Some((
-                pending.candidate_digest.clone(),
+                arkret_signatures::reconfirmation::candidate_pop_digest(&pending.candidate)?,
                 pop.clone(),
             )))?)
             .await?;
@@ -269,7 +269,6 @@ pub async fn reconfirm_offline_runtime(
         ensure!(
             returned.current_endpoint_auth_bundle == entry.bundle
                 && returned.candidate == pending.candidate
-                && returned.candidate_digest == pending.candidate_digest
                 && returned.candidate_pop_signature.as_ref() == Some(&pop),
             "Station changed the reconfirmation binding"
         );

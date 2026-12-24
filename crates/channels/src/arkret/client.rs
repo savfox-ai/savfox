@@ -280,10 +280,7 @@ impl SessionGrantTransport for AgentSessionGrantTransport {
                 || intent.agent_key_authorization_ref != prior.request.agent_key_authorization_ref
                 || intent.agent_session_refresh_proof.verification_method
                     != prior.request.proof.verification_method
-                || intent
-                    .audience_id
-                    .as_ref()
-                    .is_some_and(|audience| audience != &prior.outcome.audience_id)
+                || intent.agent_session_refresh_proof.audience_id != prior.outcome.audience_id
             {
                 return Err(garth::Error::Protocol(
                     "Agent refresh changed its accepted runtime intent".into(),

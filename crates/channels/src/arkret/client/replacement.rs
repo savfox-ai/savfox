@@ -108,7 +108,7 @@ impl ArkretHttpClient {
         anyhow::ensure!(
             state.replacement_inventory.as_ref() == Some(inventory)
                 && account.authority_commit_id.as_ref() == Some(&inventory.pcr_cut.commit_id)
-                && inventory.actor_id.as_account_id() == Some(&account.actor_account_id),
+                && inventory.replacement.actor_id.as_account_id() == Some(&account.actor_account_id),
             "recovery cut differs from the current runtime authorization"
         );
         let ready = ready_event(
@@ -117,7 +117,7 @@ impl ArkretHttpClient {
             state.replacement_ready_submission.as_ref(),
         )?;
         let context = arkret::ProducerVerificationContext {
-            actor: inventory.actor_id.clone(),
+            actor: inventory.replacement.actor_id.clone(),
             verification_method: DidUrl::new(
                 account
                     .verification_method
