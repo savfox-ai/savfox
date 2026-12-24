@@ -1186,31 +1186,21 @@ fn build_runtime_key_claim(
         )
     })?;
     let signing_key = load_ed25519_signing_key(key_ref)?;
-    let runtime_attestation = if let Some(home) = savfox_home {
+    if let Some(home) = savfox_home {
         let vault = super::FileArkretCryptoStore::recovery_key_store(home, key_ref)?;
         // Persist the recipient before emitting this claim so a vault outage
         // cannot activate a replacement that can never open its delivery.
-        let public = arkret_wire::Base64UrlString::new(
+        arkret_wire::Base64UrlString::new(
             vault.recovery_recipient(signing_key.verifying_key().as_bytes())?,
         )
         .map_err(anyhow::Error::msg)?;
-        Some(arkret_wire::AgentRuntimeAttestation {
-            kind: arkret_wire::AgentRuntimeAttestationKind::SelfAsserted,
-            software: None,
-            version: None,
-            attestation_ref: None,
-            recipient_hpke_key_base64url: Some(public),
-        })
-    } else {
-        None
-    };
+    }
     let expires_at = now + arkret_wire::AGENT_RUNTIME_KEY_CLAIM_MAX_LIFETIME;
     arkret_signatures::agent::build_agent_runtime_key_claim(
         &signing_key,
         account.actor_account_id.clone(),
         account.controller_account_id.clone(),
         account.principal_control_realm_id.clone(),
-        runtime_attestation,
         now,
         expires_at,
     )

@@ -719,7 +719,6 @@ impl AuthenticatedTransportFactory for AgentAuthenticatedTransportFactory {
         Ok(SessionRefreshOptions {
             request: Some(SessionGrantRefreshRequestBody::Agent(
                 AgentSessionGrantRefreshRequestBody {
-                    audience_id: Some(state.audience_id.clone()),
                     principal_id: self.account_id.principal_id.clone(),
                     agent_key_authorization_ref: self.agent_key_authorization_ref.clone(),
                     agent_session_refresh_proof: proof,
