@@ -127,7 +127,7 @@ accepted governance binding selects the content encryption scheme; exporter AEAD
 replies reserve and persist their counter before submission, including across
 runtime restarts.
 
-The creator’s authorized device submits encrypted collaboration Realm genesis. Agent runtimes participate through accepted membership and installed MLS private state. Sidecar uses its own handshake.
+The creator’s authorized device submits encrypted collaboration Realm genesis. Agent runtimes participate through accepted membership and installed MLS private state. A Sidecar starts with a single MLS leaf. The owner approves the audience before adding the Agent. Its encrypted messages use the same five-field MLS binding.
 
 Standard MLS content authenticates the complete sender ActorId credential, including its Station, rather than a device/runtime verification-method selector. Signed RealmGenesis purpose identifies a Direct Conversation, so ordinary messages trigger without a mention. Decryption and unbound Direct Conversation triggers stay in the durable inbox; only a verified accepted stream read can recover previously deferred content. Replies carry the exact accepted participant binding before encryption and signing. A fresh verified Welcome advances the same group after endpoint replacement without resetting its epoch or reviving an expired claim.
 
@@ -235,93 +235,30 @@ transaction receiver verifies RFC9421 Station signatures and no longer requires
 an Applet bearer session. Outbound management requests carry SDK Service HTTP
 signatures; their native Event producer proofs remain independent.
 
-An installation does not create a default Bot. A runtime that executes as a Bot
-must configure an independently accepted `bot_actor_id`, a complete Arkret
-Realm Actor object with `kind: "realm"` and `realm_actor_id` containing
-`realm_id` and `principal_id`. A Service may manage multiple independent Realm
-actors; an execution configuration selects one exact Bot. An absent Bot permits
-Service management only. Account-shaped Bot configuration, principal-only
-strings and Service-derived Ghost DIDs are rejected. Unimplemented
-Ghost mapping queries return no accepted identity.
+An installation grants Service management only. Configure the exact accepted
+`bot_actor_id` for execution, for example
+`{"kind":"realm","realm_actor_id":{"realm_id":"<realm>","bot_id":"<bot>"}}`.
+The Realm and Bot identifiers form one identity. The Service cannot sign as a
+human or personal Agent. Replies to a personal Agent stay bound to its Account.
 
-Configure a resolvable `service_did`, its matching `serviceId`, `trust_domain`,
-`verification_method` and actual private `keyRef`. Managed identity custody uses
-`managed_actor_authoring` with `principal_endpoint` and
-`key_encryption_key_hex`. Creation proves provenance; it does not grant business
-permissions. Actual group execution needs current Service parents and terminal
-Realm-actor children, independent native membership and accepted Devices. A child
-whose subject is a Bot or Ghost must be consumed by that actual Realm actor;
-a Service proof cannot act as the actor through `executed_by`.
+Configure the matching `service_did`, `serviceId`, `trust_domain`,
+`verification_method` and private `keyRef`. The shared host verifies the
+governing Station on `/_arkret/edge/applets/transactions` and checks signed
+completion against the frozen authoring request. Only the Service publishes
+WebVH history here. Each Bot uses a Realm Device with its own keys, current
+membership and accepted permissions for the requested action and scope.
 
-Device keys and accepted Device IDs come from the encrypted runtime journal,
-not a configured `device_id`. Static `signer_resolution_evidence_ref` is not a
-substitute for current governance material and is rejected in Applet configuration.
-Ordinary Account and personal Agent configurations retain their own contracts.
+Set `managed_actor_authoring.key_encryption_key_hex` to a separate 32-byte
+hexadecimal key for the encrypted custody journal. For automatic Device
+bootstrap supply nonempty `device.actions` and positive `device.lifetime_seconds`
+inside `managed_actor_authoring`. Enable `device.mls` for Welcome processing
+and set `device.key_package_inventory_target` from 1 to 1000. Device identity
+comes from the accepted journal entry. A configured Ghost gateway in
+`gateway_actors` still requires a live channel grant.
 
-Applet-mode native queue/Welcome/ACK/MLS/Blob readers,
-resolution rotation installation and continuous scope refresh remain unwired.
-Legacy management transaction group dispatch is closed. Account-mode Agent native
-MLS handling is unchanged; these management updates do not establish a working
-Applet group execution runtime.
-
-The standard Applet author endpoint uses the shared bridge runtime for Bot/Ghost Principal custody. Each configuration keeps its encrypted history-root, next-root and separate controller keys through the publication journal’s atomic durable store. Configure `managed_actor_authoring` and the exact trusted Station verification methods; a missing or wrong encryption key fails closed. Authoring retains the original request, Service-signed create_event and completion preparation across retries and restart. Completion verifies those exact locally frozen bytes and the current governing Station material. The management path starts Device bootstrap only when explicitly configured; `device.mls` separately enables native content workers.
-
-Personal Agent replies always retain their accepted Account and native delivery binding. Applet namespace ownership never redirects those replies through another Bot.
-
-The Applet host also serves its managed Principals' native `/webvh/<local_id>/did.json`
-and `did.jsonl` resources. Route the configured Principal HTTPS origin to this
-host. The resources contain the verified public inception and controller method;
-private seeds and the authoring ledger remain local. Native resolution rotation
-is still a separate runtime obligation.
-
-The Applet host can bootstrap an independent initial Device for each locally
-created Bot/Ghost after verified authoring completion. Explicitly configure
-`managed_actor_authoring.device.actions` (a nonempty capability list) and
-`managed_actor_authoring.device.lifetime_seconds` (a positive finite duration).
-Omitting `device` disables automatic bootstrap. The permission pair covers only
-the exact creation Realm. Installation and
-Device acceptance do not supply business permission or membership.
-
-When `device.mls` is enabled and `device.actions` includes `ak.message.create`
-or `ak.strand.create`, explicitly include all four backup actions:
-
-- `ak.self.keys.backups.resource.replace.v1`
-- `ak.self.keys.backups.read.list.v1`
-- `ak.self.keys.backups.unlock_challenge.command.issue.v1`
-- `ak.self.keys.backups.command.unlock.v1`
-
-The actual permission grant for that Device and exact scope must include these
-same actions. Configuration neither grants permissions nor appends missing actions.
-Enabling MLS on a receive-only Device does not grant these backup actions.
-
-The existing encrypted authoring store saves the independent Device signing
-key, HPKE private key, exact Principal-signed authorization and original creation
-roots before submission. Restart retries that original Event and stored scope
-and expiry, including after an accepted response could not be saved locally.
-A wrong wrapping key, missing original roots or changed plan fails closed.
-This initial-generation bootstrap does not renew expired authorization or rotate
-the Principal. Explicit `device.mls` enables the native MLS/queue/content workers.
-
-Historical Bot/Ghost creation receipts use the shared durable completion receiver. It verifies the current governing Station and the original accepted creation evidence, then retains the original outcome across retries and restart. It does not require an active business installation. Later business actions still check their current installation and exact permissions; recovery uses its independent authorization. Use the canonical `/_arkret/edge/applet/transactions` path and the signed `Destination-Service-Id` header to select the Applet. The registration epoch comes from the accepted creation evidence, not a manually configured completion epoch.
-
-The gateway management host requires the operator environment variable
-`SAVFOX_ARKRET_MANAGER_ARCHIVE_ROOT`. Each complete `(AppletId, ServiceId)` owner
-uses its own directory named by the lowercase SHA-256 hex of the SDK's canonical
-JCS serialization of `[applet_id, service_id]`, without the `sha256:` prefix.
-Provision that directory under the root with a separate `wrapping.key` containing
-exactly 32 raw secret bytes. The host opens `archive.redb` alongside that key;
-neither the key nor its directory is generated automatically. Protect the root
-and key files with manager-only deployment permissions and back them up through
-the manager's operational custody procedure. Never reuse a Service signing seed,
-daily authoring key or managed Device key, and never point two owners at one vault.
-The gateway does not fall back to the standalone bridge's global archive variables.
-
-These paths and archive capabilities stay inside the management host. Bot content
-workers receive their existing daily runtime only. The shared manager router owns
-scope-series maintenance. Disabling, deleting or replacing a channel explicitly
-stops its manager maintenance and cancels pending local HTTP handling, including
-when an old host is still referenced. Cancellation cannot undo an already accepted
-remote transaction; retained immutable publications must resolve that unknown outcome.
+Disabling, replacing or deleting a channel stops its local workers and cancels
+pending HTTP handling. Resolve unknown remote outcomes using the journaled
+originals. Local cancellation cannot undo a transaction accepted remotely.
 
 Applet startup also requires `service_resolution_path`, a local JSON file containing the SDK `AuthenticatedServiceResolution` for this Applet Service, including its complete native WebVH history. The shared host verifies the history, role, current assertion method and configured signing key before registration. Expose the canonical `/_arkret/describe`, `/_arkret/open/services/{service_id}/resolution`, Applet management paths, and the native document/log/witness URLs derived from `service_did`. The gateway forwards original request bytes to the shared host, including configuration execution; it does not implement a separate signature or approval path.
 

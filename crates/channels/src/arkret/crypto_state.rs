@@ -348,8 +348,6 @@ pub struct ArkretCryptoStateFile {
     #[serde(default)]
     pub key_backup: ArkretKeyBackupState,
     #[serde(default)]
-    pub content_backup_manifests: BTreeMap<arkret::BackupId, arkret_models_crypto::KeyBackup>,
-    #[serde(default)]
     pub pending_sidecar_roots: BTreeMap<String, arkret_models_crypto::KeyBackup>,
     #[serde(default)]
     pub content_salt_intents: BTreeMap<String, (arkret::Hash, String)>,
@@ -390,7 +388,6 @@ impl ArkretCryptoStateFile {
             bootstrap: BTreeMap::new(),
             signal_sequences: BTreeMap::new(),
             key_backup: ArkretKeyBackupState::default(),
-            content_backup_manifests: BTreeMap::new(),
             pending_sidecar_roots: BTreeMap::new(),
             content_salt_intents: BTreeMap::new(),
         })
@@ -1107,7 +1104,6 @@ impl FileArkretCryptoStore {
                 domain: None,
                 audience: None,
                 signature: None,
-                jws: None,
             },
         };
         let proof_bytes = envelope.proof_binding_bytes()?;
@@ -1292,8 +1288,8 @@ impl FileArkretCryptoStore {
         actor_id.validate()?;
         endpoint.validate()?;
         anyhow::ensure!(
-            actor_id.signing_principal_id() == Some(endpoint.principal_id()),
-            "MLS ActorId differs from its endpoint principal"
+            endpoint.matches_actor(&actor_id),
+            "MLS ActorId differs from its endpoint identity"
         );
         let identity_key = mls_identity_key(&actor_id, &endpoint)?;
         let cache_key = format!("{identity_key}#single_use");
@@ -2199,7 +2195,7 @@ impl FileArkretCryptoStore {
                     && receipt.mls_epoch == payload.next_epoch()
                     && &receipt.recipient_id == local_station
                     && receipt.keypackage_ref.as_str() == claim.keypackage_ref
-                    && receipt.claim_request_token == claim_outcome.claim_request_token,
+                    && receipt.claim_request_token == claim_outcome.claim_receipt.claim_request_token,
                 "MLS Welcome replay differs from its signed durable original"
             );
             identity.signed_key_packages_consume_request(
@@ -2337,7 +2333,7 @@ impl FileArkretCryptoStore {
             claim_id: delivery.keypackage_claim_ref.clone(),
             domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1")
                 .map_err(anyhow::Error::msg)?,
-            claim_request_token: claim_outcome.claim_request_token.clone(),
+            claim_request_token: claim_outcome.claim_receipt.claim_request_token.clone(),
             keypackage_ref: arkret::NonEmptyString::new(&claim.keypackage_ref)
                 .map_err(anyhow::Error::msg)?,
             recipient,
@@ -2383,15 +2379,14 @@ impl FileArkretCryptoStore {
             else {
                 continue;
             };
-            let binding: arkret::DirectConversationBindingCurrentValue =
-                serde_json::from_value(value.clone())?;
+            let binding: DirectConversationBindingFacts = serde_json::from_value(value.clone())?;
             binding.validate_shape()?;
             anyhow::ensure!(
-                binding.binding.pair_key == *pair_key
-                    && binding.binding.unordered_participant_ids.contains(actor),
+                binding.pair_key == *pair_key
+                    && binding.unordered_participant_ids.contains(actor),
                 "Direct binding current does not authorize this Realm participant"
             );
-            payloads.push(binding.binding);
+            payloads.push(binding);
         }
         self.record_direct_conversation_bindings(realm_id, &payloads)
     }
@@ -2415,12 +2410,19 @@ impl FileArkretCryptoStore {
             };
             for previous in state.direct_conversation_welcome_bindings.values() {
                 anyhow::ensure!(
-                    previous.realm_id == binding.realm_id || previous.binding_event_ref != binding.binding_event_ref,
+                    previous.realm_id == binding.realm_id
+                        || previous.binding_event_ref != binding.binding_event_ref,
                     "Direct founding Commit already belongs to a different Realm"
                 );
             }
-            if let Some(previous) = state.direct_conversation_welcome_bindings.get(&binding.realm_id) {
-                anyhow::ensure!(previous == &binding, "Direct binding cannot replace its founding coordinates");
+            if let Some(previous) = state
+                .direct_conversation_welcome_bindings
+                .get(&binding.realm_id)
+            {
+                anyhow::ensure!(
+                    previous == &binding,
+                    "Direct binding cannot replace its founding coordinates"
+                );
                 continue;
             }
             changed = true;
@@ -2445,7 +2447,11 @@ impl FileArkretCryptoStore {
         &self,
         realm_id: &str,
     ) -> anyhow::Result<Option<EventId>> {
-        Ok(self.load()?.direct_conversation_welcome_bindings.get(realm_id).map(|binding| binding.binding_event_ref.clone()))
+        Ok(self
+            .load()?
+            .direct_conversation_welcome_bindings
+            .get(realm_id)
+            .map(|binding| binding.binding_event_ref.clone()))
     }
 
     pub fn realm_is_direct_conversation(&self, realm_id: &str) -> anyhow::Result<bool> {
@@ -2656,6 +2662,12 @@ impl FileArkretCryptoStore {
             .as_ref()
             .and_then(|key| state.accepted_decryptions.get(key))
         {
+            anyhow::ensure!(
+                Some(&cached.accepted_ref) == accepted_ref
+                    && cached.authenticated_material.as_ref()
+                        == Some(&payload.pre_encryption_header.material),
+                "cached decryption lost its accepted reference or authenticated MLS material"
+            );
             return Ok(ArkretDecryptDetailedOutcome::Decrypted {
                 content: cached.content.clone(),
                 consume_bindings: state
@@ -2734,40 +2746,6 @@ impl FileArkretCryptoStore {
             content,
             consume_bindings,
         })
-    }
-
-    /// The caller verifies native acceptance, subject custody and the current
-    /// sufficient recipient before retaining these immutable public manifests.
-    /// A local write never stands in for a successful remote PUT.
-    pub fn retain_content_backup_manifests(
-        &self,
-        subject: &ActorId,
-        backups: &[arkret_models_crypto::KeyBackup],
-    ) -> anyhow::Result<()> {
-        let _guard = self.acquire_mutation()?;
-        let mut state = self.load()?;
-        for backup in backups {
-            backup.validate()?;
-            anyhow::ensure!(
-                &backup.actor_id == subject
-                    && !backup.contents.is_empty()
-                    && backup
-                        .contents
-                        .iter()
-                        .all(|item| item.root_context.is_some() && item.root_ref.is_some()),
-                "content backup manifest differs from its native root subject"
-            );
-            if let Some(previous) = state.content_backup_manifests.get(&backup.backup_id) {
-                anyhow::ensure!(
-                    previous == backup,
-                    "immutable content backup manifest changed"
-                );
-            }
-            state
-                .content_backup_manifests
-                .insert(backup.backup_id.clone(), backup.clone());
-        }
-        self.save(&mut state)
     }
 
     pub fn resolve_event_content(
@@ -2953,20 +2931,9 @@ impl FileArkretCryptoStore {
             &original.scope_ref == scope && original.actual_signer() == group.local_actor_id(),
             "content original differs from the active native sender or scope"
         );
-        let (root_context, root_ref, backup_refs) =
+        let (root_context, root_ref) =
             content_root_basis(&state, &group, original, &group_state_ref, group.epoch())?;
         let producer = group.local_content_endpoint()?;
-        let protection = arkret_models_crypto::ContentProtection {
-            root_refs: vec![root_ref.clone()],
-            backup_refs,
-            blob_refs: original
-                .payload
-                .get("blob_refs")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()?
-                .unwrap_or_default(),
-        };
         let plaintext = serde_json::to_vec(plaintext_value)?;
         let binding = super::content_material::salt_binding(
             original,
@@ -2976,7 +2943,6 @@ impl FileArkretCryptoStore {
             &root_context,
             &root_ref,
             &producer,
-            &protection,
         )?;
         let intent_key = arkret::canonical::canonical_sha256(&(
             arkret_models_crypto::EventContentMaterial::outer_event_for(original)?,
@@ -3010,7 +2976,6 @@ impl FileArkretCryptoStore {
             )?,
             content_context: context,
             outer_event: arkret_models_crypto::EventContentMaterial::outer_event_for(original)?,
-            protection,
         };
         let sender_domain = group
             .local_content_sender_domain()
@@ -3053,6 +3018,7 @@ impl FileArkretCryptoStore {
         Ok(ArkretEncryptOutcome::Encrypted(envelope))
     }
 
+    #[cfg(test)]
     fn update_cached_mls_key_package(
         &self,
         keypackage_ref_or_id: &str,
@@ -3160,10 +3126,13 @@ fn new_mls_identity(
     actor_id.validate()?;
     endpoint.validate()?;
     anyhow::ensure!(
-        actor_id.signing_principal_id() == Some(endpoint.principal_id()),
-        "MLS ActorId differs from its endpoint principal"
+        endpoint.matches_actor(&actor_id),
+        "MLS ActorId differs from its endpoint identity"
     );
     match endpoint {
+        MlsEndpointIdentity::RealmDevice { device_id, .. } => {
+            ArkretMlsIdentity::new_realm_device(actor_id, device_id, signer)
+        }
         MlsEndpointIdentity::HumanDevice { device_id, .. } => {
             ArkretMlsIdentity::new_human_device(actor_id, device_id, signer)
         }
@@ -3200,6 +3169,15 @@ fn codec_mls_identity(
                 &seed.unwrap_or_else(rand::random),
             )),
         )?),
+        MlsEndpointIdentity::RealmDevice { device_id, .. } => {
+            Ok(ArkretMlsIdentity::new_realm_device(
+                actor,
+                device_id,
+                ArkretMlsSigner::from_ed25519_signing_key(ed25519_dalek::SigningKey::from_bytes(
+                    &seed.unwrap_or_else(rand::random),
+                )),
+            )?)
+        }
         MlsEndpointIdentity::HumanDevice { device_id, .. } => {
             Ok(ArkretMlsIdentity::new_test_human_device(actor, device_id)?)
         }
@@ -3443,11 +3421,7 @@ fn content_root_basis(
     original: &arkret::Event,
     reference: &EventId,
     epoch: u64,
-) -> anyhow::Result<(
-    arkret_models_crypto::ContentRootContext,
-    arkret::Hash,
-    Vec<arkret::BackupId>,
-)> {
+) -> anyhow::Result<(arkret_models_crypto::ContentRootContext, arkret::Hash)> {
     let id = original.scope_ref.canonical_mls_group_id()?;
     let current = state
         .mls_station_currents
@@ -3458,94 +3432,12 @@ fn content_root_basis(
         group.scope() == &original.scope_ref && current.current_mls_commit_event_ref == *reference,
         "content differs from its installed accepted epoch"
     );
-    // An owned Agent has no independent cold backup repository. In a shared
-    // or direct Realm it commits its own epoch root without owner backup IDs.
-    if original
-        .scope_ref
-        .realm_id()
-        .is_some_and(|id| !state.sidecar_content_strategies.contains_key(id))
-        && matches!(
-            group.local_content_endpoint()?.endpoint,
-            arkret_wire::EndpointId::AgentRuntime { .. }
-        )
-    {
-        let context = accepted_content_root_context(state, group, original, reference, epoch)?;
-        let root = group.export_content_root(&context)?;
-        let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
-        return Ok((context, root_ref, vec![]));
-    }
-    if original
-        .scope_ref
-        .realm_id()
-        .is_some_and(|id| state.sidecar_content_strategies.contains_key(id))
-    {
-        let context = accepted_content_root_context(state, group, original, reference, epoch)?;
-        let root = group.export_content_root(&context)?;
-        let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
-        let backup = state
-            .sidecar_root_backups
-            .get(&root_ref)
-            .context("private epoch lacks current owner backup coverage")?;
-        return Ok((context, root_ref, vec![backup.clone()]));
-    }
-    let mut selected = None;
-    let mut backups = BTreeSet::new();
-    for backup in state
-        .content_backup_manifests
-        .values()
-        .filter(|b| b.actor_id == original.actor_id)
-    {
-        for item in &backup.contents {
-            let (Some(context), Some(root_ref)) = (&item.root_context, &item.root_ref) else {
-                continue;
-            };
-            if context.effective_scope != original.scope_ref
-                || context.epoch != epoch
-                || context.group_state_ref != *reference
-                || context.genesis_event_ref != current.genesis_event_ref
-            {
-                continue;
-            }
-            let root = group.export_content_root(context)?;
-            anyhow::ensure!(
-                arkret::crypto::content_history::content_root_ref(&root, context)? == *root_ref,
-                "native backup index differs from the actual epoch root"
-            );
-            if let Some((previous, previous_ref)) = &selected {
-                anyhow::ensure!(
-                    previous == context && previous_ref == root_ref,
-                    "conflicting epoch root manifests"
-                );
-            }
-            selected = Some((context.clone(), root_ref.clone()));
-            backups.insert(backup.backup_id.clone());
-        }
-    }
-    if let Some((context, root_ref)) = selected {
-        return Ok((context, root_ref.into(), backups.into_iter().collect()));
-    }
-    // A private reply can reuse the exact authenticated backup references
-    // of an admitted request at this epoch. The Station rechecks coverage.
+    // Backup custody is private to the owner. Neither a manifest nor a
+    // previously decrypted message is authority for this epoch's content key.
     let context = accepted_content_root_context(state, group, original, reference, epoch)?;
     let root = group.export_content_root(&context)?;
     let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
-    for cached in state.accepted_decryptions.values() {
-        let Some(material) = cached.authenticated_material.as_ref() else {
-            continue;
-        };
-        if material.content_context.root_context != context
-            || material.content_context.root_ref != root_ref
-            || material.protection.root_refs != [root_ref.clone()]
-            || material.protection.backup_refs.is_empty()
-            || !material.protection.blob_refs.is_empty()
-            || cached.accepted_ref.stream_ref
-                != arkret::StreamRef::from_scope(&original.scope_ref, None)?
-        {
-            continue;
-        }
-        return Ok((context, root_ref, material.protection.backup_refs.clone()));
-    }
-    Err(sidecar_root::MissingRootBackup.into())
+    Ok((context, root_ref))
 }
 
 #[must_use]
@@ -3984,10 +3876,7 @@ mod tests {
                 .unwrap();
         let actor = payload.unordered_participant_ids[1].clone();
         let binding_ref = payload.initial_exact_pair_group_state_ref.clone();
-        let current = arkret::DirectConversationBindingCurrentValue {
-            binding_event_ref: binding_ref.clone(),
-            binding: payload.clone(),
-        };
+        let current = payload.clone();
         let entry = CurrentState::Value {
             selector: arkret::CurrentSelector::DirectConversationBinding {
                 pair_key: payload.pair_key,
@@ -4043,7 +3932,7 @@ mod tests {
             if replace_event {
                 value["binding_event_id"] = serde_json::json!(FIXTURE_EVENT_13.as_str());
             } else {
-                value["binding"]["initial_exact_pair_group_state_event_id"] =
+                value["initial_exact_pair_group_state_event_id"] =
                     serde_json::json!(FIXTURE_EVENT_13.as_str());
             }
             assert!(
@@ -4154,7 +4043,10 @@ mod tests {
         let binding_event_ref = payload.initial_exact_pair_group_state_ref.as_str();
         assert_eq!(
             store
-                .record_direct_conversation_bindings(&FIXTURE_REALM_B, std::slice::from_ref(&payload))
+                .record_direct_conversation_bindings(
+                    &FIXTURE_REALM_B,
+                    std::slice::from_ref(&payload)
+                )
                 .expect("typed Direct Conversation binding should persist"),
             1
         );
@@ -4783,7 +4675,6 @@ mod tests {
         state
             .realm_content_strategies
             .insert(FIXTURE_REALM.clone(), context.encryption_backup_strategy);
-        assert!(state.content_backup_manifests.is_empty());
         store.save(&mut state).unwrap();
         assert_eq!(
             store
@@ -4805,8 +4696,7 @@ mod tests {
             .unwrap();
         let reopened = FileArkretCryptoStore::for_account(home.path(), "content", "reader");
         let state = reopened.load().unwrap();
-        assert!(state.content_backup_manifests.is_empty());
-        let (root_context, root_ref, backups) = content_root_basis(
+        let (root_context, root_ref) = content_root_basis(
             &state,
             &group,
             authored.event(),
@@ -4816,56 +4706,26 @@ mod tests {
         .unwrap();
         assert_eq!(root_context, material.content_context.root_context);
         assert_eq!(root_ref, material.content_context.root_ref);
-        assert_eq!(backups, material.protection.backup_refs);
-        let mut missing = state.clone();
-        missing.accepted_decryptions.clear();
-        assert!(
+        let mut fresh = state.clone();
+        fresh.accepted_decryptions.clear();
+        assert_eq!(
             content_root_basis(
-                &missing,
+                &fresh,
                 &group,
                 authored.event(),
                 &FIXTURE_EVENT_1,
                 group.epoch()
             )
-            .is_err()
+            .unwrap(),
+            (root_context, root_ref)
         );
-        let mut wrong_root = state.clone();
-        for cached in wrong_root.accepted_decryptions.values_mut() {
-            cached
-                .authenticated_material
-                .as_mut()
-                .unwrap()
-                .content_context
-                .root_context
-                .epoch += 1;
-        }
         assert!(
             content_root_basis(
-                &wrong_root,
+                &fresh,
                 &group,
                 authored.event(),
                 &FIXTURE_EVENT_1,
-                group.epoch()
-            )
-            .is_err()
-        );
-        let mut attachment = state.clone();
-        for cached in attachment.accepted_decryptions.values_mut() {
-            cached
-                .authenticated_material
-                .as_mut()
-                .unwrap()
-                .protection
-                .blob_refs
-                .push(arkret::BlobRef::from_bytes(b"different attachment"));
-        }
-        assert!(
-            content_root_basis(
-                &attachment,
-                &group,
-                authored.event(),
-                &FIXTURE_EVENT_1,
-                group.epoch()
+                group.epoch() + 1
             )
             .is_err()
         );
@@ -4911,6 +4771,13 @@ mod tests {
             "expires_at":arkret::canonical::format_timestamp_canonical(expires),
         });
         let endpoint = match &package.endpoint {
+            MlsEndpointIdentity::RealmDevice { device_id, .. } => {
+                request["target_actor_id"] = json!(package.actor_id);
+                request["target_device_ids"] = json!([device_id]);
+                arkret::EndpointId::Device {
+                    device_id: device_id.clone(),
+                }
+            }
             MlsEndpointIdentity::HumanDevice { device_id, .. } => {
                 request["target_account_id"] = json!(package.actor_id.as_account_id().unwrap());
                 request["target_device_ids"] = json!([device_id]);
@@ -5048,7 +4915,6 @@ mod tests {
             arkret::SecurityClass::Standard,
             owner,
             FIXTURE_REALM_B.clone(),
-            arkret::SidecarEncryptionMode::MlsRequired,
         )
         .unwrap();
         arkret::Event {
@@ -5242,24 +5108,12 @@ mod tests {
         else {
             unreachable!()
         };
-        let binding = MlsGovernanceBindingPayload::sidecar(
+        let binding = MlsGovernanceBindingPayload::realm(
             sidecar_id.clone(),
             Some(FIXTURE_EVENT_1.clone()),
             0,
             1,
             0,
-            arkret::sidecar_participant_authority_digest(
-                &arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
-                &FIXTURE_REALM,
-                &alice_account,
-                &FIXTURE_EVENT_1,
-                &[arkret::SidecarParticipantAuthorityAgent {
-                    agent_account_id: bob_account.clone(),
-                    admission_generation: 1,
-                    agent_join_event_ref: FIXTURE_EVENT_1.clone(),
-                }],
-            )
-            .unwrap(),
         )
         .unwrap();
         let attestation = signed_test_claim(
@@ -5560,24 +5414,12 @@ mod tests {
             // Each predecessor is pinned to the installed actual GroupContext.
             for (epoch, event_number) in [(2u64, 10u64), (3, 11)] {
                 let event_id = fixture_event_id(event_number as u8 + 80);
-                let self_binding = MlsGovernanceBindingPayload::sidecar(
+                let self_binding = MlsGovernanceBindingPayload::realm(
                     sidecar_id.clone(),
                     Some(historical_predecessor.event.event_id.clone()),
                     epoch - 1,
                     epoch,
                     0,
-                    arkret::sidecar_participant_authority_digest(
-                        &arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
-                        &FIXTURE_REALM,
-                        &alice_account,
-                        &FIXTURE_EVENT_1,
-                        &[arkret::SidecarParticipantAuthorityAgent {
-                            agent_account_id: bob_account.clone(),
-                            admission_generation: 1,
-                            agent_join_event_ref: FIXTURE_EVENT_1.clone(),
-                        }],
-                    )
-                    .unwrap(),
                 )
                 .unwrap();
                 let commit = bob_group
@@ -5672,7 +5514,7 @@ mod tests {
         }
         let base_epoch = if historical { 3 } else { 1 };
         let next_epoch = base_epoch + 1;
-        let (charlie_account, _charlie_method, charlie) =
+        let (_charlie_account, _charlie_method, charlie) =
             certified_agent(&owner, [33; 32], FIXTURE_EVENT_13.clone());
         let charlie_bundle = charlie.endpoint_auth_bundle().unwrap().clone();
         let mut charlie_package = charlie.key_package_record().unwrap();
@@ -5698,31 +5540,12 @@ mod tests {
             ))
             .unwrap(),
         };
-        let next_binding = MlsGovernanceBindingPayload::sidecar(
+        let next_binding = MlsGovernanceBindingPayload::realm(
             sidecar_id.clone(),
             Some(historical_predecessor.event.event_id.clone()),
             base_epoch,
             next_epoch,
             0,
-            arkret::sidecar_participant_authority_digest(
-                &arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
-                &FIXTURE_REALM,
-                &alice_account,
-                &FIXTURE_EVENT_1,
-                &[
-                    arkret::SidecarParticipantAuthorityAgent {
-                        agent_account_id: bob_account.clone(),
-                        admission_generation: 1,
-                        agent_join_event_ref: FIXTURE_EVENT_1.clone(),
-                    },
-                    arkret::SidecarParticipantAuthorityAgent {
-                        agent_account_id: charlie_account.clone(),
-                        admission_generation: 1,
-                        agent_join_event_ref: FIXTURE_EVENT_2.clone(),
-                    },
-                ],
-            )
-            .unwrap(),
         )
         .unwrap();
         let next_attestation = signed_test_claim(
@@ -6210,24 +6033,12 @@ mod tests {
         else {
             unreachable!()
         };
-        let binding = MlsGovernanceBindingPayload::sidecar(
+        let binding = MlsGovernanceBindingPayload::realm(
             sidecar_id.clone(),
             Some(FIXTURE_EVENT_1.clone()),
             0,
             1,
             0,
-            arkret::sidecar_participant_authority_digest(
-                &arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
-                &FIXTURE_REALM,
-                &test_account("ak:did_core:web:alice.example"),
-                &FIXTURE_EVENT_1,
-                &[arkret::SidecarParticipantAuthorityAgent {
-                    agent_account_id: test_account("ak:did_core:web:bob.example"),
-                    admission_generation: 1,
-                    agent_join_event_ref: FIXTURE_EVENT_1.clone(),
-                }],
-            )
-            .unwrap(),
         )
         .unwrap();
         let add = alice_group
@@ -6425,24 +6236,12 @@ mod tests {
                 .unwrap()
                 .to_string(),
         );
-        let next_binding = MlsGovernanceBindingPayload::sidecar(
+        let next_binding = MlsGovernanceBindingPayload::realm(
             sidecar_id.clone(),
             Some(FIXTURE_EVENT_2.clone()),
             1,
             2,
             0,
-            arkret::sidecar_participant_authority_digest(
-                &arkret_wire::RealmId::from_event_id(&sidecar_id.event_id()),
-                &FIXTURE_REALM,
-                &test_account("ak:did_core:web:alice.example"),
-                &FIXTURE_EVENT_1,
-                &[arkret::SidecarParticipantAuthorityAgent {
-                    agent_account_id: test_account("ak:did_core:web:bob.example"),
-                    admission_generation: 1,
-                    agent_join_event_ref: FIXTURE_EVENT_1.clone(),
-                }],
-            )
-            .unwrap(),
         )
         .unwrap();
         let next = alice_group
@@ -6565,15 +6364,7 @@ mod tests {
             &FIXTURE_EVENT_1,
         )
         .unwrap();
-        // Model owner recovery coverage for this private root. Ordinary Agent
-        // messages have no personal backup and cannot provide this selector.
-        let mut material = material;
-        let backup = arkret::BackupId::new(arkret::new_prefixed_uuid7("ak:backup:")).unwrap();
-        material.protection.backup_refs = vec![backup.clone()];
         let context = &material.content_context.root_context;
-        state
-            .sidecar_root_backups
-            .insert(material.content_context.root_ref.clone(), backup);
         state.sidecar_content_strategies.insert(
             arkret::RealmId::from_event_id(&FIXTURE_EVENT_1),
             (
@@ -6859,7 +6650,6 @@ mod tests {
                 DidCoreId::new("ak:did_core:web:station.example").unwrap(),
             ),
             FIXTURE_REALM_B.clone(),
-            arkret::SidecarEncryptionMode::MlsRequired,
         )
         .unwrap();
         let entry = CurrentState::Value {
@@ -7288,7 +7078,7 @@ mod tests {
             claim_id: claim_id.to_owned(),
             keypackage_ref: bob_key_package.keypackage_ref.to_string(),
             actor_id: bob_key_package.actor_id.clone(),
-            principal_id: account.principal_id.clone(),
+            principal_id: Some(account.principal_id.clone()),
             device_id: Some(DeviceId::new(bob_device.to_owned()).unwrap()),
             agent_id: None,
             agent_verification_method: None,
@@ -7312,7 +7102,8 @@ mod tests {
         assert_eq!(claimed.cipher_suites, bob_key_package.cipher_suites);
         assert_eq!(claimed.actor_id, claim.actor_id);
         let mut wrong_principal = claim.clone();
-        wrong_principal.principal_id = DidCoreId::new("ak:did_core:web:other.example").unwrap();
+        wrong_principal.principal_id =
+            Some(DidCoreId::new("ak:did_core:web:other.example").unwrap());
         assert!(mls_key_package_record_from_claim(&wrong_principal).is_err());
         let mut invalid_keypackage = claim;
         invalid_keypackage.keypackage = "AQ".to_owned();

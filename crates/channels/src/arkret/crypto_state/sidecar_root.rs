@@ -7,17 +7,6 @@ use ed25519_dalek::Signer as _;
 
 use super::*;
 
-#[derive(Debug)]
-pub(super) struct MissingRootBackup;
-
-impl std::fmt::Display for MissingRootBackup {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("content is waiting for a qualified durable root backup")
-    }
-}
-
-impl std::error::Error for MissingRootBackup {}
-
 impl FileArkretCryptoStore {
     fn current_sidecar_root(
         &self,
@@ -196,9 +185,6 @@ impl FileArkretCryptoStore {
         state
             .sidecar_root_backups
             .insert(root.root_ref.clone(), packet.backup_id.clone());
-        state
-            .content_backup_manifests
-            .insert(packet.backup_id.clone(), packet);
         self.save(&mut state)
     }
 }

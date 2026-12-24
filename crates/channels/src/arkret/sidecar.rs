@@ -107,11 +107,6 @@ struct SidecarExchangeRecord {
     private_strand: arkret::StrandId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     native_project_id: Option<arkret::RealmId>,
-    /// Retain the accepted representation. Never re-sign across activation.
-    #[serde(default)]
-    plaintext: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    superseded_by: Option<CommittedEventRef>,
     request_context: SidecarExchangeRequestContext,
     coordinator_agent_id: DidCoreId,
     coordinator_assignment_event_id: EventId,
@@ -245,7 +240,7 @@ impl SidecarExchangeStore {
     pub(super) fn response_source(
         &self,
         event: &arkret::Event,
-    ) -> anyhow::Result<Option<(SidecarReplyRoute, CommittedEventRef, bool, String)>> {
+    ) -> anyhow::Result<Option<(SidecarReplyRoute, CommittedEventRef, String)>> {
         let state = self.load()?;
         let mut selected = None;
         for (owner, scopes) in &state.controllers {
@@ -261,7 +256,6 @@ impl SidecarExchangeStore {
                 if event.payload.get("strand_id").and_then(|id| id.as_str())
                     != Some(record.private_strand.as_str())
                     || record.terminal.is_some()
-                    || record.superseded_by.is_some()
                     || !record.conflicting_request_event_ids.is_empty()
                     || selected.is_some()
                 {
@@ -270,7 +264,6 @@ impl SidecarExchangeStore {
                 selected = Some((
                     record.reply_route()?,
                     record.request_ref.clone(),
-                    record.plaintext,
                     owner.clone(),
                 ));
             }
@@ -288,7 +281,6 @@ impl SidecarExchangeStore {
         request_event_id: &str,
         accepted_ref: &CommittedEventRef,
         private_strand: arkret::StrandId,
-        plaintext: bool,
         request_context: &SidecarExchangeRequestContext,
         native_project_id: Option<arkret::RealmId>,
     ) -> anyhow::Result<SidecarExchangeAdmission> {
@@ -341,7 +333,6 @@ impl SidecarExchangeStore {
                 anyhow::ensure!(
                     existing.request_ref == *accepted_ref
                         && existing.private_strand == private_strand
-                        && existing.plaintext == plaintext
                         && existing.request_context == *request_context
                         && existing.native_project_id == native_project_id,
                     "Sidecar request replay changed its accepted reference or context"
@@ -363,8 +354,6 @@ impl SidecarExchangeStore {
                 request_ref: accepted_ref.clone(),
                 private_strand,
                 native_project_id,
-                plaintext,
-                superseded_by: None,
                 request_context: request_context.clone(),
                 coordinator_agent_id: coordinator,
                 coordinator_assignment_event_id: accepted_ref.event_id.clone(),
@@ -428,10 +417,7 @@ impl SidecarExchangeStore {
             {
                 return Ok(None);
             }
-            if record.superseded_by.is_some()
-                || record.terminal.is_some()
-                || !record.conflicting_request_event_ids.is_empty()
-            {
+            if record.terminal.is_some() || !record.conflicting_request_event_ids.is_empty() {
                 return Ok(None);
             }
             anyhow::ensure!(
@@ -448,41 +434,6 @@ impl SidecarExchangeStore {
             ));
         }
         Ok(found)
-    }
-
-    /// A new owner confirmation or activation ends prior pending work.
-    /// Keep the original for replay deduplication, independent of terminal controls.
-    pub fn supersede_requests_before(
-        &self,
-        owner: &AccountId,
-        reference: &CommittedEventRef,
-    ) -> anyhow::Result<()> {
-        let key = stream_key(reference)?;
-        let lock = sidecar_exchange_lock(&self.path);
-        let _guard = lock
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Sidecar exchange audit lock poisoned"))?;
-        let mut state = self.load()?;
-        let mut changed = false;
-        if let Some(records) = state
-            .controllers
-            .get_mut(&owner.canonical_key()?)
-            .and_then(|scopes| scopes.get_mut(&key))
-        {
-            for record in records.values_mut() {
-                if record.request_ref.stream_position < reference.stream_position
-                    && record.terminal.is_none()
-                    && record.superseded_by.is_none()
-                {
-                    record.superseded_by = Some(reference.clone());
-                    changed = true;
-                }
-            }
-        }
-        if changed {
-            self.save(&state)?;
-        }
-        Ok(())
     }
 
     /// Retain a response only after its verified Commit and authenticated binding.
@@ -1086,7 +1037,6 @@ mod tests {
             id.as_str(),
             &request_ref(id, position),
             arkret::StrandId::from_event_id(&fixture_event_id(89)),
-            false,
             &request_context(&[AGENT_DID]),
             None,
         )
@@ -1110,7 +1060,6 @@ mod tests {
                     REQUEST_EVENT_ID.as_str(),
                     &reference,
                     private_strand.clone(),
-                    false,
                     &context,
                     None
                 )
@@ -1125,7 +1074,6 @@ mod tests {
                     REQUEST_EVENT_ID.as_str(),
                     &reference,
                     private_strand.clone(),
-                    false,
                     &context,
                     Some(project.clone())
                 )
@@ -1161,39 +1109,6 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-    }
-
-    #[test]
-    fn private_confirmation_checkpoint_survives_reopen() {
-        let home = tempfile::tempdir().unwrap();
-        let store = SidecarExchangeStore::for_account(home.path(), "c1", "a1");
-        let owner = controller_account();
-        let start = request_ref(&REQUEST_EVENT_ID, 7);
-        store
-            .record_request_identity(
-                &owner,
-                STRAND_ID.as_str(),
-                EXCHANGE_ID,
-                REQUEST_EVENT_ID.as_str(),
-                &start,
-                arkret::StrandId::from_event_id(&fixture_event_id(89)),
-                true,
-                &request_context(&[AGENT_DID]),
-                None,
-            )
-            .unwrap();
-        let confirmation = request_ref(&CONTROL_EVENT_ID, 8);
-        store
-            .supersede_requests_before(&owner, &confirmation)
-            .unwrap();
-        let restored = SidecarExchangeStore::for_account(home.path(), "c1", "a1")
-            .load()
-            .unwrap();
-        let record = &restored.controllers[&owner.canonical_key().unwrap()]
-            [&stream_key(&start).unwrap()][EXCHANGE_ID];
-        assert!(record.plaintext);
-        assert_eq!(record.superseded_by, Some(confirmation));
-        assert_eq!(record.request_ref, start);
     }
 
     #[test]
@@ -1301,7 +1216,6 @@ mod tests {
                     REQUEST_EVENT_ID.as_str(),
                     &reference,
                     arkret::StrandId::from_event_id(&fixture_event_id(89)),
-                    false,
                     &request_context(&[AGENT_DID]),
                     None,
                 )
@@ -1320,7 +1234,6 @@ mod tests {
                     REQUEST_EVENT_ID.as_str(),
                     &request_ref(&REQUEST_EVENT_ID, 7),
                     arkret::StrandId::from_event_id(&fixture_event_id(89)),
-                    false,
                     &context,
                     None,
                 )
@@ -1358,7 +1271,6 @@ mod tests {
                     OTHER_EVENT_ID.as_str(),
                     &independent,
                     arkret::StrandId::from_event_id(&fixture_event_id(89)),
-                    false,
                     &request_context(&[AGENT_DID]),
                     None,
                 )
@@ -1468,7 +1380,6 @@ mod tests {
                 REQUEST_EVENT_ID.as_str(),
                 &request_ref(&REQUEST_EVENT_ID, 3),
                 arkret::StrandId::from_event_id(&fixture_event_id(89)),
-                false,
                 &request_context(&[AGENT_DID, OTHER_DID]),
                 None,
             )

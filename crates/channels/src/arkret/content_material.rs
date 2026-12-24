@@ -71,14 +71,13 @@ pub(super) fn salt_binding(
     root_context: &arkret_models_crypto::ContentRootContext,
     root_ref: &Hash,
     producer: &arkret_models_crypto::ContentEndpoint,
-    protection: &arkret_models_crypto::ContentProtection,
 ) -> anyhow::Result<Hash> {
     Ok(Hash::new(arkret::canonical::canonical_sha256(
         &serde_json::json!({
             "outer_event":EventContentMaterial::outer_event_for(event)?,"content_path":path,"content_type":mime,
             "plaintext_digest":arkret::canonical::sha256_digest(plaintext),
             "root_context":root_context,"root_ref":root_ref,
-            "producer":producer,"protection":protection,
+            "producer":producer,
             "routing_context":EventContentRoutingContext::None,
         }),
     )?)?)

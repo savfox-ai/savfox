@@ -35,7 +35,7 @@ pub struct ArkretAppletConfig {
     /// Controller principal identity core that signs the registration.
     pub controller_principal_id: String,
     /// Mandatory HTTPS discovery, authoring and completion management origin
-    /// serving the canonical `/_arkret/edge/applet` paths.
+    /// serving the canonical `/_arkret/edge/applets` paths.
     pub base_url: String,
     /// Complete Realm Bot identity retained from accepted creation.
     pub bot_actor_id: Option<ActorId>,
@@ -278,15 +278,6 @@ impl ArkretAppletConfig {
         if let Some(device) = &self.managed_actor_authoring.device {
             device.validate()?;
         }
-        let custody_endpoint = url::Url::parse(&self.managed_actor_authoring.principal_endpoint)?;
-        anyhow::ensure!(
-            custody_endpoint.scheme() == "https"
-                || matches!(
-                    custody_endpoint.host_str(),
-                    Some("127.0.0.1" | "localhost" | "::1")
-                ),
-            "managed_actor_authoring requires HTTPS outside loopback"
-        );
         anyhow::ensure!(
             hex::decode(&self.managed_actor_authoring.key_encryption_key_hex)?.len() == 32,
             "managed_actor_authoring key must encode exactly 32 bytes"
@@ -529,12 +520,12 @@ mod tests {
             "serviceId": "ak:did_core:webvh:z6mkfixture",
             "controllerPrincipalId": "ak:did_core:webvh:z6mkcontroller",
             "baseUrl": "https://savfox.example/appservices/arkret/arkret-applet-test",
-            "bot_actor_id": {"kind":"realm","realm_actor_id":{"realm_id":realm,"principal_id":"ak:did_core:webvh:z6mkbot"}},
+            "bot_actor_id": {"kind":"realm","realm_actor_id":{"realm_id":realm,"bot_id":"ak:bot:AQ4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4O"}},
             "service_did":"did:webvh:z6mkfixture:slack.example",
             "service_resolution_path":"service-resolution.json",
             "trust_domain":"ak:trust_domain:example.net",
             "verification_method":"did:webvh:z6mkfixture:slack.example#key-1",
-            "managed_actor_authoring":{"principal_endpoint":"https://actors.example", "key_encryption_key_hex":"22".repeat(32)},
+            "managed_actor_authoring":{"key_encryption_key_hex":"22".repeat(32)},
             "arkretServerUrl": "https://arkret.example.org",
             "arkretServerDid": "did:webvh:arkret.example.org",
             "keyRef": { "kind": "env", "var": "SAVFOX_ARKRET_APPLET_KEY" },
@@ -572,7 +563,7 @@ mod tests {
             .unwrap()
             .as_realm_actor_id()
             .unwrap();
-        assert_ne!(actor.principal_id.as_str(), parsed.service_id);
+        assert_ne!(actor.bot_id.as_str(), parsed.service_id);
         let mut body = valid_body();
         body["bot_actor_id"] = json!({"kind":"account","account_id":{
             "principal_id":"ak:did_core:webvh:z6mkbot","station_id":"ak:did_core:webvh:z6mkstation"
@@ -587,6 +578,13 @@ mod tests {
         body["bot_account_id"] = json!({
             "principal_id":"ak:did_core:webvh:z6mkbot","station_id":"ak:did_core:webvh:z6mkstation"
         });
+        assert!(ArkretAppletConfig::from_channel_config(&make_channel_config(body)).is_none());
+    }
+
+    #[test]
+    fn managed_actor_settings_reject_separate_identity_endpoints() {
+        let mut body = valid_body();
+        body["managed_actor_authoring"]["principal_endpoint"] = json!("https://actors.example");
         assert!(ArkretAppletConfig::from_channel_config(&make_channel_config(body)).is_none());
     }
 

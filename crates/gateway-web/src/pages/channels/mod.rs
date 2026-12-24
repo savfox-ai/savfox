@@ -720,8 +720,8 @@ fn build_channel_types() -> Vec<ChannelTypeInfo> {
                 },
                 ConfigField {
                     key: "managed_actor_authoring".into(), label: "Managed Actor Custody".into(),
-                    field_type: FieldType::Textarea, placeholder: r#"{"principal_endpoint":"https://actors.example","key_encryption_key_hex":"..."}"#.into(),
-                    secret: true, required: true, help: "Existing managed identity endpoint and encryption key configuration.",
+                    field_type: FieldType::Textarea, placeholder: r#"{"key_encryption_key_hex":"..."}"#.into(),
+                    secret: true, required: true, help: "Provide a separate 32-byte hexadecimal custody key and optional Realm Device settings.",
                 },
                 ConfigField {
                     key: "arkretServerUrl".into(),

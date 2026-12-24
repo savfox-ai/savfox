@@ -83,7 +83,6 @@ pub enum ArkretInboundSkipReason {
     KindNotMessageCreate,
     MissingRequiredField(&'static str),
     EncryptedContent,
-    PlaintextSidecar,
     UnsupportedContentKind(String),
     LoopbackFromAccount,
     ContentReadNotGranted,
@@ -187,7 +186,11 @@ fn classify_sdk_message_create(
         .get("metadata")
         .is_some_and(|m| m.get("sidecar_exchange_binding").is_some())
     {
-        return defer_message(event, account_id);
+        return skip_sdk_event(
+            event,
+            account_id,
+            ArkretInboundSkipReason::MissingRequiredField("encrypted_metadata"),
+        );
     }
     let Some(content) = payload.content.as_ref() else {
         return skip_sdk_event(
@@ -415,9 +418,7 @@ fn classify_sidecar_exchange_control(
     let (strand_id, encrypted_payload) = match payload {
         Some(payload) => (
             Some(payload.strand_id.to_string()),
-            payload.encrypted_payload.as_ref().and_then(|encrypted| {
-                super::crypto_state::encrypted_payload_for_event(event, encrypted)
-            }),
+            super::crypto_state::encrypted_payload_for_event(event, &payload.encrypted_payload),
         ),
         None => (None, None),
     };
@@ -500,19 +501,7 @@ fn defer_message(event: &arkret::Event, account_id: &str) -> ArkretInboundEventO
         accepted_view: None,
         source_track_name: message.as_ref().map(|payload| payload.track_name.clone()),
         causal_after_event_ids: Vec::new(),
-        reason: if event
-            .payload
-            .get("metadata")
-            .is_some_and(|m| m.get("sidecar_exchange_binding").is_some())
-            && message.as_ref().is_some_and(|m| {
-                m.content.is_some()
-                    && m.encrypted_content.is_none()
-                    && m.encrypted_metadata.is_none()
-            }) {
-            ArkretInboundSkipReason::PlaintextSidecar
-        } else {
-            ArkretInboundSkipReason::EncryptedContent
-        },
+        reason: ArkretInboundSkipReason::EncryptedContent,
     }))
 }
 
@@ -648,7 +637,6 @@ mod tests {
             signature: Some(arkret_wire::test_support::structural_only_event_signature(
                 &digest,
             )),
-            jws: None,
         });
         serde_json::to_value(event).unwrap()
     }

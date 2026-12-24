@@ -1248,7 +1248,7 @@ impl ArkretHttpClient {
         stream: &arkret::StreamRef,
         project: &RealmId,
     ) -> anyhow::Result<arkret::Event> {
-        let (_, creation, _, event) = self.sidecar_protection(stream, None).await?;
+        let (_, creation, event) = self.sidecar_protection(stream, None).await?;
         anyhow::ensure!(
             &creation.source_realm_id == project,
             "foreign private genesis"
@@ -1263,7 +1263,6 @@ impl ArkretHttpClient {
     ) -> anyhow::Result<(
         arkret::AccountId,
         arkret_models_collaboration::sidecar::Sidecar,
-        bool,
         arkret::Event,
     )> {
         let own = self.own_station()?;
@@ -1303,54 +1302,41 @@ impl ArkretHttpClient {
                 "private request is outside current authorized history"
             );
         }
-        let plaintext = payload.encryption_mode
-            == arkret_models_kernel::sidecar_types::SidecarEncryptionMode::PlaintextAllowed
-            && !cut.current_state_entries.iter().any(|row| {
-                matches!(
-                    row,
-                    arkret::CurrentState::Value {
-                        selector: arkret::CurrentSelector::MlsGroup { .. },
-                        ..
-                    }
-                )
-            });
-        Ok((owner.clone(), payload, plaintext, full.event.clone()))
-    }
-
-    /// Only previously admitted endpoints have a durable stream checkpoint.
-    /// A cursor selects a candidate, H still has to authorize this exact grant.
-    pub async fn require_plaintext_sidecar(
-        &self,
-        stream: &arkret::StreamRef,
-        controller: &arkret::AccountId,
-        request: Option<&arkret::CommittedEventRef>,
-    ) -> anyhow::Result<()> {
-        let (owner, _, plaintext, _) = self.sidecar_protection(stream, request).await?;
+        let arkret::StreamRef::Realm { realm_id } = stream else {
+            anyhow::bail!("Sidecar history requires a Realm stream");
+        };
         anyhow::ensure!(
-            &owner == controller && plaintext,
-            "private plaintext authority is not current"
+            cut.current_state_entries.iter().any(|row| matches!(row,
+                arkret::CurrentState::Value {
+                    selector: arkret::CurrentSelector::MlsGroup {
+                        scope_ref: arkret::ScopeRef::Realm { realm_id: group_realm },
+                    }, ..
+                } if group_realm == realm_id
+            )),
+            "private Realm requires its own MLS group"
         );
-        Ok(())
+        Ok((owner.clone(), payload, full.event.clone()))
     }
 
-    pub async fn private_reply_is_plaintext(&self, event: &arkret::Event) -> anyhow::Result<bool> {
-        let (route, request, plaintext, controller) = self
+    pub async fn require_private_reply_authority(
+        &self,
+        event: &arkret::Event,
+    ) -> anyhow::Result<()> {
+        let (route, request, controller) = self
             .private_exchanges
             .as_ref()
             .context("private exchange evidence unavailable")?
             .response_source(event)?
             .context("private request is no longer open")?;
         let reader = self.for_realm(&route.realm_id).await?;
-        let (owner, creation, current, _) = reader
+        let (owner, creation, _) = reader
             .sidecar_protection(&event.stream_ref()?, Some(&request))
             .await?;
         anyhow::ensure!(
-            owner.canonical_key()? == controller
-                && creation.source_realm_id == route.realm_id
-                && current == plaintext,
+            owner.canonical_key()? == controller && creation.source_realm_id == route.realm_id,
             "private reply authority or protection changed"
         );
-        Ok(plaintext)
+        Ok(())
     }
 
     pub async fn for_stream(&self, stream: &arkret::StreamRef) -> anyhow::Result<Self> {
@@ -1480,10 +1466,13 @@ impl ArkretHttpClient {
             let scoped = self
                 .for_message_route(&event.scope_ref, &route.realm_id, &route.strand_id)
                 .await?;
+            scoped.require_private_reply_authority(event).await?;
             anyhow::ensure!(
-                scoped.private_reply_is_plaintext(event).await?
-                    == event.payload.contains_key("content"),
-                "private submission changed protection"
+                event.payload.contains_key("encrypted_content")
+                    && event.payload.contains_key("encrypted_metadata")
+                    && !event.payload.contains_key("content")
+                    && !event.payload.contains_key("metadata"),
+                "private submission requires encrypted content and metadata"
             );
             return Ok(scoped);
         }

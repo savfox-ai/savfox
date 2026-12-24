@@ -1852,34 +1852,7 @@ async fn scan_installed_scopes(
     let service_id = account_subscription_service_id(channel, account)?;
     let endpoint = account_mls_endpoint(account)?;
     let cursors = account_store.cursor_scopes()?;
-    let installed = installed_scan_scopes(
-        &state,
-        cursors.clone(),
-        &actor,
-        service_id.as_ref(),
-        &endpoint,
-    )?;
-    let mut scopes = installed.clone();
-    for cursor in cursors {
-        if let garth::CursorScope::CommitStream {
-            service_id: station,
-            stream_ref: stream @ arkret::StreamRef::Realm { .. },
-        } = cursor
-            && station == service_id
-            && let arkret::StreamRef::Realm {
-                realm_id: sidecar_id,
-            } = &stream
-            && !state.mls_group_states.contains_key(
-                (arkret::ScopeRef::Realm {
-                    realm_id: sidecar_id.clone(),
-                })
-                .canonical_mls_group_id()?
-                .as_str(),
-            )
-        {
-            scopes.insert(stream);
-        }
-    }
+    let scopes = installed_scan_scopes(&state, cursors, &actor, service_id.as_ref(), &endpoint)?;
     for stream_ref in scopes {
         let scope = garth::CursorScope::CommitStream {
             service_id: service_id.clone(),
@@ -1896,18 +1869,6 @@ async fn scan_installed_scopes(
                     .map_err(receive_storage_error)?;
                 let content = client.for_stream(&stream_ref).await?;
                 let client = &content;
-                if !installed.contains(&stream_ref) {
-                    if stream_ref.realm_id() == Some(client.content_project()?) {
-                        return Ok(());
-                    }
-                    client
-                        .require_plaintext_sidecar(
-                            &stream_ref,
-                            &account.controller_account_id,
-                            None,
-                        )
-                        .await?;
-                }
                 let own = client.own_station()?;
                 let mut replica = receive_replica(&stream_ref, client.content_project()?)?;
                 let previous = checkpoint
@@ -2327,8 +2288,6 @@ mod recovery_tests {
             signature: arkret::Base64UrlString::new("AA").unwrap(),
         };
         let mut snapshot = arkret::RealmStateSnapshot {
-            purpose: arkret::RealmSnapshotPurpose::FullRecovery,
-            history_basis: None,
             snapshot_id: arkret::RealmSnapshotId::from_digest([1; 32]),
             realm_id: realm.clone(),
             governance_generation: 0,
@@ -2631,12 +2590,8 @@ mod recovery_tests {
                 })
                 .await
                 .unwrap();
-            let missing_basis = replica
-                .apply_bound_scan(&own, response.clone())
-                .await
-                .err()
-                .expect("nonzero floor was admitted without a snapshot basis");
-            assert!(missing_basis.to_string().contains("exact snapshot basis"));
+            // The restored checkpoint already admits the previous page's
+            // exact floor. The production path must also match the fresh cut.
             let result =
                 super::super::governance::admit_mls_prefix_page(&own, &mut replica, response).await;
             if snapshot_floor == 1 {
@@ -2764,11 +2719,14 @@ mod recovery_tests {
                 second.commit_id.clone()
             }),
         );
+        let floor = json!({
+            "oldest_position":0, "floor_commit_id":first.commit_id, "floor_reason_code":"stream_start"
+        });
         let bodies = vec![
-            json!({"committed_events":[{"commit":first,"event":event}],"readable_floor":{"oldest_position":0,"floor_commit_id":first.commit_id,"floor_reason_code":"stream_start"},"truncated":false}),
+            json!({"committed_events":[{"commit":first,"event":event}],"readable_floor":floor,"truncated":false}),
             json!({"__signer_key":resolved,"__accepted_at":original_fact.accepted_at}),
-            json!({"committed_events":[{"commit":second,"event_disclosure":{"status":"withheld"}}],"truncated":false}),
-            json!({"committed_events":[{"commit":third,"event_disclosure":{"status":"withheld"}}],"truncated":false}),
+            json!({"committed_events":[{"commit":second,"event_disclosure":{"status":"withheld"}}],"readable_floor":floor,"truncated":false}),
+            json!({"committed_events":[{"commit":third,"event_disclosure":{"status":"withheld"}}],"readable_floor":floor,"truncated":false}),
         ];
         let (own, source, server) = http(bodies);
         let progress = RecoveryProgress {

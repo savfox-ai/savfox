@@ -92,7 +92,7 @@ session 缺项时须在当前 key 上限内重新 issue；refresh 只能收窄�
 持久化并回读后才签署接收端持久回执，并立即提交 KeyPackage consume。私聊绑定由首个覆盖双方的 MLS Commit 建立，与消费回执相互独立。内容加密方案由 accepted 治理绑定决定；
 exporter AEAD 回复在提交前保留并持久化计数器，重启后也不会复用计数器。
 
-普通协作群加密创世由创建者的授权设备提交。Agent Runtime 通过已接受的成员资格和本地 MLS 私态参与加密通信。Sidecar 沿用独立握手。
+普通协作群加密创世由创建者的授权设备提交。Agent Runtime 通过已接受的成员资格和本地 MLS 私态参与加密通信。Sidecar 从单叶 MLS 群开始，主人核准受众后加入 Agent，密文使用相同的五字段 MLS 绑定。
 
 Standard MLS 消息以完整 sender ActorId（包含 Station）作为 AAD 身份，不使用 device/runtime 验签方法的选择器。signed RealmGenesis purpose 识别私聊，普通消息无需提及即可触发。解密失败或尚无 binding 的新触发保留在持久 inbox，历史恢复仍验证正式 accepted stream。回复在加密和签名前携带 exact participant binding；重新入群使用同组 fresh verified Welcome 推进 epoch，不重置群组或复活过期领取。
 
@@ -171,62 +171,27 @@ Genesis 消除 pending。仅在 controller 明确授权解绑且远端确认后�
 
 安装只接纳 Service，必须提供被 registration epoch 绑定的 HTTPS `baseUrl`，用于发现、主体 authoring 与签名 completion。该地址不能订阅群 Event／Signal。管理 transaction 接收方逐次验证 Station RFC9421 签名，不再要求 Applet bearer session；出站管理请求使用 SDK Service HTTP 签名，原生 Event producer proof 仍独立。
 
-安装不创建默认 Bot。需要以 Bot 执行时，单个 runtime 配置独立接受的完整 `bot_actor_id`：`kind` 为 `realm`，`realm_actor_id` 包含 `realm_id` 和 `principal_id`。同一 Service 可管理多个 Realm 主体，各执行配置选择一个明确的 Bot。未配置 Bot 时只提供 Service 管理。Account 形式的 Bot 配置、仅有 Principal 的字符串和从 Service 拼接 Ghost DID 的机制均拒绝；尚未接线的 Ghost 查询不能广告虚假身份。
+安装后默认只提供 Service 管理能力。以 Bot 执行时，配置已被接受的完整
+`bot_actor_id`，例如
+`{"kind":"realm","realm_actor_id":{"realm_id":"<realm>","bot_id":"<bot>"}}`。
+Realm 与 Bot 两个标识共同确定身份。Service 不能代替人类或个人 Agent 签名。
+个人 Agent 的回复始终绑定自己的 Account。
 
-配置可解析的 `service_did`、对应 `serviceId`、`trust_domain`、`verification_method` 与真实私钥 `keyRef`。身份托管继续使用 `managed_actor_authoring` 的 `principal_endpoint`／`key_encryption_key_hex`。创建只证明身份来源，不授业务权限；群业务必须具有当前 Service parent／terminal child、独立 membership 与 accepted Device。Bot／Ghost subject 的子授权必须由实际 Bot／Ghost 消费；Service proof 不能通过 `executed_by` 代替该 Realm 主体。
+配置匹配的 `service_did`、`serviceId`、`trust_domain`、`verification_method`
+及私钥引用 `keyRef`。共享宿主在 `/_arkret/edge/applets/transactions`
+验证治理站签名，并对照已冻结的创建请求核验签名完成凭证。此处只有 Service
+发布 WebVH 历史。Bot 使用独立 Realm Device 的密钥，执行时须具备当前成员资格和
+目标范围内对应动作的有效授权。
 
-Device 私钥及已接纳的 DeviceId 来自加密 runtime journal，不接受配置中的 `device_id`。静态 `signer_resolution_evidence_ref` 不能代替当前治理材料，在 Applet 配置中拒绝。普通 Account 与个人 Agent 的配置合同保持独立。
+为加密托管日志单独配置 `managed_actor_authoring.key_encryption_key_hex`，
+填入 32 字节密钥的十六进制编码。自动引导设备时，在 `managed_actor_authoring`
+内配置非空的 `device.actions` 与正数 `device.lifetime_seconds`。
+启用 `device.mls` 后可消费 Welcome，`device.key_package_inventory_target`
+取值为 1 至 1000。设备身份来自已接受的日志记录。
+即便已在 `gateway_actors` 指定 Ghost 网关，也必须取得当前频道授权。
 
-Applet模式在显式device.mls下接通独立Device reader、Welcome／群状态／consume／ACK与cursor耐久恢复；消息stream／Blob／原签回复、native resolution rotation installer和持续scope refresh仍需接线。旧管理 transaction 群 dispatch 已关闭；Account 模式 Agent 原生 MLS 路径保持独立，本轮不能证明 Applet 群业务 runtime 已打通。
-
-正式 Applet author 地址复用共享 bridge runtime 的 Bot／Ghost Principal 托管。每个配置通过 publication journal 的原子耐久存储保管加密的历史 root、next-root 与独立 controller 私钥。配置 `managed_actor_authoring` 及精确可信 Station 验签公钥；加密密钥缺失或错误时拒绝。原请求、Service 原签 create_event 与 completion preparation 跨重试和重启保留；completion 同时验证本地冻结的逐字材料与当前治理站提供的完整材料。这条管理路径仅在显式配置后启动 Device 引导；`device.mls` 单独启用原生内容工作循环。
-
-个人 Agent 回复始终使用其接纳的 Account 与原生 delivery binding；Applet namespace 声明不会把回复转给另一个 Bot 发送。
-
-Applet host 同时提供受管 Principal 的原生 `/webvh/<local_id>/did.json` 与 `did.jsonl`。
-配置的 Principal HTTPS origin 须路由到该 host；资源只包含已验证的公开 inception 与
-controller method，私钥和 authoring ledger 不进入响应。native resolution rotation
-仍是独立的 runtime 实施义务。
-
-Applet host 可在验证 authoring completion 后，为本地创建的每个 Bot／Ghost
-引导独立首 Device。显式配置 `managed_actor_authoring.device.actions`（非空 capability 列表）
-与 `managed_actor_authoring.device.lifetime_seconds`（正数有限时长）；省略 `device`
-则不自动引导。授权配对仅覆盖创建的 exact scope，授权不能跨 Realm 使用。
-安装及 Device 接纳本身不提供业务权或 membership。
-
-当 `device.mls` 已启用，且 `device.actions` 包含 `ak.message.create` 或
-`ak.strand.create` 时，必须显式配置以下全部四个备份动作：
-
-- `ak.self.keys.backups.resource.replace.v1`
-- `ak.self.keys.backups.read.list.v1`
-- `ak.self.keys.backups.unlock_challenge.command.issue.v1`
-- `ak.self.keys.backups.command.unlock.v1`
-
-该 Device 在相同 exact scope 的实际权限授予也必须包含这些相同动作。
-配置列表不会授予权限，也不会自动补齐缺失动作。仅接收的 Device 不会因启用 MLS
-而获得这些备份权限。
-
-首次提交前，既有加密 authoring store 耐久保存独立 Device 签名私钥、HPKE 私钥、
-Principal 原签授权和原创建 roots。重启复用原 Event、原 scope 和期限；
-Station 已接纳但本地保存响应失败时也按原件恢复。错误 wrapping key、缺原 roots
-或变更原计划均拒绝。本首代引导不续期过期授权、不轮换 Principal。
-显式启用 `device.mls` 后，宿主持续运行原生 Welcome、MLS 与内容工作循环。
-
-Bot／Ghost 历史创建回执复用共享耐久接收器：核验当前治理站及原 accepted 创建证据，跨重试与重启保留原结果，不要求业务安装仍有效。后续业务仍检查当前安装与具体权限；恢复按独立恢复授权。使用正式 `/_arkret/edge/applet/transactions` 路径，以签名覆盖的 `Destination-Service-Id` 选择 Applet。回执的登记 epoch 来自原创建证据，无需人工配置。
-
-网关管理宿主必须配置部署环境变量 `SAVFOX_ARKRET_MANAGER_ARCHIVE_ROOT`。
-每个完整 `(AppletId, ServiceId)` owner 使用独立目录：目录名为 SDK 对
-`[applet_id, service_id]` 做 canonical JCS 后的 SHA-256 小写十六进制摘要，
-不带 `sha256:` 前缀。部署方须在该目录预置独立的 `wrapping.key`，内容严格为
-32 个原始密钥字节；宿主在同目录打开 `archive.redb`，不会自动生成密钥或目录。
-根目录和密钥文件应由 manager 部署权限独占，并纳入 manager 的运维保管流程。
-禁止复用 Service 签名 seed、日常 authoring key 或 Device 私钥，也不能让两个 owner
-共用归档库。网关不回退到独立 Bridge 进程的全局归档环境变量。
-
-归档路径和能力仅保留在管理宿主，Bot 内容 worker 继续只获得日常 runtime。
-共享管理路由负责各 scope 的 series 维护。停用、删除或替换渠道会显式停止其
-manager 维护，并取消尚在等待的本地 HTTP 处理，即使旧宿主仍有引用也会生效。
-取消不能撤销远端已接受的事务；未知结果仍须通过已保留的不可变原件恢复确认。
+停用、替换或删除渠道时，宿主停止本地任务并取消待处理的 HTTP 请求。
+远端已接受的事务不受本地取消影响，结果未知时须用日志中的原件核对。
 
 Applet 启动还必须配置 `service_resolution_path`，指向包含 SDK `AuthenticatedServiceResolution` 的本地 JSON 文件，附带该 Service 完整的原生 WebVH 历史。共享宿主在注册前验证历史、角色、当前 assertion 方法与实际签名密钥。反向代理须开放正式 `/_arkret/describe`、`/_arkret/open/services/{service_id}/resolution`、Applet 管理地址，以及由 `service_did` 推导的原生 document／log／witness 地址。网关将原始请求交给共享宿主，包括配置执行，不另建签名或审批流程。
 

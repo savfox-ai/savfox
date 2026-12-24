@@ -3,7 +3,7 @@
 //! HTTPS discovery and Station-signed authoring completion are independent of
 //! group content delivery. Group Events and Signals require a native managed
 //! Device; management transactions never dispatch them to a model.
-//! Managed Principal custody and authoring use the shared bridge runtime.
+//! Managed Realm Device custody and authoring use the shared bridge runtime.
 //!
 //! Routes use the canonical `/_arkret/edge/applets/...` paths.
 //! The signed destination Service header selects the configured Applet.
@@ -23,15 +23,12 @@ use crate::session::SessionStore;
 use crate::session_bridge::GatewayChannel;
 
 pub(crate) mod bot;
-mod manager_host;
+use arkret_bridge_runtime::web::ManagedAppletHttpHost;
 
 struct AppletLifetime {
     active: Arc<AtomicBool>,
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
     cancelled: tokio::sync::watch::Sender<bool>,
-    manager: Mutex<
-        Option<Arc<arkret_bridge_runtime::managed_actor_authoring::ManagerArchiveMaintenance>>,
-    >,
 }
 impl Default for AppletLifetime {
     fn default() -> Self {
@@ -39,7 +36,6 @@ impl Default for AppletLifetime {
             active: Arc::new(AtomicBool::new(true)),
             tasks: Mutex::new(Vec::new()),
             cancelled: tokio::sync::watch::channel(false).0,
-            manager: Mutex::new(None),
         }
     }
 }
@@ -47,14 +43,6 @@ impl AppletLifetime {
     fn retire(&self) {
         self.active.store(false, Ordering::Release);
         self.cancelled.send_replace(true);
-        if let Some(manager) = self
-            .manager
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            manager.stop();
-        }
         for task in self
             .tasks
             .lock()
@@ -63,22 +51,6 @@ impl AppletLifetime {
         {
             task.abort();
         }
-    }
-    fn own_manager(
-        &self,
-        manager: Arc<arkret_bridge_runtime::managed_actor_authoring::ManagerArchiveMaintenance>,
-    ) -> anyhow::Result<()> {
-        let mut owner = self
-            .manager
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !self.active.load(Ordering::Acquire) {
-            manager.stop();
-            anyhow::bail!("Applet host retired during manager initialization");
-        }
-        anyhow::ensure!(owner.is_none(), "Applet manager already initialized");
-        *owner = Some(manager);
-        Ok(())
     }
     async fn until_retired<T>(
         &self,
@@ -123,7 +95,7 @@ struct AppletChannelState {
     journal: arkret_bridge_runtime::AuthoringJournal,
     /// Authenticated outbound edge initialized once for this registered host.
     edge: tokio::sync::Mutex<Option<Arc<arkret_bridge_runtime::ArkretEdge>>>,
-    host: tokio::sync::OnceCell<Arc<manager_host::ManagerHost>>,
+    host: tokio::sync::OnceCell<Arc<ManagedAppletHttpHost>>,
     lifetime: AppletLifetime,
 }
 
@@ -198,7 +170,7 @@ fn render_state_unavailable(res: &mut Response, err: &anyhow::Error) {
     warn!("arkret applet state unavailable: {err:#}");
     render_applet_problem(
         res,
-        arkret_wire::ErrorCode::TemporarilyUnavailable,
+        arkret_wire::ErrorCode::TEMPORARILY_UNAVAILABLE,
         "Arkret applet state unavailable",
     );
 }
@@ -229,7 +201,7 @@ fn resolve_public_applet(req: &Request, res: &mut Response) -> Option<Arc<Applet
         Ok(None) => {
             render_applet_problem(
                 res,
-                arkret_wire::ErrorCode::NotFound,
+                arkret_wire::ErrorCode::NOT_FOUND,
                 "Applet management target is unconfigured",
             );
             None
@@ -241,9 +213,7 @@ fn resolve_public_applet(req: &Request, res: &mut Response) -> Option<Arc<Applet
     }
 }
 
-async fn applet_host(
-    state: &AppletChannelState,
-) -> anyhow::Result<&Arc<manager_host::ManagerHost>> {
+async fn applet_host(state: &AppletChannelState) -> anyhow::Result<&Arc<ManagedAppletHttpHost>> {
     anyhow::ensure!(
         state.lifetime.active.load(Ordering::Acquire),
         "Applet host retired"
@@ -253,11 +223,14 @@ async fn applet_host(
         .get_or_try_init(|| async {
             let edge = applet_edge(state).await?;
             let host = arkret_bridge_runtime::run_blocking(move || {
-                manager_host::ManagerHost::from_environment(edge).map(Arc::new)
+                ManagedAppletHttpHost::new(edge).map(Arc::new)
             })
             .await
             .map_err(anyhow::Error::from)?;
-            state.lifetime.own_manager(host.maintenance())?;
+            anyhow::ensure!(
+                state.lifetime.active.load(Ordering::Acquire),
+                "Applet host retired"
+            );
             Ok(host)
         })
         .await
@@ -275,29 +248,17 @@ async fn forward_applet(state: &AppletChannelState, req: &mut Request, res: &mut
     forward_applet_with_body(state, body, method, uri, headers, res).await;
 }
 
-fn render_applet_problem(
-    res: &mut Response,
-    code: arkret_wire::ErrorCode,
-    message: impl Into<String>,
-) {
-    let problem = arkret::Problem::from_code(code.as_str(), message)
+fn render_applet_problem(res: &mut Response, code: &str, message: impl Into<String>) {
+    let problem = arkret::Problem::from_code(code, message)
         .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:"));
     let status = StatusCode::from_u16(problem.status)
         .expect("registered Arkret error code has a valid HTTP status");
-    let mut output = salvo::http::Problem::new(status)
-        .kind(problem.problem_type)
-        .title(problem.title)
-        .detail(problem.detail)
-        .with_extensions(
-            problem
-                .extensions
-                .into_iter()
-                .collect::<serde_json::Map<_, _>>(),
-        );
-    if let Some(instance) = problem.instance {
-        output = output.instance(instance);
-    }
-    res.render(output);
+    res.status_code(status);
+    res.headers_mut().insert(
+        salvo::http::header::CONTENT_TYPE,
+        salvo::http::header::HeaderValue::from_static("application/problem+json"),
+    );
+    res.body(serde_json::to_vec(&problem).expect("registered Arkret Problem"));
 }
 
 async fn forward_applet_with_body(
@@ -316,7 +277,7 @@ async fn forward_applet_with_body(
                 Err(salvo::http::ParseError::PayloadTooLarge) => {
                     render_applet_problem(
                         res,
-                        arkret_wire::ErrorCode::PayloadTooLarge,
+                        arkret_wire::ErrorCode::PAYLOAD_TOO_LARGE,
                         "Applet request body exceeds its limit",
                     );
                     return Ok(None);
@@ -324,7 +285,7 @@ async fn forward_applet_with_body(
                 Err(_) => {
                     render_applet_problem(
                         res,
-                        arkret_wire::ErrorCode::SchemaViolation,
+                        arkret_wire::ErrorCode::SCHEMA_VIOLATION,
                         "Applet request body could not be read",
                     );
                     return Ok(None);
@@ -335,6 +296,7 @@ async fn forward_applet_with_body(
                 .receive(method, uri, headers, body)
                 .await
                 .map(Some)
+                .map_err(Into::into)
         })
         .await;
     match result {
@@ -348,7 +310,7 @@ async fn forward_applet_with_body(
             warn!(%error, "Applet shared HTTP host unavailable");
             render_applet_problem(
                 res,
-                arkret_wire::ErrorCode::TemporarilyUnavailable,
+                arkret_wire::ErrorCode::TEMPORARILY_UNAVAILABLE,
                 "Applet HTTP host unavailable",
             );
         }
@@ -364,12 +326,12 @@ async fn applet_request(req: &mut Request, res: &mut Response) {
         let (code, detail) =
             if arkret::ServiceOperationId::from_http_request(other_method, path).is_some() {
                 (
-                    arkret_wire::ErrorCode::MethodNotAllowed,
+                    arkret_wire::ReasonCode::METHOD_NOT_ALLOWED,
                     "Applet route does not support this method",
                 )
             } else {
                 (
-                    arkret_wire::ErrorCode::UnrecognizedEndpoint,
+                    arkret_wire::ReasonCode::UNRECOGNIZED_ENDPOINT,
                     "No registered Applet route matches this path",
                 )
             };
@@ -396,17 +358,13 @@ async fn applet_service_resolution(req: &mut Request, res: &mut Response) {
     } else {
         render_applet_problem(
             res,
-            arkret_wire::ErrorCode::NotFound,
+            arkret_wire::ErrorCode::NOT_FOUND,
             "Applet Service is unconfigured",
         );
     }
 }
 
 fn is_native_resource_path(path: &str) -> bool {
-    if path.starts_with("/webvh/") && (path.ends_with("/did.json") || path.ends_with("/did.jsonl"))
-    {
-        return true;
-    }
     applet_registry().lock().is_ok_and(|registry| {
         registry.values().any(|state| {
             let did = &state.config.service_did;
@@ -544,8 +502,8 @@ async fn build_applet_edge(
         .map_err(|err| anyhow::anyhow!("build arkret outbound edge: {err}"))
 }
 
-/// Native DID resources and canonical Service discovery share the verified host.
-pub(crate) fn arkret_principal_router() -> Router {
+/// Only the registered Service publishes DID resources.
+pub(crate) fn arkret_service_router() -> Router {
     Router::new()
         .push(Router::with_path("_arkret/describe").get(applet_request))
         .push(
@@ -706,7 +664,7 @@ mod tests {
                 "service_resolution_path":"service-resolution.json",
                 "trust_domain":"ak:trust_domain:example.net",
                 "verification_method":"did:webvh:z6mkbridge:bridge.example#key-1",
-                "managed_actor_authoring":{"principal_endpoint":"https://actors.example", "key_encryption_key_hex":"22".repeat(32)},
+                "managed_actor_authoring":{"key_encryption_key_hex":"22".repeat(32)},
                 "controllerPrincipalId": "ak:did_core:webvh:zAdminScid",
                 "baseUrl": "https://savfox.example/applet-test",
                 "arkretServerUrl": "https://arkret.example.org",
@@ -800,46 +758,33 @@ mod tests {
         applet.validate().unwrap();
         let journal = build_applet_authoring_journal(tmp.path(), &applet.id).unwrap();
         let edge = Arc::new(build_applet_edge(&applet, journal.clone()).await.unwrap());
-        let manager_root = tmp.path().join("manager-archive");
-        std::fs::create_dir_all(&manager_root).unwrap();
-        let owner = arkret::canonical::canonical_sha256(&(
-            arkret::AppletId::new(edge.applet_id()).unwrap(),
-            edge.service_actor_id(),
-        ))
-        .unwrap();
-        let owner = manager_root.join(owner.strip_prefix("sha256:").unwrap());
-        std::fs::create_dir_all(&owner).unwrap();
-        std::fs::write(owner.join("wrapping.key"), [173u8; 32]).unwrap();
-        let host =
-            Arc::new(manager_host::ManagerHost::from_root(&manager_root, edge.clone()).unwrap());
         let lifetime = AppletLifetime::default();
-        lifetime.own_manager(host.maintenance()).unwrap();
         register_channel(AppletChannelState {
             journal,
             config: applet.clone(),
             edge: tokio::sync::Mutex::new(Some(edge)),
-            host: tokio::sync::OnceCell::from(host),
+            host: tokio::sync::OnceCell::new(),
             lifetime,
         })
         .unwrap();
         let service = Service::new(
             Router::new()
                 .push(arkret_applet_router())
-                .push(arkret_principal_router()),
+                .push(arkret_service_router()),
         );
         let mut response = TestClient::post("https://savfox.example/_arkret/edge/applets/unknown")
             .send(&service)
             .await;
         assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
         let problem: arkret::Problem = response.take_json().await.unwrap();
-        assert_eq!(problem.code(), "unrecognized_endpoint");
+        assert_eq!(problem.diagnostic_code(), "unrecognized_endpoint");
         let mut response =
             TestClient::get("https://savfox.example/_arkret/edge/applets/transactions")
                 .send(&service)
                 .await;
         assert_eq!(response.status_code, Some(StatusCode::METHOD_NOT_ALLOWED));
         let problem: arkret::Problem = response.take_json().await.unwrap();
-        assert_eq!(problem.code(), "method_not_allowed");
+        assert_eq!(problem.diagnostic_code(), "method_not_allowed");
         let mut response =
             TestClient::post("https://savfox.example/_arkret/edge/applets/transactions")
                 .add_header("Destination-Service-Id", &applet.service_id, true)
@@ -848,7 +793,7 @@ mod tests {
                 .await;
         assert_eq!(response.status_code, Some(StatusCode::UNAUTHORIZED));
         let problem: arkret::Problem = response.take_json().await.unwrap();
-        assert_eq!(problem.code(), "http_signature_required");
+        assert_eq!(problem.diagnostic_code(), "http_signature_required");
         let response = TestClient::post("https://savfox.example/_arkret/edge/applets/transactions")
             .add_header("Destination-Service-Id", &applet.service_id, true)
             .body(vec![
@@ -879,7 +824,7 @@ mod tests {
             let mut response = request.body("not-json").send(&service).await;
             assert_eq!(response.status_code, Some(StatusCode::UNAUTHORIZED));
             let problem: arkret::Problem = response.take_json().await.unwrap();
-            assert_eq!(problem.code(), "http_signature_required");
+            assert_eq!(problem.diagnostic_code(), "http_signature_required");
         }
         let mut response = TestClient::get("https://savfox.example/_arkret/describe")
             .add_header("Destination-Service-Id", &applet.service_id, true)

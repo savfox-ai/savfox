@@ -1415,6 +1415,9 @@ mod tests {
         use crate::session_bridge::{GatewayBridgeArgs, GatewayChannel};
 
         let home = tempfile::tempdir().unwrap();
+        // A routing test needs no remote registry checkout during ConfigBuilder startup.
+        std::fs::create_dir_all(home.path().join("registry/github.com/savhub-ai/registry"))
+            .unwrap();
         let path = home.path().join("gateway/arkret-delivery/bindings.json");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         // A retired binding has no trusted stream coordinate. It must remain

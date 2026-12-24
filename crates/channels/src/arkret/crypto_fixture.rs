@@ -35,7 +35,6 @@ pub(super) fn material(
     group: &ArkretMlsGroup,
     event: &Event,
     context: ContentRootContext,
-    protection: ContentProtection,
 ) -> Result<EventContentMaterial> {
     ensure!(
         event.scope_ref == *group.scope() && event.actual_signer() == group.local_actor_id(),
@@ -43,11 +42,6 @@ pub(super) fn material(
     );
     let root = group.export_content_root(&context)?;
     let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
-    ensure!(
-        protection.root_refs.contains(&root_ref)
-            && protection.backup_refs.is_empty() == shared_agent(group)?,
-        "content fixture does not match its root protection"
-    );
     let content_context = arkret_models_crypto::ContentKdfContext {
         root_ref,
         purpose: ContentPurpose::EventBody,
@@ -65,19 +59,10 @@ pub(super) fn material(
         )?,
         content_context,
         outer_event: EventContentMaterial::outer_event_for(event)?,
-        protection,
     })
 }
 
-fn shared_agent(group: &ArkretMlsGroup) -> Result<bool> {
-    Ok(matches!(group.scope(), arkret::ScopeRef::Realm { .. })
-        && matches!(
-            group.local_content_endpoint()?.endpoint,
-            arkret_wire::EndpointId::AgentRuntime { .. }
-        ))
-}
-
-/// Standalone AEAD tests only; its local backup selector is not a server receipt.
+/// Standalone AEAD tests derive the root from the installed MLS group.
 pub(super) fn local_material(
     group: &ArkretMlsGroup,
     kind: &str,
@@ -92,8 +77,6 @@ pub(super) fn local_material(
         encryption_backup_strategy: arkret::EncryptionBackupStrategy::EpochContentRoots,
         backup_strategy_ref: group.scope().require_realm_id()?.event_id(),
     };
-    let root = group.export_content_root(&context)?;
-    let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
     let event = arkret_wire::test_support::raw_event_for_actor_at(
         kind,
         group.scope().clone(),
@@ -101,22 +84,7 @@ pub(super) fn local_material(
         serde_json::json!({}),
         "2026-11-09T00:00:00.000Z".parse()?,
     )?;
-    material(
-        group,
-        &event,
-        context,
-        ContentProtection {
-            root_refs: vec![root_ref],
-            blob_refs: vec![],
-            backup_refs: if shared_agent(group)? {
-                vec![]
-            } else {
-                vec![arkret::BackupId::new(arkret::new_prefixed_uuid7(
-                    "ak:backup:",
-                ))?]
-            },
-        },
-    )
+    material(group, &event, context)
 }
 
 pub(super) fn original(scope: &arkret::ScopeRef, actor: &arkret::ActorId) -> Event {

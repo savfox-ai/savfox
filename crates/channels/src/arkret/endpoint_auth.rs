@@ -87,8 +87,16 @@ pub async fn advance_runtime_owner_pins(
                 if old.authorized_event_ref != view.authorized_event_ref {
                     let event=view.current_key_authorization.reducer_input().context("Withheld Agent authorization")?;
                     let payload=arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(event)?;
-                    ensure!(payload.supersedes.iter().any(|s|s.authorized_event_ref==old.authorized_event_ref && s.key_id==payload.key_id),
-                        "Replacement did not supersede the installed Agent authorization");
+                    // H admits against the latest control revision, which may
+                    // include other keys. Pin the same key and require forward progress.
+                    let prior=old.current_key_authorization.reducer_input().context("Withheld previous Agent authorization")?;
+                    let prior=arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(prior)?;
+                    ensure!(after.stream_position > before.stream_position
+                        && payload.agent_id == prior.agent_id
+                        && payload.verification_method == prior.verification_method
+                        && payload.key_id == prior.key_id
+                        && payload.expected_control_commit_id != after.commit_id,
+                        "Agent authorization changed identity or failed to advance control");
                 }
             }
             state.pins.advance(entry)?;

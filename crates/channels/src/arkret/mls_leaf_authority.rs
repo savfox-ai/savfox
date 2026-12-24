@@ -49,11 +49,12 @@ pub fn verified_welcome_leaf_authority(
         "MLS Welcome and accepted Commit belong to different scopes"
     );
     anyhow::ensure!(
-        delivery.recipient_actor_id.signing_principal_id() == Some(local_endpoint.principal_id()),
+        local_endpoint.matches_actor(&delivery.recipient_actor_id),
         "MLS Welcome recipient differs from the local endpoint principal"
     );
     let endpoint = match local_endpoint {
-        MlsEndpointIdentity::HumanDevice { device_id, .. } => garth::LocalMlsEndpoint::device(
+        MlsEndpointIdentity::HumanDevice { device_id, .. }
+        | MlsEndpointIdentity::RealmDevice { device_id, .. } => garth::LocalMlsEndpoint::device(
             delivery.effective_scope.clone(),
             delivery.recipient_actor_id.clone(),
             device_id.clone(),

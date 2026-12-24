@@ -1868,7 +1868,7 @@ mod strict_tests {
     }
 
     #[test]
-    fn runtime_key_claim_signs_and_verifies_within_900s_window() {
+    fn runtime_key_claim_signs_and_verifies_within_300s_window() {
         let mut config = canonical_config(default_scope());
         config.config["keyRef"] = json!({
             "kind": "inline_seed_base64",
@@ -1889,7 +1889,7 @@ mod strict_tests {
         );
         assert_eq!(
             arkret::canonical::format_timestamp_canonical(claim.proof_of_possession.expires_at),
-            "2026-07-25T09:10:35.700Z"
+            "2026-07-25T09:00:35.700Z"
         );
         arkret_signatures::agent::verify_agent_runtime_key_claim(&claim, now)
             .expect("claim PoP must verify");

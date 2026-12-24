@@ -1001,26 +1001,23 @@ fn owner_direct_main_strand(
         else {
             continue;
         };
-        let binding: arkret::DirectConversationBindingCurrentValue =
+        let binding: arkret::DirectConversationBindingFacts =
             serde_json::from_value(value.clone())?;
         binding.validate_shape()?;
         anyhow::ensure!(
-            binding.binding.pair_key == *pair_key,
+            binding.pair_key == *pair_key,
             "Direct presence binding differs from its selector"
         );
-        let owner_pair = binding.binding.authorization_basis.kind
+        let owner_pair = binding.authorization_basis.kind
             == arkret::DirectConversationAuthorizationKind::AgentController
-            && binding.binding.unordered_participant_ids.contains(&agent)
-            && binding
-                .binding
-                .unordered_participant_ids
-                .contains(&controller);
+            && binding.unordered_participant_ids.contains(&agent)
+            && binding.unordered_participant_ids.contains(&controller);
         anyhow::ensure!(
             matched.is_none() || !owner_pair,
             "Direct presence snapshot repeats the owner pair"
         );
         if owner_pair {
-            matched = Some(binding.binding.main_strand_id);
+            matched = Some(binding.main_strand_id);
         }
     }
     Ok(matched)
@@ -1493,15 +1490,10 @@ async fn check_queued_publication(
         let (realm, strand) = queued_message_target(service, event)?;
         if event.scope_ref.realm_id() != Some(&realm) {
             anyhow::ensure!(
-                (event.payload.contains_key("encrypted_metadata")
-                    && event.payload.contains_key("encrypted_content"))
-                    || (event.payload.contains_key("content")
-                        && event
-                            .payload
-                            .get("metadata")
-                            .and_then(sidecar_binding_from_metadata_plaintext)
-                            .is_some_and(|binding| binding.role
-                                == arkret::SidecarExchangeRole::UserFacingResponse)),
+                event.payload.contains_key("encrypted_metadata")
+                    && event.payload.contains_key("encrypted_content")
+                    && !event.payload.contains_key("content")
+                    && !event.payload.contains_key("metadata"),
                 "signed Sidecar reply lacks private exchange metadata"
             );
         }
@@ -1512,11 +1504,7 @@ async fn check_queued_publication(
         stage = "route_authority";
         check_message_route(&client, store, account, &event.scope_ref, &realm, &strand).await?;
         if event.scope_ref.realm_id() != Some(&realm) {
-            anyhow::ensure!(
-                client.private_reply_is_plaintext(event).await?
-                    == event.payload.contains_key("content"),
-                "queued private reply protection changed"
-            );
+            client.require_private_reply_authority(event).await?;
         }
         anyhow::Ok(verified)
     }
@@ -1841,20 +1829,6 @@ async fn handle_account_client_event(
             // A missing historical dependency must retry this durable delivery.
             apply_account_accepted_mls_commit(client, crypto_store, &accepted_view, account)
                 .await?;
-            if delta.stream_ref().realm_id() != Some(client.content_project()?)
-                && matches!(
-                    event.kind,
-                    arkret::EventKind::SidecarAudienceConfirm | arkret::EventKind::MlsGenesis
-                )
-                && event.actor_id.as_account_id() == Some(&account.controller_account_id)
-            {
-                SidecarExchangeStore::for_account(
-                    &gateway_channel.config().savfox_home,
-                    &channel.id,
-                    &account.id,
-                )
-                .supersede_requests_before(&account.controller_account_id, &accepted_ref)?;
-            }
             let causal_after_event_ids = event
                 .semantic_refs
                 .iter()
@@ -1874,8 +1848,7 @@ async fn handle_account_client_event(
                     && skipped.encrypted_metadata_payload.is_none()
                     && !matches!(
                         skipped.reason,
-                        ArkretInboundSkipReason::PlaintextSidecar
-                            | ArkretInboundSkipReason::SidecarExchangeControl
+                        ArkretInboundSkipReason::SidecarExchangeControl
                     )
                 {
                     continue;
@@ -2413,7 +2386,7 @@ async fn recipient_page_with_content_session(
     let service = &current;
     // The queue and ACK are cumulative, while a content grant names one
     // resource. Never read a mixed-resource page or skip a blocked queue head.
-    let refusal = match service.inner().receive_device_messages(None, Some(1)).await {
+    let refusal = match service.inner().receive_device_messages(None, Some(100)).await {
         Ok(page) => return Ok((service.clone(), page)),
         Err(error) => error,
     };
@@ -2450,7 +2423,7 @@ async fn recipient_page_with_content_session(
                     continue;
                 }
             };
-            match content.inner().receive_device_messages(None, Some(1)).await {
+            match content.inner().receive_device_messages(None, Some(100)).await {
                 Ok(page) => return Ok((content, page)),
                 Err(error) => {
                     last_error = Some(anyhow::Error::new(error).context("read scoped device queue"))
@@ -2500,22 +2473,22 @@ async fn drain_account_device_messages(
     };
     let mut window = garth::device_delivery::DurableWindow::default();
     for page in 0..DEVICE_MESSAGES_PULL_MAX_PAGES {
-        let mut durable = true;
+        let mut durable = Vec::new();
         let after = window.next_cursor().map(str::to_owned);
         if !session_is_current() {
             return;
         }
-        if outcome.lost == Some(true) || outcome.validate().is_err() {
+        if window.record(after.as_deref(), &outcome).is_err() {
             warn!(channel_id = %channel.id, account_id = %account.id, reason, page,
                 "arkret: invalid or lost device message page");
             break;
         }
-        for delivery in &outcome.deliveries {
+        for (index, delivery) in outcome.deliveries.iter().enumerate() {
             match delivery {
                 arkret::RecipientDelivery::DeviceMessage { .. } => {
                     warn!(channel_id = %channel.id, account_id = %account.id,
-                        "arkret: Agent DeviceMessage handler is unavailable; retaining the recipient queue without ACK");
-                    durable = false;
+                        "arkret: Agent DeviceMessage handler is unavailable; leaving this item unacknowledged");
+
                 }
                 arkret::RecipientDelivery::MlsWelcome { mls_welcome } => {
                     match governance::admit_owned_agent_welcome_delivery(
@@ -2539,9 +2512,10 @@ async fn drain_account_device_messages(
                             {
                                 warn!(channel_id = %channel.id, account_id = %account.id,
                                     "arkret: Welcome stream checkpoint pending; retaining queue: {error:#}");
-                                durable = false;
+
                                 continue;
                             }
+                            durable.push(index as u8);
                             debug!(
                             channel_id = %channel.id,
                             account_id = %account.id,
@@ -2558,23 +2532,23 @@ async fn drain_account_device_messages(
                                 welcome_id = %mls_welcome.welcome_id,
                                 "arkret: MLS Welcome admission pending; preserving the queue: {error:#}"
                             );
-                            durable = false;
+
                         }
                     }
                 }
             }
         }
-        // Later pages can still install unrelated Welcomes after a gap, but
-        // their tokens cannot cover the unprocessed item.
-        let recorded = if durable {
-            window.record(after.as_deref(), &outcome)
-        } else {
-            window.defer(after.as_deref(), &outcome)
-        };
-        if let Err(error) = recorded {
-            warn!(channel_id = %channel.id, account_id = %account.id, reason, page,
-                "arkret: invalid recipient queue continuation: {error}");
-            break;
+        // The token covers only this page. An unverified item must not
+        // block independent durable deliveries or be included in their ACK.
+        if !durable.is_empty() && session_is_current() {
+            match outcome.acknowledgement(durable) {
+                Ok(request) => ack_account_device_messages(client, channel, account, request, reason).await,
+                Err(error) => {
+                    warn!(channel_id = %channel.id, account_id = %account.id, reason, page,
+                        "arkret: invalid page acknowledgement: {error}");
+                    break;
+                }
+            }
         }
         if window.complete() || page + 1 == DEVICE_MESSAGES_PULL_MAX_PAGES || !session_is_current()
         {
@@ -2582,7 +2556,7 @@ async fn drain_account_device_messages(
         }
         match client
             .inner()
-            .receive_device_messages(window.next_cursor(), Some(1))
+            .receive_device_messages(window.next_cursor(), Some(100))
             .await
         {
             Ok(next) => outcome = next,
@@ -2593,18 +2567,13 @@ async fn drain_account_device_messages(
             }
         }
     }
-    if let Some(token) = window.token()
-        && session_is_current()
-    {
-        ack_account_device_messages(client, channel, account, token, reason).await;
-    }
 }
 
 async fn ack_account_device_messages(
     client: &ArkretHttpClient,
     channel: &ArkretChannelConfig,
     account: &ArkretAccountConfig,
-    acknowledgement_token: &str,
+    request: DeviceMessagesAcknowledgementRequestBody,
     reason: &'static str,
 ) {
     if !account.has_requested_scope(DEVICE_MESSAGES_ACK_SCOPE) {
@@ -2617,9 +2586,6 @@ async fn ack_account_device_messages(
         );
         return;
     }
-    let request = DeviceMessagesAcknowledgementRequestBody {
-        acknowledgement_token: acknowledgement_token.to_owned(),
-    };
     match client.inner().ack_device_messages(&request).await {
         Ok(outcome) => {
             debug!(
@@ -2814,7 +2780,6 @@ async fn handle_sync_updates_for_account(
 fn should_pull_device_messages(updates: &garth::AccountUpdateContext) -> bool {
     updates.to_device_lost
         || updates.to_device_limited
-        || updates.to_device_ack_token.is_some()
         || updates.to_device_next_cursor.is_some()
 }
 
@@ -3094,12 +3059,10 @@ async fn handle_parsed_account_events(
         });
         match skipped.reason {
             ArkretInboundSkipReason::EncryptedContent
-            | ArkretInboundSkipReason::PlaintextSidecar
             | ArkretInboundSkipReason::SidecarExchangeControl => {
                 if matches!(
                     skipped.reason,
-                    ArkretInboundSkipReason::PlaintextSidecar
-                        | ArkretInboundSkipReason::SidecarExchangeControl
+                    ArkretInboundSkipReason::SidecarExchangeControl
                 ) && skipped.accepted_view.is_none()
                 {
                     continue;
@@ -3744,7 +3707,7 @@ async fn try_handle_protected_account_event(
         );
     } else if matches!(
         skipped.reason,
-        ArkretInboundSkipReason::PlaintextSidecar | ArkretInboundSkipReason::SidecarExchangeControl
+        ArkretInboundSkipReason::SidecarExchangeControl
     ) || (skipped.encrypted_payload.is_some() && skipped.accepted_ref.is_none())
     {
         return Ok(false);
@@ -3769,54 +3732,11 @@ async fn try_handle_protected_account_event(
         return Ok(true);
     }
     if skipped.reason == ArkretInboundSkipReason::SidecarExchangeControl {
-        if skipped.encrypted_payload.is_none() {
-            let event = accepted_private.context("missing private control")?;
-            client
-                .require_plaintext_sidecar(
-                    &event.stream_ref()?,
-                    &account.controller_account_id,
-                    skipped.accepted_ref.as_ref(),
-                )
-                .await?;
-        }
         // Controller-authored exchange control never reaches the agent; it only
         // folds durable terminal state (§8).
         fold_sidecar_exchange_control(skipped, crypto_store, channel, account, gateway_channel)
             .await?;
         return Ok(true);
-    }
-    if skipped.reason == ArkretInboundSkipReason::PlaintextSidecar {
-        let event = accepted_private.context("missing private message")?;
-        if !account_allows_event_read(account) || inbound_mode != AccountInboundMode::Trigger {
-            return Ok(true);
-        }
-        client
-            .require_plaintext_sidecar(
-                &event.stream_ref()?,
-                &account.controller_account_id,
-                skipped.accepted_ref.as_ref(),
-            )
-            .await?;
-        let content = event
-            .payload
-            .get("content")
-            .context("missing private content")?;
-        return handle_account_content(
-            native_sidecar,
-            provider,
-            client,
-            skipped,
-            inbound_mode,
-            crypto_store,
-            channel,
-            account,
-            account_store,
-            gateway_channel,
-            session_store,
-            event,
-            content,
-        )
-        .await;
     }
     let Some(payload) = skipped.encrypted_payload.as_ref() else {
         return Ok(false);
@@ -4291,7 +4211,7 @@ async fn fold_sidecar_exchange_control(
     if !account_allows_event_read(account) {
         return Ok(());
     }
-    let (Some(actor_id), Some(strand_id), Some(event_id), Some(accepted_ref), Some(view)) = (
+    let (Some(actor_id), Some(strand_id), Some(event_id), Some(accepted_ref), Some(_view)) = (
         skipped.sender_actor_id.as_ref(),
         skipped.strand_id.as_deref(),
         skipped.event_id.as_deref(),
@@ -4300,19 +4220,15 @@ async fn fold_sidecar_exchange_control(
     ) else {
         return Ok(());
     };
-    let plaintext = if let Some(payload) = skipped.encrypted_payload.as_ref() {
-        let ArkretDecryptDetailedOutcome::Decrypted { content, .. } =
-            crypto_store.try_decrypt_accepted_event_content_detailed(accepted_ref, payload)?
-        else {
-            anyhow::bail!("Sidecar exchange control is waiting for verified MLS decryption");
-        };
-        content
-    } else {
-        view.event
-            .payload
-            .get("plaintext_control")
-            .context("private control representation unavailable")?
-            .clone()
+    let payload = skipped
+        .encrypted_payload
+        .as_ref()
+        .context("private control requires MLS")?;
+    let ArkretDecryptDetailedOutcome::Decrypted {
+        content: plaintext, ..
+    } = crypto_store.try_decrypt_accepted_event_content_detailed(accepted_ref, payload)?
+    else {
+        anyhow::bail!("Sidecar exchange control is waiting for verified MLS decryption");
     };
     // The outer payload strand and the delivery strand are the same value here
     // because the delivery strand is read from that payload; passing both keeps
@@ -4413,7 +4329,6 @@ async fn consume_sidecar_exchange_binding(
     gateway_channel: &Arc<GatewayChannel>,
     event_id: &str,
 ) -> anyhow::Result<SidecarConsumeOutcome> {
-    let plaintext = skipped.reason == ArkretInboundSkipReason::PlaintextSidecar;
     let non_request = || {
         if native_sidecar {
             SidecarConsumeOutcome::DropSilently
@@ -4421,16 +4336,7 @@ async fn consume_sidecar_exchange_binding(
             SidecarConsumeOutcome::NoBinding
         }
     };
-    let metadata_plaintext = if plaintext {
-        let Some(value) = skipped
-            .accepted_view
-            .as_ref()
-            .and_then(|v| v.event.payload.get("metadata"))
-        else {
-            return Ok(non_request());
-        };
-        value.clone()
-    } else {
+    let metadata_plaintext = {
         let Some(metadata_payload) = skipped.encrypted_metadata_payload.as_ref() else {
             return Ok(non_request());
         };
@@ -4605,7 +4511,6 @@ async fn consume_sidecar_exchange_binding(
                 &context.request_event_id,
                 accepted_ref,
                 private_strand,
-                plaintext,
                 request_context,
                 native_project_id,
             )? {
@@ -5074,20 +4979,13 @@ pub(crate) async fn send_to_arkret_account(
         };
         let mut event = build_message_create_event(&request)?;
         apply_direct_reply_authority(&crypto_store, realm_id, &mut event)?;
-        let plaintext =
-            private_route.is_some() && client.private_reply_is_plaintext(&event).await?;
-        if !plaintext && private_route.is_some() {
+        if private_route.is_some() {
+            client.require_private_reply_authority(&event).await?;
             crypto_store
                 .ensure_sidecar_content_root(&event, &account, client.own_station()?)
                 .await?;
         }
-        apply_account_outbound_encryption(
-            &crypto_store,
-            plaintext,
-            &mut event,
-            sidecar_exchange,
-            delivery,
-        )?;
+        apply_account_outbound_encryption(&crypto_store, &mut event, sidecar_exchange, delivery)?;
         let authored = savfox_channels::arkret::finalize_outbound_event(event)?;
         let key_ref = account
             .key_ref
@@ -5266,31 +5164,10 @@ fn apply_direct_reply_authority(
 
 fn apply_account_outbound_encryption(
     crypto_store: &FileArkretCryptoStore,
-    plaintext_sidecar: bool,
     event: &mut arkret::Event,
     sidecar_exchange: Option<&SidecarExchangeContext>,
     delivery: Option<&crate::arkret_delivery::DeliveryCorrelation>,
 ) -> anyhow::Result<()> {
-    if plaintext_sidecar {
-        anyhow::ensure!(
-            sidecar_exchange.is_some() && event.payload.contains_key("content"),
-            "expected private message"
-        );
-        let group = event.scope_ref.canonical_mls_group_id()?;
-        let state = crypto_store.load()?;
-        anyhow::ensure!(
-            !state.mls_group_states.contains_key(group.as_str())
-                && !state.mls_station_currents.contains_key(group.as_str()),
-            "local private MLS activation conflicts with plaintext"
-        );
-        let metadata = build_user_facing_response_metadata(
-            sidecar_exchange.context("missing private response")?,
-        )?;
-        event
-            .payload
-            .insert("metadata".into(), serde_json::to_value(metadata)?);
-        return Ok(());
-    }
     if sidecar_exchange.is_some() {
         anyhow::ensure!(
             crypto_store.has_sidecar_strategy(&event.scope_ref)?,
@@ -5681,10 +5558,7 @@ mod tests {
             },
             initial_exact_pair_group_state_ref: event(93),
         };
-        let mut value = arkret::DirectConversationBindingCurrentValue {
-            binding_event_ref: event(93),
-            binding: payload,
-        };
+        let mut value = payload;
         let row = |value| arkret::CurrentState::Value {
             selector: arkret::CurrentSelector::DirectConversationBinding {
                 pair_key: pair_key.clone(),
@@ -5724,22 +5598,22 @@ mod tests {
         assert!(direct(&[]).unwrap().is_none());
         let mut foreign = account.controller_account_id.clone();
         foreign.station_id = DidCoreId::new("ak:did_core:web:foreign.example").unwrap();
-        value.binding.unordered_participant_ids[1] = arkret::ActorId::account(foreign);
+        value.unordered_participant_ids[1] = arkret::ActorId::account(foreign);
         assert!(
             direct(&[public.clone(), row(serde_json::to_value(&value).unwrap())])
                 .unwrap()
                 .is_none()
         );
-        value.binding.unordered_participant_ids[1] =
+        value.unordered_participant_ids[1] =
             arkret::ActorId::account(account.controller_account_id.clone());
-        value.binding.authorization_basis.kind =
+        value.authorization_basis.kind =
             arkret::DirectConversationAuthorizationKind::AcceptedContact;
         assert!(
             direct(&[public.clone(), row(serde_json::to_value(&value).unwrap())])
                 .unwrap()
                 .is_none()
         );
-        value.binding.unordered_participant_ids.clear();
+        value.unordered_participant_ids.clear();
         assert!(direct(&[public, row(serde_json::to_value(&value).unwrap())]).is_err());
     }
 
@@ -6632,49 +6506,6 @@ mod tests {
         assert!(apply_direct_reply_authority(&store, realm.as_str(), &mut event).is_err());
     }
 
-    /// A Sidecar exchange reply must never mount the binding outside
-    /// `encrypted_metadata`: without its exact native MLS group the send
-    /// fails closed instead of emitting the binding in plaintext
-    /// (zh/models/sidecar.md §8, forbidden-wire-fields).
-    #[test]
-    fn plaintext_private_reply_round_trips_via_accepted_delivery_path() {
-        let home = tempfile::tempdir().unwrap();
-        let crypto_store = FileArkretCryptoStore::for_account(home.path(), "c1", "support")
-            .with_keyring_store(Arc::new(
-                savfox_keyring_store::tests::MockKeyringStore::default(),
-            ));
-        let (context, mut request) = private_response_fixture();
-        let (account, _) = queued_message_fixture();
-        request.actor_account_id = account.actor_account_id;
-        let mut event = build_message_create_event(&request).unwrap();
-        apply_account_outbound_encryption(&crypto_store, true, &mut event, Some(&context), None)
-            .unwrap();
-        let mut authored = savfox_channels::arkret::finalize_outbound_event(event).unwrap();
-        let signer = arkret::signatures::Ed25519DetachedJwsSigner::new(
-            ed25519_dalek::SigningKey::from_bytes(&[73; 32]),
-            "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
-        );
-        savfox_channels::arkret::sign_outbound_event(&mut authored, &signer).unwrap();
-        let event = authored.into_event();
-        garth::InboundDecoder::new()
-            .try_decode_event(event.clone())
-            .unwrap();
-        let binding = sidecar_binding_from_metadata_plaintext(&event.payload["metadata"]).unwrap();
-        assert_eq!(
-            binding.request_event_id.unwrap().as_str(),
-            context.request_event_id
-        );
-        let savfox_channels::arkret::ArkretInboundEventOutcome::Skip(pending) =
-            savfox_channels::arkret::classify_message_event(
-                &serde_json::to_value(&event).unwrap(),
-                "support",
-            )
-        else {
-            panic!("private delivery expected");
-        };
-        assert_eq!(pending.reason, ArkretInboundSkipReason::PlaintextSidecar);
-    }
-
     fn private_response_fixture() -> (SidecarExchangeContext, MessageCreateRequest) {
         let context = SidecarExchangeContext {
             exchange_id: "01904100-0000-7000-8000-0000000000aa".to_owned(),
@@ -6715,12 +6546,8 @@ mod tests {
 
     #[test]
     fn sidecar_reply_fails_closed_without_exact_native_group() {
-        let home = std::env::temp_dir().join(format!(
-            "savfox-arkret-sidecar-plaintext-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&home);
-        let crypto_store = FileArkretCryptoStore::for_account(&home, "c1", "support")
+        let home = tempfile::tempdir().unwrap();
+        let crypto_store = FileArkretCryptoStore::for_account(home.path(), "c1", "support")
             .with_keyring_store(Arc::new(
                 savfox_keyring_store::tests::MockKeyringStore::default(),
             ));
@@ -6728,14 +6555,9 @@ mod tests {
         let mut event = build_message_create_event(&request).expect("build");
 
         // The parent Realm policy cannot downgrade an independent private scope.
-        let err = apply_account_outbound_encryption(
-            &crypto_store,
-            false,
-            &mut event,
-            Some(&context),
-            None,
-        )
-        .expect_err("missing native group must reject Sidecar exchange replies");
+        let err =
+            apply_account_outbound_encryption(&crypto_store, &mut event, Some(&context), None)
+                .expect_err("missing native group must reject Sidecar exchange replies");
         assert!(
             err.to_string().contains("no local MLS group state"),
             "unexpected error: {err:#}"
@@ -6747,7 +6569,6 @@ mod tests {
                 .contains("sidecar_exchange_binding"),
             "binding must never appear in plaintext payload"
         );
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     fn principal_server_id() -> DidCoreId {
@@ -6924,9 +6745,6 @@ mod tests {
         updates.to_device_limited = true;
         assert!(should_pull_device_messages(&updates));
         updates.to_device_limited = false;
-        updates.to_device_ack_token = Some("old-session-token".into());
-        assert!(should_pull_device_messages(&updates));
-        updates.to_device_ack_token = None;
         updates.to_device_next_cursor = Some("ak:cursor:after-unprocessed".into());
         assert!(should_pull_device_messages(&updates));
         updates.to_device_next_cursor = None;
@@ -6947,19 +6765,19 @@ mod tests {
     }
 
     #[test]
-    fn recipient_ack_requires_a_complete_durable_prefix_and_nonempty_page() {
-        use garth::device_delivery::DurableWindow;
-        for (nonempty, lost, token, expected) in [
-            (true, false, Some("list"), Some("list")),
-            (true, true, Some("list"), None),
-            (false, false, Some("list"), None),
-            (true, false, Some(""), None),
-            (true, false, None, None),
+    fn recipient_ack_allows_holes_and_rejects_invalid_page_indices() {
+        for (indices, accepted) in [
+            (vec![1, 3], true),
+            (vec![], false),
+            (vec![1, 0], false),
+            (vec![2, 2], false),
+            (vec![100], false),
         ] {
-            let mut window = DurableWindow::default();
-            let result = window.record_frame(nonempty, lost, false, token, None);
-            assert_eq!(result.is_ok(), !nonempty || expected.is_some());
-            assert_eq!(window.token(), expected);
+            let body = DeviceMessagesAcknowledgementRequestBody {
+                acknowledgement_token: "page".into(),
+                acknowledged_indices: indices,
+            };
+            assert_eq!(body.validate().is_ok(), accepted);
         }
     }
 }
