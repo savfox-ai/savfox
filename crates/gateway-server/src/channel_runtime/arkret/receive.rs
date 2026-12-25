@@ -2248,7 +2248,7 @@ mod recovery_tests {
                         recipient_account_id: request.recipient_account_id,
                         recipient_actor_id: request.recipient_actor_id,
                         resolutions: vec![arkret::SignerKeyResolution::HistoricalResolved {
-                            endpoint_bundle_id: entry.endpoint_bundle_id,
+                            endpoint_bundle_ref: entry.endpoint_bundle_ref,
                             selector: request.queries[0].clone(),
                             key: serde_json::from_value(key.clone()).unwrap(),
                             accepted_at: serde_json::from_value(body["__accepted_at"].clone())
@@ -2686,7 +2686,7 @@ mod recovery_tests {
         );
         let original_fact =
             arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
-                endpoint_bundle_id: historical_device().endpoint_auth_bundle.endpoint_bundle_id,
+                endpoint_bundle_ref: historical_device().endpoint_auth_bundle.endpoint_bundle_ref,
                 event_id: event.event_id.clone(),
                 actor: event.actual_signer().clone(),
                 device_id: human.device_id,

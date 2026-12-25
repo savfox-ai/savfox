@@ -3618,11 +3618,12 @@ mod tests {
             }}
         });
         let reference = arkret_runtime_signer_ref(&result, &patch).unwrap();
+        let reference_str = reference.as_str().unwrap();
+        assert!(arkret_wire::SignerEvidenceRef::new(reference_str).is_ok());
         assert!(
-            reference
-                .as_str()
-                .unwrap()
-                .starts_with("ak:signer_evidence:sha256:")
+            reference_str
+                .strip_prefix("ak:signer_evidence:")
+                .is_some_and(|token| token.len() == 44)
         );
         values.insert(
             field_value_key(id, "signerResolutionEvidenceRef"),

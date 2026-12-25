@@ -32,7 +32,7 @@ impl FileArkretCryptoStore {
         let root_ref = arkret::crypto::content_history::content_root_ref(&root, &context)?;
         let entry = ContentRootBackupEntry {
             item_kind: ContentRootItemKind::ContentEpochRoot,
-            secret_id: format!("root_{}", root_ref.as_str().trim_start_matches("sha256:")),
+            secret_key: format!("root_{}", root_ref.as_str().trim_start_matches("sha256:")),
             root_context: context,
             root_ref,
             root_base64url: root,

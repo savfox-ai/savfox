@@ -4794,7 +4794,7 @@ mod tests {
         proposal.extend(arkret::base64url_decode(&package.keypackage).unwrap());
         let leaf = arkret::mls::verify_add_proposal_leaf_at(&proposal, now).unwrap();
         let mut proof = arkret_wire::KeyPackageClaimAttestation {
-            endpoint_bundle_id: arkret::mls::endpoint_bundle_id_from_key_package_bytes(
+            endpoint_bundle_ref: arkret::mls::endpoint_bundle_ref_from_key_package_bytes(
                 &proposal[2..],
             )
             .unwrap(),
@@ -4996,7 +4996,7 @@ mod tests {
             sign_endpoint_input(&capability_candidate_pop_input(&cert).unwrap(), &seed).unwrap();
         countersign_endpoint_capability(&mut cert, &owner.device_signing_key.to_bytes()).unwrap();
         entry.bundle.capability_certificates.push(cert);
-        entry.endpoint_bundle_id = entry.bundle.content_id().unwrap();
+        entry.endpoint_bundle_ref = entry.bundle.content_ref().unwrap();
         let identity = ArkretMlsIdentity::new_agent(
             ActorId::account(account.clone()),
             method.clone(),
@@ -5051,16 +5051,8 @@ mod tests {
             .install_local_creator_binding(alice_actor.clone(), Some(FIXTURE_EVENT_9.clone()))
             .unwrap();
         let (group_info, tree) = alice_group.public_group_state_bytes().unwrap();
-        let tree_ref = arkret::BlobRef::new(format!(
-            "ak:blob:{}",
-            arkret::canonical::sha256_digest(&tree)
-        ))
-        .unwrap();
-        let info_ref = arkret::BlobRef::new(format!(
-            "ak:blob:{}",
-            arkret::canonical::sha256_digest(&group_info)
-        ))
-        .unwrap();
+        let tree_ref = arkret::BlobRef::from_bytes(&tree);
+        let info_ref = arkret::BlobRef::from_bytes(&group_info);
         let base = arkret::MlsGroupValue {
             effective_scope: scope.clone(),
             genesis_event_ref: FIXTURE_EVENT_1.clone(),
@@ -5522,11 +5514,7 @@ mod tests {
             epoch: base_epoch,
             current_key_access_revision: 0,
             covered_key_access_revision: 0,
-            public_tree_ref: arkret::BlobRef::new(format!(
-                "ak:blob:{}",
-                arkret::canonical::sha256_digest(&next_tree)
-            ))
-            .unwrap(),
+            public_tree_ref: arkret::BlobRef::from_bytes(&next_tree),
         };
         let next_binding = MlsGovernanceBindingPayload::realm(
             sidecar_id.clone(),
@@ -6434,7 +6422,7 @@ mod tests {
             panic!("native Sidecar content must always be encrypted");
         };
         let context = super::super::sidecar::SidecarExchangeContext {
-            exchange_id: "controller.private_exchange~001==".to_owned(),
+            exchange_handle: "controller.private_exchange~001==".to_owned(),
             request_event_id: FIXTURE_EVENT_2.to_string(),
             coordinator_assignment_event_id: Some(FIXTURE_EVENT_2.to_string()),
         };
@@ -6490,7 +6478,7 @@ mod tests {
             assert!(
                 !serde_json::to_string(&envelope)
                     .unwrap()
-                    .contains(context.exchange_id.as_str())
+                    .contains(context.exchange_handle.as_str())
             );
         }
         let other_scope = ScopeRef::Realm {

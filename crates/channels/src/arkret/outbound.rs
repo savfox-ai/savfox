@@ -159,7 +159,7 @@ mod tests {
 
     fn exchange() -> SidecarExchangeContext {
         SidecarExchangeContext {
-            exchange_id: "controller.private_exchange~001==".to_owned(),
+            exchange_handle: "controller.private_exchange~001==".to_owned(),
             request_event_id: event_id(68).to_string(),
             coordinator_assignment_event_id: None,
         }
@@ -213,7 +213,7 @@ mod tests {
         );
         let wire = serde_json::to_string(&event).unwrap();
         assert!(!wire.contains("sidecar_exchange_binding"));
-        assert!(!wire.contains(&exchange().exchange_id));
+        assert!(!wire.contains(&exchange().exchange_handle));
     }
 
     #[test]

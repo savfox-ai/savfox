@@ -2345,8 +2345,8 @@ fn build_signed_keypackage_upload_request(
         let key = savfox_channels::arkret::runtime_verifying_key_bytes(key_ref)?;
         anyhow::ensure!(
             leaf.signature_key.as_slice() == key.as_slice()
-                && arkret::mls::endpoint_bundle_id_from_key_package_bytes(&bytes)?.as_ref()
-                    == Some(&entry.endpoint_bundle_id),
+                && arkret::mls::endpoint_bundle_ref_from_key_package_bytes(&bytes)?.as_ref()
+                    == Some(&entry.endpoint_bundle_ref),
             "KeyPackage does not belong to the verified runtime key and user chain"
         );
     }
@@ -4247,7 +4247,7 @@ async fn fold_sidecar_exchange_control(
             info!(
                 account_id = %account.id,
                 event_id,
-                exchange_id = %control.exchange_id.as_str(),
+                exchange_handle = %control.exchange_handle.as_str(),
                 "arkret: Sidecar exchange closed by controller control Event"
             );
         }
@@ -4360,7 +4360,7 @@ async fn consume_sidecar_exchange_binding(
             return Ok(SidecarConsumeOutcome::DropSilently);
         };
         let context = SidecarExchangeContext {
-            exchange_id: binding.exchange_id.clone(),
+            exchange_handle: binding.exchange_handle.clone(),
             request_event_id: binding
                 .request_event_id
                 .as_ref()
@@ -4384,7 +4384,7 @@ async fn consume_sidecar_exchange_binding(
             .response_context(
                 &account.controller_account_id,
                 route.strand_id.as_str(),
-                &context.exchange_id,
+                &context.exchange_handle,
                 &context.request_event_id,
                 &account.principal_id,
             )?
@@ -4491,7 +4491,7 @@ async fn consume_sidecar_exchange_binding(
             match store.record_request_identity(
                 &account.controller_account_id,
                 route.strand_id.as_str(),
-                &context.exchange_id,
+                &context.exchange_handle,
                 &context.request_event_id,
                 accepted_ref,
                 private_strand,
@@ -4503,7 +4503,7 @@ async fn consume_sidecar_exchange_binding(
                     debug!(
                         account_id = %account.id,
                         event_id,
-                        exchange_id = %context.exchange_id,
+                        exchange_handle = %context.exchange_handle,
                         "arkret: Sidecar request identity already observed; skipping exact replay"
                     );
                     return Ok(SidecarConsumeOutcome::DropSilently);
@@ -4514,9 +4514,9 @@ async fn consume_sidecar_exchange_binding(
                     warn!(
                         account_id = %account.id,
                         event_id,
-                        exchange_id = %context.exchange_id,
+                        exchange_handle = %context.exchange_handle,
                         canonical_request_event_id = %canonical_request_event_id,
-                        "arkret: scoped Sidecar exchange id maps to a different request event; failing closed"
+                        "arkret: scoped Sidecar exchange handle maps to a different request event; failing closed"
                     );
                     return Ok(SidecarConsumeOutcome::DropSilently);
                 }
@@ -4524,7 +4524,7 @@ async fn consume_sidecar_exchange_binding(
                     debug!(
                         account_id = %account.id,
                         event_id,
-                        exchange_id = %context.exchange_id,
+                        exchange_handle = %context.exchange_handle,
                         terminal_control_event_id = %control_event_id,
                         "arkret: Sidecar exchange is already terminal; refusing to execute a new request"
                     );
@@ -4872,7 +4872,7 @@ pub(crate) async fn send_to_arkret_account(
                 .response_context(
                     &account.controller_account_id,
                     &strand_id,
-                    &context.exchange_id,
+                    &context.exchange_handle,
                     &context.request_event_id,
                     &account.principal_id,
                 )?
@@ -5956,13 +5956,7 @@ mod tests {
         let (info, tree) = group
             .pending_public_group_state_bytes(&commit, &governance_binding)
             .unwrap();
-        let reference = |bytes: &[u8]| {
-            arkret::BlobRef::new(format!(
-                "ak:blob:{}",
-                arkret::canonical::sha256_digest(bytes)
-            ))
-            .unwrap()
-        };
+        let reference = |bytes: &[u8]| arkret::BlobRef::from_bytes(bytes);
         let payload = arkret::MlsCommitPayload::new(
             base_ref,
             0,
@@ -6389,7 +6383,7 @@ mod tests {
             uuid::Uuid::now_v7()
         ));
         let context = SidecarExchangeContext {
-            exchange_id: "01904100-0000-7000-8000-0000000000aa".to_owned(),
+            exchange_handle: "01904100-0000-7000-8000-0000000000aa".to_owned(),
             request_event_id: "ak:event:01904100-0000-8000-8000-000000000031".to_owned(),
             coordinator_assignment_event_id: None,
         };
@@ -6492,7 +6486,7 @@ mod tests {
 
     fn private_response_fixture() -> (SidecarExchangeContext, MessageCreateRequest) {
         let context = SidecarExchangeContext {
-            exchange_id: "01904100-0000-7000-8000-0000000000aa".to_owned(),
+            exchange_handle: "01904100-0000-7000-8000-0000000000aa".to_owned(),
             request_event_id: arkret::EventId::from_digest(
                 arkret::canonical::DigestSuite::Sha256,
                 [0x31; 32],

@@ -729,7 +729,7 @@ mod tests {
                 "content": {
                     "kind": "ak.content.image",
                     "body": "Photo",
-                    "blob_ref": format!("ak:blob:sha256:{}", "a".repeat(64)),
+                    "blob_ref": "ak:blob:Aaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
                     "media_type": "image/png",
                     "size_bytes": 128
                 }

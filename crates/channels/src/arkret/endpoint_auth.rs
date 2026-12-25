@@ -175,7 +175,7 @@ pub async fn reconfirm_offline_runtime(
     )?;
     let bundle = pending.current_endpoint_auth_bundle;
     let entry = EndpointAuthBundleEntry {
-        endpoint_bundle_id: bundle.content_id()?,
+        endpoint_bundle_ref: bundle.content_ref()?,
         bundle,
     };
     let now = arkret_canonical::Timestamp::now();

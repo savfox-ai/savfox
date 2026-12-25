@@ -68,7 +68,7 @@ pub enum SidecarTerminalAdmission {
 /// of the garth account store).
 ///
 /// The normative idempotency domain is
-/// `(controller_account_id, native_sidecar_stream, exchange_id)`. Callers verify
+/// `(controller_account_id, native_sidecar_stream, exchange_handle)`. Callers verify
 /// the accepted stream, authenticated binding and current runtime authorization
 /// before recording admission. Writes are serialized per path and use the workspace atomic writer,
 /// so concurrent deliveries cannot both observe an empty exchange slot.
@@ -277,7 +277,7 @@ impl SidecarExchangeStore {
         &self,
         controller_account_id: &AccountId,
         source_strand_id: &str,
-        exchange_id: &str,
+        exchange_handle: &str,
         request_event_id: &str,
         accepted_ref: &CommittedEventRef,
         private_strand: arkret::StrandId,
@@ -308,7 +308,10 @@ impl SidecarExchangeStore {
             "Sidecar request does not match its accepted Event reference"
         );
 
-        garth::sidecar_send::request_binding(exchange_id.to_owned(), request_context.clone())?;
+        garth::sidecar_send::request_binding(
+            exchange_handle.to_owned(),
+            request_context.clone(),
+        )?;
         let coordinator = garth::sidecar_exchange::coordinator(request_context)
             .context("Sidecar request has no coordinator")?
             .clone();
@@ -323,7 +326,7 @@ impl SidecarExchangeStore {
             .or_default()
             .entry(stream_key(accepted_ref)?)
             .or_default();
-        if let Some(existing) = exchanges.get_mut(exchange_id) {
+        if let Some(existing) = exchanges.get_mut(exchange_handle) {
             if let Some(terminal) = &existing.terminal {
                 return Ok(SidecarExchangeAdmission::Terminal {
                     control_event_id: terminal.control_event_id.clone(),
@@ -349,7 +352,7 @@ impl SidecarExchangeStore {
             });
         }
         exchanges.insert(
-            exchange_id.to_owned(),
+            exchange_handle.to_owned(),
             SidecarExchangeRecord {
                 request_ref: accepted_ref.clone(),
                 private_strand,
@@ -379,7 +382,7 @@ impl SidecarExchangeStore {
         &self,
         controller_account_id: &AccountId,
         source_strand_id: &str,
-        exchange_id: &str,
+        exchange_handle: &str,
         request_event_id: &str,
         principal_id: &str,
     ) -> anyhow::Result<
@@ -400,7 +403,7 @@ impl SidecarExchangeStore {
         };
         let mut found = None;
         for exchanges in scopes.values() {
-            let Some(record) = exchanges.get(exchange_id) else {
+            let Some(record) = exchanges.get(exchange_handle) else {
                 continue;
             };
             if record.request_ref.event_id.as_str() != request_event_id
@@ -465,7 +468,7 @@ impl SidecarExchangeStore {
             .controllers
             .get_mut(&controller_account_id.canonical_key()?)
             .and_then(|scopes| scopes.get_mut(&stream_key(&reference).ok()?))
-            .and_then(|exchanges| exchanges.get_mut(&context.exchange_id))
+            .and_then(|exchanges| exchanges.get_mut(&context.exchange_handle))
             .context("Sidecar response has no accepted request")?;
         let message = event.as_message_create()?;
         let actor = event
@@ -535,7 +538,7 @@ impl SidecarExchangeStore {
             .controllers
             .get_mut(&controller_account_id.canonical_key()?)
             .and_then(|scopes| scopes.get_mut(&scope_key))
-            .and_then(|exchanges| exchanges.get_mut(&control.exchange_id))
+            .and_then(|exchanges| exchanges.get_mut(&control.exchange_handle))
         else {
             return Ok(SidecarTerminalAdmission::NotCanonicalRequest);
         };
@@ -633,14 +636,14 @@ impl SidecarExchangeStore {
         &self,
         controller_account_id: &AccountId,
         source_strand_id: &str,
-        exchange_id: &str,
+        exchange_handle: &str,
         request_event_id: &str,
     ) -> anyhow::Result<bool> {
         Ok(self
             .response_context(
                 controller_account_id,
                 source_strand_id,
-                exchange_id,
+                exchange_handle,
                 request_event_id,
                 "",
             )?
@@ -691,7 +694,7 @@ const REPLY_TARGET_COORDINATOR_ASSIGNMENT_KEY: &str = "|coordinator_assignment="
 pub fn encode_sidecar_reply_target(strand_id: &str, context: &SidecarExchangeContext) -> String {
     let mut encoded = format!(
         "{strand_id}{REPLY_TARGET_EXCHANGE_KEY}{}{REPLY_TARGET_REQUEST_KEY}{}",
-        context.exchange_id, context.request_event_id
+        context.exchange_handle, context.request_event_id
     );
     if let Some(assignment) = context.coordinator_assignment_event_id.as_deref() {
         encoded.push_str(REPLY_TARGET_COORDINATOR_ASSIGNMENT_KEY);
@@ -708,7 +711,7 @@ pub fn split_sidecar_reply_target(value: &str) -> (String, Option<SidecarExchang
     let Some((strand_id, rest)) = value.split_once(REPLY_TARGET_EXCHANGE_KEY) else {
         return (value.to_owned(), None);
     };
-    let Some((exchange_id, request_and_assignment)) = rest.split_once(REPLY_TARGET_REQUEST_KEY)
+    let Some((exchange_handle, request_and_assignment)) = rest.split_once(REPLY_TARGET_REQUEST_KEY)
     else {
         return (strand_id.to_owned(), None);
     };
@@ -722,13 +725,13 @@ pub fn split_sidecar_reply_target(value: &str) -> (String, Option<SidecarExchang
             Some(_) => return (strand_id.to_owned(), None),
             None => (request_and_assignment, None),
         };
-    if exchange_id.is_empty() || request_event_id.is_empty() {
+    if exchange_handle.is_empty() || request_event_id.is_empty() {
         return (strand_id.to_owned(), None);
     }
     (
         strand_id.to_owned(),
         Some(SidecarExchangeContext {
-            exchange_id: exchange_id.to_owned(),
+            exchange_handle: exchange_handle.to_owned(),
             request_event_id: request_event_id.to_owned(),
             coordinator_assignment_event_id,
         }),
@@ -808,7 +811,7 @@ mod tests {
     fn request_binding(addressed: &[&str]) -> SidecarEventExchangeBinding {
         SidecarEventExchangeBinding {
             schema: arkret::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
-            exchange_id: EXCHANGE_ID.to_owned(),
+            exchange_handle: EXCHANGE_ID.to_owned(),
             role: SidecarExchangeRole::Request,
             request_event_id: None,
             completes_exchange: None,
@@ -822,7 +825,7 @@ mod tests {
     fn terminal_control(request_event_id: &str) -> SidecarExchangeControl {
         SidecarExchangeControl {
             schema: arkret::SchemaId::SIDECAR_EXCHANGE_CONTROL_V1.to_owned(),
-            exchange_id: EXCHANGE_ID.to_owned(),
+            exchange_handle: EXCHANGE_ID.to_owned(),
             request_event_id: EventId::new(request_event_id.to_owned()).unwrap(),
             basis_event_ids: vec![EventId::new(request_event_id.to_owned()).unwrap()],
             action: SidecarExchangeAction::Close,
@@ -857,7 +860,7 @@ mod tests {
         let bad_schema = json!({
             "sidecar_exchange_binding": {
                 "schema": "ak.schema.sidecar_event_exchange_binding.v99",
-                "exchange_id": EXCHANGE_ID,
+                "exchange_handle": EXCHANGE_ID,
                 "role": "request"
             }
         });
@@ -866,7 +869,7 @@ mod tests {
         let unknown_role = json!({
             "sidecar_exchange_binding": {
                 "schema": "ak.schema.sidecar_event_exchange_binding.v1",
-                "exchange_id": EXCHANGE_ID,
+                "exchange_handle": EXCHANGE_ID,
                 "role": "supervisor",
                 "request_event_id": REQUEST_EVENT_ID.as_str()
             }
@@ -877,7 +880,7 @@ mod tests {
         let missing_context = json!({
             "sidecar_exchange_binding": {
                 "schema": "ak.schema.sidecar_event_exchange_binding.v1",
-                "exchange_id": EXCHANGE_ID,
+                "exchange_handle": EXCHANGE_ID,
                 "role": "request"
             }
         });
@@ -892,7 +895,7 @@ mod tests {
         let plaintext = metadata_plaintext_with_binding(&request_binding(&[AGENT_DID]));
         let binding = sidecar_binding_from_metadata_plaintext(&plaintext).expect("binding");
         assert_eq!(binding.role, SidecarExchangeRole::Request);
-        assert_eq!(binding.exchange_id.as_str(), EXCHANGE_ID);
+        assert_eq!(binding.exchange_handle.as_str(), EXCHANGE_ID);
     }
 
     #[test]
@@ -960,7 +963,7 @@ mod tests {
         ) else {
             panic!("expected addressed gate");
         };
-        assert_eq!(context.exchange_id, EXCHANGE_ID);
+        assert_eq!(context.exchange_handle, EXCHANGE_ID);
         assert_eq!(context.request_event_id, REQUEST_EVENT_ID.as_str());
         assert_eq!(context.coordinator_assignment_event_id, None);
         let SidecarRequestGate::Addressed(coordinator_context) = gate_inbound_request_binding(
@@ -995,7 +998,7 @@ mod tests {
     fn gate_treats_response_bindings_as_non_requests() {
         let binding = SidecarEventExchangeBinding {
             schema: arkret::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1.to_owned(),
-            exchange_id: EXCHANGE_ID.to_owned(),
+            exchange_handle: EXCHANGE_ID.to_owned(),
             role: SidecarExchangeRole::UserFacingResponse,
             request_event_id: Some(REQUEST_EVENT_ID.clone()),
             completes_exchange: None,
@@ -1542,7 +1545,7 @@ mod tests {
     #[test]
     fn reply_target_round_trips_and_fails_closed() {
         let context = SidecarExchangeContext {
-            exchange_id: EXCHANGE_ID.to_owned(),
+            exchange_handle: EXCHANGE_ID.to_owned(),
             request_event_id: REQUEST_EVENT_ID.as_str().to_owned(),
             coordinator_assignment_event_id: Some(REQUEST_EVENT_ID.as_str().to_owned()),
         };
@@ -1567,7 +1570,7 @@ mod tests {
     #[test]
     fn user_facing_response_metadata_carries_binding_and_validates() {
         let context = SidecarExchangeContext {
-            exchange_id: EXCHANGE_ID.to_owned(),
+            exchange_handle: EXCHANGE_ID.to_owned(),
             request_event_id: REQUEST_EVENT_ID.as_str().to_owned(),
             coordinator_assignment_event_id: Some(REQUEST_EVENT_ID.as_str().to_owned()),
         };
@@ -1575,7 +1578,7 @@ mod tests {
         let plaintext = serde_json::to_value(plaintext).expect("serialize metadata");
         let binding = sidecar_binding_from_metadata_plaintext(&plaintext).expect("binding");
         assert_eq!(binding.role, SidecarExchangeRole::UserFacingResponse);
-        assert_eq!(binding.exchange_id.as_str(), EXCHANGE_ID);
+        assert_eq!(binding.exchange_handle.as_str(), EXCHANGE_ID);
         assert_eq!(
             binding.request_event_id.as_ref().map(|id| id.as_str()),
             Some(REQUEST_EVENT_ID.as_str())
@@ -1593,7 +1596,7 @@ mod tests {
     #[test]
     fn user_facing_response_metadata_rejects_invalid_identity() {
         let bad = SidecarExchangeContext {
-            exchange_id: "short".to_owned(),
+            exchange_handle: "short".to_owned(),
             request_event_id: REQUEST_EVENT_ID.as_str().to_owned(),
             coordinator_assignment_event_id: None,
         };
@@ -1603,7 +1606,7 @@ mod tests {
     #[test]
     fn exchange_binding_accepts_opaque_identity_without_uuid_shape() {
         let mut binding = request_binding(&[AGENT_DID]);
-        binding.exchange_id = "controller.private_exchange~001==".to_owned();
+        binding.exchange_handle = "controller.private_exchange~001==".to_owned();
         assert_eq!(
             sidecar_binding_from_metadata_plaintext(&metadata_plaintext_with_binding(&binding)),
             Some(binding)
@@ -1616,8 +1619,8 @@ mod tests {
             let mut binding = request_binding(&[AGENT_DID]);
             let mut plaintext = metadata_plaintext_with_binding(&binding);
             assert!(sidecar_binding_from_metadata_plaintext(&plaintext).is_some());
-            plaintext["sidecar_exchange_binding"]["exchange_id"] = json!(&identity);
-            binding.exchange_id = identity;
+            plaintext["sidecar_exchange_binding"]["exchange_handle"] = json!(&identity);
+            binding.exchange_handle = identity;
             let mut malformed = MessageMetadata::default();
             malformed.sidecar_exchange_binding = Some(binding.clone());
             assert!(serde_json::to_value(&malformed).is_err());

@@ -403,7 +403,7 @@ fn sign_agent_session_request(
         proof_kind: arkret::AgentSessionGrantProofKind::AgentKeyProof,
         holder_jkt: request.target.holder_jkt.clone(),
         issuer_id: request.target.issuer_id.clone(),
-        operation_id: arkret_wire::ServiceOperationId::GATE_ACCOUNT_SESSION_GRANT_COMMAND_ISSUE_V1
+        operation: arkret_wire::ServiceOperationId::GATE_ACCOUNT_SESSION_GRANT_COMMAND_ISSUE_V1
             .to_owned(),
         http_method: "POST".into(),
         canonical_target_uri: request.target.canonical_target_uri.clone(),

@@ -9,13 +9,10 @@ pub(super) fn pending_public_refs(
     binding: &MlsGovernanceBindingPayload,
 ) -> Result<(arkret::BlobRef, arkret::BlobRef)> {
     let (info, tree) = group.pending_public_group_state_bytes(commit, binding)?;
-    let reference = |bytes: &[u8]| {
-        arkret::BlobRef::new(format!(
-            "ak:blob:{}",
-            arkret::canonical::sha256_digest(bytes)
-        ))
-    };
-    Ok((reference(&info)?, reference(&tree)?))
+    Ok((
+        arkret::BlobRef::from_bytes(&info),
+        arkret::BlobRef::from_bytes(&tree),
+    ))
 }
 
 pub(super) fn commit_payload(
