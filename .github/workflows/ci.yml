@@ -236,6 +236,12 @@ jobs:
         os: [windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
+      - name: Verify SavfoxKit package and gateway addresses
+        if: runner.os == 'macOS'
+        working-directory: apps/shared/SavfoxKit
+        run: |
+          swift package dump-package > /dev/null
+          swift test
       - name: Prepare pinned Arkret sources
         shell: bash
         run: bash scripts/prepare-arkret.sh
