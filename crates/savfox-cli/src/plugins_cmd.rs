@@ -168,6 +168,16 @@ pub async fn run(cmd: PluginsCommand) -> Result<(), Box<dyn std::error::Error>> 
     let plugins_dir = savfox_home.join("plugins");
     fs::create_dir_all(&plugins_dir)?;
     let lock_path = savfox_home.join(LOCK_FILE_NAME);
+    // The JSON file itself is replaced by rename, so lock a stable sibling.
+    let guard = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path.with_added_extension("lock"))?;
+    guard
+        .try_lock()
+        .map_err(|err| format!("cannot lock plugin store: {err}"))?;
     let mut lock = load_lock_file(&lock_path)?;
 
     match cmd.action {
@@ -197,14 +207,11 @@ pub async fn run(cmd: PluginsCommand) -> Result<(), Box<dyn std::error::Error>> 
                             plugin_path.display()
                         )
                     })?;
-                upsert_lock(
+                let installed = installed.publish(
                     &mut lock,
-                    &installed.id,
-                    &installed.version,
                     &format!("local:{}", plugin_path.display()),
                     pin,
-                );
-                save_lock_file(&lock_path, &lock)?;
+                )?;
                 println!(
                     "Installed plugin '{}' ({}) from local source",
                     installed.id, installed.version
@@ -222,7 +229,6 @@ pub async fn run(cmd: PluginsCommand) -> Result<(), Box<dyn std::error::Error>> 
                     pin,
                 )
                 .await?;
-                save_lock_file(&lock_path, &lock)?;
             }
         }
         PluginsAction::Update {
@@ -247,8 +253,6 @@ pub async fn run(cmd: PluginsCommand) -> Result<(), Box<dyn std::error::Error>> 
                 &mut lock,
             )
             .await?;
-
-            save_lock_file(&lock_path, &lock)?;
         }
         PluginsAction::Uninstall {
             plugin,
@@ -341,7 +345,15 @@ fn print_plugin_table(plugins: &[InstalledPlugin]) {
 fn load_lock_file(path: &Path) -> Result<PluginLockFile, String> {
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
-        Err(_) => return Ok(PluginLockFile::default()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(PluginLockFile::default());
+        }
+        Err(err) => {
+            return Err(format!(
+                "failed to read lock file '{}': {err}",
+                path.display()
+            ));
+        }
     };
     serde_json::from_str::<PluginLockFile>(&content)
         .map_err(|err| format!("failed to parse lock file '{}': {err}", path.display()))
@@ -350,7 +362,7 @@ fn load_lock_file(path: &Path) -> Result<PluginLockFile, String> {
 fn save_lock_file(path: &Path, lock: &PluginLockFile) -> Result<(), String> {
     let serialized = serde_json::to_string_pretty(lock)
         .map_err(|err| format!("failed to serialize lock file: {err}"))?;
-    fs::write(path, serialized)
+    savfox_utils::fs::write_atomically(path, serialized.as_bytes(), None)
         .map_err(|err| format!("failed to write lock file '{}': {err}", path.display()))
 }
 
@@ -467,9 +479,9 @@ fn install_from_local_source(
     source: &Path,
     plugins_dir: &Path,
     force: bool,
-) -> Result<InstalledPlugin, String> {
+) -> Result<PreparedPlugin, String> {
     if source.is_dir() {
-        return install_from_directory(source, plugins_dir, force);
+        return install_from_directory(source, plugins_dir, force, None);
     }
     if source.is_file()
         && source
@@ -480,7 +492,7 @@ fn install_from_local_source(
     {
         let archive_bytes = fs::read(source)
             .map_err(|err| format!("failed to read archive '{}': {err}", source.display()))?;
-        return install_from_archive_bytes(&archive_bytes, plugins_dir, force);
+        return install_from_archive_bytes(&archive_bytes, plugins_dir, force, None);
     }
     Err(format!(
         "unsupported local plugin source '{}': expected directory or .zip file",
@@ -488,30 +500,107 @@ fn install_from_local_source(
     ))
 }
 
+struct PreparedPlugin {
+    plugin: InstalledPlugin,
+    stage: tempfile::TempDir,
+    target: PathBuf,
+    lock_path: PathBuf,
+}
+
+impl PreparedPlugin {
+    fn publish(
+        self,
+        lock: &mut PluginLockFile,
+        source: &str,
+        pinned: bool,
+    ) -> Result<InstalledPlugin, String> {
+        let Self {
+            plugin,
+            stage,
+            target,
+            lock_path,
+        } = self;
+        let mut next = lock.clone();
+        upsert_lock(&mut next, &plugin.id, &plugin.version, source, pinned);
+        let backup = stage.path().join("old");
+        let payload = stage.path().join("new");
+        let replacing = target.try_exists().map_err(|err| err.to_string())?;
+        if replacing {
+            fs::rename(&target, &backup)
+                .map_err(|err| format!("failed to back up plugin: {err}"))?;
+        }
+        let publish = fs::rename(&payload, &target)
+            .map_err(|err| format!("failed to publish plugin: {err}"))
+            .and_then(|()| {
+                if let Err(err) = save_lock_file(&lock_path, &next) {
+                    // Move the rejected version away before restoring the previous one.
+                    fs::rename(&target, &payload).map_err(|rollback| {
+                        format!("{err}; failed to remove uncommitted plugin: {rollback}")
+                    })?;
+                    return Err(err);
+                }
+                Ok(())
+            });
+        if let Err(err) = publish {
+            if replacing && let Err(rollback) = fs::rename(&backup, &target) {
+                return Err(format!(
+                    "{err}; rollback failed: {rollback}; backup retained in '{}'",
+                    stage.keep().display()
+                ));
+            }
+            return Err(err);
+        }
+        *lock = next;
+        Ok(plugin)
+    }
+}
+
 fn install_from_directory(
     source_dir: &Path,
     plugins_dir: &Path,
     force: bool,
-) -> Result<InstalledPlugin, String> {
-    let Some(plugin_id) = source_dir.file_name().and_then(|n| n.to_str()) else {
-        return Err(format!("invalid plugin path '{}'", source_dir.display()));
-    };
-    let manifest = load_local_manifest(source_dir)?;
-    let target_dir = plugins_dir.join(plugin_id);
-    if target_dir.exists() {
-        if !force {
-            return Err(format!(
-                "plugin '{}' already exists at '{}' (use --force to overwrite)",
-                plugin_id,
-                target_dir.display()
-            ));
-        }
-        fs::remove_dir_all(&target_dir)
-            .map_err(|err| format!("failed to clear '{}': {err}", target_dir.display()))?;
+    expected: Option<&RegistryPluginEntry>,
+) -> Result<PreparedPlugin, String> {
+    let plugin_id = expected
+        .map(|entry| entry.id.as_str())
+        .or_else(|| source_dir.file_name()?.to_str())
+        .filter(|id| Path::new(id).file_name().and_then(|name| name.to_str()) == Some(*id))
+        .ok_or_else(|| format!("invalid plugin id for '{}'", source_dir.display()))?;
+    let source = source_dir.canonicalize().map_err(|err| err.to_string())?;
+    let root = plugins_dir.canonicalize().map_err(|err| err.to_string())?;
+    let target_dir = root.join(plugin_id);
+    if target_dir.is_symlink() {
+        return Err("plugin target cannot be a symlink".to_owned());
     }
-    copy_dir_all(source_dir, &target_dir)?;
-
-    Ok(InstalledPlugin {
+    let existing = target_dir.try_exists().map_err(|err| err.to_string())?;
+    let resolved = if existing {
+        target_dir.canonicalize().map_err(|err| err.to_string())?
+    } else {
+        target_dir.clone()
+    };
+    if source.starts_with(&resolved) || resolved.starts_with(&source) {
+        return Err("plugin source and target overlap".to_owned());
+    }
+    if existing && !force {
+        return Err(format!(
+            "plugin '{plugin_id}' already exists at '{}' (use --force to overwrite)",
+            target_dir.display()
+        ));
+    }
+    let stage = tempfile::tempdir_in(&root).map_err(|err| err.to_string())?;
+    let payload = stage.path().join("new");
+    copy_dir_all(&source, &payload)?;
+    let manifest = load_local_manifest(&payload)?;
+    if let Some(entry) = expected
+        && !entry.version.is_empty()
+        && manifest.version != entry.version
+    {
+        return Err(format!(
+            "plugin '{plugin_id}' version '{}' does not match registry version '{}'",
+            manifest.version, entry.version
+        ));
+    }
+    let plugin = InstalledPlugin {
         id: plugin_id.to_owned(),
         name: manifest.name,
         version: manifest.version,
@@ -522,6 +611,16 @@ fn install_from_directory(
             .map(|dep| dep.id().to_owned())
             .collect(),
         pinned: false,
+    };
+    let lock_path = plugins_dir
+        .parent()
+        .ok_or("missing plugin home")?
+        .join(LOCK_FILE_NAME);
+    Ok(PreparedPlugin {
+        plugin,
+        stage,
+        target: target_dir,
+        lock_path,
     })
 }
 
@@ -529,7 +628,8 @@ fn install_from_archive_bytes(
     archive_bytes: &[u8],
     plugins_dir: &Path,
     force: bool,
-) -> Result<InstalledPlugin, String> {
+    expected: Option<&RegistryPluginEntry>,
+) -> Result<PreparedPlugin, String> {
     let temp_dir = tempfile::tempdir()
         .map_err(|err| format!("failed to allocate temporary directory: {err}"))?;
     extract_zip_archive(archive_bytes, temp_dir.path())?;
@@ -537,7 +637,7 @@ fn install_from_archive_bytes(
         "archive does not contain a plugin manifest (savfox.plugin.toml or plugin.toml)".to_owned()
     })?;
 
-    install_from_directory(&root, plugins_dir, force)
+    install_from_directory(&root, plugins_dir, force, expected)
 }
 
 fn copy_dir_all(source: &Path, target: &Path) -> Result<(), String> {
@@ -549,9 +649,10 @@ fn copy_dir_all(source: &Path, target: &Path) -> Result<(), String> {
         let entry = entry.map_err(|err| format!("failed to read dir entry: {err}"))?;
         let src_path = entry.path();
         let dst_path = target.join(entry.file_name());
-        if src_path.is_dir() {
+        let kind = entry.file_type().map_err(|err| err.to_string())?;
+        if kind.is_dir() {
             copy_dir_all(&src_path, &dst_path)?;
-        } else if src_path.is_file() {
+        } else if kind.is_file() {
             fs::copy(&src_path, &dst_path).map_err(|err| {
                 format!(
                     "failed to copy '{}' -> '{}': {err}",
@@ -559,6 +660,11 @@ fn copy_dir_all(source: &Path, target: &Path) -> Result<(), String> {
                     dst_path.display()
                 )
             })?;
+        } else {
+            return Err(format!(
+                "unsupported plugin file type at '{}'",
+                src_path.display()
+            ));
         }
     }
     Ok(())
@@ -797,8 +903,9 @@ async fn update_registry_plugins(
             } || force;
 
             if should_update {
-                install_registry_entry(entry, plugins_dir, true).await?;
-                upsert_lock(lock, &plugin_id, &entry.version, &entry.url, pin_state);
+                install_registry_entry(entry, plugins_dir, true)
+                    .await?
+                    .publish(lock, &entry.url, pin_state)?;
                 println!("Updated plugin '{}' to {}", plugin_id, entry.version);
             } else {
                 println!(
@@ -833,7 +940,7 @@ async fn install_registry_plugins(
                 .map(|existing| existing.pinned)
                 .unwrap_or(false)
         };
-        upsert_lock(lock, plugin_id, &installed.version, &entry.url, pin);
+        let installed = installed.publish(lock, &entry.url, pin)?;
         println!("Installed plugin '{}' ({})", plugin_id, installed.version);
     }
     Ok(())
@@ -843,46 +950,13 @@ async fn install_registry_entry(
     entry: &RegistryPluginEntry,
     plugins_dir: &Path,
     force: bool,
-) -> Result<InstalledPlugin, Box<dyn std::error::Error>> {
+) -> Result<PreparedPlugin, Box<dyn std::error::Error>> {
     let archive_bytes = download_registry_archive(&entry.url).await?;
     if let Some(expected) = entry.sha256.as_deref() {
         verify_sha256(&archive_bytes, expected)?;
     }
-    let mut installed = install_from_archive_bytes(&archive_bytes, plugins_dir, force)
-        .map_err(|err| format!("failed to install plugin '{}': {err}", entry.id))?;
-
-    if installed.id != entry.id {
-        let expected_dir = plugins_dir.join(&entry.id);
-        let actual_dir = plugins_dir.join(&installed.id);
-        if actual_dir.exists() {
-            if expected_dir.exists() {
-                fs::remove_dir_all(&expected_dir).map_err(|err| {
-                    format!(
-                        "failed to replace existing plugin dir '{}': {err}",
-                        expected_dir.display()
-                    )
-                })?;
-            }
-            fs::rename(&actual_dir, &expected_dir).map_err(|err| {
-                format!(
-                    "failed to normalize plugin id '{}' -> '{}': {err}",
-                    installed.id, entry.id
-                )
-            })?;
-        }
-        installed.id = entry.id.clone();
-        installed.path = expected_dir.to_string_lossy().to_string();
-    }
-
-    if !entry.version.is_empty() && installed.version != entry.version {
-        return Err(format!(
-            "installed plugin '{}' version '{}' does not match registry version '{}'",
-            entry.id, installed.version, entry.version
-        )
-        .into());
-    }
-
-    Ok(installed)
+    install_from_archive_bytes(&archive_bytes, plugins_dir, force, Some(entry))
+        .map_err(|err| format!("failed to install plugin '{}': {err}", entry.id).into())
 }
 
 async fn download_registry_archive(url: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -961,6 +1035,73 @@ fn plugin_http_client() -> reqwest::Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_plugin(path: &Path, version: &str) {
+        fs::create_dir_all(path).unwrap();
+        fs::write(
+            path.join(PRIMARY_MANIFEST_FILE),
+            format!("name = 'test'\nversion = '{version}'"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn forced_install_refuses_overlapping_paths() {
+        let home = tempfile::tempdir().unwrap();
+        let plugins = home.path().join("plugins");
+        let target = plugins.join("test");
+        write_plugin(&target, "1");
+        write_plugin(&target.join("nested/test"), "2");
+        for source in [
+            target.clone(),
+            plugins.join("../plugins/test"),
+            target.join("nested/test"),
+            plugins.clone(),
+        ] {
+            assert!(install_from_directory(&source, &plugins, true, None).is_err());
+        }
+        assert_eq!(load_local_manifest(&target).unwrap().version, "1");
+        #[cfg(unix)]
+        {
+            let alias = home.path().join("test");
+            std::os::unix::fs::symlink(&target, &alias).unwrap();
+            assert!(install_from_directory(&alias, &plugins, true, None).is_err());
+        }
+    }
+
+    #[test]
+    fn failed_update_preserves_previous_plugin_and_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let plugins = home.path().join("plugins");
+        let target = plugins.join("test");
+        let source = home.path().join("test");
+        write_plugin(&target, "1");
+        write_plugin(&source, "2");
+        let lock_path = home.path().join(LOCK_FILE_NAME);
+        let mut lock = PluginLockFile::default();
+        upsert_lock(&mut lock, "test", "1", "local", false);
+        #[cfg(unix)]
+        {
+            let link = source.join("loop");
+            std::os::unix::fs::symlink(&source, &link).unwrap();
+            assert!(install_from_directory(&source, &plugins, true, None).is_err());
+            fs::remove_file(link).unwrap();
+            assert_eq!(load_local_manifest(&target).unwrap().version, "1");
+        }
+        fs::create_dir(&lock_path).unwrap();
+        let prepare = || install_from_directory(&source, &plugins, true, None).unwrap();
+        assert!(prepare().publish(&mut lock, "local", true).is_err());
+        assert_eq!(load_local_manifest(&target).unwrap().version, "1");
+        assert_eq!(lock.plugins["test"].version, "1");
+        fs::remove_dir(&lock_path).unwrap();
+        prepare().publish(&mut lock, "local", true).unwrap();
+        assert_eq!(load_local_manifest(&target).unwrap().version, "2");
+        assert_eq!(
+            load_lock_file(&lock_path).unwrap().plugins["test"].version,
+            "2"
+        );
+        assert_eq!(fs::read_dir(plugins).unwrap().count(), 1);
+    }
 
     #[test]
     fn resolve_install_order_dependency_first() {

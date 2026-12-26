@@ -22,6 +22,10 @@
 
 ## 子命令
 
+### `plugins install`
+
+运行 `savfox plugins install ./my-plugin/ --force` 可替换已有插件。源目录和目标目录不能重叠，本地插件只支持普通文件和目录。Savfox 逐个暂存并校验插件，再替换旧版本。如果保存锁文件失败，会尝试恢复旧版本。
+
 ### `exec`（别名：`e`）
 
 非交互式执行任务。

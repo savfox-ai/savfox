@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish = true
-description = "Savfox is a multi-surface AI coding assistant."
+description = "Placeholder crate for Savfox. Install savfox-cli for the savfox executable."
 readme = "README.md"
 
 [lints]
