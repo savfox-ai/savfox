@@ -31,7 +31,7 @@ use tracing::{info, warn};
 use crate::logging_client_handler::LoggingClientHandler;
 use crate::oauth::{OAuthCredentialsStoreMode, OAuthPersistor, StoredOAuthTokens};
 use crate::utils::{
-    apply_default_headers, build_default_headers, create_env_for_mcp_server, run_with_timeout,
+    RequestDeadline, apply_default_headers, build_default_headers, create_env_for_mcp_server,
 };
 use crate::{load_oauth_tokens, program_resolver};
 
@@ -213,6 +213,7 @@ impl PendingClient {
             ),
         };
 
+        let deadline = RequestDeadline::new("initialize", timeout);
         let service = match timeout {
             Some(duration) => time::timeout(duration, transport)
                 .await
@@ -241,10 +242,10 @@ impl PendingClient {
         initialize_result.instructions = initialize_result_rmcp.instructions.clone();
         initialize_result.meta = initialize_result_rmcp.meta.clone();
 
-        if let Some(runtime) = &oauth_persistor
-            && let Err(error) = runtime.persist_if_needed().await
-        {
-            warn!("failed to persist OAuth tokens after initialize: {error}");
+        if let Some(runtime) = &oauth_persistor {
+            deadline
+                .wait("OAuth persistence", runtime.maintain(false))
+                .await??;
         }
 
         Ok((
@@ -263,12 +264,8 @@ impl RmcpClient {
         params: Option<PaginatedRequestParams>,
         timeout: Option<Duration>,
     ) -> Result<ListToolsResult> {
-        self.refresh_oauth_if_needed().await;
-        let service = &self.service;
-        let fut = service.list_tools(params);
-        let result = run_with_timeout(fut, timeout, "tools/list").await?;
-        self.persist_oauth_tokens().await;
-        Ok(result)
+        self.request("tools/list", timeout, self.service.list_tools(params))
+            .await
     }
 
     pub async fn list_tools_with_connector_ids(
@@ -276,11 +273,7 @@ impl RmcpClient {
         params: Option<PaginatedRequestParams>,
         timeout: Option<Duration>,
     ) -> Result<ListToolsWithConnectorIdResult> {
-        self.refresh_oauth_if_needed().await;
-        let service = &self.service;
-
-        let fut = service.list_tools(params);
-        let result = run_with_timeout(fut, timeout, "tools/list").await?;
+        let result = self.list_tools(params, timeout).await?;
         let tools = result
             .tools
             .into_iter()
@@ -296,7 +289,6 @@ impl RmcpClient {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        self.persist_oauth_tokens().await;
         Ok(ListToolsWithConnectorIdResult {
             next_cursor: result.next_cursor,
             tools,
@@ -316,13 +308,12 @@ impl RmcpClient {
         params: Option<PaginatedRequestParams>,
         timeout: Option<Duration>,
     ) -> Result<ListResourcesResult> {
-        self.refresh_oauth_if_needed().await;
-        let service = &self.service;
-
-        let fut = service.list_resources(params);
-        let result = run_with_timeout(fut, timeout, "resources/list").await?;
-        self.persist_oauth_tokens().await;
-        Ok(result)
+        self.request(
+            "resources/list",
+            timeout,
+            self.service.list_resources(params),
+        )
+        .await
     }
 
     pub async fn list_resource_templates(
@@ -330,13 +321,12 @@ impl RmcpClient {
         params: Option<PaginatedRequestParams>,
         timeout: Option<Duration>,
     ) -> Result<ListResourceTemplatesResult> {
-        self.refresh_oauth_if_needed().await;
-        let service = &self.service;
-
-        let fut = service.list_resource_templates(params);
-        let result = run_with_timeout(fut, timeout, "resources/templates/list").await?;
-        self.persist_oauth_tokens().await;
-        Ok(result)
+        self.request(
+            "resources/templates/list",
+            timeout,
+            self.service.list_resource_templates(params),
+        )
+        .await
     }
 
     pub async fn read_resource(
@@ -344,12 +334,12 @@ impl RmcpClient {
         params: ReadResourceRequestParams,
         timeout: Option<Duration>,
     ) -> Result<ReadResourceResult> {
-        self.refresh_oauth_if_needed().await;
-        let service = &self.service;
-        let fut = service.read_resource(params);
-        let result = run_with_timeout(fut, timeout, "resources/read").await?;
-        self.persist_oauth_tokens().await;
-        Ok(result)
+        self.request(
+            "resources/read",
+            timeout,
+            self.service.read_resource(params),
+        )
+        .await
     }
 
     pub async fn call_tool(
@@ -358,8 +348,6 @@ impl RmcpClient {
         arguments: Option<serde_json::Value>,
         timeout: Option<Duration>,
     ) -> Result<CallToolResult> {
-        self.refresh_oauth_if_needed().await;
-        let service = &self.service;
         let arguments = match arguments {
             Some(Value::Object(map)) => Some(map),
             Some(other) => {
@@ -373,10 +361,8 @@ impl RmcpClient {
         if let Some(arguments) = arguments {
             rmcp_params = rmcp_params.with_arguments(arguments);
         }
-        let fut = service.call_tool(rmcp_params);
-        let result = run_with_timeout(fut, timeout, "tools/call").await?;
-        self.persist_oauth_tokens().await;
-        Ok(result)
+        self.request("tools/call", timeout, self.service.call_tool(rmcp_params))
+            .await
     }
 
     pub async fn send_custom_notification(
@@ -407,22 +393,28 @@ impl RmcpClient {
         Ok(response)
     }
 
-    /// This should be called after every tool call so that if a given tool call triggered
-    /// a refresh of the OAuth tokens, they are persisted.
-    async fn persist_oauth_tokens(&self) {
-        if let Some(runtime) = &self.oauth
-            && let Err(error) = runtime.persist_if_needed().await
-        {
-            warn!("failed to persist OAuth tokens: {error}");
+    async fn request<T>(
+        &self,
+        label: &str,
+        timeout: Option<Duration>,
+        rpc: impl Future<Output = Result<T, rmcp::service::ServiceError>>,
+    ) -> Result<T> {
+        let deadline = RequestDeadline::new(label, timeout);
+        if let Some(runtime) = &self.oauth {
+            deadline
+                .wait("OAuth refresh", runtime.maintain(true))
+                .await??;
         }
-    }
-
-    async fn refresh_oauth_if_needed(&self) {
-        if let Some(runtime) = &self.oauth
-            && let Err(error) = runtime.refresh_if_needed().await
-        {
-            warn!("failed to refresh OAuth tokens: {error}");
+        let result = deadline.wait("RPC", rpc).await?.map_err(|err| {
+            let message = format!("{label} failed: {err}");
+            anyhow::Error::new(err).context(message)
+        })?;
+        if let Some(runtime) = &self.oauth {
+            deadline
+                .wait("OAuth persistence", runtime.maintain(false))
+                .await??;
         }
+        Ok(result)
     }
 }
 
