@@ -237,6 +237,9 @@ impl ManagedClient {
 
 #[derive(Clone)]
 struct AsyncManagedClient {
+    restart: Option<Arc<dyn Fn() -> AsyncManagedClient + Send + Sync>>,
+    cancel: CancellationToken,
+    failures: u32,
     client: Shared<BoxFuture<'static, Result<ManagedClient, StartupOutcomeError>>>,
 }
 
@@ -249,6 +252,29 @@ impl AsyncManagedClient {
         tx_event: crate::event_queue::EventSender,
         elicitation_requests: ElicitationRequestManager,
     ) -> Self {
+        let cancel = cancel_token.clone();
+        let restart = if matches!(
+            config.transport,
+            McpServerTransportConfig::StreamableHttp { .. }
+        ) {
+            let name = server_name.clone();
+            let config = config.clone();
+            let token = cancel_token.clone();
+            let tx = tx_event.clone();
+            let requests = elicitation_requests.clone();
+            Some(Arc::new(move || {
+                Self::new(
+                    name.clone(),
+                    config.clone(),
+                    store_mode,
+                    token.clone(),
+                    tx.clone(),
+                    requests.clone(),
+                )
+            }) as Arc<dyn Fn() -> Self + Send + Sync>)
+        } else {
+            None
+        };
         let tool_filter = ToolFilter::from_config(&config);
         let fut = async move {
             if let Err(error) = validate_mcp_server_name(&server_name) {
@@ -284,8 +310,47 @@ impl AsyncManagedClient {
             }
         };
         Self {
+            cancel,
+            restart,
+            failures: 0,
             client: fut.boxed().shared(),
         }
+    }
+
+    // Replace only the failed generation under the manager lock. Every reader
+    // then awaits the same fresh handshake, including all discovery pages.
+    fn retry_http_startup(&mut self, sandbox: &SandboxState) -> bool {
+        let Some(restart) = &self.restart else {
+            return false;
+        };
+        let Some(Err(StartupOutcomeError::Failed {
+            retry: Some(retry), ..
+        })) = self.client.peek()
+        else {
+            return false;
+        };
+        if self.cancel.is_cancelled() || !retry.due(self.failures) {
+            return false;
+        }
+        let mut next = restart();
+        next.failures = self.failures.saturating_add(1);
+        let fresh = next.client;
+        let sandbox = sandbox.clone();
+        let cancel = next.cancel.clone();
+        next.client = async move {
+            let managed = fresh.await?;
+            if cancel.is_cancelled() {
+                return Err(StartupOutcomeError::Cancelled);
+            }
+            if let Err(error) = managed.notify_sandbox_state_change(&sandbox).await {
+                warn!("Failed to send sandbox state after MCP recovery: {error:#}");
+            }
+            Ok(managed)
+        }
+        .boxed()
+        .shared();
+        *self = next;
+        true
     }
 
     async fn client(&self) -> Result<ManagedClient, StartupOutcomeError> {
@@ -320,6 +385,15 @@ pub(crate) struct McpConnectionManager {
 }
 
 impl McpConnectionManager {
+    pub(crate) fn retry_http_startups(&mut self, sandbox: &SandboxState) {
+        for client in self.clients.values_mut() {
+            if client.retry_http_startup(sandbox) {
+                // Start polling outside this synchronous critical section.
+                tokio::spawn(client.client.clone());
+            }
+        }
+    }
+
     pub async fn initialize(
         &mut self,
         mcp_servers: &HashMap<String, McpServerConfig>,
@@ -407,7 +481,7 @@ impl McpConnectionManager {
                 match outcome {
                     Ok(_) => summary.ready.push(server_name),
                     Err(StartupOutcomeError::Cancelled) => summary.cancelled.push(server_name),
-                    Err(StartupOutcomeError::Failed { error }) => {
+                    Err(StartupOutcomeError::Failed { error, .. }) => {
                         summary.failed.push(McpStartupFailure {
                             server: server_name,
                             error,
@@ -799,6 +873,64 @@ fn resolve_bearer_token(
     }
 }
 
+#[derive(Clone, Debug)]
+struct HttpStartupRetry {
+    failed_at: tokio::time::Instant,
+    requested: Duration,
+}
+
+impl HttpStartupRetry {
+    fn due(&self, failures: u32) -> bool {
+        let local = if failures == 0 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs((1u64 << failures.min(6)).min(60))
+        };
+        self.failed_at.elapsed() >= local.max(self.requested)
+    }
+
+    fn from_error(error: &anyhow::Error) -> Option<Self> {
+        use rmcp::service::{ClientInitializeError, ServiceError};
+        use rmcp::transport::streamable_http_client::StreamableHttpError;
+        let transport = match error.downcast_ref::<ClientInitializeError>() {
+            Some(ClientInitializeError::TransportError { error, .. }) => error,
+            _ => match error.downcast_ref::<ServiceError>()? {
+                ServiceError::TransportSend(error) => error,
+                _ => return None,
+            },
+        };
+        let mut source: Option<&(dyn std::error::Error + 'static)> = Some(transport.error.as_ref());
+        while let Some(cause) = source {
+            if let Some(error) = cause.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
+                let (status, hint) = match error {
+                    StreamableHttpError::HttpStatus(meta) => {
+                        (meta.status, meta.retry_after.as_deref())
+                    }
+                    StreamableHttpError::Client(err) => (err.status()?.as_u16(), None),
+                    _ => return None,
+                };
+                return Self::for_status(status, hint);
+            }
+            source = cause.source();
+        }
+        None
+    }
+
+    fn for_status(status: u16, hint: Option<&str>) -> Option<Self> {
+        if !matches!(status, 408 | 429 | 500 | 502 | 503 | 504) {
+            return None;
+        }
+        let mut headers = http::HeaderMap::new();
+        if let Some(value) = hint.and_then(|s| s.parse().ok()) {
+            headers.insert(http::header::RETRY_AFTER, value);
+        }
+        Some(Self {
+            failed_at: tokio::time::Instant::now(),
+            requested: savfox_http_client::retry_after(&headers).unwrap_or_default(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, thiserror::Error)]
 enum StartupOutcomeError {
     #[error("MCP startup cancelled")]
@@ -806,12 +938,16 @@ enum StartupOutcomeError {
     // We can't store the original error here because anyhow::Error doesn't implement
     // `Clone`.
     #[error("MCP startup failed: {error}")]
-    Failed { error: String },
+    Failed {
+        error: String,
+        retry: Option<HttpStartupRetry>,
+    },
 }
 
 impl From<anyhow::Error> for StartupOutcomeError {
     fn from(error: anyhow::Error) -> Self {
         Self::Failed {
+            retry: HttpStartupRetry::from_error(&error),
             error: error.to_string(),
         }
     }
@@ -1074,14 +1210,14 @@ fn mcp_init_error_display(
 
 fn is_mcp_client_auth_required_error(error: &StartupOutcomeError) -> bool {
     match error {
-        StartupOutcomeError::Failed { error } => error.contains("Auth required"),
+        StartupOutcomeError::Failed { error, .. } => error.contains("Auth required"),
         _ => false,
     }
 }
 
 fn is_mcp_client_startup_timeout_error(error: &StartupOutcomeError) -> bool {
     match error {
-        StartupOutcomeError::Failed { error } => {
+        StartupOutcomeError::Failed { error, .. } => {
             error.contains("request timed out")
                 || error.contains("timed out handshaking with MCP server")
         }
@@ -1101,6 +1237,81 @@ mod tests {
     use savfox_protocol::protocol::McpAuthStatus;
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn http_startup_backoff_respects_retry_after_and_rejects_auth_errors() {
+        for status in [400, 401, 403, 404, 501] {
+            assert!(HttpStartupRetry::for_status(status, None).is_none());
+        }
+        let retry = HttpStartupRetry::for_status(429, Some("10")).unwrap();
+        assert!(!retry.due(0));
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert!(retry.due(1));
+        assert!(!retry.due(4));
+    }
+
+    #[tokio::test]
+    async fn http_startup_recovers_once_and_discovers_tools() {
+        use serde_json::json;
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST")).respond_with(|request: &wiremock::Request| {
+            let body: serde_json::Value = request.body_json().unwrap();
+            let result = match body["method"].as_str() {
+                Some("initialize") => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"test","version":"1"}}),
+                Some("tools/list") => json!({"tools":[{"name":"ping","inputSchema":{"type":"object"}}]}),
+                _ => return ResponseTemplate::new(202),
+            };
+            ResponseTemplate::new(200).set_body_json(json!({"jsonrpc":"2.0","id":body["id"],"result":result}))
+        }).mount(&server).await;
+        let (tx, _rx) = crate::event_queue::channel();
+        let mut client = AsyncManagedClient::new(
+            "startup_test".to_owned(),
+            McpServerConfig {
+                transport: McpServerTransportConfig::StreamableHttp {
+                    url: server.uri(),
+                    bearer_token_env_var: None,
+                    http_headers: None,
+                    env_http_headers: None,
+                },
+                enabled: true,
+                disabled_reason: None,
+                startup_timeout_sec: None,
+                tool_timeout_sec: None,
+                enabled_tools: None,
+                disabled_tools: None,
+                scopes: None,
+            },
+            OAuthCredentialsStoreMode::File,
+            CancellationToken::new(),
+            tx,
+            ElicitationRequestManager::default(),
+        );
+        let sandbox = SandboxState {
+            sandbox_policy: SandboxPolicy::ReadOnly,
+            savfox_linux_sandbox_exe: None,
+            sandbox_cwd: std::env::temp_dir(),
+        };
+        assert!(client.client().await.is_err());
+        assert!(
+            client.retry_http_startup(&sandbox),
+            "{:?}",
+            client
+                .client
+                .peek()
+                .and_then(|result| result.as_ref().err())
+        );
+        assert!(!client.retry_http_startup(&sandbox));
+        let ready = client.client().await.unwrap();
+        assert_eq!(ready.tools[0].tool_name, "ping");
+        assert!(!client.retry_http_startup(&sandbox));
+    }
 
     // Simulate a server with a slow handshake and two tool-list pages.
     async fn delayed_startup(

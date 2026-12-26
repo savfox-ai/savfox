@@ -20,9 +20,15 @@ where
         let result = time::timeout(duration, fut)
             .await
             .with_context(|| anyhow!("timed out awaiting {label} after {duration:?}"))?;
-        result.map_err(|err| anyhow!("{label} failed: {err}"))
+        result.map_err(|err| {
+            let message = format!("{label} failed: {err}");
+            anyhow::Error::new(err).context(message)
+        })
     } else {
-        fut.await.map_err(|err| anyhow!("{label} failed: {err}"))
+        fut.await.map_err(|err| {
+            let message = format!("{label} failed: {err}");
+            anyhow::Error::new(err).context(message)
+        })
     }
 }
 

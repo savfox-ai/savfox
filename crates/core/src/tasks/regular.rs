@@ -26,6 +26,17 @@ impl SessionTask for RegularTask {
         cancellation_token: CancellationToken,
     ) -> Option<String> {
         let sess = session.clone_session();
+        if !cancellation_token.is_cancelled() {
+            sess.services
+                .mcp_connection_manager
+                .write()
+                .await
+                .retry_http_startups(&crate::SandboxState {
+                    sandbox_policy: ctx.sandbox_policy.clone(),
+                    savfox_linux_sandbox_exe: ctx.savfox_linux_sandbox_exe.clone(),
+                    sandbox_cwd: ctx.cwd.clone(),
+                });
+        }
         let run_turn_span = trace_span!("run_turn");
         sess.set_server_reasoning_included(false).await;
         sess.services
