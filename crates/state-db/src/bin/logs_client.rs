@@ -2,7 +2,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Context;
-use arkret_canonical::Timestamp;
 use clap::Parser;
 use dirs::home_dir;
 use owo_colors::OwoColorize;
@@ -270,7 +269,6 @@ mod matcher {
 }
 
 mod formatter {
-    use arkret_canonical::Timestamp;
     use owo_colors::OwoColorize;
 
     pub(super) fn apply_patch(message: &str) -> String {
