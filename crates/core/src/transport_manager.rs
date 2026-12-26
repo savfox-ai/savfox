@@ -9,6 +9,7 @@ enum Fallback {
     #[default]
     Ready,
     Until(Instant),
+    Probing(Instant),
     Disabled,
 }
 
@@ -47,7 +48,9 @@ impl TransportManager {
         let until = Instant::now().checked_add(COOLDOWN.max(retry_after.unwrap_or_default()));
         *state = match (*state, status, until) {
             (Fallback::Disabled, ..) | (_, Some(426), _) | (_, _, None) => Fallback::Disabled,
-            (Fallback::Until(previous), _, Some(next)) => Fallback::Until(previous.max(next)),
+            (Fallback::Until(previous) | Fallback::Probing(previous), _, Some(next)) => {
+                Fallback::Until(previous.max(next))
+            }
             (_, _, Some(next)) => Fallback::Until(next),
         };
         was_ready
@@ -56,11 +59,11 @@ impl TransportManager {
     // Reserve a single probe. If its future is dropped, the lease expires on its own.
     pub(crate) fn start_probe(&self) -> Option<Instant> {
         let mut state = self.state();
-        if let Fallback::Until(deadline) = *state
+        if let Fallback::Until(deadline) | Fallback::Probing(deadline) = *state
             && Instant::now() >= deadline
         {
             let lease = Instant::now() + COOLDOWN;
-            *state = Fallback::Until(lease);
+            *state = Fallback::Probing(lease);
             return Some(lease);
         }
         None
@@ -68,7 +71,7 @@ impl TransportManager {
 
     pub(crate) fn probe_connected(&self, lease: Instant) {
         let mut state = self.state();
-        if *state == Fallback::Until(lease) {
+        if *state == Fallback::Probing(lease) {
             *state = Fallback::Ready;
         }
     }
@@ -89,6 +92,20 @@ mod tests {
         assert!(shared.clone().start_probe().is_none());
         shared.probe_connected(lease);
         assert!(!shared.disable_websockets());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn transport_manager_stale_probe_cannot_clear_a_concurrent_failure() {
+        let manager = TransportManager::new();
+        assert!(manager.activate_http_fallback(true));
+        tokio::time::advance(COOLDOWN).await;
+        let stale = manager.start_probe().unwrap();
+        // Same clock tick and deadline, but the late failure invalidates the probe.
+        manager.record_failure(Some(503), None);
+        manager.probe_connected(stale);
+        assert!(manager.disable_websockets());
+        tokio::time::advance(COOLDOWN).await;
+        assert!(manager.start_probe().is_some());
     }
 
     #[tokio::test(start_paused = true)]
