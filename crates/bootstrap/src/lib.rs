@@ -39,6 +39,9 @@ pub fn initialize() -> Option<TempDir> {
             let mut stderr = std::io::stderr();
             match savfox_apply_patch::apply_patch(&patch_arg, &mut stdout, &mut stderr) {
                 Ok(()) => 0,
+                Err(savfox_apply_patch::ApplyPatchError::PartialApplication { .. }) => {
+                    savfox_apply_patch::PARTIAL_APPLICATION_EXIT_CODE
+                }
                 Err(_) => 1,
             }
         } else {
