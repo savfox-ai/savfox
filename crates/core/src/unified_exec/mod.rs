@@ -72,7 +72,6 @@ impl UnifiedExecContext {
 #[derive(Debug)]
 pub(crate) struct ExecCommandRequest {
     pub command: Vec<String>,
-    pub process_id: String,
     pub yield_time_ms: u64,
     pub max_output_tokens: Option<usize>,
     pub workdir: Option<PathBuf>,
@@ -107,29 +106,48 @@ pub(crate) struct UnifiedExecResponse {
 #[derive(Default)]
 pub(crate) struct ProcessStore {
     processes: HashMap<String, ProcessEntry>,
-    reserved_process_ids: HashSet<String>,
+    shutdown: tokio_util::sync::CancellationToken,
 }
 
 impl ProcessStore {
     fn remove(&mut self, process_id: &str) -> Option<ProcessEntry> {
-        self.reserved_process_ids.remove(process_id);
         self.processes.remove(process_id)
     }
 }
 
 pub(crate) struct UnifiedExecProcessManager {
     process_store: Mutex<ProcessStore>,
+    reserved_ids: Arc<std::sync::Mutex<HashSet<String>>>,
 }
 
 impl Default for UnifiedExecProcessManager {
     fn default() -> Self {
         Self {
             process_store: Mutex::new(ProcessStore::default()),
+            reserved_ids: Arc::default(),
         }
     }
 }
 
+// Keep ownership through startup and transfer it to the table on registration.
+// Dropping a cancelled future must not need to await the process table lock.
+struct ProcessReservation {
+    id: String,
+    ids: Arc<std::sync::Mutex<HashSet<String>>>,
+    shutdown: tokio_util::sync::CancellationToken,
+}
+
+impl Drop for ProcessReservation {
+    fn drop(&mut self) {
+        self.ids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+    }
+}
+
 struct ProcessEntry {
+    reservation: ProcessReservation,
     process: Arc<UnifiedExecProcess>,
     call_id: String,
     process_id: String,
@@ -182,19 +200,12 @@ mod tests {
     ) -> Result<UnifiedExecResponse, UnifiedExecError> {
         let context =
             UnifiedExecContext::new(Arc::clone(session), Arc::clone(turn), "call".to_owned());
-        let process_id = session
-            .services
-            .unified_exec_manager
-            .allocate_process_id()
-            .await;
-
         session
             .services
             .unified_exec_manager
             .exec_command(
                 ExecCommandRequest {
                     command: vec!["bash".to_owned(), "-lc".to_owned(), cmd.to_owned()],
-                    process_id,
                     yield_time_ms,
                     max_output_tokens: None,
                     workdir: None,

@@ -65,6 +65,7 @@ impl ToolCallRuntime {
         let handle: AbortOnDropHandle<Result<ResponseInputItem, FunctionCallError>> =
             AbortOnDropHandle::new(tokio::spawn(async move {
                 tokio::select! {
+                    biased;
                     _ = cancellation_token.cancelled() => {
                         let secs = started.elapsed().as_secs_f32().max(0.1);
                         dispatch_span.record("aborted", true);
@@ -77,6 +78,10 @@ impl ToolCallRuntime {
                             Either::Right(lock.write().await)
                         };
 
+                        if cancellation_token.is_cancelled() {
+                            dispatch_span.record("aborted", true);
+                            return Ok(Self::aborted_response(&call, started.elapsed().as_secs_f32().max(0.1)));
+                        }
                         router
                             .dispatch_tool_call(session, turn, tracker, call.clone())
                             .instrument(dispatch_span.clone())
