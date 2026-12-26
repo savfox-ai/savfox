@@ -2,6 +2,24 @@
 
 use super::*;
 
+/// Estimate all text together so splitting a prompt does not round each fragment up.
+/// A summary can only make room by shrinking history that already exists.
+fn pre_turn_compaction_needed(used: i64, limit: i64, input: &[UserInput]) -> bool {
+    if used >= limit {
+        return true;
+    }
+    if used <= 0 || limit == i64::MAX {
+        return false;
+    }
+    let bytes = input.iter().fold(0usize, |sum, item| match item {
+        UserInput::Text { text, .. } => sum.saturating_add(text.len()),
+        _ => sum,
+    });
+    let incoming =
+        i64::try_from(crate::truncate::approx_tokens_from_byte_count(bytes)).unwrap_or(i64::MAX);
+    used.saturating_add(incoming) >= limit
+}
+
 /// Takes a user message as input and runs a loop where, at each sampling request, the model
 /// replies with either:
 ///
@@ -34,7 +52,9 @@ pub(crate) async fn run_turn(
         collaboration_mode_kind: turn_context.collaboration_mode.mode,
     });
     sess.send_event(&turn_context, event).await;
-    if total_usage_tokens >= auto_compact_limit {
+    // Compact only previous history. The prompt is recorded below, followed
+    // by messages queued while either compaction path was running.
+    if pre_turn_compaction_needed(total_usage_tokens, auto_compact_limit, &input) {
         run_auto_compact(&sess, &turn_context).await;
     }
 
@@ -220,6 +240,13 @@ pub(crate) async fn run_turn(
             }
             Err(SavfoxError::TurnAborted) => {
                 // Aborted turn is reported via a different event.
+                break;
+            }
+            Err(SavfoxError::ContextWindowExceeded) => {
+                let error = SavfoxError::ContextWindowExceeded.to_error_event(Some(
+                    "The request exceeds the model context window. Shorten the message or remove attachments before retrying.".to_owned(),
+                ));
+                sess.send_event(&turn_context, EventMsg::Error(error)).await;
                 break;
             }
             Err(SavfoxError::InvalidImageRequest()) => {
@@ -1194,4 +1221,30 @@ pub(crate) fn get_last_assistant_message_from_turn(responses: &[ResponseItem]) -
             None
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pre_turn_compaction_counts_text_once_and_skips_empty_history() {
+        let text = |value: &str| UserInput::Text {
+            text: value.to_owned(),
+            text_elements: Vec::new(),
+        };
+        let input = [
+            text("a"),
+            text("bcd"),
+            UserInput::Image {
+                image_url: "data:unpriced".into(),
+            },
+        ];
+        assert!(!pre_turn_compaction_needed(8, 10, &input));
+        assert!(pre_turn_compaction_needed(9, 10, &input));
+        assert!(pre_turn_compaction_needed(8, 10, &[text("hello")]));
+        assert!(pre_turn_compaction_needed(10, 10, &[]));
+        assert!(!pre_turn_compaction_needed(0, 1, &[text("hello")]));
+        assert!(!pre_turn_compaction_needed(9, i64::MAX, &input));
+    }
 }
