@@ -442,6 +442,7 @@ async fn run_sampling_request(
         output_schema: turn_context.final_output_json_schema.clone(),
     };
 
+    client_session.begin_sampling_request();
     let mut retries = 0;
     loop {
         let err = match try_run_sampling_request(
@@ -478,7 +479,7 @@ async fn run_sampling_request(
 
         // Use the configured provider-specific stream retry budget.
         let max_retries = turn_context.client.get_provider().stream_max_retries();
-        if retries >= max_retries && client_session.try_switch_fallback_transport() {
+        if retries >= max_retries && client_session.try_switch_fallback_transport(&err) {
             sess.send_event(
                 &turn_context,
                 EventMsg::Warning(WarningEvent {

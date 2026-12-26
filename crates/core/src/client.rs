@@ -93,6 +93,10 @@ pub struct ModelClientSession {
     state: Arc<ModelClientState>,
     connection: Option<ApiWebSocketConnection>,
     websocket_last_items: Vec<ResponseItem>,
+    allow_probe: bool,
+    http_only: bool,
+    attempted_websocket: bool,
+    websocket_retry_after: Option<Duration>,
     transport_manager: TransportManager,
     /// Turn state for sticky routing.
     ///
@@ -192,6 +196,10 @@ impl ModelClient {
             state: Arc::clone(&self.state),
             connection: None,
             websocket_last_items: Vec::new(),
+            allow_probe: true,
+            http_only: false,
+            attempted_websocket: false,
+            websocket_retry_after: None,
             transport_manager: self.state.transport_manager.clone(),
             turn_state: Arc::new(OnceLock::new()),
             native_reply_started: false,
@@ -507,31 +515,33 @@ impl ModelClientSession {
         }
     }
 
-    pub(crate) fn try_switch_fallback_transport_for_provider(
-        &mut self,
-        provider: &ModelProviderInfo,
-    ) -> bool {
-        let websocket_enabled = self.responses_websocket_enabled_for_provider(provider);
-        let activated = self
-            .transport_manager
-            .activate_http_fallback(websocket_enabled);
-        if activated {
-            warn!("falling back to HTTP");
-            self.state.otel_manager.counter(
-                "savfox.transport.fallback_to_http",
-                1,
-                &[("from_wire_api", "responses_websocket")],
-            );
-
-            self.connection = None;
-            self.websocket_last_items.clear();
-        }
-        activated
+    pub(crate) fn begin_sampling_request(&mut self) {
+        self.allow_probe = true;
+        self.http_only = false;
+        self.attempted_websocket = false;
     }
 
-    pub(crate) fn try_switch_fallback_transport(&mut self) -> bool {
-        let provider = self.state.provider.clone();
-        self.try_switch_fallback_transport_for_provider(&provider)
+    pub(crate) fn try_switch_fallback_transport(&mut self, error: &SavfoxError) -> bool {
+        if self.http_only || !self.attempted_websocket {
+            return false;
+        }
+        self.http_only = true;
+        let delay = match error {
+            SavfoxError::Stream(_, delay) => *delay,
+            _ => None,
+        };
+        self.transport_manager.record_failure(
+            error.http_status_code_value(),
+            self.websocket_retry_after.take().max(delay),
+        );
+        self.state.otel_manager.counter(
+            "savfox.transport.fallback_to_http",
+            1,
+            &[("from_wire_api", "responses_websocket")],
+        );
+        self.connection = None;
+        self.websocket_last_items.clear();
+        true
     }
 
     fn responses_websocket_enabled_for_provider(&self, provider: &ModelProviderInfo) -> bool {
@@ -572,15 +582,30 @@ impl ModelClientSession {
         responses_provider: &ModelProviderInfo,
         chat_provider: Option<&ModelProviderInfo>,
     ) -> Result<ResponseStream> {
-        let websocket_enabled = self.responses_websocket_enabled_for_provider(responses_provider)
-            && !self.transport_manager.disable_websockets();
-
-        if websocket_enabled {
+        let websocket_enabled =
+            self.responses_websocket_enabled_for_provider(responses_provider) && !self.http_only;
+        let probe = if websocket_enabled && std::mem::take(&mut self.allow_probe) {
+            self.transport_manager.start_probe()
+        } else {
+            None
+        };
+        if websocket_enabled && (probe.is_some() || !self.transport_manager.disable_websockets()) {
+            self.attempted_websocket = true;
+            self.websocket_retry_after = None;
+            if probe.is_some() {
+                self.connection = None;
+                self.websocket_last_items.clear();
+            }
             match self
                 .stream_responses_websocket_with_provider(prompt, responses_provider)
                 .await
             {
-                Ok(stream) => return Ok(stream),
+                Ok(stream) => {
+                    if let Some(lease) = probe {
+                        self.transport_manager.probe_connected(lease);
+                    }
+                    return Ok(stream);
+                }
                 Err(err) => {
                     warn!(
                         provider = %responses_provider.name,
@@ -588,11 +613,12 @@ impl ModelClientSession {
                         error = %err,
                         "responses websocket failed, falling back to HTTP responses"
                     );
-                    self.try_switch_fallback_transport_for_provider(responses_provider);
+                    self.try_switch_fallback_transport(&err);
                 }
             }
         }
 
+        self.http_only = true;
         let responses_err = match self
             .stream_responses_api_with_provider(prompt, responses_provider)
             .await
@@ -1167,7 +1193,16 @@ impl ModelClientSession {
                     handle_unauthorized(status, &mut auth_recovery).await?;
                     continue;
                 }
-                Err(err) => return Err(map_api_error(err)),
+                Err(err) => {
+                    if let ApiError::Transport(TransportError::Http {
+                        headers: Some(headers),
+                        ..
+                    }) = &err
+                    {
+                        self.websocket_retry_after = savfox_http_client::retry_after(headers);
+                    }
+                    return Err(map_api_error(err));
+                }
             };
 
             let stream_result = connection
