@@ -602,7 +602,15 @@ impl SavfoxError {
 
     #[must_use]
     pub fn to_error_event(&self, message_prefix: Option<String>) -> ErrorEvent {
-        let error_message = self.to_string();
+        let error_message = match self {
+            Self::Stream(_, Some(delay)) if !delay.is_zero() => {
+                let seconds = delay
+                    .as_secs()
+                    .saturating_add(u64::from(delay.subsec_nanos() != 0));
+                format!("{self}. The provider requested a wait of {seconds}s before retrying.")
+            }
+            _ => self.to_string(),
+        };
         let message: String = match message_prefix {
             Some(prefix) => format!("{prefix}: {error_message}"),
             None => error_message,
@@ -805,6 +813,16 @@ mod tests {
             output: Box::new(output),
         });
         assert_eq!(get_error_message_ui(&err), "stdout only");
+    }
+
+    #[test]
+    fn final_stream_error_includes_the_provider_wait_without_rounding_down() {
+        let hinted = SavfoxError::Stream("busy".into(), Some(Duration::from_millis(60_001)));
+        let event = hinted.to_error_event(None);
+        assert!(event.message.contains("busy"));
+        assert!(event.message.contains("61s"));
+        let plain = SavfoxError::Stream("offline".into(), None);
+        assert_eq!(plain.to_error_event(None).message, plain.to_string());
     }
 
     #[test]
