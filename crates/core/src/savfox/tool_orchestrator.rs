@@ -444,6 +444,7 @@ async fn run_sampling_request(
 
     client_session.begin_sampling_request();
     let mut retries = 0;
+    let mut remaining_wait = savfox_http_client::MAX_RETRY_WAIT;
     loop {
         let err = match try_run_sampling_request(
             Arc::clone(&router),
@@ -490,7 +491,7 @@ async fn run_sampling_request(
             retries = 0;
             continue;
         }
-        if let Some(delay) = stream_retry_delay(&err, retries, max_retries) {
+        if let Some(delay) = stream_retry_delay(&err, retries, max_retries, &mut remaining_wait) {
             retries += 1;
             warn!(
                 "stream disconnected - retrying sampling request ({retries}/{max_retries} in {delay:?})...",
@@ -506,7 +507,9 @@ async fn run_sampling_request(
             )
             .await;
 
-            tokio::time::sleep(delay).await;
+            tokio::time::sleep(delay)
+                .or_cancel(&cancellation_token)
+                .await?;
         } else {
             return Err(err);
         }

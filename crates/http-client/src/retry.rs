@@ -53,8 +53,8 @@ pub fn backoff(base: Duration, attempt: u64) -> Duration {
     Duration::from_millis((raw as f64 * jitter) as u64)
 }
 
-// Surface the provider's original response when it asks for a longer cooldown.
-const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
+/// Total scheduled sleep per retry loop, including provider hints and local backoff.
+pub const MAX_RETRY_WAIT: Duration = Duration::from_secs(60);
 
 fn parse_http_date(value: &str) -> Option<Timestamp> {
     // HTTP recipients must also accept the obsolete RFC 850 and asctime forms.
@@ -115,6 +115,7 @@ where
     F: Fn(Request, u64) -> Fut,
     Fut: Future<Output = Result<T, TransportError>>,
 {
+    let mut remaining = MAX_RETRY_WAIT;
     for attempt in 0..=policy.max_attempts {
         let req = make_req();
         match op(req, attempt).await {
@@ -126,10 +127,12 @@ where
             {
                 let server_delay =
                     rate_limit_retry_after(&err, Timestamp::now()).unwrap_or_default();
-                if server_delay > MAX_RATE_LIMIT_WAIT {
+                let delay = server_delay.max(backoff(policy.base_delay, attempt + 1));
+                let Some(left) = remaining.checked_sub(delay) else {
                     return Err(err);
-                }
-                sleep(server_delay.max(backoff(policy.base_delay, attempt + 1))).await;
+                };
+                remaining = left;
+                sleep(delay).await;
             }
             Err(err) => return Err(err),
         }
@@ -302,6 +305,37 @@ mod tests {
             assert_eq!(started.elapsed(), Duration::ZERO);
             assert!(
                 matches!(err, TransportError::Http { body: Some(body), .. } if body == "provider error")
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_budget_includes_prior_sleeps_and_local_backoff() {
+        for (base, expected_calls) in [(1, 2), (100, 1)] {
+            let start = Instant::now();
+            let calls = Cell::new(0);
+            let err = run_with_retry(
+                RetryPolicy {
+                    max_attempts: 3,
+                    base_delay: Duration::from_secs(base),
+                    ..policy()
+                },
+                || Request::new(Method::GET, "http://test".into()),
+                |_, attempt| {
+                    calls.set(attempt + 1);
+                    std::future::ready(Err::<(), _>(response(StatusCode::TOO_MANY_REQUESTS, "50")))
+                },
+            )
+            .await
+            .expect_err("retry would exceed the total delay budget");
+            assert_eq!(calls.get(), expected_calls);
+            assert_eq!(
+                start.elapsed(),
+                Duration::from_secs((expected_calls - 1) * 50)
+            );
+            assert_eq!(
+                rate_limit_retry_after(&err, Timestamp::now()),
+                Some(Duration::from_secs(50))
             );
         }
     }
