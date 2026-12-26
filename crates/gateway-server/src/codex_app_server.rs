@@ -230,6 +230,11 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
                     Some("item/agentMessage/delta" | "item/completed" | "turn/completed" | "error")
                 )
             {
+                if let Some(thread_id) = message["params"]["threadId"].as_str()
+                    && self.thread_id.as_deref() != Some(thread_id)
+                {
+                    continue;
+                }
                 remaining = remaining
                     .checked_sub(serde_json::to_vec(&message)?.len())
                     .context("Codex pending notifications exceed the configured output limit")?;
@@ -462,6 +467,21 @@ mod tests {
             .write_all(format!("{value}\n").as_bytes())
             .await
             .expect("write response");
+    }
+
+    #[tokio::test]
+    async fn unrelated_threads_do_not_spend_the_pending_output_budget() {
+        let (local, mut remote) = tokio::io::duplex(4096);
+        let mut client = client(local);
+        client.thread_id = Some("current".into());
+        client.limit = 320;
+        for _ in 0..3 {
+            write(&mut remote, json!({"method":"item/agentMessage/delta","params":{"threadId":"other","itemId":"ignored","delta":"x".repeat(130)}})).await;
+        }
+        write(&mut remote, json!({"id":1,"result":{"turn":{"id":"live"}}})).await;
+        client.request("turn/start", json!({})).await.unwrap();
+        assert_eq!(client.turn_id.as_deref(), Some("live"));
+        assert!(client.messages.is_empty());
     }
 
     #[tokio::test]
