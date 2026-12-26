@@ -1,8 +1,11 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use http::{HeaderMap, Method, StatusCode};
+use tokio::time::{Instant, timeout_at};
 use tracing::trace;
 
 use crate::default_client::{HttpClient, RequestBuilder};
@@ -23,6 +26,17 @@ pub struct StreamResponse {
 pub trait HttpTransport: Send + Sync {
     async fn execute(&self, req: Request) -> Result<Response, TransportError>;
     async fn stream(&self, req: Request) -> Result<StreamResponse, TransportError>;
+
+    /// Bound a single attempt to open a stream. The returned stream has its own idle timer.
+    async fn open_stream(
+        &self,
+        req: Request,
+        timeout: Duration,
+    ) -> Result<StreamResponse, TransportError> {
+        tokio::time::timeout(timeout, self.stream(req))
+            .await
+            .map_err(|_| TransportError::Timeout)?
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -144,13 +158,42 @@ impl HttpTransport for ReqwestTransport {
     }
 
     async fn stream(&self, req: Request) -> Result<StreamResponse, TransportError> {
+        self.start_stream(req, None).await
+    }
+
+    async fn open_stream(
+        &self,
+        req: Request,
+        timeout: Duration,
+    ) -> Result<StreamResponse, TransportError> {
+        self.start_stream(req, Instant::now().checked_add(timeout))
+            .await
+    }
+}
+
+impl ReqwestTransport {
+    async fn start_stream(
+        &self,
+        req: Request,
+        deadline: Option<Instant>,
+    ) -> Result<StreamResponse, TransportError> {
         let url = req.url.clone();
         let builder = self.build(req)?;
-        let resp = builder.send().await.map_err(Self::map_error)?;
+        let response = match deadline {
+            Some(at) => timeout_at(at, builder.send())
+                .await
+                .map_err(|_| TransportError::Timeout)?,
+            None => builder.send().await,
+        };
+        let resp = response.map_err(Self::map_error)?;
         let status = resp.status();
         let headers = resp.headers().clone();
         if !status.is_success() {
-            let body = resp.text().await.ok();
+            // A stalled error body must not erase the status or retry advice.
+            let body = match deadline {
+                Some(at) => timeout_at(at, resp.text()).await.ok().and_then(Result::ok),
+                None => resp.text().await.ok(),
+            };
             return Err(TransportError::Http {
                 status,
                 url: Some(url),
@@ -174,6 +217,91 @@ mod tests {
     use std::io::{Read, Seek};
 
     use super::*;
+
+    async fn open_with_partial_response(
+        headers: &'static [u8],
+    ) -> (
+        Result<StreamResponse, TransportError>,
+        tokio::net::TcpStream,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let req = Request::new(
+            Method::GET,
+            format!(
+                "http://{}/",
+                listener.local_addr().expect("listener address")
+            ),
+        );
+        let transport = ReqwestTransport::new(
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .expect("build local client"),
+        );
+        let server = async {
+            let (mut socket, _) = listener.accept().await.expect("accept request");
+            let mut buf = [0; 1024];
+            assert!(socket.read(&mut buf).await.expect("read request") > 0);
+            socket.write_all(headers).await.expect("send headers");
+            socket
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                transport.open_stream(req, Duration::from_millis(500)),
+                server
+            )
+        })
+        .await
+        .expect("stream setup did not finish")
+    }
+
+    #[tokio::test]
+    async fn opening_timeout_bounds_headers_and_keeps_http_error_metadata() {
+        let (result, _) = open_with_partial_response(b"").await;
+        assert!(matches!(result, Err(TransportError::Timeout)));
+        let (result, _) = open_with_partial_response(
+            b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 100\r\nRetry-After: 7\r\n\r\nx",
+        )
+        .await;
+        let Err(TransportError::Http {
+            status,
+            headers: Some(headers),
+            body,
+            ..
+        }) = result
+        else {
+            panic!("expected the original HTTP error");
+        };
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(headers["retry-after"], "7");
+        assert!(body.is_none());
+    }
+
+    #[tokio::test]
+    async fn successful_headers_release_the_opening_timeout() {
+        use tokio::io::AsyncWriteExt;
+
+        let (result, mut socket) =
+            open_with_partial_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n").await;
+        let mut stream = result.expect("open stream").bytes;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        socket
+            .write_all(b"ok")
+            .await
+            .expect("send delayed response");
+        assert_eq!(
+            stream
+                .next()
+                .await
+                .expect("response chunk")
+                .expect("read chunk"),
+            "ok"
+        );
+    }
 
     #[test]
     fn sensitive_payload_is_delivered_but_absent_from_trace_and_debug()

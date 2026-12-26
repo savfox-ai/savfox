@@ -72,15 +72,6 @@ impl<T: HttpTransport, A: AuthProvider> StreamingClient<T, A> {
         spawner: StreamSpawner,
         turn_state: Option<Arc<OnceLock<String>>>,
     ) -> Result<ResponseStream, ApiError> {
-        let _url = self.provider.url_for_path(path);
-        let _body_pretty = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
-        // eprintln!("\n========== STREAMING REQUEST DEBUG ==========");
-        // eprintln!("Provider: {}", self.provider.name);
-        // eprintln!("URL: {url}");
-        // eprintln!("Has bearer token: {}", self.has_bearer_auth());
-        // eprintln!("Request body:\n{body_pretty}");
-        // eprintln!("==============================================\n");
-
         let builder = || {
             let mut req = self.provider.build_request(Method::POST, path);
             req.headers.extend(extra_headers.clone());
@@ -97,7 +88,10 @@ impl<T: HttpTransport, A: AuthProvider> StreamingClient<T, A> {
             self.provider.retry.to_policy(),
             self.request_telemetry.clone(),
             builder,
-            |req| self.transport.stream(req),
+            |req| {
+                self.transport
+                    .open_stream(req, self.provider.stream_idle_timeout)
+            },
         )
         .await?;
 
