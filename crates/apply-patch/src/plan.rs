@@ -364,12 +364,18 @@ mod tests {
         // An independent edit lands after planning. The second replacement
         // must not overwrite it, and no source deletion may have happened.
         fs::write(&dest, "external\n").unwrap();
-        let Err(ApplyPatchError::PartialApplication {
+        let error = patch.commit().err().expect("second install should fail");
+        let diagnostic = error.to_string();
+        assert!(diagnostic.contains("Do not replay the whole patch"));
+        for path in [&source, &dest, &saved] {
+            assert!(diagnostic.contains(&format!("{path:?}")));
+        }
+        let ApplyPatchError::PartialApplication {
             applied,
             pending,
             directories,
             source: cause,
-        }) = patch.commit()
+        } = error
         else {
             panic!("expected partial application");
         };
@@ -377,11 +383,24 @@ mod tests {
         assert_eq!(pending, vec![dest.clone(), source.clone()]);
         assert_eq!(directories, vec![root.join("new")]);
         assert!(cause.to_string().contains("file changed"));
-        assert_eq!(fs::read_to_string(saved).unwrap(), "saved\n");
-        assert_eq!(fs::read_to_string(dest).unwrap(), "external\n");
-        assert_eq!(fs::read_to_string(source).unwrap(), "original\n");
+        assert_eq!(fs::read_to_string(&saved).unwrap(), "saved\n");
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "external\n");
+        assert_eq!(fs::read_to_string(&source).unwrap(), "original\n");
         assert_eq!(fs::read_dir(root).unwrap().count(), 3);
         assert_eq!(fs::read_dir(root.join("new")).unwrap().count(), 1);
+
+        // Simulate a user changing the successful write before recovery.
+        fs::write(&saved, "user edit\n").unwrap();
+        plan(
+            root,
+            "*** Update File: dest\n@@\n-external\n+external\n+new\n*** Delete File: original",
+        )
+        .unwrap()
+        .commit()
+        .unwrap();
+        assert_eq!(fs::read_to_string(saved).unwrap(), "user edit\n");
+        assert_eq!(fs::read_to_string(dest).unwrap(), "external\nnew\n");
+        assert!(!source.exists());
     }
 
     #[test]

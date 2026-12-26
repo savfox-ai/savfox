@@ -60,24 +60,43 @@ pub fn blocking_append_prefix_rule(
     Ok(())
 }
 
-/// Remove one exact canonical prefix rule. Returns `true` when a rule changed.
+/// Revoke a canonical rule by value, including any exact duplicates.
+/// Returns `true` if any copies were removed. Other formatting and decisions are preserved.
 pub fn blocking_remove_prefix_rule(
     policy_path: &Path,
     prefix: &[String],
     decision: Decision,
 ) -> Result<bool, AmendError> {
+    Ok(blocking_remove_prefix_rule_copies(policy_path, prefix, decision)? != 0)
+}
+
+/// Like [`blocking_remove_prefix_rule`], returning the number of matching lines removed.
+pub fn blocking_remove_prefix_rule_copies(
+    policy_path: &Path,
+    prefix: &[String],
+    decision: Decision,
+) -> Result<usize, AmendError> {
     let rule = format_prefix_rule(prefix, decision)?;
+    let mut removed = 0;
     edit_policy(policy_path, |contents| {
-        let retained: String = contents
-            .split_inclusive('\n')
-            .filter(|line| line.trim_end_matches(['\r', '\n']) != rule)
-            .collect();
-        if retained.len() == contents.len() {
-            return false;
+        let mut retained = String::new();
+        for line in contents.split_inclusive('\n') {
+            let text = line
+                .strip_suffix("\r\n")
+                .or_else(|| line.strip_suffix('\n'))
+                .unwrap_or(line);
+            if text == rule {
+                removed += 1;
+            } else {
+                retained.push_str(line);
+            }
         }
-        *contents = retained;
-        true
-    })
+        if removed > 0 {
+            *contents = retained;
+        }
+        removed > 0
+    })?;
+    Ok(removed)
 }
 
 // Never lock the policy inode: replacing it would let a second writer lock
@@ -208,6 +227,26 @@ mod tests {
 prefix_rule(pattern=["echo", "Hello, world!"], decision="allow")
 "#
         );
+    }
+
+    #[test]
+    fn removal_counts_duplicates_without_reformatting_other_lines() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("rules");
+        let prefix = ["git".to_owned()];
+        let allow = format_prefix_rule(&prefix, Decision::Allow).unwrap();
+        let prompt = format_prefix_rule(&prefix, Decision::Prompt).unwrap();
+        fs::write(&path, format!("{allow}\r\n# keep\r\n{allow}\n{prompt}")).unwrap();
+        for count in [2, 0] {
+            assert_eq!(
+                blocking_remove_prefix_rule_copies(&path, &prefix, Decision::Allow).unwrap(),
+                count
+            );
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                format!("# keep\r\n{prompt}")
+            );
+        }
     }
 
     #[test]

@@ -54,7 +54,7 @@ pub enum ApplyPatchError {
     ComputeReplacements(String),
     /// A failed commit left changes on disk. No automatic rollback is attempted.
     #[error(
-        "Patch partially applied: {source}. Applied: {applied:?}. Not applied: {pending:?}. New directories: {directories:?}. Inspect these paths before retrying."
+        "Patch partially applied: {source}. Applied: {applied:?}. Not applied: {pending:?}. New directories: {directories:?}. Changes on disk were not rolled back. Do not replay the whole patch. Re-read these paths, check both ends of moves, and build a new patch for the remaining changes only."
     )]
     PartialApplication {
         applied: Vec<PathBuf>,
