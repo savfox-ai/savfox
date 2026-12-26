@@ -593,6 +593,89 @@ mod tests {
         );
     }
 
+    // Run with --nocapture for timings. Use the production message projection
+    // and index, and avoid timing assertions on shared CI machines.
+    #[test]
+    fn history_search_measurements() {
+        use std::collections::HashSet;
+        use std::io::BufRead;
+        use std::time::Instant;
+
+        for (rows, with_images) in [(1_000, false), (10_000, false), (10_000, true)] {
+            let items: Vec<_> = (0..rows)
+                .map(|i| {
+                    let text = if i == rows / 2 {
+                        "needle".to_owned()
+                    } else {
+                        format!("row {i}")
+                    };
+                    let mut content = vec![ContentItem::InputText { text }];
+                    if with_images && i % 100 == 99 {
+                        // Synthetic data URIs with two distinct payloads.
+                        let symbol = if i % 200 == 99 { "A" } else { "B" };
+                        content.push(ContentItem::InputImage {
+                            image_url: format!("data:image/png;base64,{}", symbol.repeat(32768)),
+                        });
+                    }
+                    RolloutItem::ResponseItem(ResponseItem::Message {
+                        id: None,
+                        role: "user".to_owned(),
+                        content,
+                        end_turn: None,
+                        phase: None,
+                    })
+                })
+                .collect();
+            let file = history_file(&items);
+            let started = Instant::now();
+            let (scanned, cold_bytes) = super::with_index(file.path(), |reader, index| {
+                for (i, pos) in index.users.positions.iter().rev().enumerate() {
+                    let item = reader.item(*pos)?;
+                    if super::history_message(&item)
+                        .is_some_and(|(_, text, _)| text.contains("needle"))
+                    {
+                        return Ok((i + 1, reader.bytes));
+                    }
+                }
+                Err(std::io::Error::other("missing search result"))
+            })
+            .unwrap();
+            let first_us = started.elapsed().as_micros();
+            assert_eq!(scanned, rows / 2);
+            let page = read_history_page(file.path(), 20, None, None).unwrap();
+            assert_eq!(page.messages.len(), 20);
+            let mut unique = HashSet::new();
+            let mut image_bytes = 0;
+            let mut duplicate_bytes = 0;
+            for line in std::io::BufReader::new(file.reopen().unwrap()).lines() {
+                let record: RolloutLine = serde_json::from_str(&line.unwrap()).unwrap();
+                if let RolloutItem::ResponseItem(ResponseItem::Message { content, .. }) =
+                    record.item
+                {
+                    for part in content {
+                        if let ContentItem::InputImage { image_url } = part {
+                            let size = image_url.len();
+                            image_bytes += size;
+                            if !unique.insert(image_url) {
+                                duplicate_bytes += size;
+                            }
+                        }
+                    }
+                }
+            }
+            if with_images {
+                assert_eq!(duplicate_bytes * 100, image_bytes * 98);
+            } else {
+                assert_eq!(image_bytes, 0);
+            }
+            println!(
+                "rows={rows} first_us={first_us} cold_read={cold_bytes} page20_read={} file_bytes={} image_bytes={image_bytes} duplicate_bytes={duplicate_bytes}",
+                page.bytes_read,
+                file.as_file().metadata().unwrap().len()
+            );
+        }
+    }
+
     #[test]
     fn history_page_io_depends_on_page_size_after_indexing() {
         let event = RolloutItem::EventMsg(EventMsg::AgentMessage(AgentMessageEvent {
