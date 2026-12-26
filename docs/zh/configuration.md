@@ -171,3 +171,7 @@ savfox app-server generate-json-schema -o ./schema
 ```
 
 这会生成一个 JSON Schema 文件，编辑器可以用它来提供 `config.toml` 的自动补全和验证。
+
+## 本地会话隐私
+
+在 Unix 上，会话记录器以 `0700` 权限新建会话目录，以 `0600` 权限新建对话日志和会话名称索引。更严格的 umask 可以进一步限制权限。打开或恢复会话时，已有目录和文件的权限保持不变。

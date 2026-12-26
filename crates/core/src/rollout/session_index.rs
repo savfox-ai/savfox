@@ -40,11 +40,10 @@ pub async fn append_session_index_entry(
     entry: &SessionIndexEntry,
 ) -> std::io::Result<()> {
     let path = session_index_path(savfox_home);
-    let mut file = tokio::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .await?;
+    let mut options = tokio::fs::OpenOptions::new();
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.create(true).append(true).open(&path).await?;
     let mut line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
     line.push('\n');
     file.write_all(line.as_bytes()).await?;
