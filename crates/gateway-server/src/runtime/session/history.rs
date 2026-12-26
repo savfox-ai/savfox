@@ -332,6 +332,44 @@ fn check_cancelled(stop: Option<&tokio::sync::oneshot::Sender<()>>) -> std::io::
     Ok(())
 }
 
+// Serialize access only for the same rollout. Keep the registry lock out of
+// file I/O and let cancelled requests leave the wait even during a cold scan.
+struct HistoryRead<'a>(&'a Path);
+
+static READERS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static FINISHED: std::sync::Condvar = std::sync::Condvar::new();
+
+impl<'a> HistoryRead<'a> {
+    fn acquire(
+        path: &'a Path,
+        stop: Option<&tokio::sync::oneshot::Sender<()>>,
+    ) -> std::io::Result<Self> {
+        let mut active = READERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while active.iter().any(|p| p == path) {
+            check_cancelled(stop)?;
+            active = FINISHED
+                .wait_timeout(active, std::time::Duration::from_millis(50))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        check_cancelled(stop)?;
+        active.push(path.to_owned());
+        Ok(Self(path))
+    }
+}
+
+impl Drop for HistoryRead<'_> {
+    fn drop(&mut self) {
+        READERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|p| p != self.0);
+        FINISHED.notify_all();
+    }
+}
+
 fn with_index<T>(
     path: &Path,
     stop: Option<&tokio::sync::oneshot::Sender<()>>,
@@ -340,6 +378,7 @@ fn with_index<T>(
     // Take ownership before doing I/O so unrelated sessions never wait on file reads.
     static CACHE: std::sync::Mutex<VecDeque<(PathBuf, HistoryIndex)>> =
         std::sync::Mutex::new(VecDeque::new());
+    let _read = HistoryRead::acquire(path, stop)?;
     let mut reader = HistoryReader {
         file: std::fs::File::open(path)?,
         bytes: 0,
@@ -356,7 +395,8 @@ fn with_index<T>(
             .unwrap_or_default()
     };
     reader.refresh(&mut idx, stop)?;
-    let result = read(&mut reader, &idx)?;
+    // A cancelled page read still leaves a usable, fully refreshed index.
+    let result = read(&mut reader, &idx);
     // Bound retained memory even for a stream of distinct, very large rollouts.
     if idx.users.positions.capacity() + idx.assistants.positions.capacity() <= 1_048_576 {
         let mut cache = CACHE
@@ -375,7 +415,7 @@ fn with_index<T>(
             true
         });
     }
-    Ok(result)
+    result
 }
 
 #[cfg(test)]
@@ -830,6 +870,39 @@ mod tests {
         assert!(
             super::HistorySearch::parse(&serde_json::json!({"query_id":"q", "text":"  "})).is_err()
         );
+    }
+
+    #[test]
+    fn concurrent_history_pages_share_one_scan_and_waiters_can_cancel() {
+        let event = RolloutItem::EventMsg(EventMsg::AgentMessage(AgentMessageEvent {
+            message: "answer".into(),
+        }));
+        let file = history_file(&vec![event; 1000]);
+        let path = file.path();
+        let barrier = std::sync::Barrier::new(8);
+        let cold_reads = std::thread::scope(|scope| {
+            let requests: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        read_history_page(path, 1, None, None).unwrap().bytes_read
+                    })
+                })
+                .collect();
+            requests
+                .into_iter()
+                .map(|task| task.join().unwrap())
+                .filter(|bytes| *bytes > 4096)
+                .count()
+        });
+        assert_eq!(cold_reads, 1);
+        let _active = super::HistoryRead::acquire(path, None).unwrap();
+        let (stop, receiver) = tokio::sync::oneshot::channel();
+        drop(receiver);
+        assert!(
+            matches!(super::HistoryRead::acquire(path, Some(&stop)), Err(e) if e.kind() == std::io::ErrorKind::Interrupted)
+        );
+        assert!(super::HistoryRead::acquire(&path.with_extension("other"), None).is_ok());
     }
 
     #[test]

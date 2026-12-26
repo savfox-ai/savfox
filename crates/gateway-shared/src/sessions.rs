@@ -34,7 +34,9 @@ pub fn is_internal_session_message(raw: &str) -> bool {
     lowered.starts_with(USER_INSTRUCTIONS_PREFIX)
         || lowered.starts_with(ENVIRONMENT_CONTEXT_OPEN_TAG)
         || lowered.starts_with(TURN_ABORTED_OPEN_TAG)
-        || lowered.starts_with(SKILL_INSTRUCTIONS_PREFIX)
+        || lowered
+            .strip_prefix(SKILL_INSTRUCTIONS_PREFIX)
+            .is_some_and(|tail| tail.starts_with('>') || tail.starts_with(char::is_whitespace))
 }
 
 /// Compact whitespace, drop internal-marker messages, and clamp to
@@ -327,6 +329,12 @@ mod tests {
 
     #[test]
     fn skill_instructions_marker_detected() {
+        assert_eq!(
+            normalize_session_label("<skillset> example").as_deref(),
+            Some("<skillset> example")
+        );
+        assert!(!is_internal_session_message("<skills>user XML</skills>"));
+        assert!(is_internal_session_message("  <SKILL>body</skill>"));
         // The internal-message detection now also matches skill blocks
         // (added when the runtime injects a skill description).
         assert!(is_internal_session_message(

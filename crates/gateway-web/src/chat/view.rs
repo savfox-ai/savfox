@@ -1,5 +1,5 @@
 //! Session workspace. Browser transport remains independent from widget state.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::result::Result;
 
@@ -20,6 +20,23 @@ use crate::components::markdown_renderer::markdown;
 use crate::pages::common::{self, Query};
 use crate::ui::{AppContext, error_text, set};
 
+// A request owns the history result, error and loading flag only until another
+// request, a local submission or unmount invalidates its ticket.
+#[derive(Clone, Default)]
+struct HistoryGeneration(Rc<Cell<u64>>);
+
+impl HistoryGeneration {
+    fn advance(&self) -> u64 {
+        let next = self.0.get().wrapping_add(1);
+        self.0.set(next);
+        next
+    }
+
+    fn accepts(&self, ticket: u64, requested: &str, current: &str) -> bool {
+        self.0.get() == ticket && requested == current
+    }
+}
+
 #[derive(Clone)]
 struct Conversation {
     session: Cage<String>,
@@ -31,6 +48,7 @@ struct Conversation {
     reasoning: Cage<String>,
     busy: Cage<bool>,
     history_busy: Cage<bool>,
+    history: HistoryGeneration,
     error: Cage<String>,
     request: Cage<String>,
     abort: Rc<RefCell<Option<web_sys::AbortController>>>,
@@ -54,6 +72,7 @@ pub fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
         reasoning: scope.cage("stream".into()),
         busy: scope.cage(false),
         history_busy: scope.cage(false),
+        history: HistoryGeneration::default(),
         error: scope.cage(String::new()),
         request: scope.cage(String::new()),
         abort: Rc::new(RefCell::new(None)),
@@ -117,7 +136,9 @@ pub fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
     stream_notifications(ctx, &state);
     let abort = state.abort.clone();
     let updates = state.updates.clone();
+    let history = state.history.clone();
     let _ = ctx.scope.on_cleanup(move || {
+        history.advance();
         if let Some(controller) = abort.borrow_mut().take() {
             controller.abort();
         }
@@ -135,21 +156,30 @@ fn history_effect(ctx: &AppContext, state: &Conversation) {
     ctx.scope.effect(move || {
         let connected = ctx_effect.connected.get();
         let session = state.session.get();
+        let ticket = state.history.advance();
         if !connected || session.is_empty() || state.busy.get_untracked() {
+            set(state.history_busy, false);
             return;
         }
+        set(state.history_busy, true);
         let ctx = ctx_effect.clone();
         let state = state.clone();
         ctx_effect.spawn(async move {
-            set(state.history_busy, true);
-            match ctx
+            let result = ctx
                 .rpc
                 .call::<Value>(
                     "chat.history",
                     Some(json!({"session_id":session,"limit":200})),
                 )
-                .await
+                .await;
+            if !state
+                .session
+                .try_get()
+                .is_ok_and(|current| state.history.accepts(ticket, &session, &current))
             {
+                return;
+            }
+            match result {
                 Ok(value) => set(state.messages, parse_history_messages(&value)),
                 Err(error) => set(state.error, error),
             }
@@ -249,6 +279,8 @@ fn submit_chat(
             let _ = controller.clear();
             crate::ui::flush();
         }
+        state.history.advance();
+        set(state.history_busy, false);
         set(state.busy, true);
         set(reading_attachments, false);
         let submission = ChatSubmission { text, attachments };
@@ -628,6 +660,19 @@ fn preference(key: &str, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn history_completion_cannot_replace_newer_or_locally_edited_messages() {
+        let history = super::HistoryGeneration::default();
+        let pending = history.clone();
+        let first = history.advance();
+        assert!(!pending.accepts(first, "a", "b"));
+        let refresh = history.advance();
+        assert!(!pending.accepts(first, "a", "a"));
+        assert!(pending.accepts(refresh, "a", "a"));
+        history.advance(); // A local send, disconnect or unmount.
+        assert!(!pending.accepts(refresh, "a", "a"));
+    }
+
     #[test]
     fn session_deep_links_preserve_encoded_query_values() {
         assert_eq!(
