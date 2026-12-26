@@ -10,6 +10,10 @@ Savfox 使用分层配置系统，支持配置档案、命令行覆盖和特性�
 
 Windows 上：`%USERPROFILE%\.savfox\config.toml`
 
+## MCP 工具输出
+
+设置 `features.mcp_mixed_output = true` 后，Savfox 会先发送 MCP 返回的结构化 JSON，再按顺序发送补充内容。成功时会跳过重复的纯 JSON 文本。仅支持文本的模型不会收到附带的图片块。该选项默认关闭，补充内容会占用上下文。
+
 ## 配置区块
 
 ### 认证
