@@ -311,6 +311,11 @@ savfox app-server generate-ts -o ./types    # Generate TypeScript bindings
 savfox app-server generate-json-schema -o ./schema
 ```
 
+`generate-ts` records generated files in `.savfox-typescript.json` in the output directory.
+Keep this manifest when updating the bindings so obsolete exports can be removed.
+The generator builds its indexes and runs formatting in a staging directory.
+It skips unrelated files and stops if a generated path conflicts with a handwritten file.
+
 ---
 
 ### `savfox apply`
