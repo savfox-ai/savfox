@@ -5,6 +5,7 @@ use savfox_protocol::items::{ContextCompactionItem, TurnItem};
 use savfox_protocol::models::{ContentItem, ResponseInputItem, ResponseItem};
 use savfox_protocol::protocol::RolloutItem;
 use savfox_protocol::user_input::UserInput;
+use tokio_util::sync::CancellationToken;
 use tracing::error;
 
 use crate::client_common::ResponseEvent;
@@ -31,6 +32,7 @@ pub(crate) fn should_use_remote_compact_task(
 pub(crate) async fn run_inline_auto_compact_task(
     sess: Arc<Session>,
     turn_context: Arc<TurnContext>,
+    cancellation_token: &CancellationToken,
 ) {
     let prompt = turn_context.compact_prompt().to_owned();
     let input = vec![UserInput::Text {
@@ -39,26 +41,28 @@ pub(crate) async fn run_inline_auto_compact_task(
         text_elements: Vec::new(),
     }];
 
-    run_compact_task_inner(sess, turn_context, input).await;
+    run_compact_task_inner(sess, turn_context, input, cancellation_token).await;
 }
 
 pub(crate) async fn run_compact_task(
     sess: Arc<Session>,
     turn_context: Arc<TurnContext>,
     input: Vec<UserInput>,
+    cancellation_token: &CancellationToken,
 ) {
     let start_event = EventMsg::TurnStarted(TurnStartedEvent {
         model_context_window: turn_context.client.get_model_context_window(),
         collaboration_mode_kind: turn_context.collaboration_mode.mode,
     });
     sess.send_event(&turn_context, start_event).await;
-    run_compact_task_inner(sess.clone(), turn_context, input).await;
+    run_compact_task_inner(sess, turn_context, input, cancellation_token).await;
 }
 
 async fn run_compact_task_inner(
     sess: Arc<Session>,
     turn_context: Arc<TurnContext>,
     input: Vec<UserInput>,
+    cancellation_token: &CancellationToken,
 ) {
     let compaction_item = TurnItem::ContextCompaction(ContextCompactionItem::new());
     sess.emit_turn_item_started(&turn_context, &compaction_item)
@@ -86,6 +90,9 @@ async fn run_compact_task_inner(
     sess.persist_rollout_items(&[rollout_item]).await;
 
     loop {
+        if cancellation_token.is_cancelled() {
+            return;
+        }
         if let Err(err) = sess.services.agent_control.check_model_request() {
             sess.send_event(&turn_context, EventMsg::Error(err.to_error_event(None)))
                 .await;
@@ -146,7 +153,12 @@ async fn run_compact_task_inner(
                         e,
                     )
                     .await;
-                    tokio::time::sleep(delay).await;
+                    if crate::util::wait_for_stream_retry(delay, cancellation_token)
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
                     continue;
                 } else {
                     let event = EventMsg::Error(e.to_error_event(None));

@@ -55,7 +55,10 @@ pub(crate) async fn run_turn(
     // Compact only previous history. The prompt is recorded below, followed
     // by messages queued while either compaction path was running.
     if pre_turn_compaction_needed(total_usage_tokens, auto_compact_limit, &input) {
-        run_auto_compact(&sess, &turn_context).await;
+        run_auto_compact(&sess, &turn_context, &cancellation_token).await;
+        if cancellation_token.is_cancelled() {
+            return None;
+        }
     }
 
     let skills_outcome = Some(
@@ -207,7 +210,10 @@ pub(crate) async fn run_turn(
                 // as long as compaction works well in getting us way below the token limit, we
                 // shouldn't worry about being in an infinite loop.
                 if token_limit_reached && needs_follow_up {
-                    run_auto_compact(&sess, &turn_context).await;
+                    run_auto_compact(&sess, &turn_context, &cancellation_token).await;
+                    if cancellation_token.is_cancelled() {
+                        return None;
+                    }
                     continue;
                 }
 
@@ -265,11 +271,20 @@ pub(crate) async fn run_turn(
     last_agent_message
 }
 
-async fn run_auto_compact(sess: &Arc<Session>, turn_context: &Arc<TurnContext>) {
+async fn run_auto_compact(
+    sess: &Arc<Session>,
+    turn_context: &Arc<TurnContext>,
+    cancellation_token: &CancellationToken,
+) {
     if should_use_remote_compact_task(sess.as_ref(), &turn_context.client.get_provider()) {
         run_inline_remote_auto_compact_task(Arc::clone(sess), Arc::clone(turn_context)).await;
     } else {
-        run_inline_auto_compact_task(Arc::clone(sess), Arc::clone(turn_context)).await;
+        run_inline_auto_compact_task(
+            Arc::clone(sess),
+            Arc::clone(turn_context),
+            cancellation_token,
+        )
+        .await;
     }
 }
 
@@ -446,6 +461,9 @@ async fn run_sampling_request(
     let mut retries = 0;
     let mut remaining_wait = savfox_http_client::MAX_RETRY_WAIT;
     loop {
+        if cancellation_token.is_cancelled() {
+            return Err(SavfoxError::TurnAborted);
+        }
         let err = match try_run_sampling_request(
             Arc::clone(&router),
             Arc::clone(&sess),
@@ -481,6 +499,9 @@ async fn run_sampling_request(
         // Use the configured provider-specific stream retry budget.
         let max_retries = turn_context.client.get_provider().stream_max_retries();
         if retries >= max_retries && client_session.try_switch_fallback_transport(&err) {
+            let Some(delay) = crate::util::stream_fallback_delay(&err, &mut remaining_wait) else {
+                return Err(err);
+            };
             sess.send_event(
                 &turn_context,
                 EventMsg::Warning(WarningEvent {
@@ -488,6 +509,7 @@ async fn run_sampling_request(
                 }),
             )
             .await;
+            crate::util::wait_for_stream_retry(delay, &cancellation_token).await?;
             retries = 0;
             continue;
         }
@@ -507,9 +529,7 @@ async fn run_sampling_request(
             )
             .await;
 
-            tokio::time::sleep(delay)
-                .or_cancel(&cancellation_token)
-                .await?;
+            crate::util::wait_for_stream_retry(delay, &cancellation_token).await?;
         } else {
             return Err(err);
         }
