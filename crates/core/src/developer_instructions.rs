@@ -400,7 +400,6 @@ mod tests {
 
         let output = format_allow_prefixes(prefixes).expect("rendered list");
         assert_eq!(output.ends_with(TRUNCATED_MARKER), true);
-        eprintln!("output: {output}");
         assert_eq!(output.lines().count(), MAX_RENDERED_PREFIXES + 1);
     }
 
