@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 
 use dunce::canonicalize as normalize_path;
-use tokio::io::AsyncReadExt;
+use std::io::Read;
 use tracing::error;
 
 use crate::config::Config;
@@ -39,7 +39,7 @@ const PROJECT_DOC_SEPARATOR: &str = "\n\n--- project-doc ---\n\n";
 pub(crate) async fn get_user_instructions(
     config: &Config,
     skills: Option<&[SkillMetadata]>,
-) -> Option<String> {
+) -> std::io::Result<Option<String>> {
     let project_docs = read_project_docs(config).await;
 
     let mut output = String::new();
@@ -56,6 +56,7 @@ pub(crate) async fn get_user_instructions(
             output.push_str(&docs);
         }
         Ok(None) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return Err(e),
         Err(e) => {
             error!("error trying to find project doc: {e:#}");
         }
@@ -76,11 +77,7 @@ pub(crate) async fn get_user_instructions(
         output.push_str(HIERARCHICAL_AGENTS_MESSAGE);
     }
 
-    if !output.is_empty() {
-        Some(output)
-    } else {
-        None
-    }
+    Ok((!output.is_empty()).then_some(output))
 }
 
 /// Attempt to locate and load the project documentation.
@@ -90,6 +87,21 @@ pub(crate) async fn get_user_instructions(
 /// function returns `Ok(None)`. Unexpected I/O failures bubble up as `Err` so
 /// callers can decide how to handle them.
 pub async fn read_project_docs(config: &Config) -> std::io::Result<Option<String>> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    if config.project_doc_max_bytes == 0 {
+        return Ok(None);
+    }
+    let owned = config.clone();
+    crate::discovery::bounded(
+        &SLOTS,
+        std::time::Duration::from_secs(10),
+        &config.cwd,
+        move || read_project_docs_blocking(&owned),
+    )
+    .await?
+}
+
+fn read_project_docs_blocking(config: &Config) -> std::io::Result<Option<String>> {
     let max_total = config.project_doc_max_bytes;
 
     if max_total == 0 {
@@ -109,16 +121,16 @@ pub async fn read_project_docs(config: &Config) -> std::io::Result<Option<String
             break;
         }
 
-        let file = match tokio::fs::File::open(&p).await {
+        let file = match std::fs::File::open(&p) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
         };
 
-        let size = file.metadata().await?.len();
-        let mut reader = tokio::io::BufReader::new(file).take(remaining);
+        let size = file.metadata()?.len();
+        let mut reader = std::io::BufReader::new(file).take(remaining);
         let mut data: Vec<u8> = Vec::new();
-        reader.read_to_end(&mut data).await?;
+        reader.read_to_end(&mut data)?;
 
         if size > remaining {
             tracing::warn!(
@@ -282,7 +294,9 @@ mod tests {
     async fn no_doc_file_returns_none() {
         let tmp = tempfile::tempdir().expect("tempdir");
 
-        let res = get_user_instructions(&make_config(&tmp, 4096, None).await, None).await;
+        let res = get_user_instructions(&make_config(&tmp, 4096, None).await, None)
+            .await
+            .expect("instruction discovery");
         assert!(
             res.is_none(),
             "Expected None when AGENTS.md is absent and no system instructions provided"
@@ -298,6 +312,7 @@ mod tests {
 
         let res = get_user_instructions(&make_config(&tmp, 4096, None).await, None)
             .await
+            .expect("instruction discovery")
             .expect("doc expected");
 
         assert_eq!(
@@ -317,6 +332,7 @@ mod tests {
 
         let res = get_user_instructions(&make_config(&tmp, LIMIT, None).await, None)
             .await
+            .expect("instruction discovery")
             .expect("doc expected");
 
         assert_eq!(res.len(), LIMIT, "doc should be truncated to LIMIT bytes");
@@ -349,6 +365,7 @@ mod tests {
 
         let res = get_user_instructions(&cfg, None)
             .await
+            .expect("instruction discovery")
             .expect("doc expected");
         assert_eq!(res, "root level doc");
     }
@@ -359,7 +376,9 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         fs::write(tmp.path().join("AGENTS.md"), "something").unwrap();
 
-        let res = get_user_instructions(&make_config(&tmp, 0, None).await, None).await;
+        let res = get_user_instructions(&make_config(&tmp, 0, None).await, None)
+            .await
+            .expect("instruction discovery");
         assert!(
             res.is_none(),
             "With limit 0 the function should return None"
@@ -377,6 +396,7 @@ mod tests {
 
         let res = get_user_instructions(&make_config(&tmp, 4096, Some(INSTRUCTIONS)).await, None)
             .await
+            .expect("instruction discovery")
             .expect("should produce a combined instruction string");
 
         let expected = format!("{INSTRUCTIONS}{PROJECT_DOC_SEPARATOR}{}", "proj doc");
@@ -392,8 +412,9 @@ mod tests {
 
         const INSTRUCTIONS: &str = "some instructions";
 
-        let res =
-            get_user_instructions(&make_config(&tmp, 4096, Some(INSTRUCTIONS)).await, None).await;
+        let res = get_user_instructions(&make_config(&tmp, 4096, Some(INSTRUCTIONS)).await, None)
+            .await
+            .expect("instruction discovery");
 
         assert_eq!(res, Some(INSTRUCTIONS.to_owned()));
     }
@@ -424,6 +445,7 @@ mod tests {
 
         let res = get_user_instructions(&cfg, None)
             .await
+            .expect("instruction discovery")
             .expect("doc expected");
         assert_eq!(res, "root doc\n\ncrate doc");
     }
@@ -439,6 +461,7 @@ mod tests {
 
         let res = get_user_instructions(&cfg, None)
             .await
+            .expect("instruction discovery")
             .expect("local doc expected");
 
         assert_eq!(res, "local");
@@ -461,6 +484,7 @@ mod tests {
 
         let res = get_user_instructions(&cfg, None)
             .await
+            .expect("instruction discovery")
             .expect("fallback doc expected");
 
         assert_eq!(res, "example instructions");
@@ -477,6 +501,7 @@ mod tests {
 
         let res = get_user_instructions(&cfg, None)
             .await
+            .expect("instruction discovery")
             .expect("AGENTS.md should win");
 
         assert_eq!(res, "primary");
@@ -513,6 +538,7 @@ mod tests {
             skills.errors.is_empty().then_some(skills.skills.as_slice()),
         )
         .await
+        .expect("instruction discovery")
         .expect("instructions expected");
         let expected_path = dunce::canonicalize(
             cfg.savfox_home
@@ -543,6 +569,7 @@ mod tests {
             skills.errors.is_empty().then_some(skills.skills.as_slice()),
         )
         .await
+        .expect("instruction discovery")
         .expect("instructions expected");
         let expected_path =
             dunce::canonicalize(cfg.savfox_home.join("skills/linting/SKILL.md").as_path())

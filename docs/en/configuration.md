@@ -173,6 +173,10 @@ enabled = true
 # Git-related settings
 ```
 
+## Discovery time limits
+
+Project instructions have a shared ten-second deadline. A timeout stops session setup and reports the working directory. Optional skill discovery allows up to sixty seconds per root including queueing. A timed-out root is skipped for this lookup. Savfox retries incomplete lookups and disables skill loading when it cannot determine the policy in time.
+
 ## CLI Overrides
 
 Override any config value from the command line with `-c`:
