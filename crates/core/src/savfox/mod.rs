@@ -912,7 +912,7 @@ impl Session {
         match active.as_mut() {
             Some(at) => {
                 let mut ts = at.turn_state.lock().await;
-                ts.push_pending_input(crate::input::prepare_user_input(input));
+                ts.push_accepted_input(crate::input::prepare_user_input(input));
                 Ok(())
             }
             None => Err(input),
@@ -929,7 +929,7 @@ impl Session {
             Some(at) => {
                 let mut ts = at.turn_state.lock().await;
                 for item in input {
-                    ts.push_pending_input(item);
+                    ts.push_tool_context(item);
                 }
                 Ok(())
             }
@@ -937,15 +937,27 @@ impl Session {
         }
     }
 
-    pub async fn get_pending_input(&self) -> Vec<ResponseInputItem> {
+    async fn claim_opening_input(&self, context: &Arc<TurnContext>) -> Option<Vec<UserInput>> {
         let mut active = self.active_turn.lock().await;
-        match active.as_mut() {
-            Some(at) => {
-                let mut ts = at.turn_state.lock().await;
-                ts.take_pending_input()
-            }
-            None => Vec::with_capacity(0),
+        let task = active.as_mut()?.tasks.get_mut(&context.sub_id)?;
+        if !Arc::ptr_eq(&task.turn_context, context) {
+            return None;
         }
+        task.opening_input.take()
+    }
+
+    async fn get_pending_input(
+        &self,
+        context: &Arc<TurnContext>,
+    ) -> Option<Vec<ResponseInputItem>> {
+        let active = self.active_turn.lock().await;
+        let turn = active.as_ref()?;
+        let task = turn.tasks.get(&context.sub_id)?;
+        if !Arc::ptr_eq(&task.turn_context, context) {
+            return None;
+        }
+        let mut state = turn.turn_state.lock().await;
+        Some(state.take_pending_input(true))
     }
 
     pub async fn has_pending_input(&self) -> bool {
@@ -2313,6 +2325,47 @@ mod tests {
         }
         // No extra events should be emitted after an abort.
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn restore_queued_messages_once_without_transient_tool_context() {
+        let (session, tc, rx) = make_session_and_context_with_rx().await;
+        let text = |s: &str| {
+            vec![UserInput::Text {
+                text: s.into(),
+                text_elements: vec![],
+            }]
+        };
+        session
+            .spawn_task(
+                tc.clone(),
+                text("opening-marker"),
+                NeverEndingTask {
+                    kind: TaskKind::Regular,
+                    listen_to_cancellation_token: true,
+                },
+            )
+            .await;
+        session.inject_input(text("accepted-marker")).await.unwrap();
+        session
+            .inject_response_items(vec![crate::input::prepare_user_input(text(
+                "transient-marker",
+            ))])
+            .await
+            .unwrap();
+        assert!(session.interrupt_turn(&tc.sub_id).await);
+        assert!(matches!(
+            rx.recv().await.unwrap().msg,
+            EventMsg::TurnAborted(_)
+        ));
+        assert!(!session.interrupt_turn(&tc.sub_id).await);
+        let history = session.clone_history().await;
+        let body = serde_json::to_string(history.raw_items()).unwrap();
+        assert_eq!(body.matches("opening-marker").count(), 1);
+        assert_eq!(body.matches("accepted-marker").count(), 1);
+        assert!(!body.contains("transient-marker"));
+        assert!(body.find("opening-marker") < body.find("accepted-marker"));
+        assert!(body.find("accepted-marker") < body.find("turn_aborted"));
     }
 
     #[tokio::test]

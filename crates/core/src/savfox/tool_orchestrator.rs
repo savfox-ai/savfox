@@ -114,8 +114,8 @@ pub(crate) async fn run_turn(
             .await;
     }
 
-    let initial_input_for_turn: ResponseInputItem = crate::input::prepare_user_input(input.clone());
-    let response_item: ResponseItem = initial_input_for_turn.clone().into();
+    let accepted = sess.claim_opening_input(&turn_context).await?;
+    let response_item: ResponseItem = crate::input::prepare_user_input(accepted).into();
     sess.record_user_prompt_and_emit_turn_item(turn_context.as_ref(), &input, response_item)
         .await;
 
@@ -140,8 +140,8 @@ pub(crate) async fn run_turn(
         // submitted through the UI while the model was running. Though the UI
         // may support this, the model might not.
         let pending_input = sess
-            .get_pending_input()
-            .await
+            .get_pending_input(&turn_context)
+            .await?
             .into_iter()
             .map(ResponseItem::from)
             .collect::<Vec<ResponseItem>>();

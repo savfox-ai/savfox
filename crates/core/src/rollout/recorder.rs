@@ -583,11 +583,8 @@ async fn rollout_writer(
                 .await;
             }
             RolloutCmd::Flush { ack } => {
-                // Ensure underlying file is flushed and then ack.
-                if let Err(e) = writer.file.flush().await {
-                    let _ = ack.send(());
-                    return Err(e);
-                }
+                // Dropping the receipt on failure makes flush() fail for the caller too.
+                writer.file.flush().await?;
                 let _ = ack.send(());
             }
             RolloutCmd::Shutdown { ack } => {
