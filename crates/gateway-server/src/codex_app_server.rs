@@ -48,6 +48,7 @@ struct Client<R, W> {
     messages: BTreeMap<String, String>,
     order: Vec<String>,
     thread_id: Option<String>,
+    turn_id: Option<String>,
     completed: Option<Value>,
 }
 
@@ -119,6 +120,16 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
         {
             return Ok(());
         }
+        // Older servers omit turn IDs on some notifications. When supplied,
+        // both the envelope and the nested turn must match the accepted turn.
+        if self.turn_id.is_none()
+            || [params.get("turnId"), params["turn"].get("id")]
+                .into_iter()
+                .flatten()
+                .any(|id| id.as_str() != self.turn_id.as_deref())
+        {
+            return Ok(());
+        }
         match method {
             "item/agentMessage/delta" => {
                 let id = params["itemId"]
@@ -178,6 +189,8 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
     }
 
     async fn request(&mut self, method: &str, params: Value) -> anyhow::Result<Value> {
+        let mut early = Vec::new();
+        let mut remaining = self.limit;
         let id = self.next_id;
         self.next_id += 1;
         self.send(json!({"id": id, "method": method, "params": params}))
@@ -188,12 +201,47 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
                 if let Some(error) = message.get("error") {
                     bail!("Codex {method} failed: {error}");
                 }
-                return message
+                let result = message
                     .get("result")
                     .cloned()
-                    .context("Codex response is missing result");
+                    .context("Codex response is missing result")?;
+                if method == "turn/start" {
+                    self.turn_id = Some(
+                        result["turn"]["id"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .context("Codex response is missing turn.id")?
+                            .to_owned(),
+                    );
+                    for notification in early {
+                        self.handle(notification).await?;
+                        if self.completed.is_some() {
+                            break;
+                        }
+                    }
+                }
+                return Ok(result);
             }
-            self.handle(message).await?;
+            // Server requests need an immediate reply even before turn/start returns.
+            if method == "turn/start"
+                && message.get("id").is_none()
+                && matches!(
+                    message["method"].as_str(),
+                    Some("item/agentMessage/delta" | "item/completed" | "turn/completed" | "error")
+                )
+            {
+                if let Some(thread_id) = message["params"]["threadId"].as_str()
+                    && self.thread_id.as_deref() != Some(thread_id)
+                {
+                    continue;
+                }
+                remaining = remaining
+                    .checked_sub(serde_json::to_vec(&message)?.len())
+                    .context("Codex pending notifications exceed the configured output limit")?;
+                early.push(message);
+            } else {
+                self.handle(message).await?;
+            }
         }
     }
 
@@ -331,6 +379,7 @@ pub(crate) async fn run(
         messages: BTreeMap::new(),
         order: Vec::new(),
         thread_id: None,
+        turn_id: None,
         completed: None,
     };
     let resumed_prompt = format!("{}\n\n{}", values.prompt, values.attachment_manifest);
@@ -402,6 +451,7 @@ mod tests {
             messages: BTreeMap::new(),
             order: Vec::new(),
             thread_id: None,
+            turn_id: None,
             completed: None,
         }
     }
@@ -412,11 +462,47 @@ mod tests {
         serde_json::from_str(&line).expect("JSON request")
     }
 
-    async fn write(writer: &mut WriteHalf<DuplexStream>, value: Value) {
+    async fn write(writer: &mut (impl tokio::io::AsyncWrite + Unpin), value: Value) {
         writer
             .write_all(format!("{value}\n").as_bytes())
             .await
             .expect("write response");
+    }
+
+    #[tokio::test]
+    async fn unrelated_threads_do_not_spend_the_pending_output_budget() {
+        let (local, mut remote) = tokio::io::duplex(4096);
+        let mut client = client(local);
+        client.thread_id = Some("current".into());
+        client.limit = 320;
+        for _ in 0..3 {
+            write(&mut remote, json!({"method":"item/agentMessage/delta","params":{"threadId":"other","itemId":"ignored","delta":"x".repeat(130)}})).await;
+        }
+        write(&mut remote, json!({"id":1,"result":{"turn":{"id":"live"}}})).await;
+        client.request("turn/start", json!({})).await.unwrap();
+        assert_eq!(client.turn_id.as_deref(), Some("live"));
+        assert!(client.messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn turn_start_bounds_pending_output_and_requires_a_turn_id() {
+        for (message, expected) in [
+            (
+                json!({"method": "item/agentMessage/delta", "params": {"delta": "x".repeat(220)}}),
+                "pending notifications",
+            ),
+            (json!({"id": 1, "result": {"turn": {}}}), "missing turn.id"),
+        ] {
+            let (local, mut remote) = tokio::io::duplex(4096);
+            let mut client = client(local);
+            client.limit = 320;
+            write(&mut remote, message.clone()).await;
+            write(&mut remote, message).await;
+            remote.shutdown().await.expect("close input");
+            let error = client.request("turn/start", json!({})).await.unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+            assert!(client.messages.is_empty());
+        }
     }
 
     #[tokio::test]
@@ -514,16 +600,18 @@ mod tests {
                     turn["params"]["input"][0]["text"],
                     if resume { "next" } else { "history and first" }
                 );
+                write(&mut writer, json!({"method": "turn/completed", "params": {"threadId": "thread-1", "turn": {"id": "old", "status": "failed"}}})).await;
+                write(&mut writer, json!({"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "item-1", "delta": "hel"}})).await;
                 write(
                     &mut writer,
                     json!({"id": turn["id"], "result": {"turn": {"id": "turn-1"}}}),
                 )
                 .await;
                 write(&mut writer, json!({"method": "item/agentMessage/delta", "params": {"threadId": "other", "itemId": "ignored", "delta": "wrong"}})).await;
-                write(&mut writer, json!({"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "itemId": "item-1", "delta": "hel"}})).await;
+                write(&mut writer, json!({"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "old", "itemId": "ignored", "delta": "wrong"}})).await;
                 write(&mut writer, json!({"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "itemId": "item-1", "delta": "lo"}})).await;
                 write(&mut writer, json!({"method": "item/completed", "params": {"threadId": "thread-1", "item": {"type": "agentMessage", "id": "item-1", "text": "hello"}}})).await;
-                write(&mut writer, json!({"method": "turn/completed", "params": {"threadId": "thread-1", "turn": {"status": status}}})).await;
+                write(&mut writer, json!({"method": "turn/completed", "params": {"threadId": "thread-1", "turn": {"id": "turn-1", "status": status}}})).await;
             });
             let reply = client
                 .turn(&path, dir.path(), "history and first", "next", retain)
