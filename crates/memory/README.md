@@ -2,6 +2,8 @@
 
 Run `MemoryManager::sync_all` after changing the embedding provider, model, vector dimensions, chunk size, overlap, session indexing or chunking algorithm. The published SQLite generation stays readable until the next one commits. A cancelled or failed sync discards its temporary tables. A concurrent writer invalidates the staged generation, so retry the sync. Manual entries keep their IDs and original text.
 
+Chunking version 2 splits long lines at Unicode character boundaries and counts overlap against the estimated token budget. A zero budget produces no chunks. Run a sync after upgrading from version 1 to rebuild existing file and session entries before vector search.
+
 Keyword search uses SQLite FTS5 with the Unicode61 tokenizer. Whitespace-separated terms are quoted and combined with AND. Order and adjacency do not matter. Underscores and percent signs are token characters. Chinese text without word boundaries is a contiguous token. This is not a substring search. BM25 ranks all matching documents before the result limit.
 
 ## Local retrieval baseline, 2026-12-12

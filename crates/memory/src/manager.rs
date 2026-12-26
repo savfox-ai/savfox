@@ -368,7 +368,8 @@ impl MemoryManager {
 
     fn index_meta(&self) -> MemoryIndexMeta {
         MemoryIndexMeta {
-            algorithm: 1,
+            // Version 2 bounds every chunk, including single-line documents.
+            algorithm: 2,
             sessions: self.session_sync.is_some(),
             model: self.provider.model_name().to_owned(),
             provider: self.provider.provider_name().to_owned(),
@@ -613,6 +614,27 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn bounded_chunking_invalidates_the_line_based_index() {
+        let home = tempfile::tempdir().unwrap();
+        let (manager, ..) = manager(home.path()).await;
+        let mut legacy = manager.index_meta();
+        legacy.algorithm = 1;
+        let stage = manager.storage.read().await.stage().await.unwrap();
+        stage.publish(&legacy, true).await.unwrap();
+        assert!(manager.search_vector("legacy").await.is_err());
+        manager.sync_all().await.unwrap();
+        let current = manager
+            .storage
+            .read()
+            .await
+            .get_index_meta()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.algorithm, 2);
     }
 
     #[tokio::test]
