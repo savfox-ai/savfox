@@ -308,10 +308,7 @@ impl SidecarExchangeStore {
             "Sidecar request does not match its accepted Event reference"
         );
 
-        garth::sidecar_send::request_binding(
-            exchange_handle.to_owned(),
-            request_context.clone(),
-        )?;
+        garth::sidecar_send::request_binding(exchange_handle.to_owned(), request_context.clone())?;
         let coordinator = garth::sidecar_exchange::coordinator(request_context)
             .context("Sidecar request has no coordinator")?
             .clone();

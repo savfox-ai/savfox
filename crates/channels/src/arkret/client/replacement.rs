@@ -108,7 +108,8 @@ impl ArkretHttpClient {
         anyhow::ensure!(
             state.replacement_inventory.as_ref() == Some(inventory)
                 && account.authority_commit_id.as_ref() == Some(&inventory.pcr_cut.commit_id)
-                && inventory.replacement.actor_id.as_account_id() == Some(&account.actor_account_id),
+                && inventory.replacement.actor_id.as_account_id()
+                    == Some(&account.actor_account_id),
             "recovery cut differs from the current runtime authorization"
         );
         let ready = ready_event(
