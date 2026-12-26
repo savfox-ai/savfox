@@ -82,3 +82,5 @@ Telegram `sendMessage` requires an affirmative `ok` and an integer
 `result.message_id` to confirm delivery. An interrupted, malformed or incomplete
 receipt after HTTP success leaves delivery unknown. The gateway reports this
 and avoids resending identical content. Check the chat before retrying.
+
+For a channel save that restores redacted credentials or validates an Arkret binding, the gateway rechecks the saved snapshot during the commit. If the instance changed, reload it and reapply the edit. Independent partial patches without these dependencies continue to merge under the instance lock.

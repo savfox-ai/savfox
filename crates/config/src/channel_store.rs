@@ -115,7 +115,7 @@ pub enum AccessPolicyMode {
     Disabled,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChannelAccessPolicy {
     #[serde(default)]
     pub mode: AccessPolicyMode,
@@ -145,7 +145,7 @@ impl ChannelAccessPolicy {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChannelConfig {
     pub id: String,
     #[serde(default)]
@@ -547,12 +547,49 @@ pub async fn merge_channel_config(
     channel_name: &str,
     patch: &Value,
 ) -> std::io::Result<ChannelConfig> {
+    merge_channel_config_checked(savfox_home, channel_kind, channel_name, patch, |_| true).await
+}
+
+/// Commit a patch prepared from a particular snapshot. Recheck all fields
+/// under the write lock because updated_at has only second precision.
+/// A missing snapshot means creation must fail if another writer won.
+pub async fn merge_channel_config_if_unchanged(
+    savfox_home: &Path,
+    channel_kind: &str,
+    channel_name: &str,
+    patch: &Value,
+    snapshot: Option<&ChannelConfig>,
+) -> std::io::Result<ChannelConfig> {
+    let expected = snapshot.cloned();
+    merge_channel_config_checked(
+        savfox_home,
+        channel_kind,
+        channel_name,
+        patch,
+        move |current| current == expected.as_ref(),
+    )
+    .await
+}
+
+async fn merge_channel_config_checked(
+    savfox_home: &Path,
+    channel_kind: &str,
+    channel_name: &str,
+    patch: &Value,
+    matches_snapshot: impl FnOnce(Option<&ChannelConfig>) -> bool + Send + 'static,
+) -> std::io::Result<ChannelConfig> {
     let kind = channel_kind.to_ascii_lowercase();
     let id = ChannelInstanceId::parse(patch.get("id").and_then(Value::as_str).unwrap_or_default())?;
     id.check_kind(&kind)?;
     let patch = patch.clone();
     let channel_name = channel_name.to_owned();
     edit_instance(savfox_home, id.clone(), move |path, previous| {
+        if !matches_snapshot(previous.as_ref()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "channel changed while preparing the update. Reload the channel and retry",
+            ));
+        }
         let config = merge_config(previous, id, kind, &channel_name, &patch)?;
         write_config(path, &config)?;
         Ok(config)
@@ -589,6 +626,46 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    #[tokio::test]
+    async fn snapshot_save_cannot_restore_a_rotated_secret_or_recreate_a_deleted_channel() {
+        let home = std::env::temp_dir().join(format!("savfox-snapshot-{}", uuid::Uuid::new_v4()));
+        let patch = json!({"id":"matrix-a","token":"old"});
+        let initial = merge_channel_config_if_unchanged(&home, "matrix", "Original", &patch, None)
+            .await
+            .unwrap();
+        let mut rotated = initial.clone();
+        rotated.config["token"] = json!("new");
+        save_channel_config(&home, &rotated).await.unwrap();
+
+        for expected in [None, Some(&initial)] {
+            let err =
+                merge_channel_config_if_unchanged(&home, "matrix", "Original", &patch, expected)
+                    .await
+                    .unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        }
+        let current = get_channel_config(&home, "matrix-a")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.config["token"], "new");
+        let change = json!({"id":"matrix-a", "enabled":false});
+        let updated =
+            merge_channel_config_if_unchanged(&home, "matrix", "Original", &change, Some(&current))
+                .await
+                .unwrap();
+        assert!(!updated.enabled);
+        let id = ChannelInstanceId::parse("matrix-a").unwrap();
+        assert!(delete_channel_config(&home, &id).await.unwrap());
+        let err =
+            merge_channel_config_if_unchanged(&home, "matrix", "Original", &patch, Some(&updated))
+                .await
+                .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        assert!(load_instance(&home, &id).await.unwrap().is_none());
+        tokio::fs::remove_dir_all(home).await.unwrap();
     }
 
     #[tokio::test]
