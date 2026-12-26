@@ -333,7 +333,7 @@ impl SkillInstaller {
             }
 
             let _lock = crate::archive::lock_and_recover(&skills_dir)?;
-            let mut dirs = vec![(skills_dir.clone(), String::new(), false)];
+            let mut dirs = vec![(skills_dir, String::new(), false)];
             while let Some((dir, prefix, bundled)) = dirs.pop() {
                 for entry in fs::read_dir(dir)? {
                     let entry = entry?;

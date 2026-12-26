@@ -480,14 +480,15 @@ mod tests {
     #[test]
     fn rollout_tail_keeps_only_a_complete_final_record() {
         let completed = b"{\"result\":1}\n{\"result\":2}";
-        let read = |data: &[u8]| rollout_tail(io::Cursor::new(data), u64::MAX).unwrap();
+        let read =
+            |data: &[u8]| rollout_tail(io::Cursor::new(data), u64::MAX).expect("read snapshot");
         assert_eq!(read(completed), (completed.to_vec(), false));
         let (bytes, truncated) = read(&completed[..completed.len() - 1]);
         assert!(truncated);
         assert_eq!(bytes, b"{\"result\":1}\n");
         assert_eq!(read(b"{\"result\":"), (Vec::new(), true));
         assert_eq!(
-            rollout_tail(io::Cursor::new(completed), 12).unwrap(),
+            rollout_tail(io::Cursor::new(completed), 12).expect("read bounded snapshot"),
             (b"{\"result\":2}".to_vec(), true)
         );
     }
