@@ -85,6 +85,8 @@ savfox --oss login # login for local OSS providers
 savfox logout      # remove stored credentials
 ```
 
+Device login ends when the server’s code expires or 15 minutes after the request starts, whichever comes first. The time spent opening the browser counts toward this limit.
+
 ### `gateway`
 
 Start or manage the gateway server for remote access.
