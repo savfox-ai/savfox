@@ -1,20 +1,49 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
-use tokio::sync::mpsc;
+use tokio::sync::watch;
+use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use crate::session_bridge::GatewayChannel;
 
 // ── StreamEvent ─────────────────────────────────────────────────────
 
-/// Events sent from the `on_delta` callback to the streaming writer task.
-pub(crate) enum StreamEvent {
-    /// A text delta from the AI model.
-    Delta(String),
-    /// The completed reply, including the same footer used by non-streaming delivery.
-    Complete { reply: String },
+/// One replaceable preview per invocation. Completion supersedes any unread
+/// preview and cannot be overwritten by late callbacks.
+enum StreamEvent {
+    Preview { text: String, full: bool },
+    Complete(Option<String>),
+}
+
+#[derive(Clone)]
+pub(crate) struct StreamSender {
+    tx: watch::Sender<StreamEvent>,
+    limit: usize,
+}
+
+impl StreamSender {
+    pub(crate) fn delta(&self, delta: &str) {
+        self.tx.send_if_modified(|event| {
+            let StreamEvent::Preview { text, full } = event else {
+                return false;
+            };
+            if *full || delta.is_empty() {
+                return false;
+            }
+            let end = delta.floor_char_boundary(self.limit - text.len());
+            text.push_str(&delta[..end]);
+            *full = end < delta.len() || text.len() == self.limit;
+            end > 0
+        });
+    }
+
+    pub(crate) fn complete(self, reply: &str) {
+        // The caller retains the complete text for ordinary chunked delivery.
+        let reply = (!reply.is_empty() && reply.len() <= self.limit).then(|| reply.to_owned());
+        self.tx.send_replace(StreamEvent::Complete(reply));
+    }
 }
 
 // ── StreamSink trait ─────────────────────────────────────────────────
@@ -46,22 +75,35 @@ const MIN_FIRST_CHARS: usize = 20;
 /// Generic stream writer that works with any platform implementing `StreamSink`.
 pub(crate) struct ChannelStreamWriter {
     sink: Box<dyn StreamSink>,
+    rx: watch::Receiver<StreamEvent>,
     /// If an initial "⏳" status message was sent, its ID is stored here
     /// so it can be deleted when the first real delta arrives.
     status_msg_id: Option<String>,
 }
 
 impl ChannelStreamWriter {
-    pub fn new(sink: Box<dyn StreamSink>, status_msg_id: Option<String>) -> Self {
-        Self {
-            sink,
-            status_msg_id,
-        }
+    pub(crate) fn channel(
+        sink: Box<dyn StreamSink>,
+        status_msg_id: Option<String>,
+    ) -> (StreamSender, Self) {
+        let limit = sink.max_length();
+        let (tx, rx) = watch::channel(StreamEvent::Preview {
+            text: String::new(),
+            full: false,
+        });
+        (
+            StreamSender { tx, limit },
+            Self {
+                sink,
+                rx,
+                status_msg_id,
+            },
+        )
     }
 
     /// Return true only after the complete final revision was acknowledged.
     /// False tells the caller to use its ordinary final-send retry path.
-    pub async fn run(self, mut rx: mpsc::UnboundedReceiver<StreamEvent>) -> bool {
+    pub(crate) async fn run(mut self) -> bool {
         let mut buffer = String::new();
         let mut message_id: Option<String> = None;
         let mut last_flush = Instant::now();
@@ -75,48 +117,38 @@ impl ChannelStreamWriter {
         debug!(platform = tag, "Stream writer started");
 
         let final_reply = loop {
-            let event = tokio::time::timeout(throttle, rx.recv()).await;
-
-            match event {
-                Ok(Some(StreamEvent::Delta(delta))) => {
-                    buffer.push_str(&delta);
-
-                    // Delete the status message on first delta.
-                    if !status_deleted {
-                        if let Some(ref sid) = self.status_msg_id {
-                            self.sink.delete_message(sid).await;
+            let timed_out = match tokio::time::timeout(throttle, self.rx.changed()).await {
+                Ok(Err(_)) => break None,
+                Ok(Ok(())) => false,
+                Err(_) => true,
+            };
+            // Never hold the watch read lock across a sink await. Copy only
+            // when a preview is due, even if the model emits tiny fragments.
+            let should_flush = {
+                let event = self.rx.borrow_and_update();
+                match &*event {
+                    StreamEvent::Complete(reply) => break reply.clone(),
+                    StreamEvent::Preview { text, .. } => {
+                        let due = (timed_out || last_flush.elapsed() >= throttle)
+                            && text.len() > flushed_len
+                            && (message_id.is_some() || text.len() >= MIN_FIRST_CHARS);
+                        if due {
+                            buffer.clone_from(text);
                         }
-                        status_deleted = true;
-                    }
-
-                    let should_flush = last_flush.elapsed() >= throttle
-                        && buffer.len() > flushed_len
-                        && (message_id.is_some() || buffer.len() >= MIN_FIRST_CHARS);
-                    if should_flush {
-                        self.flush(tag, max_len, &buffer, &mut message_id, &mut flushed_len)
-                            .await;
-                        last_flush = Instant::now();
+                        due
                     }
                 }
-                Ok(Some(StreamEvent::Complete { reply })) => break Some(reply),
-                Ok(None) => break None,
-                Err(_timeout) => {
-                    if buffer.len() > flushed_len
-                        && (message_id.is_some() || buffer.len() >= MIN_FIRST_CHARS)
-                    {
-                        // Delete status if we haven't yet (first content arriving via timeout
-                        // path).
-                        if !status_deleted {
-                            if let Some(ref sid) = self.status_msg_id {
-                                self.sink.delete_message(sid).await;
-                            }
-                            status_deleted = true;
-                        }
-                        self.flush(tag, max_len, &buffer, &mut message_id, &mut flushed_len)
-                            .await;
-                        last_flush = Instant::now();
-                    }
+            };
+            if !status_deleted && !timed_out {
+                if let Some(ref sid) = self.status_msg_id {
+                    self.sink.delete_message(sid).await;
                 }
+                status_deleted = true;
+            }
+            if should_flush {
+                self.flush(tag, max_len, &buffer, &mut message_id, &mut flushed_len)
+                    .await;
+                last_flush = Instant::now();
             }
         };
 
@@ -127,8 +159,7 @@ impl ChannelStreamWriter {
 
         // On cancellation the caller sends an error. Oversized completed replies go
         // through normal chunking. In both cases retire any published preview.
-        let Some(reply) = final_reply.filter(|text| !text.is_empty() && text.len() <= max_len)
-        else {
+        let Some(reply) = final_reply else {
             if let Some(ref mid) = message_id {
                 self.sink.delete_message(mid).await;
             }
@@ -976,7 +1007,7 @@ pub(crate) async fn create_stream_sink(
 }
 
 /// Send an initial "⏳" status message on the given sink.
-/// Returns the message ID that should be passed to `ChannelStreamWriter::new`.
+/// Returns the message ID that should be passed to `ChannelStreamWriter::channel`.
 pub(crate) async fn send_status_message(sink: &dyn StreamSink) -> Option<String> {
     sink.send_initial("\u{23f3}").await
 }
@@ -997,6 +1028,9 @@ mod tests {
         failures: AtomicUsize,
         attempts: AtomicUsize,
         deleted: AtomicUsize,
+        edit_delay: Duration,
+        pause_once: AtomicUsize,
+        final_edits: AtomicUsize,
     }
 
     struct FailingSink(Arc<DeliveryState>);
@@ -1015,6 +1049,11 @@ mod tests {
                 "retries must edit the existing message"
             );
             self.0.attempts.fetch_add(1, Ordering::SeqCst);
+            let pause = self.0.pause_once.swap(0, Ordering::SeqCst);
+            let delay = self.0.edit_delay + Duration::from_millis(pause as u64);
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
             if self
                 .0
                 .failures
@@ -1024,6 +1063,9 @@ mod tests {
                 .is_ok()
             {
                 anyhow::bail!("injected edit failure");
+            }
+            if text.ends_with("[footer]") {
+                self.0.final_edits.fetch_add(1, Ordering::SeqCst);
             }
             *self.0.delivered.lock().await = text.to_owned();
             Ok(())
@@ -1044,32 +1086,93 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    #[allow(clippy::print_stderr)]
+    async fn slow_channels_keep_one_bounded_preview_and_deliver_one_final_revision() {
+        for (delay_ms, pause_ms) in [(0, 0), (500, 0), (0, 5000)] {
+            let state = Arc::new(DeliveryState {
+                edit_delay: Duration::from_millis(delay_ms),
+                ..Default::default()
+            });
+            let (tx, writer) =
+                ChannelStreamWriter::channel(Box::new(FailingSink(state.clone())), None);
+            let handle = tokio::spawn(writer.run());
+            let mut peak_bytes = 0;
+            for i in 0..3000 {
+                if i == 1500 {
+                    state.pause_once.store(pause_ms, Ordering::SeqCst);
+                }
+                tx.delta("x");
+                {
+                    let preview = tx.tx.borrow();
+                    let StreamEvent::Preview { text, .. } = &*preview else {
+                        panic!("premature completion");
+                    };
+                    peak_bytes = peak_bytes.max(text.len());
+                    assert_eq!(text.len(), i + 1);
+                }
+                tokio::time::advance(Duration::from_millis(10)).await;
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(peak_bytes, 3000);
+            assert!(state.attempts.load(Ordering::SeqCst) > 0);
+            let reply = format!("{}[footer]", "x".repeat(3000));
+            let started = Instant::now();
+            let late = tx.clone();
+            tx.complete(&reply);
+            late.delta("ignored");
+            assert!(
+                tokio::time::timeout(Duration::from_secs(2), handle)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            );
+            assert_eq!(*state.delivered.lock().await, reply);
+            assert_eq!(state.final_edits.load(Ordering::SeqCst), 1);
+            eprintln!(
+                "delay={delay_ms}ms pause={pause_ms}ms slots=1 peak_preview={peak_bytes}B final={}B ack={:?} edits={}",
+                reply.len(),
+                started.elapsed(),
+                state.attempts.load(Ordering::SeqCst)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn saturated_preview_preserves_utf8_and_cancellation_exits() {
+        let state = Arc::new(DeliveryState::default());
+        let (tx, writer) = ChannelStreamWriter::channel(Box::new(FailingSink(state.clone())), None);
+        let prefix = "x".repeat(tx.limit - 1);
+        tx.delta(&prefix);
+        tx.delta("界");
+        tx.delta(&"z".repeat(100_000));
+        assert!(
+            matches!(&*tx.tx.borrow(), StreamEvent::Preview { text, full: true } if text == &prefix)
+        );
+        let handle = tokio::spawn(writer.run());
+        state.initial.notified().await;
+        drop(tx);
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(1), handle)
+                .await
+                .unwrap()
+                .unwrap()
+        );
+        assert_eq!(state.deleted.load(Ordering::SeqCst), 1);
+    }
+
     async fn stream_with_edit_failures(failures: usize) -> (bool, Arc<DeliveryState>) {
         let state = Arc::new(DeliveryState::default());
         state.failures.store(failures, Ordering::SeqCst);
-        let writer = ChannelStreamWriter::new(Box::new(FailingSink(state.clone())), None);
-        let (sender, receiver) = mpsc::unbounded_channel();
-        let handle = tokio::spawn(writer.run(receiver));
-        sender
-            .send(StreamEvent::Delta(
-                "this prefix is already visible".to_owned(),
-            ))
-            .unwrap();
+        let (sender, writer) =
+            ChannelStreamWriter::channel(Box::new(FailingSink(state.clone())), None);
+        let handle = tokio::spawn(writer.run());
+        sender.delta("this prefix is already visible");
         tokio::time::timeout(Duration::from_secs(2), state.initial.notified())
             .await
             .unwrap();
-        sender
-            .send(StreamEvent::Delta(
-                " and this is the final answer".to_owned(),
-            ))
-            .unwrap();
-        sender
-            .send(StreamEvent::Complete {
-                reply: "this prefix is already visible and this is the final answer [footer]"
-                    .to_owned(),
-            })
-            .unwrap();
-        drop(sender);
+        sender.delta(" and this is the final answer");
+        sender.complete("this prefix is already visible and this is the final answer [footer]");
         (
             tokio::time::timeout(Duration::from_secs(2), handle)
                 .await
@@ -1082,21 +1185,16 @@ mod tests {
     #[tokio::test]
     async fn acknowledged_preview_is_replaced_by_a_different_final_reply_of_the_same_length() {
         let state = Arc::new(DeliveryState::default());
-        let writer = ChannelStreamWriter::new(Box::new(FailingSink(state.clone())), None);
-        let (tx, rx) = mpsc::unbounded_channel();
-        let handle = tokio::spawn(writer.run(rx));
+        let (tx, writer) = ChannelStreamWriter::channel(Box::new(FailingSink(state.clone())), None);
+        let handle = tokio::spawn(writer.run());
         let preview = "the answer is provisional";
         let reply = "the answer is definitive!";
         assert_eq!(preview.len(), reply.len());
-        tx.send(StreamEvent::Delta(preview.into()))
-            .expect("writer accepts preview");
+        tx.delta(preview);
         tokio::time::timeout(Duration::from_secs(2), state.initial.notified())
             .await
             .expect("preview reaches the sink");
-        tx.send(StreamEvent::Complete {
-            reply: reply.into(),
-        })
-        .expect("writer accepts completion");
+        tx.complete(reply);
         assert!(handle.await.expect("writer completes"));
         assert_eq!(&*state.delivered.lock().await, reply);
         assert_eq!(state.attempts.load(Ordering::SeqCst), 1);
@@ -1105,14 +1203,10 @@ mod tests {
     #[tokio::test]
     async fn completion_without_deltas_publishes_the_entire_reply_with_its_footer() {
         let state = Arc::new(DeliveryState::default());
-        let writer = ChannelStreamWriter::new(Box::new(FailingSink(state.clone())), None);
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, writer) = ChannelStreamWriter::channel(Box::new(FailingSink(state.clone())), None);
         let reply = "(no response from agent)\n\n---\nmodel footer";
-        tx.send(StreamEvent::Complete {
-            reply: reply.into(),
-        })
-        .expect("writer accepts completion without preview");
-        assert!(writer.run(rx).await);
+        tx.complete(reply);
+        assert!(writer.run().await);
         assert_eq!(&*state.delivered.lock().await, reply);
     }
 
@@ -1120,19 +1214,18 @@ mod tests {
     async fn missing_or_oversized_completion_retires_the_streamed_preview() {
         for final_reply in [None, Some("x".repeat(4001))] {
             let state = Arc::new(DeliveryState::default());
-            let writer = ChannelStreamWriter::new(Box::new(FailingSink(state.clone())), None);
-            let (tx, rx) = mpsc::unbounded_channel();
-            let handle = tokio::spawn(writer.run(rx));
-            tx.send(StreamEvent::Delta("this prefix is already visible".into()))
-                .expect("writer accepts preview");
+            let (tx, writer) =
+                ChannelStreamWriter::channel(Box::new(FailingSink(state.clone())), None);
+            let handle = tokio::spawn(writer.run());
+            tx.delta("this prefix is already visible");
             tokio::time::timeout(Duration::from_secs(2), state.initial.notified())
                 .await
                 .expect("preview reaches the sink");
             if let Some(reply) = final_reply {
-                tx.send(StreamEvent::Complete { reply })
-                    .expect("writer accepts oversized completion");
+                tx.complete(&reply);
+            } else {
+                drop(tx);
             }
-            drop(tx);
             assert!(!handle.await.expect("writer completes"));
             assert_eq!(state.deleted.load(Ordering::SeqCst), 1);
         }

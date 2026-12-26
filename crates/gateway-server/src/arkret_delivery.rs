@@ -2144,7 +2144,7 @@ pub(crate) fn sanitize_public_list(values: Vec<String>) -> anyhow::Result<Vec<St
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn conversation(strand: &str) -> RemoteConversationKey {
@@ -2158,7 +2158,7 @@ mod tests {
         }
     }
 
-    fn canonical_conversation() -> RemoteConversationKey {
+    pub(crate) fn canonical_conversation() -> RemoteConversationKey {
         let event = arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [17; 32]);
         RemoteConversationKey {
             private_exchange: false,
@@ -2172,7 +2172,7 @@ mod tests {
         }
     }
 
-    fn frozen_submission(
+    pub(crate) fn frozen_submission(
         target: &RemoteConversationKey,
         body: &str,
         seconds: i64,
@@ -2968,7 +2968,7 @@ mod tests {
         assert!(cold.binding_for_session("private").await.unwrap().is_some());
     }
 
-    fn native_test_signed_commit(
+    pub(crate) fn native_test_signed_commit(
         submission: &garth::FrozenMessageSubmission,
         position: u64,
     ) -> arkret::StreamCommit {

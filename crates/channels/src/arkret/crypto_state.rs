@@ -4862,6 +4862,11 @@ mod tests {
             .enumerate()
             .map(|(index, record)| {
                 let page = arkret::MlsRosterAuthorityReadResponseBody {
+                    service_resolutions: if record.resolution_digest().is_some() {
+                        vec![resolution.clone()]
+                    } else {
+                        Vec::new()
+                    },
                     endpoint_auth_bundles: vec![(*bundles[index]).clone()],
                     manifest: manifest.clone(),
                     page_index: index as u64,
@@ -5117,7 +5122,6 @@ mod tests {
         let payload = crate::arkret::crypto_fixture::commit_payload(
             &alice_group,
             FIXTURE_EVENT_1.clone(),
-            0,
             &add.commit,
             binding,
         )
@@ -5170,7 +5174,7 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&accepted).unwrap()).unwrap();
 
         use arkret_models_kernel::mls_roster_authority::{
-            MlsRosterAuthorityManifest, MlsRosterRecord,
+            MlsRosterAuthorityManifest, MlsRosterRecord, resolution_digest,
         };
         let mut tracker = arkret::mls::MlsPublicGroupTracker::from_external(
             &group_info,
@@ -5223,7 +5227,7 @@ mod tests {
                 claim_attestation: attestation,
                 epoch: 1,
                 commit_stream_position: accepted.commit.stream_position,
-                claim_issuer_resolution: resolution.clone(),
+                claim_issuer_resolution_digest: resolution_digest(&resolution).unwrap(),
             },
         ];
         let request = arkret::MlsMemberRosterAuthorityReadRequestBody {
@@ -5413,7 +5417,6 @@ mod tests {
                         crate::arkret::crypto_fixture::commit_payload(
                             &bob_group,
                             historical_predecessor.event.event_id.clone(),
-                            epoch - 1,
                             &commit,
                             self_binding,
                         )
@@ -5546,7 +5549,6 @@ mod tests {
                 crate::arkret::crypto_fixture::commit_payload(
                     &bob_group,
                     historical_predecessor.event.event_id.clone(),
-                    base_epoch,
                     &next_add.commit,
                     next_binding,
                 )
@@ -5598,7 +5600,7 @@ mod tests {
             epoch: next_epoch,
             commit_stream_position: next_accepted.commit.stream_position,
             claim_attestation: next_attestation,
-            claim_issuer_resolution: resolution.clone(),
+            claim_issuer_resolution_digest: resolution_digest(&resolution).unwrap(),
         });
         let mut next_manifest = manifest;
         next_manifest.target_epoch = next_epoch;
@@ -5727,7 +5729,6 @@ mod tests {
                         .unwrap();
                         let mut value = serde_json::to_value(&payload).unwrap();
                         value["governance_binding"]["key_access_revision"] = serde_json::json!("1");
-                        value["covered_key_access_revision"] = serde_json::json!("1");
                         let payload: MlsCommitPayload = serde_json::from_value(value).unwrap();
                         payload.validate().unwrap();
                         predecessor.event.payload =
@@ -5838,7 +5839,6 @@ mod tests {
             let mut wrong_gce = next_accepted.clone();
             let mut payload = serde_json::to_value(&wrong_gce.event.payload).unwrap();
             payload["governance_binding"]["key_access_revision"] = serde_json::json!("1");
-            payload["covered_key_access_revision"] = serde_json::json!("1");
             // Keep this a valid wire payload so rejection exercises the
             // authenticated GroupContext rather than decimal-string parsing.
             let payload: MlsCommitPayload = serde_json::from_value(payload).unwrap();
@@ -6023,7 +6023,6 @@ mod tests {
         let payload = crate::arkret::crypto_fixture::commit_payload(
             &alice_group,
             FIXTURE_EVENT_1.clone(),
-            0,
             &add.commit,
             binding,
         )
@@ -6226,7 +6225,6 @@ mod tests {
         let next_payload = crate::arkret::crypto_fixture::commit_payload(
             &alice_group,
             FIXTURE_EVENT_2.clone(),
-            1,
             &next.commit,
             next_binding,
         )
@@ -7054,9 +7052,7 @@ mod tests {
             claim_id: claim_id.to_owned(),
             keypackage_ref: bob_key_package.keypackage_ref.to_string(),
             actor_id: bob_key_package.actor_id.clone(),
-            principal_id: Some(account.principal_id.clone()),
             device_id: Some(DeviceId::new(bob_device.to_owned()).unwrap()),
-            agent_id: None,
             agent_verification_method: None,
             keypackage: bob_key_package.keypackage.clone(),
             capabilities: bob_key_package.capabilities.clone(),
@@ -7078,8 +7074,10 @@ mod tests {
         assert_eq!(claimed.cipher_suites, bob_key_package.cipher_suites);
         assert_eq!(claimed.actor_id, claim.actor_id);
         let mut wrong_principal = claim.clone();
-        wrong_principal.principal_id =
-            Some(DidCoreId::new("ak:did_core:web:other.example").unwrap());
+        wrong_principal.actor_id = ActorId::account(AccountId::new(
+            DidCoreId::new("ak:did_core:web:other.example").unwrap(),
+            account.station_id.clone(),
+        ));
         assert!(mls_key_package_record_from_claim(&wrong_principal).is_err());
         let mut invalid_keypackage = claim;
         invalid_keypackage.keypackage = "AQ".to_owned();

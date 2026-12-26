@@ -168,7 +168,7 @@ mod tests {
         ));
         let event_id = EventId::from_digest(arkret::DigestSuite::Sha256, [19; 32]);
         let replacement = arkret_models_crypto::ContentEndpoint {
-            actor_id: actor.clone(),
+            actor_id: actor,
             endpoint: arkret::EndpointId::AgentRuntime {
                 verification_method: DidUrl::new(
                     "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
@@ -181,9 +181,7 @@ mod tests {
             authorization_event_ref: event_id.clone(),
         };
         ContentRecoveryInventory {
-            actor_id: actor,
             replacement,
-            authorization_event_ref: event_id.clone(),
             pcr_cut: arkret::CommittedEventRef {
                 event_id,
                 commit_id: arkret::StreamCommitId::from_digest([22; 32]),

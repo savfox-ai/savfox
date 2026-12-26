@@ -21,14 +21,22 @@ cargo build
 Cargo downloads pinned Arkret SDK, Garth, and bridge Git dependencies, so a
 standalone checkout works for contributors, CI, containers, and Dependabot.
 
-For co-development with the sibling workspaces under `../../arkret-org/`, use
-the optional overrides explicitly:
+Run `node scripts/check-crate-boundaries.cjs` in the pinned checkout. For
+co-development with the sibling workspaces under `../../arkret-org/`, create
+a sibling worktree so Cargo can record path sources in its own lockfile:
 
 ```bash
-cargo --config .cargo/arkret-local.toml.example build
+git worktree add -b local/arkret ../savfox-arkret HEAD
+cd ../savfox-arkret
+cargo --config .cargo/arkret-local.toml.example tree -p savfox-channels --depth 1
+cargo --config .cargo/arkret-local.toml.example build --locked
+node scripts/check-crate-boundaries.cjs --local-arkret
 ```
 
-These overrides use your local SDK, Garth, and bridge checkout contents.
+Keep the local SDK, Garth, and bridge lockfile changes out of commits. When
+switching back to the pinned checkout, inspect `git diff -- Cargo.lock` and
+run the boundary check without flags. If Cargo rejects the lockfile, check
+which worktree and overrides you are using before regenerating anything.
 
 ### Install Git Hooks
 

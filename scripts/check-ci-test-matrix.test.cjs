@@ -72,3 +72,14 @@ test('advisory audit must fail on new warnings in its own job', () => {
     for (const content of [fixed, fixed.replaceAll('\n', '\r\n')]) assert.deepEqual(missingAuditCheck(content), []);
   }
 });
+
+test('shared changes run both consumers, server-only changes skip native Web tests', () => {
+  const { missingGatewayChecks } = require('./check-ci-test-matrix.cjs');
+  const ci = require('node:fs').readFileSync(path.join(__dirname, '../.github/workflows/ci.yml'), 'utf8');
+  assert.deepEqual(missingGatewayChecks(ci), []);
+  const web = ci.indexOf('            web:');
+  const changeWeb = (from, to) => ci.slice(0, web) + ci.slice(web).replace(from, to);
+  assert.deepEqual(missingGatewayChecks(changeWeb('gateway-shared/**', 'other/**')), ['gateway-shared -> web tests missing']);
+  assert.ok(missingGatewayChecks(changeWeb('gateway-web/**', 'other/**')).includes('gateway-web -> web build missing'));
+  assert.ok(missingGatewayChecks(changeWeb('gateway-web/**', 'gateway-server/**')).includes('gateway-server -> web tests unexpected'));
+});

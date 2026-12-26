@@ -1072,8 +1072,7 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
     // Set up streaming for channels that support progressive message editing.
     // Supported: Telegram, Discord, Slack, Mattermost, Feishu/Lark, DingTalk.
     use super::channel_stream::{
-        ChannelStreamWriter, StreamEvent, StreamSinkContext, create_stream_sink,
-        send_status_message,
+        ChannelStreamWriter, StreamSinkContext, create_stream_sink, send_status_message,
     };
     let sink_ctx = StreamSinkContext {
         peer_id: start_meta.peer_id.as_deref(),
@@ -1093,9 +1092,8 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
     {
         // Send initial "⏳" status message so the user gets immediate feedback.
         let status_msg_id = send_status_message(sink.as_ref()).await;
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-        let writer = ChannelStreamWriter::new(sink, status_msg_id);
-        (Some(tx), Some(tokio::spawn(writer.run(rx))))
+        let (tx, writer) = ChannelStreamWriter::channel(sink, status_msg_id);
+        (Some(tx), Some(tokio::spawn(writer.run())))
     } else {
         (None, None)
     };
@@ -1164,7 +1162,7 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
             trusted_source_context,
             move |delta: &str| {
                 if let Some(tx) = &delta_tx {
-                    let _ = tx.send(StreamEvent::Delta(delta.to_owned()));
+                    tx.delta(delta);
                 }
             },
             on_approval,
@@ -1251,10 +1249,7 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
             // Give the stream writer the exact reply used by fallback delivery.
             drop(lifecycle_guard);
             let streamed = if let Some(tx) = stream_tx {
-                let _ = tx.send(StreamEvent::Complete {
-                    reply: reply.clone(),
-                });
-                drop(tx);
+                tx.complete(&reply);
                 if let Some(handle) = stream_handle {
                     handle.await.unwrap_or(false)
                 } else {

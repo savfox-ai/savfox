@@ -58,7 +58,7 @@ If your gateway is publicly accessible, Telegram needs to know where to send upd
 ```bash
 curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" \
   -H "Content-Type: application/json" \
-  -d '{"url": "https://your-domain.com/channels/telegram/webhook"}'
+  -d '{"url": "https://your-domain.com/webhooks/telegram"}'
 ```
 
 For local development, use a tunnel service (e.g., ngrok, Cloudflare Tunnel) to expose your gateway.

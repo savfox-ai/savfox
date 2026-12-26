@@ -18,13 +18,17 @@ pub(super) fn pending_public_refs(
 pub(super) fn commit_payload(
     group: &ArkretMlsGroup,
     base: EventId,
-    revision: u64,
     commit: &MlsCommitEnvelope,
     binding: MlsGovernanceBindingPayload,
 ) -> Result<MlsCommitPayload> {
     let (info, tree) = pending_public_refs(group, commit, &binding)?;
     Ok(MlsCommitPayload::new(
-        base, revision, commit, binding, info, tree,
+        base,
+        binding.key_access_revision(),
+        commit,
+        binding,
+        info,
+        tree,
     )?)
 }
 

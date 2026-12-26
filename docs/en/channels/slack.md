@@ -31,7 +31,7 @@ Navigate to **OAuth & Permissions** in the sidebar and add these **Bot Token Sco
 1. Go to **Event Subscriptions** and toggle it on.
 2. Set the **Request URL** to your gateway's Slack webhook endpoint:
    ```
-   https://your-domain.com/channels/slack/webhook
+   https://your-domain.com/webhooks/slack
    ```
 3. Slack will send a challenge request to verify the URL. The gateway handles this automatically.
 4. Under **Subscribe to bot events**, add:

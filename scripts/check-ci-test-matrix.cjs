@@ -45,12 +45,37 @@ function missingAuditCheck(workflow) {
     ? [] : ['advisory audit (--deny warnings)'];
 }
 
+// Evaluate the simple OR conditions used for ordinary pull requests. Neither
+// scheduled builds nor manual dispatch should mask a missing path trigger.
+function missingGatewayChecks(workflow) {
+  const filters = workflow.match(/^          filters: \|\r?\n((?: {12}.*\r?\n)+)/m)?.[1] ?? '';
+  const groups = [...filters.matchAll(/^ {12}([\w-]+):\r?\n((?: {14}- .*\r?\n)+)/gm)];
+  const jobs = [
+    ['gateway tests', /- name: Gateway and channel matrix\s+if: (.*)/],
+    ['optional gateway tests', /- name: Gateway and channel optional feature tests\s+if: (.*)/],
+    ['web build', /^  web:\s+[^]*?^    if: (.*)/m],
+    ['web tests', /- name: Web native unit tests\s+if: (.*)/],
+  ];
+  const missing = [];
+  for (const dir of ['gateway-shared', 'gateway-web', 'gateway-server']) {
+    const scopes = groups.filter(([, , paths]) => paths.includes("'crates/" + dir + "/**'"))
+      .map(([, scope]) => scope);
+    for (const [name, pattern] of jobs) {
+      const condition = workflow.match(pattern)?.[1] ?? '';
+      const selected = scopes.some(scope => condition.split(' || ').includes("needs.changes.outputs." + scope + " == 'true'"));
+      const expected = name !== 'web tests' || dir !== 'gateway-server';
+      if (selected !== expected) missing.push(dir + ' -> ' + name + (expected ? ' missing' : ' unexpected'));
+    }
+  }
+  return missing;
+}
+
 if (require.main === module) {
   const root = path.resolve(__dirname, '..');
   const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1'], { cwd: root, encoding: 'utf8' }));
   const workflow = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
-  const missing = [...missingTargetedPackages(workflow, metadata.packages, root), ...missingFeatureChecks(workflow, metadata.packages), ...missingAuditCheck(workflow)];
+  const missing = [...missingTargetedPackages(workflow, metadata.packages, root), ...missingFeatureChecks(workflow, metadata.packages), ...missingAuditCheck(workflow), ...missingGatewayChecks(workflow)];
   if (missing.length) throw new Error(`CI regression coverage missing: ${missing.join(', ')}`);
-  console.log('Targeted package tests, optional Gateway features, all-feature Clippy, and strict advisory audit are covered');
+  console.log('Targeted package tests, Gateway/Web path triggers, optional Gateway features, all-feature Clippy, and strict advisory audit are covered');
 }
-module.exports = { missingTargetedPackages, missingFeatureChecks, missingAuditCheck };
+module.exports = { missingTargetedPackages, missingFeatureChecks, missingAuditCheck, missingGatewayChecks };
