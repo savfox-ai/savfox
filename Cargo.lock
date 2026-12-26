@@ -10452,6 +10452,7 @@ dependencies = [
  "pretty_assertions",
  "savfox-protocol",
  "sentry",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]

@@ -329,7 +329,7 @@ fn rollout_attachment(
     let (mut buffer, truncated) =
         rollout_tail(file, DEFAULT_MAX_BYTES as u64).context("read requested feedback rollout")?;
     let filename = if truncated && buffer.is_empty() {
-        buffer = b"Rollout omitted because the last record exceeds the attachment limit.".to_vec();
+        buffer = b"Rollout omitted because the snapshot has no complete records within the attachment limit.".to_vec();
         "rollout.omitted.txt".to_owned()
     } else if truncated {
         "rollout.truncated.jsonl".to_owned()
@@ -361,6 +361,15 @@ fn rollout_tail(mut input: impl Read + Seek, limit: u64) -> io::Result<(Vec<u8>,
             .position(|b| *b == b'\n')
             .map_or(bytes.len(), |i| i + 1);
         bytes.drain(..skip);
+    }
+    // A live writer can stop mid-record at the snapshot boundary. Keep a
+    // complete final JSON value even when its newline hasn't been written yet.
+    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        let tail = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        if serde_json::from_slice::<serde_json::Value>(&bytes[tail..]).is_err() {
+            bytes.truncate(tail);
+            return Ok((bytes, true));
+        }
     }
     Ok((bytes, end > limit))
 }
@@ -465,6 +474,21 @@ mod tests {
         assert_eq!(
             rollout_tail(io::Cursor::new(b"oversized"), 4).unwrap(),
             (Vec::new(), true)
+        );
+    }
+
+    #[test]
+    fn rollout_tail_keeps_only_a_complete_final_record() {
+        let completed = b"{\"result\":1}\n{\"result\":2}";
+        let read = |data: &[u8]| rollout_tail(io::Cursor::new(data), u64::MAX).unwrap();
+        assert_eq!(read(completed), (completed.to_vec(), false));
+        let (bytes, truncated) = read(&completed[..completed.len() - 1]);
+        assert!(truncated);
+        assert_eq!(bytes, b"{\"result\":1}\n");
+        assert_eq!(read(b"{\"result\":"), (Vec::new(), true));
+        assert_eq!(
+            rollout_tail(io::Cursor::new(completed), 12).unwrap(),
+            (b"{\"result\":2}".to_vec(), true)
         );
     }
 
