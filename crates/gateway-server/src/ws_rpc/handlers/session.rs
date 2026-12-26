@@ -1528,6 +1528,17 @@ pub(crate) async fn handle_chat_history(
         return Err((INVALID_REQUEST, "missing 'session_id' parameter".to_owned()));
     }
 
+    let search = parameters
+        .get("search")
+        .map(crate::session::HistorySearch::parse)
+        .transpose()
+        .map_err(|message| (INVALID_REQUEST, message.to_owned()))?;
+    if search.is_some() && !(1..=128).contains(&limit) {
+        return Err((
+            INVALID_REQUEST,
+            "history search limit must be between 1 and 128".to_owned(),
+        ));
+    }
     Ok(build_history_payload(
         session_id,
         limit,
@@ -1535,6 +1546,7 @@ pub(crate) async fn handle_chat_history(
         session_store,
         channel,
         principal,
+        search,
     )
     .await)
 }

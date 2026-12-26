@@ -1762,6 +1762,7 @@ async fn session_history_handler(req: &mut Request, depot: &mut Depot, res: &mut
         &session_store,
         &channel,
         principal.as_deref(),
+        None,
     )
     .await;
     res.render(Text::Json(payload.to_string()));

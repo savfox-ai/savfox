@@ -162,6 +162,14 @@ Key method groups:
 - **Models** — `models.list`
 - **System** — `connect`, `health`, `status`, `wake`, `send`
 
+### Incremental history search
+
+Pass a search object to `chat.history` to match a case-insensitive substring of visible message text. Existing session permissions and channel filters apply. Omit `search` for the usual history response.
+
+`{"session_id":"s1","limit":20,"search":{"query_id":"q1","text":"build failed"}}`
+
+Results echo `query_id`. Set `search.before_index` to `next_before_index` for the next older window. Continue even after an empty window until the cursor is null. Each window looks at up to 256 indexed candidates, stopping after a record crosses 1 MiB of reads or when the requested number of matches is reached (1–128). Building a cold index may read the full file. Results within each window are chronological. Stop requesting pages to cancel and ignore late replies with a stale query ID. Restart after a history rewrite.
+
 ## Management Subcommands
 
 ### Status
