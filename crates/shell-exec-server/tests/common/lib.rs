@@ -210,7 +210,8 @@ fn only_the_first_matching_execution_form_is_accepted() -> anyhow::Result<()> {
             requested_schema: rmcp::model::ElicitationSchema::builder()
                 .title("Execution Permission Request")
                 .optional_string(name)
-                .build()?,
+                .build()
+                .map_err(anyhow::Error::msg)?,
         })
     };
     for request in [url, form("wrong")?] {

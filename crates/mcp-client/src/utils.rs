@@ -2,33 +2,49 @@ use std::collections::HashMap;
 use std::env;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use reqwest::ClientBuilder;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use rmcp::service::ServiceError;
 use tokio::time;
 
-pub(crate) async fn run_with_timeout<F, T>(
-    fut: F,
+/// All phases of an MCP operation draw from one monotonic deadline.
+pub(crate) struct RequestDeadline<'a> {
+    label: &'a str,
+    started: time::Instant,
     timeout: Option<Duration>,
-    label: &str,
-) -> Result<T>
-where
-    F: std::future::Future<Output = Result<T, ServiceError>>,
-{
-    if let Some(duration) = timeout {
-        let result = time::timeout(duration, fut)
-            .await
-            .with_context(|| anyhow!("timed out awaiting {label} after {duration:?}"))?;
-        result.map_err(|err| {
-            let message = format!("{label} failed: {err}");
-            anyhow::Error::new(err).context(message)
-        })
-    } else {
-        fut.await.map_err(|err| {
-            let message = format!("{label} failed: {err}");
-            anyhow::Error::new(err).context(message)
-        })
+}
+
+impl<'a> RequestDeadline<'a> {
+    pub(crate) fn new(label: &'a str, timeout: Option<Duration>) -> Self {
+        Self {
+            label,
+            started: time::Instant::now(),
+            timeout,
+        }
+    }
+
+    pub(crate) async fn wait<T>(&self, phase: &str, work: impl Future<Output = T>) -> Result<T> {
+        let started = time::Instant::now();
+        let result = if let Some(timeout) = self.timeout {
+            let remaining = timeout.saturating_sub(self.started.elapsed());
+            if remaining.is_zero() {
+                Err(anyhow!(
+                    "timed out awaiting {} after {timeout:?} during {phase}",
+                    self.label
+                ))
+            } else {
+                time::timeout(remaining, work).await.map_err(|_| {
+                    anyhow!(
+                        "timed out awaiting {} after {timeout:?} during {phase}",
+                        self.label
+                    )
+                })
+            }
+        } else {
+            Ok(work.await)
+        };
+        tracing::debug!(method = self.label, phase, elapsed = ?started.elapsed(), "MCP request phase ended");
+        result
     }
 }
 
@@ -181,5 +197,41 @@ mod tests {
             .expect("expected at least one non-default env var");
         let env = create_env_for_mcp_server(None, std::slice::from_ref(&custom_var));
         assert_eq!(env.get(&custom_var), Some(&value));
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn one_deadline_covers_each_stage() {
+        for phase in ["OAuth refresh", "RPC", "OAuth persistence"] {
+            let deadline = RequestDeadline::new("tools/list", Some(Duration::from_millis(10)));
+            let error = deadline
+                .wait(phase, std::future::pending::<()>())
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(phase));
+            // Even a ready operation cannot start another full timeout window.
+            assert!(deadline.wait("next", async {}).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_wait_does_not_abort_started_credential_write() {
+        let deadline = RequestDeadline::new("tools/list", Some(Duration::from_millis(10)));
+        let (finish, blocked) = tokio::sync::oneshot::channel();
+        let (written, saved) = tokio::sync::oneshot::channel();
+        let write = tokio::spawn(async move {
+            let _ = blocked.await;
+            let _ = written.send(());
+        });
+        assert!(deadline.wait("OAuth persistence", write).await.is_err());
+        finish.send(()).unwrap();
+        time::timeout(Duration::from_secs(1), saved)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

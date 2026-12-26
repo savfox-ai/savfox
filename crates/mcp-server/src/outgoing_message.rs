@@ -452,7 +452,12 @@ mod tests {
             let obj = value.as_object().expect("json object");
             assert_eq!(obj.get("jsonrpc"), Some(&json!("2.0")));
             assert_eq!(obj.get("method"), Some(&json!("notifications/initialized")));
-            assert_eq!(obj.get("params"), params.as_ref());
+            // rmcp normalizes both None and explicit JSON null to an
+            // absent params member. Object payloads must remain intact.
+            assert_eq!(
+                obj.get("params"),
+                params.as_ref().filter(|value| !value.is_null())
+            );
             assert!(obj.get("notification").is_none());
         }
     }
