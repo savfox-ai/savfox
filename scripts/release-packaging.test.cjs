@@ -6,7 +6,13 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const { packageNpm } = require('../nodejs/scripts/package-npm.cjs');
 const repo = path.resolve(__dirname, '..');
-const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+// macOS can put an older system python3 ahead of a versioned Python on PATH.
+// Respect an explicit interpreter, otherwise check the release script's requirement.
+const python = process.env.PYTHON || [
+  process.platform === 'win32' ? 'python' : 'python3',
+  'python3.14', 'python3.13', 'python3.12', 'python3.11',
+].find(command => spawnSync(command, ['-I', '-c', 'import tomllib']).status === 0);
+assert.ok(python, 'Release tests require Python 3.11 or newer. Set PYTHON to its executable.');
 
 function temporary(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'savfox-release-'));
