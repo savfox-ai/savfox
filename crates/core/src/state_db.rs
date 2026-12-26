@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arkret_canonical::Timestamp;
 use jiff::civil::DateTime as CivilDateTime;
 use savfox_otel::OtelManager;
 use savfox_protocol::SessionId;

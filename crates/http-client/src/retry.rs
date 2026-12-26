@@ -88,6 +88,7 @@ fn rate_limit_retry_after(err: &TransportError, now: Timestamp) -> Option<Durati
 }
 
 /// Parse a server retry hint expressed in seconds or as an HTTP date.
+#[must_use]
 pub fn retry_after(headers: &http::HeaderMap) -> Option<Duration> {
     retry_after_at(headers, Timestamp::now())
 }
