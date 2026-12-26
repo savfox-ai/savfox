@@ -457,7 +457,7 @@ mod tests {
         serde_json::from_str(&line).expect("JSON request")
     }
 
-    async fn write(writer: &mut WriteHalf<DuplexStream>, value: Value) {
+    async fn write(writer: &mut (impl tokio::io::AsyncWrite + Unpin), value: Value) {
         writer
             .write_all(format!("{value}\n").as_bytes())
             .await
