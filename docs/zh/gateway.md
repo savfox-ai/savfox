@@ -152,6 +152,14 @@ ws://localhost:18881/ws
 - **Models** — `models.list`
 - **System** — `connect`、`health`、`status`、`wake`、`send`
 
+### 分批搜索会话历史
+
+给 `chat.history` 传入 `search` 可按可见消息文本做不区分大小写的子串匹配。沿用会话权限和渠道过滤。省略 `search` 时返回原有历史格式。
+
+`{"session_id":"s1","limit":20,"search":{"query_id":"q1","text":"构建失败"}}`
+
+响应回传 `query_id`。把 `next_before_index` 传给下一次的 `search.before_index` 即可向前翻页。单页为空也可继续，直到游标为 null。每页最多检查 256 条候选，读取量达到 1 MiB 时读完当前记录即停止，也会在达到匹配条数上限后停止。`limit` 可取 1 至 128。首次建索引可能读取整个文件。页内按时间正序排列。取消时停止翻页并忽略旧查询 ID 的迟到响应。若会话历史已改写，请重新查询。
+
 ## 管理子命令
 
 ### 状态

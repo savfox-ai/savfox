@@ -14,6 +14,30 @@ use uuid::Uuid;
 use crate::session::{SessionEntry, SessionStore};
 use crate::session_bridge::GatewayChannel;
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HistorySearch {
+    query_id: String,
+    text: String,
+    before_index: Option<usize>,
+}
+
+impl HistorySearch {
+    pub(crate) fn parse(value: &Value) -> Result<Self, &'static str> {
+        let mut query: Self =
+            serde_json::from_value(value.clone()).map_err(|_| "invalid history search")?;
+        if query.query_id.trim().is_empty()
+            || query.query_id.len() > 128
+            || query.text.trim().is_empty()
+            || query.text.len() > 512
+        {
+            return Err("history search requires a query_id (1-128 bytes) and text (1-512 bytes)");
+        }
+        query.text = query.text.to_lowercase();
+        Ok(query)
+    }
+}
+
 pub(crate) async fn build_history_payload(
     session_ref: &str,
     limit: usize,
@@ -21,6 +45,7 @@ pub(crate) async fn build_history_payload(
     session_store: &Arc<SessionStore>,
     channel: &Arc<GatewayChannel>,
     principal: Option<&str>,
+    search: Option<HistorySearch>,
 ) -> Value {
     let entry = session_store.get(session_ref).await;
 
@@ -67,16 +92,22 @@ pub(crate) async fn build_history_payload(
     let history_entry = entry.clone();
     let history_source = source_channel.map(str::to_owned);
     let history_path = path.clone();
+    let query_id = search.as_ref().map(|q| q.query_id.clone());
+    // Closing the receiver on request cancellation also stops a cold index scan.
+    let (stop, guard) = tokio::sync::oneshot::channel();
     let page = tokio::task::spawn_blocking(move || {
-        read_history_page(
+        read_page(
             &history_path,
             limit,
             history_entry.as_ref(),
             history_source.as_deref(),
+            search.as_ref(),
+            Some(&stop),
         )
     })
     .await
     .unwrap_or_else(|error| Err(std::io::Error::other(error.to_string())));
+    drop(guard);
     match page {
         Ok(page) => {
             let messages = page.messages;
@@ -86,7 +117,7 @@ pub(crate) async fn build_history_payload(
                 page.rollout_items,
                 messages.len()
             );
-            json!({
+            let mut payload = json!({
                 "session_ref": session_ref,
                 "session_id": session_id,
                 "session": entry.as_ref().and_then(|v| serde_json::to_value(v).ok()),
@@ -96,7 +127,12 @@ pub(crate) async fn build_history_payload(
                 "source_channel": source_channel,
                 "messages": messages,
                 "limit": limit,
-            })
+            });
+            if let Some(id) = query_id {
+                payload["query_id"] = json!(id);
+                payload["next_before_index"] = json!(page.next_before_index);
+            }
+            payload
         }
         Err(err) => {
             warn!(
@@ -118,6 +154,7 @@ pub(crate) async fn build_history_payload(
 }
 
 struct HistoryPage {
+    next_before_index: Option<usize>,
     messages: Vec<Value>,
     messages_total: usize,
     rollout_items: usize,
@@ -195,7 +232,11 @@ impl HistoryReader {
         Ok(serde_json::from_slice::<RolloutLine>(&self.read_at(pos.offset, pos.length)?)?.item)
     }
 
-    fn refresh(&mut self, idx: &mut HistoryIndex) -> std::io::Result<()> {
+    fn refresh(
+        &mut self,
+        idx: &mut HistoryIndex,
+        stop: Option<&tokio::sync::oneshot::Sender<()>>,
+    ) -> std::io::Result<()> {
         let stamp = self.file.metadata()?;
         let size = stamp.len();
         let reusable = idx.stamp.as_ref().is_some_and(|old| {
@@ -216,6 +257,7 @@ impl HistoryReader {
             let mut reader = std::io::BufReader::new((&mut self.file).take(size - idx.length));
             let mut bytes = Vec::new();
             while idx.length < size {
+                check_cancelled(stop)?;
                 bytes.clear();
                 let length = reader.read_until(b'\n', &mut bytes)?;
                 if length == 0 {
@@ -255,8 +297,16 @@ impl HistoryReader {
     }
 }
 
+fn check_cancelled(stop: Option<&tokio::sync::oneshot::Sender<()>>) -> std::io::Result<()> {
+    if stop.is_some_and(|handle| handle.is_closed()) {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
 fn with_index<T>(
     path: &Path,
+    stop: Option<&tokio::sync::oneshot::Sender<()>>,
     read: impl FnOnce(&mut HistoryReader, &HistoryIndex) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
     // Take ownership before doing I/O so unrelated sessions never wait on file reads.
@@ -277,7 +327,7 @@ fn with_index<T>(
             .map(|(_, idx)| idx)
             .unwrap_or_default()
     };
-    reader.refresh(&mut idx)?;
+    reader.refresh(&mut idx, stop)?;
     let result = read(&mut reader, &idx)?;
     // Bound retained memory even for a stream of distinct, very large rollouts.
     if idx.users.positions.capacity() + idx.assistants.positions.capacity() <= 1_048_576 {
@@ -300,20 +350,55 @@ fn with_index<T>(
     Ok(result)
 }
 
+#[cfg(test)]
 fn read_history_page(
     path: &Path,
     limit: usize,
     entry: Option<&SessionEntry>,
     source_channel: Option<&str>,
 ) -> std::io::Result<HistoryPage> {
+    read_page(path, limit, entry, source_channel, None, None)
+}
+
+fn read_page(
+    path: &Path,
+    limit: usize,
+    entry: Option<&SessionEntry>,
+    source_channel: Option<&str>,
+    search: Option<&HistorySearch>,
+    stop: Option<&tokio::sync::oneshot::Sender<()>>,
+) -> std::io::Result<HistoryPage> {
     let filter = source_channel
         .map(str::trim)
         .filter(|s| !s.is_empty() && entry.is_some());
-    with_index(path, |reader, idx| {
+    with_index(path, stop, |reader, idx| {
         let mut messages = Vec::new();
-        let mut users = idx.users.positions.iter().enumerate().rev().peekable();
-        let mut assistants = idx.assistants.positions.iter().rev().peekable();
+        let before = search.and_then(|s| s.before_index).unwrap_or(usize::MAX);
+        let user_end = idx
+            .users
+            .positions
+            .partition_point(|pos| pos.index < before);
+        let assistant_end = idx
+            .assistants
+            .positions
+            .partition_point(|pos| pos.index < before);
+        let mut users = idx.users.positions[..user_end]
+            .iter()
+            .enumerate()
+            .rev()
+            .peekable();
+        let mut assistants = idx.assistants.positions[..assistant_end]
+            .iter()
+            .rev()
+            .peekable();
+        let mut examined = 0;
+        let start_bytes = reader.bytes;
+        let mut last = None;
         while messages.len() < limit {
+            check_cancelled(stop)?;
+            if search.is_some() && (examined >= 256 || reader.bytes - start_bytes >= 1_048_576) {
+                break;
+            }
             let (pos, provenance) = if filter.is_some()
                 || users.peek().map(|(_, p)| p.index) > assistants.peek().map(|p| p.index)
             {
@@ -321,11 +406,6 @@ fn read_history_page(
                     break;
                 };
                 let provenance = entry.and_then(|e| e.provenance.get(i));
-                if let Some(filter) = filter
-                    && !provenance.is_some_and(|p| p.channel.eq_ignore_ascii_case(filter))
-                {
-                    continue;
-                }
                 (pos, provenance)
             } else {
                 let Some(pos) = assistants.next() else {
@@ -333,9 +413,19 @@ fn read_history_page(
                 };
                 (pos, None)
             };
+            examined += 1;
+            last = Some(pos.index);
+            if let Some(filter) = filter
+                && !provenance.is_some_and(|p| p.channel.eq_ignore_ascii_case(filter))
+            {
+                continue;
+            }
             let item = reader.item(*pos)?;
             let (role, text, source) = history_message(&item)
                 .ok_or_else(|| std::io::Error::other("rollout changed during page read"))?;
+            if search.is_some_and(|query| !text.to_lowercase().contains(&query.text)) {
+                continue;
+            }
             let mut message = json!({"index":pos.index,"role":role,"text":text,"source":source});
             if let Some(p) = provenance {
                 message["provenance"] = serde_json::to_value(p)?;
@@ -343,7 +433,9 @@ fn read_history_page(
             messages.push(message);
         }
         messages.reverse();
+        let more = users.peek().is_some() || (filter.is_none() && assistants.peek().is_some());
         Ok(HistoryPage {
+            next_before_index: if more { last } else { None },
             messages,
             messages_total: idx.users.positions.len() + idx.assistants.positions.len(),
             rollout_items: idx.items,
@@ -354,7 +446,7 @@ fn read_history_page(
 }
 
 fn read_history_label(path: &Path) -> std::io::Result<Option<String>> {
-    with_index(path, |reader, idx| {
+    with_index(path, None, |reader, idx| {
         for &pos in &idx.users.positions {
             if let Some(("user", text, _)) = history_message(&reader.item(pos)?)
                 && let Some(label) = normalize_session_label(&text)
@@ -628,7 +720,7 @@ mod tests {
                 .collect();
             let file = history_file(&items);
             let started = Instant::now();
-            let (scanned, cold_bytes) = super::with_index(file.path(), |reader, index| {
+            let (scanned, cold_bytes) = super::with_index(file.path(), None, |reader, index| {
                 for (i, pos) in index.users.positions.iter().rev().enumerate() {
                     let item = reader.item(*pos)?;
                     if super::history_message(&item)
@@ -674,6 +766,42 @@ mod tests {
                 file.as_file().metadata().unwrap().len()
             );
         }
+    }
+
+    #[test]
+    fn history_search_paginates_empty_windows_and_honors_cancellation() {
+        let row = |message: &str| {
+            RolloutItem::EventMsg(EventMsg::AgentMessage(AgentMessageEvent {
+                message: message.to_owned(),
+            }))
+        };
+        let mut rows = vec![row("中文 Needle"), row("中文 NEEDLE")];
+        rows.extend(vec![row("other"); 256]);
+        let file = history_file(&rows);
+        let mut query =
+            super::HistorySearch::parse(&serde_json::json!({"query_id":"q", "text":"中文 needle"}))
+                .unwrap();
+        let page = |q: &super::HistorySearch| {
+            super::read_page(file.path(), 1, None, None, Some(q), None).unwrap()
+        };
+        let first = page(&query);
+        assert!(first.messages.is_empty());
+        assert!(first.next_before_index.is_some());
+        query.before_index = first.next_before_index;
+        let second = page(&query);
+        assert_eq!(second.messages[0]["text"], "中文 NEEDLE");
+        query.before_index = second.next_before_index;
+        let final_page = page(&query);
+        assert_eq!(final_page.messages[0]["text"], "中文 Needle");
+        assert!(final_page.next_before_index.is_none());
+        let (stop, receiver) = tokio::sync::oneshot::channel();
+        drop(receiver);
+        assert!(
+            matches!(super::read_page(file.path(), 1, None, None, Some(&query), Some(&stop)), Err(e) if e.kind() == std::io::ErrorKind::Interrupted)
+        );
+        assert!(
+            super::HistorySearch::parse(&serde_json::json!({"query_id":"q", "text":"  "})).is_err()
+        );
     }
 
     #[test]
@@ -806,6 +934,20 @@ mod tests {
         assert_eq!(filtered.messages.len(), 2);
         assert_eq!(filtered.messages[0]["text"], "question 96");
         assert_eq!(filtered.messages[1]["text"], "question 98");
+        let query = super::HistorySearch::parse(
+            &serde_json::json!({"query_id":"source", "text":"question 9"}),
+        )
+        .unwrap();
+        let matches = super::read_page(
+            file.path(),
+            2,
+            Some(&entry),
+            Some("TeLeGrAm:a"),
+            Some(&query),
+            None,
+        )
+        .unwrap();
+        assert_eq!(matches.messages, filtered.messages);
         assert!(
             super::read_history_page(file.path(), 0, Some(&entry), None)
                 .unwrap()
