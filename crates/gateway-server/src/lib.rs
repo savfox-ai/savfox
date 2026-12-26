@@ -124,7 +124,7 @@ use crate::session_bridge::{GatewayBridgeArgs, GatewayChannel};
 /// This mirrors the pattern from `savfox_app_server::run_main` but sets up
 /// an HTTP/WebSocket server instead of reading from stdin/stdout.
 pub async fn run_main(gateway_config: GatewayConfig) -> IoResult<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // Install tracing subscriber with a reloadable filter so the log level
     // can be changed at runtime via the `log.set_level` RPC.
