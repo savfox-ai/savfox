@@ -516,6 +516,10 @@ pub(in crate::ws_rpc) async fn handle_channels_config_save(
         patch["group_policy"] = group_policy.clone();
     }
 
+    // A restored credential or validated binding depends on this exact
+    // snapshot. A concurrent rotation must not be reversed by this save.
+    let depends_on_snapshot =
+        contains_redacted_channel_secret(&patch) || channel_kind.eq_ignore_ascii_case("arkret");
     restore_saved_channel_secrets(existing.as_ref(), &mut patch)
         .map_err(|error| (INVALID_REQUEST, error))?;
 
@@ -674,14 +678,23 @@ pub(in crate::ws_rpc) async fn handle_channels_config_save(
         }
     }
 
-    match channel_store::merge_channel_config(
-        &channel.config().savfox_home,
-        channel_kind,
-        channel_name,
-        &patch,
-    )
-    .await
-    {
+    let home = &channel.config().savfox_home;
+    let saved = if depends_on_snapshot {
+        channel_store::merge_channel_config_if_unchanged(
+            home,
+            channel_kind,
+            channel_name,
+            &patch,
+            existing.as_ref(),
+        )
+        .await
+    } else {
+        channel_store::merge_channel_config(home, channel_kind, channel_name, &patch).await
+    };
+    match saved {
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+            Err((INVALID_REQUEST, err.to_string()))
+        }
         Ok(config) => {
             // Reconcile only the immutable ID returned by the durable save.
             // This applies mode validation/capability reporting uniformly and
