@@ -109,55 +109,58 @@ pub struct ChunkResult {
     pub token_count: usize,
 }
 
+/// Split on UTF-8 boundaries, preferring nearby headings and whole lines.
+/// A zero budget produces no chunks. Overlap is bounded to guarantee progress.
 #[must_use]
-pub fn chunk_markdown(content: &str, max_tokens: usize, overlap: usize) -> Vec<ChunkResult> {
-    let lines: Vec<&str> = content.lines().collect();
+pub fn chunk_markdown(mut content: &str, max_tokens: usize, overlap: usize) -> Vec<ChunkResult> {
+    if max_tokens == 0 {
+        return Vec::new();
+    }
+    // At most 4N characters also fit the word bound in estimate_tokens:
+    // consecutive words require at least one separating whitespace character.
+    let max_chars = max_tokens.saturating_mul(4);
+    let overlap_chars = overlap.min(max_tokens / 2).saturating_mul(4);
     let mut chunks = Vec::new();
-    let mut current_chunk = Vec::new();
-    let mut current_tokens = 0;
-    let mut chunk_start = 0;
-    let mut current_line = 0;
-
-    let heading_pattern = regex::Regex::new(r"^#{1,6}\s").ok();
-
-    for (idx, line) in lines.iter().enumerate() {
-        let line_tokens = estimate_tokens(line);
-        let is_heading = heading_pattern
-            .as_ref()
-            .map(|p| p.is_match(line))
-            .unwrap_or(false);
-
-        if (current_tokens + line_tokens > max_tokens && !current_chunk.is_empty())
-            || (is_heading && !current_chunk.is_empty() && current_tokens > max_tokens / 2)
-        {
-            chunks.push(ChunkResult {
-                content: current_chunk.join("\n"),
-                line_start: chunk_start + 1,
-                line_end: current_line,
-                token_count: current_tokens,
-            });
-
-            let overlap_lines: Vec<&str> =
-                lines[idx.saturating_sub(overlap / 50).max(chunk_start)..idx].to_vec();
-            current_chunk = overlap_lines;
-            current_tokens = current_chunk.iter().map(|l| estimate_tokens(l)).sum();
-            chunk_start = idx.saturating_sub(overlap / 50).max(chunk_start);
+    let mut line_start = 1;
+    while !content.is_empty() {
+        let mut end = content.len();
+        let mut line_break = None;
+        for (count, (offset, ch)) in content.char_indices().enumerate() {
+            if count == max_chars {
+                end = line_break.unwrap_or(offset);
+                break;
+            }
+            if ch == '\n' && count >= max_chars / 2 {
+                let next = offset + 1;
+                let heading = content[next..].trim_start_matches('#');
+                let hashes = content.len() - next - heading.len();
+                if (1..=6).contains(&hashes) && heading.starts_with(char::is_whitespace) {
+                    end = next;
+                    break;
+                }
+                line_break = Some(next);
+            }
         }
-
-        current_chunk.push(*line);
-        current_tokens += line_tokens;
-        current_line = idx + 1;
-    }
-
-    if !current_chunk.is_empty() {
+        let text = &content[..end];
+        let newlines = text.matches('\n').count();
         chunks.push(ChunkResult {
-            content: current_chunk.join("\n"),
-            line_start: chunk_start + 1,
-            line_end: current_line,
-            token_count: current_tokens,
+            content: text.to_owned(),
+            line_start,
+            line_end: line_start + newlines - usize::from(text.ends_with('\n')),
+            token_count: estimate_tokens(text),
         });
+        if end == content.len() {
+            break;
+        }
+        let keep = overlap_chars.min(text.chars().count() / 2);
+        let advance = text
+            .char_indices()
+            .rev()
+            .nth(keep)
+            .map_or(end, |(i, c)| i + c.len_utf8());
+        line_start += text[..advance].matches('\n').count();
+        content = &content[advance..];
     }
-
     chunks
 }
 
@@ -253,4 +256,40 @@ fn extract_session_id(path: &Path) -> Option<String> {
     path.file_stem()
         .and_then(|s| s.to_str())
         .map(|s| s.to_owned())
+}
+
+#[cfg(test)]
+mod chunk_tests {
+    use super::*;
+
+    #[test]
+    fn chunks_are_bounded_and_lossless_without_overlap() {
+        let data = format!(
+            "# title\n{}\n```\n{}\n```\n",
+            "中文".repeat(150),
+            "a b ".repeat(200)
+        );
+        assert!(chunk_markdown(&data, 0, 0).is_empty());
+        for budget in [1, 5, 32, usize::MAX] {
+            for overlap in [0, 2, usize::MAX] {
+                let chunks = chunk_markdown(&data, budget, overlap);
+                assert!(chunks.len() <= data.chars().count());
+                for chunk in &chunks {
+                    assert!(!chunk.content.is_empty());
+                    assert_eq!(chunk.token_count, estimate_tokens(&chunk.content));
+                    assert!(chunk.token_count <= budget);
+                    assert!(chunk.line_start <= chunk.line_end && chunk.line_end <= 5);
+                }
+                if overlap == 0 {
+                    assert_eq!(
+                        chunks
+                            .into_iter()
+                            .map(|chunk| chunk.content)
+                            .collect::<String>(),
+                        data
+                    );
+                }
+            }
+        }
+    }
 }
