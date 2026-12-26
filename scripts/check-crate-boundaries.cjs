@@ -24,20 +24,17 @@ function checkTree([pkg, flags, forbidden], tree) {
 }
 
 function main() {
-  const config = process.argv.includes('--local-arkret')
-    ? ['--config', '.cargo/arkret-local.toml.example'] : [];
-
   for (const check of checks) {
     const [pkg, flags] = check;
     let tree;
     try {
       tree = execFileSync('cargo', [
-        ...config, 'tree', '--locked', '--edges', 'normal', '--prefix', 'none', '--format', '{p}',
+        'tree', '--locked', '--edges', 'normal', '--prefix', 'none', '--format', '{p}',
         '-p', pkg, ...flags,
       ], { cwd: join(__dirname, '..'), encoding: 'utf8' });
     } catch (error) {
       if (!/cannot update the lock file|lock file .*needs to be updated/i.test(error.stderr)) throw error;
-      console.error('Check git diff -- Cargo.lock and the Arkret overrides. Use --local-arkret only in the local SDK worktree (see CONTRIBUTING.md).');
+      console.error('Check git diff -- Cargo.lock and the local Arkret dependencies (see CONTRIBUTING.md).');
       process.exitCode = 1;
       break;
     }

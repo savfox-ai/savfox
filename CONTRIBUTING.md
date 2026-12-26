@@ -12,31 +12,30 @@ Thank you for your interest in contributing to Savfox! This document provides gu
 
 ### Setup
 
+Cargo reads the SDK, Garth, and bridge runtime directly from local source.
+Place the three checkouts under `../../arkret-org/` relative to the Savfox
+repository root. Local edits take effect on the next build, even before commit.
+
+```text
+arkret-org/
+  arkret-rust-sdk/
+  bridges/
+  garth/
+savfox-ai/
+  savfox/
+```
+
+From the directory containing `arkret-org/`, run
+
 ```bash
-git clone https://github.com/savfox-ai/savfox.git
-cd savfox
+git clone https://github.com/savfox-ai/savfox.git savfox-ai/savfox
+cd savfox-ai/savfox
 cargo build
+node scripts/check-crate-boundaries.cjs
 ```
 
-Cargo downloads pinned Arkret SDK, Garth, and bridge Git dependencies, so a
-standalone checkout works for contributors, CI, containers, and Dependabot.
-
-Run `node scripts/check-crate-boundaries.cjs` in the pinned checkout. For
-co-development with the sibling workspaces under `../../arkret-org/`, create
-a sibling worktree so Cargo can record path sources in its own lockfile:
-
-```bash
-git worktree add -b local/arkret ../savfox-arkret HEAD
-cd ../savfox-arkret
-cargo --config .cargo/arkret-local.toml.example tree -p savfox-channels --depth 1
-cargo --config .cargo/arkret-local.toml.example build --locked
-node scripts/check-crate-boundaries.cjs --local-arkret
-```
-
-Keep the local SDK, Garth, and bridge lockfile changes out of commits. When
-switching back to the pinned checkout, inspect `git diff -- Cargo.lock` and
-run the boundary check without flags. If Cargo rejects the lockfile, check
-which worktree and overrides you are using before regenerating anything.
+If a local dependency changes its manifest, review `git diff -- Cargo.lock`
+after building. The boundary check uses `--locked`.
 
 ### Install Git Hooks
 

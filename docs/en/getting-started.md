@@ -10,15 +10,15 @@
 
 ### From Source
 
+Place `arkret-rust-sdk`, `garth`, and `bridges` under `arkret-org/` as shown in
+[CONTRIBUTING.md](../../CONTRIBUTING.md#setup). Cargo uses the current local
+sources. Run these commands from the parent directory of `arkret-org/`.
+
 ```bash
-git clone https://github.com/savfox-ai/savfox.git
-cd savfox
+git clone https://github.com/savfox-ai/savfox.git savfox-ai/savfox
+cd savfox-ai/savfox
 cargo install --path crates/savfox-cli
 ```
-
-Cargo fetches the pinned Arkret SDK, Garth, and bridge Git dependencies itself;
-source builds do not require sibling repository checkouts. For local Arkret
-co-development, see the overrides in [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 ### Release installer
 
