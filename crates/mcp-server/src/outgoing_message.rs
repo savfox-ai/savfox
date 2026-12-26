@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use rmcp::model::{
@@ -210,6 +210,22 @@ pub(crate) enum OutgoingMessage {
     Notification(OutgoingNotification),
     Response(OutgoingResponse),
     Error(OutgoingError),
+}
+
+impl OutgoingMessage {
+    /// An approval can expire while earlier messages block on stdout.
+    /// Responses and notifications must still drain after input EOF.
+    pub(crate) fn is_live(&self, pending: &Weak<OutgoingMessageSender>) -> bool {
+        let Self::Request(request) = self else {
+            return true;
+        };
+        pending.upgrade().is_some_and(|outgoing| {
+            outgoing
+                .callbacks()
+                .as_ref()
+                .is_some_and(|callbacks| callbacks.contains_key(&request.id))
+        })
+    }
 }
 
 impl From<OutgoingMessage> for OutgoingJsonRpcMessage {
@@ -442,7 +458,12 @@ mod tests {
 
     #[test]
     fn outgoing_notification_serializes_as_jsonrpc_notification() {
-        for params in [None, Some(json!(null)), Some(json!({"progress": 2}))] {
+        for params in [
+            None,
+            Some(json!(null)),
+            Some(json!({})),
+            Some(json!({"progress": 2})),
+        ] {
             let msg: OutgoingJsonRpcMessage = OutgoingMessage::Notification(OutgoingNotification {
                 method: "notifications/initialized".to_owned(),
                 params: params.clone(),
@@ -460,6 +481,27 @@ mod tests {
             );
             assert!(obj.get("notification").is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn stalled_writer_skips_expired_and_cancelled_approvals_only() {
+        let (outgoing, mut rx) = approval_fixture();
+        let pending = Arc::downgrade(&outgoing);
+        let expired = outgoing.request_approval(RequestId::Number(1), Ok(json!({})));
+        let cancelled = outgoing.request_approval(RequestId::Number(2), Ok(json!({})));
+        let active = outgoing.request_approval(RequestId::Number(3), Ok(json!({})));
+        outgoing.send_response(RequestId::Number(4), ()).await;
+        assert_eq!(expired.wait(Duration::ZERO).await, ReviewDecision::Denied);
+        outgoing.cancel_approvals(&RequestId::Number(2));
+        assert!(!rx.recv().await.unwrap().is_live(&pending));
+        assert!(!rx.recv().await.unwrap().is_live(&pending));
+        let request = rx.recv().await.unwrap();
+        assert!(request.is_live(&pending));
+        outgoing.close_approvals();
+        assert!(!request.is_live(&pending));
+        drop((active, cancelled, outgoing));
+        assert!(rx.recv().await.unwrap().is_live(&pending));
+        assert!(rx.recv().await.is_none());
     }
 
     #[tokio::test]
