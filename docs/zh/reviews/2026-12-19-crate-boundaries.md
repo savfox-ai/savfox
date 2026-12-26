@@ -19,18 +19,18 @@
 
 ### 1. 让通道适配器能够脱离引擎测试
 
-在 [channels/src/base.rs](../../../crates/channels/src/base.rs) 和各平台实现中，直接引用 core 的路径集中在 `config::channel_store` 和 `channel`。前者已经由 [config](../../../crates/config/src/lib.rs) 实现，后者定义在 [core/src/channel.rs](../../../crates/channel-contract/src/lib.rs)。工作区中显式使用 `savfox_core::channel` 的是 channels 和 gateway-server。
+在 [channels/src/base.rs](https://github.com/savfox-ai/savfox/blob/76d609c2ed67eaef6880392bfb17b12636f521de/crates/channels/src/base.rs) 和各平台实现中，直接引用 core 的路径集中在 `config::channel_store` 和 `channel`。前者已经由 [config](https://github.com/savfox-ai/savfox/blob/76d609c2ed67eaef6880392bfb17b12636f521de/crates/config/src/lib.rs) 实现，后者定义在 [core/src/channel.rs](../../../crates/channel-contract/src/lib.rs)。工作区中显式使用 `savfox_core::channel` 的是 channels 和 gateway-server。
 
 1. 将配置访问改为 `savfox_config::channel_store`。保留 core 原有配置重导出。
 2. 若可以调整 Rust 公共 API，把 Channel、ChannelAction、RichMessage、CodeBlock 等放进 `channels::contract`，同步迁移网关。若必须保留旧导入路径，抽出轻量的 `channel-contract`，由 core 和 channels 同时引用。避免 core 反向依赖带平台 SDK 的 channels。
-3. 将网关的 [channel](../../../crates/gateway-server/src/channel/mod.rs) 按职责改为 session_bridge 和凭据校验模块，将 [channels](../../../crates/gateway-server/src/channels/mod.rs) 中的运行、重试、投递统一归到 channel_runtime。平台报文解析和 API 客户端留在 channels。按平台逐个迁移，共享已有实现。
-4. 核对 [channels 的 feature 清单](../../../crates/channels/Cargo.toml)。arkret 已有开关，但 arkret-canonical 和 arkret-models-kernel 仍是普通依赖。先确认其他模块的调用，再决定能否按需启用。若仍需独立发布或测试 Arkret，抽出 `channel-arkret`，由网关组合适配器，避免适配器与聚合包互相依赖。
+3. 将网关的 [channel](https://github.com/savfox-ai/savfox/blob/76d609c2ed67eaef6880392bfb17b12636f521de/crates/gateway-server/src/channel/mod.rs) 按职责改为 session_bridge 和凭据校验模块，将 [channels](https://github.com/savfox-ai/savfox/blob/76d609c2ed67eaef6880392bfb17b12636f521de/crates/gateway-server/src/channels/mod.rs) 中的运行、重试、投递统一归到 channel_runtime。平台报文解析和 API 客户端留在 channels。按平台逐个迁移，共享已有实现。
+4. 核对 [channels 的 feature 清单](https://github.com/savfox-ai/savfox/blob/76d609c2ed67eaef6880392bfb17b12636f521de/crates/channels/Cargo.toml)。arkret 已有开关，但 arkret-canonical 和 arkret-models-kernel 仍是普通依赖。先确认其他模块的调用，再决定能否按需启用。若仍需独立发布或测试 Arkret，抽出 `channel-arkret`，由网关组合适配器，避免适配器与聚合包互相依赖。
 
 验收时分别检查默认、无默认 feature 和 arkret 组合。用 `cargo tree -p savfox-channels -e normal` 确认不再引入 core，回归入站解析、审批、出站投递和会话路由。
 
 ### 2. 收窄 protocol 和 utils 的默认能力
 
-[protocol/src/models.rs](../../../crates/protocol/src/models.rs) 的 `local_image_content_items_with_label_number` 会读文件、缩放图片并生成失败提示。[utils 的原生依赖](../../../crates/utils/Cargo.toml) 同时包含 image、portable-pty、assert_cmd 和 runfiles。只使用协议类型的原生调用方也会涉及这些依赖。WASM 有单独的条件编译路径。
+[protocol/src/models.rs](https://github.com/savfox-ai/savfox/blob/76d609c2ed67eaef6880392bfb17b12636f521de/crates/protocol/src/models.rs) 的 `local_image_content_items_with_label_number` 会读文件、缩放图片并生成失败提示。[utils 的原生依赖](https://github.com/savfox-ai/savfox/blob/76d609c2ed67eaef6880392bfb17b12636f521de/crates/utils/Cargo.toml) 同时包含 image、portable-pty、assert_cmd 和 runfiles。只使用协议类型的原生调用方也会涉及这些依赖。WASM 有单独的条件编译路径。
 
 - 将本地图片准备放到输入处理层，协议保留可序列化的内容和纯转换。先盘点公开构造函数及其调用者，保留图片编号、错误占位文本和序列化结果。
 - 将 cargo_bin 和测试资源发现放进测试专用 feature 或测试支持包，迁移单元测试及集成测试的开发依赖。将 PTY 和图片能力设为显式依赖。对 AbsolutePathBuf 和 GhostCommit 优先区分数据定义与操作实现，避免为单个类型创建包。
@@ -38,11 +38,11 @@
 
 ### 3. 明确启动层与交互层的区别
 
-[common](../../../crates/common/src/lib.rs) 包含 CLI 参数、显示、权限预设、服务 IO 和本地模型准备。[permission_presets](../../../crates/common/src/permission_presets.rs) 将网关类型带入终端路径。gateway-server 对 common 的源码使用只有 [env_filter_from_default](../../../crates/gateway-server/src/lib.rs)，却启用了 cli feature。app-server 和 mcp-server 主要复用 [service_runtime](../../../crates/common/src/service_runtime.rs)。
+[common](https://github.com/savfox-ai/savfox/blob/76d609c2ed67eaef6880392bfb17b12636f521de/crates/common/src/lib.rs) 包含 CLI 参数、显示、权限预设、服务 IO 和本地模型准备。[permission_presets](https://github.com/savfox-ai/savfox/blob/76d609c2ed67eaef6880392bfb17b12636f521de/crates/common/src/permission_presets.rs) 将网关类型带入终端路径。gateway-server 对 common 的源码使用只有 [env_filter_from_default](https://github.com/savfox-ai/savfox/blob/76d609c2ed67eaef6880392bfb17b12636f521de/crates/gateway-server/src/lib.rs)，却启用了 cli feature。app-server 和 mcp-server 主要复用 [service_runtime](https://github.com/savfox-ai/savfox/blob/76d609c2ed67eaef6880392bfb17b12636f521de/crates/common/src/service_runtime.rs)。
 
 - 将日志过滤与标准输入读取放入轻量服务模块或独立 feature，让 core、gateway-shared、ollama、lmstudio 等依赖仅随使用它们的功能启用。先看单包依赖树，再决定是否值得增加新包。
 - 权限预设的语义由一处定义，终端和网关各自映射展示类型。用同一组预设测试校验审批和沙箱策略。仅 TUI 使用的模糊匹配可迁回 TUI。
-- [arg0](../../../crates/arg0/src/lib.rs) 管理五个二进制入口的子命令分派、环境、PATH 生命周期、线程栈和 Tokio。建议保留独立包，目标名 `bootstrap`。它还能被 core 集成测试单独调用。主目录查询直接使用 utils，补丁标志由 apply-patch 定义并在 core 重导出。Linux 下 linux-sandbox 仍依赖 core，不能因此宣称已完全解耦。
+- [arg0](https://github.com/savfox-ai/savfox/blob/76d609c2ed67eaef6880392bfb17b12636f521de/crates/arg0/src/lib.rs) 管理五个二进制入口的子命令分派、环境、PATH 生命周期、线程栈和 Tokio。建议保留独立包，目标名 `bootstrap`。它还能被 core 集成测试单独调用。主目录查询直接使用 utils，补丁标志由 apply-patch 定义并在 core 重导出。Linux 下 linux-sandbox 仍依赖 core，不能因此宣称已完全解耦。
 - 仅当 common 已经减重、启动功能可以独立启用，且 core 测试不会被迫依赖交互层时，再考虑把 bootstrap 合入。启动测试应使用子进程隔离环境修改，覆盖 Unix 别名、Windows 批处理、内部补丁参数和 Linux 沙箱。
 
 ## 成员逐项建议
@@ -53,7 +53,7 @@
 
 | 当前成员 | 建议 |
 | --- | --- |
-| savfox | 保留[发布占位包](../../../crates/savfox/README.md)，说明安装入口为 savfox-cli。避免再用它承载引擎 API |
+| savfox | 保留[发布占位包](https://github.com/savfox-ai/savfox/blob/76d609c2ed67eaef6880392bfb17b12636f521de/crates/savfox/README.md)，说明安装入口为 savfox-cli。避免再用它承载引擎 API |
 | savfox-cli | 保留包名和 savfox 二进制名。目录可在统一迁移时简化为 cli，先核对安装脚本和 CI |
 | arg0 | 保留，目标名 bootstrap，入口函数可改为 run 和 initialize |
 | common | 先按调用者收窄依赖。剩下的若仅服务终端，可命名 cli-support |

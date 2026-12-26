@@ -10,14 +10,13 @@
 
 ### 从源码构建
 
-请按 [CONTRIBUTING.md](../../CONTRIBUTING.md#setup) 中的目录布局，将
-`arkret-rust-sdk`、`garth` 和 `bridges` 放在 `arkret-org/` 下。
-Cargo 会直接使用当前本地源码。在 `arkret-org/` 的上级目录运行以下命令。
+从空目录开始，用 Bash 和 Git 准备[相邻源码仓库](../../CONTRIBUTING.md#setup)。脚本不会覆盖已有检出。
 
 ```bash
 git clone https://github.com/savfox-ai/savfox.git savfox-ai/savfox
 cd savfox-ai/savfox
-cargo install --path crates/savfox-cli
+bash scripts/prepare-arkret.sh
+cargo install --locked --path crates/savfox-cli
 ```
 
 ### 发布安装器

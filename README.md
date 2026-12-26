@@ -22,10 +22,13 @@ Savfox is a Rust-based AI coding assistant forked from [Codex](https://github.co
 
 ### Install
 
+Start from an empty parent directory. The [source preparation step](CONTRIBUTING.md#setup) uses Git and Bash to create pinned dependencies in the sibling `arkret-org` directory.
+
 ```bash
-git clone https://github.com/savfox-ai/savfox.git
-cd savfox
-cargo install --path crates/savfox-cli
+git clone https://github.com/savfox-ai/savfox.git savfox-ai/savfox
+cd savfox-ai/savfox
+bash scripts/prepare-arkret.sh
+cargo install --locked --path crates/savfox-cli
 ```
 
 ### Login
