@@ -43,3 +43,9 @@ Arkret 路由必须保留 SDK 的独立 `stream_ref`、完整账号、Realm、St
 - Stable
 - Beta
 - Experimental
+
+## 消息降级与投递回执
+
+默认纯文本适配器按标题、正文和代码块的顺序发送内容，跳过空消息。代码围栏比内容中最长的连续反引号更长。
+
+Telegram 的 `sendMessage` 只有收到 `ok: true` 和整数 `result.message_id` 才能确认成功。HTTP 成功但回执中断、无效或字段缺失时，网关会记录投递状态未知，停止自动重发相同内容。请先在聊天中确认是否已经送达。

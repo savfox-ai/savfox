@@ -152,37 +152,59 @@ pub async fn send_message_with_inline_keyboard(
         .header("Content-Type", "application/json")
         .body(body.to_string())
         .send()
-        .await?;
+        .await
+        .map_err(reqwest::Error::without_url)?;
 
-    let status = response.status();
-    let body = response.bytes().await.unwrap_or_default();
-    let body_str = String::from_utf8_lossy(&body);
-    let response_preview = truncate_log_preview(body_str.as_ref(), 220);
+    let message_id = read_receipt(response).await?;
+    debug!(target: "savfox::channels::telegram", chat_id, message_id, "send_message ok");
+    Ok(Some(message_id))
+}
 
-    if !status.is_success() {
-        warn!(
-            target: "savfox::channels::telegram",
-            %status,
-            response = %response_preview,
-            "send_message failed"
-        );
-        return Err(anyhow::anyhow!(
-            "telegram API returned HTTP {status}: {body_str}"
-        ));
+/// Telegram accepted the request at the HTTP layer but its delivery receipt
+/// could not be verified. Sending the same message again can duplicate it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DeliveryUnknown {
+    Interrupted,
+    InvalidJson,
+    MissingStatus,
+    MissingMessageId,
+}
+
+impl std::fmt::Display for DeliveryUnknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let reason = match self {
+            Self::Interrupted => "could not read response body",
+            Self::InvalidJson => "invalid JSON receipt",
+            Self::MissingStatus => "missing receipt status",
+            Self::MissingMessageId => "missing message ID",
+        };
+        write!(f, "Telegram delivery unknown: {reason}")
     }
+}
 
-    debug!(
-        target: "savfox::channels::telegram",
-        chat_id,
-        %status,
-        response = %response_preview,
-        "send_message ok"
-    );
+impl std::error::Error for DeliveryUnknown {}
 
-    let message_id = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|v| v.get("result")?.get("message_id")?.as_i64());
-    Ok(message_id)
+async fn read_receipt(response: reqwest::Response) -> anyhow::Result<i64> {
+    let status = response.status();
+    if !status.is_success() {
+        warn!(target: "savfox::channels::telegram", %status, "send_message failed");
+        anyhow::bail!("telegram API returned HTTP {status}");
+    }
+    // Neither the original URL (which embeds the token) nor the returned
+    // message text belongs in a diagnostic.
+    let body = response
+        .bytes()
+        .await
+        .map_err(|_| DeliveryUnknown::Interrupted)?;
+    let receipt: Value = serde_json::from_slice(&body).map_err(|_| DeliveryUnknown::InvalidJson)?;
+    match receipt.get("ok").and_then(Value::as_bool) {
+        Some(true) => receipt
+            .pointer("/result/message_id")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| DeliveryUnknown::MissingMessageId.into()),
+        Some(false) => anyhow::bail!("telegram API rejected sendMessage"),
+        None => Err(DeliveryUnknown::MissingStatus.into()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -279,4 +301,65 @@ pub async fn delete_message(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn receipt(status: &str, body: &str, truncated: bool) -> anyhow::Result<i64> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/private-token", listener.local_addr().unwrap());
+        let length = body.len() + usize::from(truncated);
+        let reply = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+        );
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 1024];
+            let _ = stream.read(&mut buf).await.unwrap();
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(url)
+            .send()
+            .await
+            .unwrap();
+        let result = read_receipt(response).await;
+        server.await.unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn unknown_delivery_is_distinct_from_rejection_and_does_not_expose_content() {
+        let valid = r#"{"ok":true,"result":{"message_id":42}}"#;
+        assert_eq!(receipt("200 OK", valid, false).await.unwrap(), 42);
+        for (body, truncated, expected) in [
+            (valid, true, DeliveryUnknown::Interrupted),
+            ("sensitive", false, DeliveryUnknown::InvalidJson),
+            ("{}", false, DeliveryUnknown::MissingStatus),
+            (
+                r#"{"ok":true,"result":{}}"#,
+                false,
+                DeliveryUnknown::MissingMessageId,
+            ),
+        ] {
+            let err = receipt("200 OK", body, truncated).await.unwrap_err();
+            assert_eq!(err.downcast_ref::<DeliveryUnknown>(), Some(&expected));
+            assert!(!err.to_string().contains("sensitive"));
+            assert!(!err.to_string().contains("private-token"));
+        }
+        for (status, body) in [
+            ("400 Bad Request", "sensitive"),
+            ("200 OK", r#"{"ok":false}"#),
+        ] {
+            let err = receipt(status, body, false).await.unwrap_err();
+            assert!(!err.is::<DeliveryUnknown>());
+            assert!(!err.to_string().contains("sensitive"));
+        }
+    }
 }

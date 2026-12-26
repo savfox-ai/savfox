@@ -55,6 +55,10 @@ impl StreamSender {
 pub(crate) trait StreamSink: Send + Sync + 'static {
     /// Send the initial message and return its ID (platform-specific string).
     async fn send_initial(&self, text: &str) -> Option<String>;
+    /// An ambiguous receipt must prevent an automatic resend of that text.
+    async fn send_checked(&self, text: &str) -> anyhow::Result<Option<String>> {
+        Ok(self.send_initial(text).await)
+    }
     /// Edit the message identified by `message_id` with new content.
     async fn edit_message(&self, message_id: &str, text: &str) -> anyhow::Result<()>;
     /// Delete the message identified by `message_id`.
@@ -103,7 +107,9 @@ impl ChannelStreamWriter {
 
     /// Return true only after the complete final revision was acknowledged.
     /// False tells the caller to use its ordinary final-send retry path.
-    pub(crate) async fn run(mut self) -> bool {
+    /// An error means delivery is unknown and fallback could duplicate the reply.
+    pub(crate) async fn run(mut self) -> anyhow::Result<bool> {
+        let mut uncertain = None;
         let mut buffer = String::new();
         let mut message_id: Option<String> = None;
         let mut last_flush = Instant::now();
@@ -129,7 +135,8 @@ impl ChannelStreamWriter {
                 match &*event {
                     StreamEvent::Complete(reply) => break reply.clone(),
                     StreamEvent::Preview { text, .. } => {
-                        let due = (timed_out || last_flush.elapsed() >= throttle)
+                        let due = uncertain.is_none()
+                            && (timed_out || last_flush.elapsed() >= throttle)
                             && text.len() > flushed_len
                             && (message_id.is_some() || text.len() >= MIN_FIRST_CHARS);
                         if due {
@@ -146,8 +153,13 @@ impl ChannelStreamWriter {
                 status_deleted = true;
             }
             if should_flush {
-                self.flush(tag, max_len, &buffer, &mut message_id, &mut flushed_len)
-                    .await;
+                if let Err(err) = self
+                    .flush(tag, max_len, &buffer, &mut message_id, &mut flushed_len)
+                    .await
+                {
+                    warn!(platform = tag, %err, "preview delivery unknown, waiting for final revision");
+                    uncertain = Some(err);
+                }
                 last_flush = Instant::now();
             }
         };
@@ -163,10 +175,15 @@ impl ChannelStreamWriter {
             if let Some(ref mid) = message_id {
                 self.sink.delete_message(mid).await;
             }
-            return false;
+            return Ok(false);
         };
+        if let Some(err) = uncertain
+            && buffer == reply
+        {
+            return Err(err);
+        }
         if message_id.is_some() && flushed_len == buffer.len() && buffer == reply {
-            return true;
+            return Ok(true);
         }
         // An initial message ID only proves that an earlier prefix arrived.
         // Confirm the final revision, retrying edits of the same message rather
@@ -174,14 +191,14 @@ impl ChannelStreamWriter {
         for attempt in 0..3 {
             if self
                 .flush(tag, max_len, &reply, &mut message_id, &mut flushed_len)
-                .await
+                .await?
             {
                 debug!(
                     platform = tag,
                     total_len = reply.len(),
                     "Stream writer finished"
                 );
-                return true;
+                return Ok(true);
             }
             if attempt < 2 {
                 tokio::time::sleep(throttle).await;
@@ -194,7 +211,7 @@ impl ChannelStreamWriter {
         if let Some(ref mid) = message_id {
             self.sink.delete_message(mid).await;
         }
-        false
+        Ok(false)
     }
 
     async fn flush(
@@ -204,7 +221,7 @@ impl ChannelStreamWriter {
         text: &str,
         message_id: &mut Option<String>,
         flushed_len: &mut usize,
-    ) -> bool {
+    ) -> anyhow::Result<bool> {
         let display_text = if text.len() > max_len {
             &text[..text.floor_char_boundary(max_len)]
         } else {
@@ -214,17 +231,17 @@ impl ChannelStreamWriter {
         if let Some(ref mid) = *message_id {
             if let Err(error) = self.sink.edit_message(mid, display_text).await {
                 warn!(platform = tag, %error, "stream edit failed");
-                return false;
+                return Ok(false);
             }
-        } else if let Some(mid) = self.sink.send_initial(display_text).await {
+        } else if let Some(mid) = self.sink.send_checked(display_text).await? {
             debug!(platform = tag, id = %mid, "Initial message sent");
             *message_id = Some(mid);
         } else {
             debug!(platform = tag, "Initial send returned no id");
-            return false;
+            return Ok(false);
         }
         *flushed_len = text.len();
-        true
+        Ok(true)
     }
 }
 
@@ -261,6 +278,13 @@ impl TelegramSink {
 #[async_trait]
 impl StreamSink for TelegramSink {
     async fn send_initial(&self, text: &str) -> Option<String> {
+        self.send_checked(text).await.unwrap_or_else(|err| {
+            warn!(%err, "Telegram status message delivery unknown");
+            None
+        })
+    }
+
+    async fn send_checked(&self, text: &str) -> anyhow::Result<Option<String>> {
         match savfox_channels::telegram::client::send_message(
             &self.client,
             &self.bot_token,
@@ -271,11 +295,11 @@ impl StreamSink for TelegramSink {
         )
         .await
         {
-            Ok(Some(mid)) => Some(mid.to_string()),
-            Ok(None) => None,
+            Ok(mid) => Ok(mid.map(|id| id.to_string())),
+            Err(err) if err.is::<savfox_channels::telegram::client::DeliveryUnknown>() => Err(err),
             Err(err) => {
                 warn!("[telegram-stream] send failed: {err}");
-                None
+                Ok(None)
             }
         }
     }
@@ -1024,6 +1048,7 @@ mod tests {
     #[derive(Default)]
     struct DeliveryState {
         initial: Notify,
+        unknown: bool,
         delivered: Mutex<String>,
         failures: AtomicUsize,
         attempts: AtomicUsize,
@@ -1037,6 +1062,14 @@ mod tests {
 
     #[async_trait]
     impl StreamSink for FailingSink {
+        async fn send_checked(&self, text: &str) -> anyhow::Result<Option<String>> {
+            if self.0.unknown {
+                self.0.attempts.fetch_add(1, Ordering::SeqCst);
+                anyhow::bail!("delivery unknown");
+            }
+            Ok(self.send_initial(text).await)
+        }
+
         async fn send_initial(&self, text: &str) -> Option<String> {
             *self.0.delivered.lock().await = text.to_owned();
             self.0.initial.notify_one();
@@ -1126,6 +1159,7 @@ mod tests {
                     .await
                     .unwrap()
                     .unwrap()
+                    .unwrap()
             );
             assert_eq!(*state.delivered.lock().await, reply);
             assert_eq!(state.final_edits.load(Ordering::SeqCst), 1);
@@ -1157,6 +1191,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap()
+                .unwrap()
         );
         assert_eq!(state.deleted.load(Ordering::SeqCst), 1);
     }
@@ -1177,6 +1212,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(2), handle)
                 .await
                 .unwrap()
+                .unwrap()
                 .unwrap(),
             state,
         )
@@ -1195,7 +1231,7 @@ mod tests {
             .await
             .expect("preview reaches the sink");
         tx.complete(reply);
-        assert!(handle.await.expect("writer completes"));
+        assert!(handle.await.expect("writer completes").unwrap());
         assert_eq!(&*state.delivered.lock().await, reply);
         assert_eq!(state.attempts.load(Ordering::SeqCst), 1);
     }
@@ -1206,7 +1242,7 @@ mod tests {
         let (tx, writer) = ChannelStreamWriter::channel(Box::new(FailingSink(state.clone())), None);
         let reply = "(no response from agent)\n\n---\nmodel footer";
         tx.complete(reply);
-        assert!(writer.run().await);
+        assert!(writer.run().await.unwrap());
         assert_eq!(&*state.delivered.lock().await, reply);
     }
 
@@ -1226,7 +1262,7 @@ mod tests {
             } else {
                 drop(tx);
             }
-            assert!(!handle.await.expect("writer completes"));
+            assert!(!handle.await.expect("writer completes").unwrap());
             assert_eq!(state.deleted.load(Ordering::SeqCst), 1);
         }
     }
@@ -1253,6 +1289,18 @@ mod tests {
             "this prefix is already visible"
         );
         assert_eq!(state.deleted.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn unknown_delivery_does_not_retry_or_request_fallback() {
+        let state = Arc::new(DeliveryState {
+            unknown: true,
+            ..Default::default()
+        });
+        let (tx, writer) = ChannelStreamWriter::channel(Box::new(FailingSink(state.clone())), None);
+        tx.complete("reply");
+        assert!(writer.run().await.is_err());
+        assert_eq!(state.attempts.load(Ordering::SeqCst), 1);
     }
 
     async fn response_server(status: &str, body: &str) -> (String, tokio::task::JoinHandle<()>) {

@@ -1251,12 +1251,12 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
             let streamed = if let Some(tx) = stream_tx {
                 tx.complete(&reply);
                 if let Some(handle) = stream_handle {
-                    handle.await.unwrap_or(false)
+                    handle.await.unwrap_or(Ok(false))
                 } else {
-                    false
+                    Ok(false)
                 }
             } else {
-                false
+                Ok(false)
             };
 
             if task_delivery {
@@ -1270,7 +1270,15 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
                     ),
                 )
                 .await;
-            } else if !streamed {
+            } else if let Err(err) = &streamed {
+                warn!(channel = %outbound_channel, %err, "stream delivery unknown, skipping duplicate fallback");
+                log_store::append_log(
+                    "warn",
+                    "channel/runtime",
+                    format!("reply delivery unknown: channel={outbound_channel}, err={err}"),
+                )
+                .await;
+            } else if matches!(streamed, Ok(false)) {
                 // Normal send path (non-streaming or streaming fell back).
                 if let Err(err) = send_with_retry(
                     &gateway_channel,
