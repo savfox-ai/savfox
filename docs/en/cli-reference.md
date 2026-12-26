@@ -159,6 +159,8 @@ savfox app-server generate-json-schema -o ./schema  # generate JSON Schema
 
 `generate-ts` records generated files in `.savfox-typescript.json` in the output directory.
 Keep this manifest when updating the bindings so obsolete exports can be removed.
+When upgrading a pre-manifest CLI export, only bindings with both the generated
+header and the ts-rs banner in the protocol directories are migrated.
 The generator builds its indexes and runs formatting in a staging directory.
 It skips unrelated files and stops if a generated path conflicts with a handwritten file.
 
