@@ -1,4 +1,4 @@
-﻿---
+---
 name: apple-notes
 description: Create, read, and search Apple Notes on macOS using AppleScript.
 version: "1.0.0"

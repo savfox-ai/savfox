@@ -1,4 +1,4 @@
-﻿---
+---
 name: image-processing
 description: Process and manipulate images using ImageMagick.
 version: "1.0.0"

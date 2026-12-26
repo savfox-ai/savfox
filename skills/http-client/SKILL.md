@@ -1,4 +1,4 @@
-﻿---
+---
 name: http-client
 description: Make HTTP requests using curl for API testing and debugging.
 version: "1.0.0"

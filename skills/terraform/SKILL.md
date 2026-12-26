@@ -1,4 +1,4 @@
-﻿---
+---
 name: terraform
 description: Manage infrastructure as code with Terraform.
 version: "1.0.0"

@@ -1,4 +1,4 @@
-﻿---
+---
 name: jq
 description: Process and transform JSON data with jq.
 version: "1.0.0"

@@ -1,4 +1,4 @@
-﻿---
+---
 name: video-frames
 description: Extract and analyze frames from video files using ffmpeg.
 version: "1.0.0"

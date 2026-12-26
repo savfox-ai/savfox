@@ -1,4 +1,4 @@
-﻿---
+---
 name: obsidian
 description: Read, create, and modify Obsidian vault notes with frontmatter and wiki-links.
 version: "1.0.0"

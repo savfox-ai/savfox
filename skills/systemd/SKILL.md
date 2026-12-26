@@ -1,4 +1,4 @@
-﻿---
+---
 name: systemd
 description: Manage Linux services and system state with systemctl and journalctl.
 version: "1.0.0"

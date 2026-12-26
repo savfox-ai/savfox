@@ -1,4 +1,4 @@
-﻿---
+---
 name: openapi
 description: Work with OpenAPI/Swagger specifications for REST APIs.
 version: "1.0.0"

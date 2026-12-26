@@ -1,4 +1,4 @@
-﻿---
+---
 name: python
 description: Run Python scripts and manage virtual environments.
 version: "1.0.0"

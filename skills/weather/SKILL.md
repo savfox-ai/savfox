@@ -1,4 +1,4 @@
-﻿---
+---
 name: weather
 description: "Look up current weather and forecasts for any location using wttr.in"
 version: "1.0.0"

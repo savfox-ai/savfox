@@ -1,4 +1,4 @@
-﻿---
+---
 name: monitoring
 description: System monitoring and performance analysis.
 version: "1.0.0"

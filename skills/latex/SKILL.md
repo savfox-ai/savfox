@@ -1,4 +1,4 @@
-﻿---
+---
 name: latex
 description: Create and compile LaTeX documents for academic and technical writing.
 version: "1.0.0"

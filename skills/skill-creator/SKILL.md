@@ -1,4 +1,4 @@
-﻿---
+---
 name: skill-creator
 description: Meta-skill for creating new Savfox skills from descriptions.
 version: "1.0.0"

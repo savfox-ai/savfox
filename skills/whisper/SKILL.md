@@ -1,4 +1,4 @@
-﻿---
+---
 name: whisper
 description: Transcribe and translate audio files using OpenAI Whisper.
 version: "1.0.0"

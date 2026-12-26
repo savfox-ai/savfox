@@ -1,4 +1,4 @@
-﻿---
+---
 name: clipboard
 description: Read from and write to the system clipboard.
 version: "1.0.0"

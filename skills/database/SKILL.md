@@ -1,4 +1,4 @@
-﻿---
+---
 name: database
 description: Query and manage databases (PostgreSQL, MySQL, SQLite).
 version: "1.0.0"

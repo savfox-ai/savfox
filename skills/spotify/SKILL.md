@@ -1,4 +1,4 @@
-﻿---
+---
 name: spotify
 description: Control Spotify playback, search music, and manage playlists.
 version: "1.0.0"
