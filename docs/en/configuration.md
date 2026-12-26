@@ -35,6 +35,10 @@ Startup auto-detect order is:
 
 If multiple files exist, the highest-priority file above is used.
 
+## MCP tool output
+
+Set `features.mcp_mixed_output = true` to send structured JSON followed by additional content from the same MCP result. Savfox skips duplicate plain JSON fallback text on success and omits accompanying image blocks for text-only models. This option is off by default. Additional content uses context space.
+
 ## YAML Format
 
 Savfox accepts native YAML config files with the same schema as TOML:
