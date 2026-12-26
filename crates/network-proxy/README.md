@@ -8,6 +8,8 @@
 
 It enforces an allow/deny policy and a "limited" mode intended for read-only network access.
 
+The proxy follows the same configuration precedence as the core loader. It watches the active file and any higher-priority names for creation or removal (`config.toml`, `config.json`, `config.yaml`, `config.yml`, in that order).
+
 ## Quickstart
 
 ### 1) Configure

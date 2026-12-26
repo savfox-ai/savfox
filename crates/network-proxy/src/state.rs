@@ -32,7 +32,14 @@ pub(crate) async fn build_config_state() -> Result<ConfigState> {
     .await
     .context("failed to load Savfox config")?;
 
-    let cfg_path = savfox_home.join(CONFIG_TOML_FILE);
+    let cfg_path = config_layer_stack
+        .get_layers(ConfigLayerStackOrdering::LowestPrecedenceFirst, false)
+        .into_iter()
+        .find_map(|layer| match &layer.name {
+            ConfigLayerSource::User { file } => Some(file.as_path().to_path_buf()),
+            _ => None,
+        })
+        .unwrap_or_else(|| savfox_home.join(CONFIG_TOML_FILE));
 
     // Deserialize from the merged effective config, rather than parsing config.toml ourselves.
     // This avoids a second parser/merger implementation (and the drift that comes with it).
@@ -63,18 +70,22 @@ fn collect_layer_mtimes(stack: &ConfigLayerStack) -> Vec<LayerMtime> {
     stack
         .get_layers(ConfigLayerStackOrdering::LowestPrecedenceFirst, false)
         .iter()
-        .filter_map(|layer| {
-            let path = match &layer.name {
-                ConfigLayerSource::System { file } => Some(file.as_path().to_path_buf()),
-                ConfigLayerSource::User { file } => Some(file.as_path().to_path_buf()),
-                ConfigLayerSource::Project { dot_savfox_folder } => dot_savfox_folder
-                    .join(CONFIG_TOML_FILE)
-                    .ok()
-                    .map(|p| p.as_path().to_path_buf()),
-                _ => None,
-            };
-            path.map(LayerMtime::new)
+        .filter_map(|layer| match &layer.name {
+            ConfigLayerSource::System { file } => Some(file.as_path().to_path_buf()),
+            ConfigLayerSource::User { file } => Some(file.as_path().to_path_buf()),
+            ConfigLayerSource::Project { dot_savfox_folder } => {
+                let folder = dot_savfox_folder.as_path();
+                Some(
+                    savfox_config::CONFIG_FILE_NAMES
+                        .into_iter()
+                        .map(|name| folder.join(name))
+                        .find(|path| path.is_file())
+                        .unwrap_or_else(|| folder.join(CONFIG_TOML_FILE)),
+                )
+            }
+            _ => None,
         })
+        .flat_map(LayerMtime::watch_layer)
         .collect()
 }
 

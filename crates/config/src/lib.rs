@@ -29,3 +29,11 @@ pub const CONFIG_TOML_FILE: &str = "config.toml";
 pub const CONFIG_JSON_FILE: &str = "config.json";
 pub const CONFIG_YAML_FILE: &str = "config.yaml";
 pub const CONFIG_YML_FILE: &str = "config.yml";
+
+/// Recognized configuration files, from highest to lowest precedence.
+pub const CONFIG_FILE_NAMES: [&str; 4] = [
+    CONFIG_TOML_FILE,
+    CONFIG_JSON_FILE,
+    CONFIG_YAML_FILE,
+    CONFIG_YML_FILE,
+];
