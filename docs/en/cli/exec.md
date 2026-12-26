@@ -97,7 +97,7 @@ savfox --full-auto exec "Refactor the database layer"
 
 When resuming, exec uses the latest recorded working directory, sandbox and approval settings unless you supply explicit flags. Use `--sandbox` or `--ask-for-approval` to override them. Current managed requirements still apply. With missing or unreadable permission history, the implicit sandbox is read-only. Exec immediately declines requests requiring human approval and sends the diagnostic to stderr.
 
-If a pipe stops consuming stdout, Ctrl+C still shuts down the session and exits with status 130. A reader that keeps up receives ordered JSONL events, including the interruption event.
+If a pipe stops consuming stdout, Ctrl+C still shuts down the session and exits with status 130. A reader that keeps up receives ordered JSONL events, including the interruption event. On cancellation, Savfox reports dropped events or a final drain timeout (250 ms) on stderr. A stalled reader may miss the terminal event.
 
 ## Saving the Final Message
 

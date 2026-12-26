@@ -1,6 +1,6 @@
 # Execution cancellation and session recovery
 
-`savfox exec` exits with status `130` when Ctrl+C cancels execution, including before initial submission or after core becomes idle. It waits for primary and sub-agent session cleanup, including their running subprocesses. With `--json`, cancellation produces one `turn.failed` terminal with `error.message` set to `Turn interrupted`; if a terminal was already delivered before the signal, it is preserved without appending another. A sub-agent being interrupted does not end the primary session.
+`savfox exec` exits with status `130` when Ctrl+C cancels execution, including before initial submission or after core becomes idle. It waits for primary and sub-agent session cleanup, including their running subprocesses. With `--json` and a [responsive output pipe](exec.md), cancellation produces one `turn.failed` terminal with `error.message` set to `Turn interrupted`; if a terminal was already delivered before the signal, it is preserved without appending another. A sub-agent being interrupted does not end the primary session.
 
 Exec and the TUI subscribe before listing agent sessions. If notifications fall behind, each consumer drains its unclaimed agents, including those that finished while waiting. Ordinary started and resumed sessions keep their own readers.
 

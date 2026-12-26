@@ -1,11 +1,13 @@
 //! Keep process cleanup and Ctrl-C responsive when a stdout pipe stops draining.
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub(crate) struct OutputWriter {
     queue: mpsc::Sender<String>,
+    dropped: AtomicBool,
     done: oneshot::Receiver<io::Result<()>>,
 }
 
@@ -25,7 +27,11 @@ impl OutputWriter {
                 })();
                 let _ = done_tx.send(result);
             })?;
-        Ok(Self { queue, done })
+        Ok(Self {
+            queue,
+            done,
+            dropped: AtomicBool::new(false),
+        })
     }
 
     pub(crate) async fn send(
@@ -43,7 +49,10 @@ impl OutputWriter {
             Err(mpsc::error::TrySendError::Closed(_)) => Err(io::ErrorKind::BrokenPipe.into()),
             Err(mpsc::error::TrySendError::Full(batch)) => tokio::select! {
                 biased;
-                _ = stop.wait_for(|stop| *stop) => Ok(()),
+                _ = stop.wait_for(|stop| *stop) => {
+                    self.dropped.store(true,Ordering::Relaxed);
+                    Ok(())
+                },
                 result = self.queue.send(batch) => result.map_err(|_| io::ErrorKind::BrokenPipe.into()),
             },
         }
@@ -64,13 +73,20 @@ impl OutputWriter {
                     .map_err(|_| io::ErrorKind::BrokenPipe)?;
             }
             drop(self.queue);
-            self.done.await.map_err(io::Error::other)?
+            self.done.await.map_err(io::Error::other)??;
+            if self.dropped.into_inner() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "stdout queue full, some events were dropped during interruption",
+                ));
+            }
+            Ok(())
         };
         tokio::pin!(drain);
         tokio::select! {
             result = &mut drain => result,
             _ = stop.wait_for(|stop| *stop) => {
-                tokio::time::timeout(Duration::from_millis(250), drain).await.unwrap_or(Ok(()))
+                tokio::time::timeout(Duration::from_millis(250), drain).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "stdout drain timed out after 250 ms, final output may be incomplete"))?
             }
         }
     }
@@ -111,14 +127,35 @@ mod tests {
             flood.await;
         }
         let mut stop = cancel.subscribe();
-        tokio::time::timeout(
+        let err = tokio::time::timeout(
             Duration::from_secs(2),
             writer.finish("terminal\n".into(), &mut stop),
         )
         .await
         .unwrap()
-        .unwrap();
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         drop(release);
+    }
+
+    #[tokio::test]
+    async fn interrupted_drop_is_reported_even_when_final_drain_succeeds() {
+        let (queue, mut rx) = mpsc::channel(1);
+        let (tx, done) = oneshot::channel();
+        let writer = OutputWriter {
+            queue,
+            done,
+            dropped: AtomicBool::new(false),
+        };
+        let (_cancel, mut stop) = watch::channel(true);
+        writer.send("first".into(), &mut stop).await.unwrap();
+        writer.send("skipped".into(), &mut stop).await.unwrap();
+        let (result, ()) = tokio::join!(writer.finish("last".into(), &mut stop), async {
+            assert_eq!(rx.recv().await.as_deref(), Some("first"));
+            assert_eq!(rx.recv().await.as_deref(), Some("last"));
+            tx.send(Ok(())).unwrap();
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
     }
 
     #[tokio::test]
@@ -177,7 +214,7 @@ mod tests {
         });
         let finish = writer.finish(processor.take_stdout(), &mut stop);
         let (result, ()) = tokio::join!(finish, async {
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
             release.send(()).unwrap();
         });
         result.unwrap();
