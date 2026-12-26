@@ -14,7 +14,7 @@ use crate::protocol::{CompactedItem, EventMsg, TurnStartedEvent, WarningEvent};
 use crate::savfox::{Session, TurnContext, get_last_assistant_message_from_turn};
 use crate::session_prefix::TURN_ABORTED_OPEN_TAG;
 use crate::truncate::{TruncationPolicy, approx_token_count, truncate_text};
-use crate::util::backoff;
+use crate::util::stream_retry_delay;
 use crate::{ModelProviderInfo, Prompt};
 
 pub const SUMMARIZATION_PROMPT: &str = include_str!("../templates/compact/prompt.md");
@@ -126,7 +126,7 @@ async fn run_compact_task_inner(
                     );
                     history.remove_first_item();
                     truncated_count += 1;
-                    retries = 0;
+                    // A shorter prompt must not replenish the transport retry budget.
                     continue;
                 }
                 sess.set_total_tokens_full(turn_context.as_ref()).await;
@@ -135,9 +135,8 @@ async fn run_compact_task_inner(
                 return;
             }
             Err(e) => {
-                if retries < max_retries {
+                if let Some(delay) = stream_retry_delay(&e, retries, max_retries) {
                     retries += 1;
-                    let delay = backoff(retries);
                     sess.notify_stream_error(
                         turn_context.as_ref(),
                         format!("Reconnecting... {retries}/{max_retries}"),
@@ -323,6 +322,8 @@ async fn drain_to_completed(
         .client
         .new_session(Some(turn_context.cwd.clone()));
     let mut stream = client_session.stream(prompt).await?;
+    // A disconnected attempt must not leave a partial summary in durable history.
+    let mut output = Vec::new();
     loop {
         let maybe_event = stream.next().await;
         let Some(event) = maybe_event else {
@@ -333,8 +334,7 @@ async fn drain_to_completed(
         };
         match event {
             Ok(ResponseEvent::OutputItemDone(item)) => {
-                sess.record_into_history(std::slice::from_ref(&item), turn_context)
-                    .await;
+                output.push(item);
             }
             Ok(ResponseEvent::ServerReasoningIncluded(included)) => {
                 sess.set_server_reasoning_included(included).await;
@@ -343,6 +343,9 @@ async fn drain_to_completed(
                 sess.update_rate_limits(turn_context, snapshot).await;
             }
             Ok(ResponseEvent::Completed { token_usage, .. }) => {
+                if !output.is_empty() {
+                    sess.record_into_history(&output, turn_context).await;
+                }
                 sess.update_token_usage_info(turn_context, token_usage.as_ref())
                     .await;
                 return Ok(());

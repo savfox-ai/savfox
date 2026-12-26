@@ -115,7 +115,7 @@ use crate::truncate::TruncationPolicy;
 use crate::turn_diff_tracker::TurnDiffTracker;
 use crate::unified_exec::UnifiedExecProcessManager;
 use crate::user_notification::{UserNotification, UserNotifier};
-use crate::util::{backoff, error_or_panic};
+use crate::util::{error_or_panic, stream_retry_delay};
 use crate::windows_sandbox::WindowsSandboxLevelExt;
 use crate::{
     AuthManager, ModelProviderInfo, SandboxState, SavfoxAuth, compact, connectors, feedback_tags,
