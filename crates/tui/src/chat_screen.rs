@@ -3504,7 +3504,11 @@ impl ChatScreen {
             EventMsg::ElicitationRequest(ev) => {
                 self.on_elicitation_request(ev);
             }
-            EventMsg::RequestUserInput(ev) => {
+            EventMsg::RequestUserInput(mut ev) => {
+                // The input overlay uses this field only as the reply handle.
+                if let Some(request_id) = id {
+                    ev.turn_id = request_id;
+                }
                 self.on_request_user_input(ev);
             }
             EventMsg::ExecCommandBegin(ev) => self.on_exec_command_begin(ev),

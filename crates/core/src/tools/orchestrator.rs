@@ -2,7 +2,7 @@
 //
 // Central place for approvals + sandbox selection + retry semantics. Drives a
 // simple sequence for any ToolRuntime: approval → select sandbox → attempt →
-// retry without sandbox on denial (no re‑approval thanks to caching).
+// require a new decision before a less restrictive attempt.
 use savfox_otel::ToolDecisionSource;
 use savfox_protocol::protocol::{AskForApproval, ReviewDecision};
 
@@ -43,7 +43,6 @@ impl ToolOrchestrator {
         let otel_cfg = ToolDecisionSource::Config;
 
         // 1) Approval
-        let mut already_approved = false;
 
         let requirement = tool.exec_approval_requirement(req).unwrap_or_else(|| {
             default_exec_approval_requirement(approval_policy, &turn_ctx.sandbox_policy)
@@ -61,6 +60,7 @@ impl ToolOrchestrator {
                     turn: turn_ctx,
                     call_id: &tool_ctx.call_id,
                     retry_reason: reason,
+                    escalation: false,
                 };
                 let decision = tool.start_approval_async(req, approval_ctx).await;
 
@@ -74,7 +74,6 @@ impl ToolOrchestrator {
                     | ReviewDecision::ApprovedExecpolicyAmendment { .. }
                     | ReviewDecision::ApprovedForSession => {}
                 }
-                already_approved = true;
             }
         }
 
@@ -119,13 +118,14 @@ impl ToolOrchestrator {
                 }
 
                 // Ask for approval before retrying without sandbox.
-                if !tool.should_bypass_approval(approval_policy, already_approved) {
+                {
                     let reason_msg = build_denial_reason_from_output(output.as_ref());
                     let approval_ctx = ApprovalCtx {
                         session: tool_ctx.session,
                         turn: turn_ctx,
                         call_id: &tool_ctx.call_id,
                         retry_reason: Some(reason_msg),
+                        escalation: true,
                     };
 
                     let decision = tool.start_approval_async(req, approval_ctx).await;
@@ -133,7 +133,9 @@ impl ToolOrchestrator {
 
                     match decision {
                         ReviewDecision::Denied | ReviewDecision::Abort => {
-                            return Err(ToolError::Rejected("rejected by user".to_owned()));
+                            return Err(ToolError::Savfox(SavfoxError::Sandbox(
+                                SandboxErr::Denied { output },
+                            )));
                         }
                         ReviewDecision::Approved
                         | ReviewDecision::ApprovedExecpolicyAmendment { .. }

@@ -19,36 +19,6 @@ use crate::security::execution_policy::{ExecutionMode, ResolvedExecutionSecurity
 // 20s grace period. Observe the complete core shutdown before releasing lifecycle work.
 const CORE_SESSION_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-#[derive(Clone, Copy)]
-enum PendingApprovalKind {
-    Exec,
-    Patch,
-}
-
-struct PendingApproval {
-    core_id: String,
-    request_id: Option<String>,
-    kind: PendingApprovalKind,
-    summary: String,
-}
-
-impl PendingApproval {
-    fn abort_op(&self) -> savfox_protocol::protocol::Op {
-        use savfox_protocol::protocol::{Op, ReviewDecision};
-
-        match self.kind {
-            PendingApprovalKind::Exec => Op::ExecApproval {
-                id: self.core_id.clone(),
-                decision: ReviewDecision::Abort,
-            },
-            PendingApprovalKind::Patch => Op::PatchApproval {
-                id: self.core_id.clone(),
-                decision: ReviewDecision::Abort,
-            },
-        }
-    }
-}
-
 fn approval_reply_instructions(pending: &PendingChannelApproval) -> String {
     let mut actions = vec![
         format!("approve:{}", pending.request_id),
@@ -436,7 +406,7 @@ impl GatewayChannel {
         let rollout_path = session.rollout_path();
 
         let mut submitted_turn_id = None;
-        let mut invocation_approval_ids = Vec::new();
+        let mut invocation_approval_ids: Vec<String> = Vec::new();
         let invocation = async {
             // Persist the logical-session → thread/rollout linkage *before* running
             // the turn. The agent runs in a freshly minted thread whose id differs
@@ -480,7 +450,7 @@ impl GatewayChannel {
             let mut saw_delta = false;
             let mut saw_content_delta_event = false;
             let mut last_token_usage: Option<savfox_protocol::protocol::TokenUsage> = None;
-            let mut pending_approval: Option<PendingApproval> = None;
+            let mut waiting_for_approval = false;
             let normal_timeout = tokio::time::Duration::from_secs(120);
             let approval_timeout = tokio::time::Duration::from_secs(180);
             let mut deadline = tokio::time::Instant::now() + normal_timeout;
@@ -488,12 +458,17 @@ impl GatewayChannel {
             loop {
                 match tokio::time::timeout_at(deadline, session.next_event()).await {
                     Ok(Ok(event)) => {
-                        if let Some(pending) = pending_approval.as_ref()
-                            && let Some(request_id) = pending.request_id.as_deref()
-                            && !self.approval_coordinator().is_pending(request_id).await
-                        {
-                            pending_approval = None;
-                            deadline = tokio::time::Instant::now() + normal_timeout;
+                        if waiting_for_approval {
+                            waiting_for_approval = false;
+                            for request_id in &invocation_approval_ids {
+                                if self.approval_coordinator().is_pending(request_id).await {
+                                    waiting_for_approval = true;
+                                    break;
+                                }
+                            }
+                            if !waiting_for_approval {
+                                deadline = tokio::time::Instant::now() + normal_timeout;
+                            }
                         }
                         match &event.msg {
                             EventMsg::TokenCount(token_count) => {
@@ -533,11 +508,7 @@ impl GatewayChannel {
                                 on_delta(&delta.delta);
                             }
                             EventMsg::ExecApprovalRequest(req) => {
-                                let approval_id = if req.turn_id.trim().is_empty() {
-                                    event.id.clone()
-                                } else {
-                                    req.turn_id.clone()
-                                };
+                                let approval_id = event.id.clone();
                                 if execution_mode == ExecutionMode::Unattended {
                                     warn!(
                                         session_id = %session_id,
@@ -558,12 +529,6 @@ impl GatewayChannel {
                                     continue;
                                 }
 
-                                if let Some(previous) = pending_approval.take() {
-                                    if let Some(request_id) = previous.request_id.as_deref() {
-                                        self.approval_coordinator().remove(request_id).await;
-                                    }
-                                    let _ = session.submit(previous.abort_op()).await;
-                                }
                                 let registered = match self
                                     .approval_coordinator()
                                     .register(
@@ -579,6 +544,7 @@ impl GatewayChannel {
                                         },
                                         approval_capabilities,
                                         ApprovalRequestMetadata {
+                                            turn_id: req.turn_id.clone(),
                                             agent_id: approval_agent_id.clone(),
                                             policy_fingerprint: policy_fingerprint.clone(),
                                             cwd: req.cwd.clone(),
@@ -604,12 +570,7 @@ impl GatewayChannel {
                                 };
                                 let request_id = registered.request_id.clone();
                                 invocation_approval_ids.push(request_id.clone());
-                                pending_approval = Some(PendingApproval {
-                                    core_id: approval_id,
-                                    request_id: Some(request_id.clone()),
-                                    kind: PendingApprovalKind::Exec,
-                                    summary: format!("exec approval {request_id}"),
-                                });
+                                waiting_for_approval = true;
                                 if let Some(ref mut notify) = on_approval {
                                     let cmd = &registered.envelope.redacted_summary;
                                     let reason = registered
@@ -627,11 +588,7 @@ impl GatewayChannel {
                                 }
                             }
                             EventMsg::ApplyPatchApprovalRequest(req) => {
-                                let approval_id = if req.turn_id.trim().is_empty() {
-                                    event.id.clone()
-                                } else {
-                                    req.turn_id.clone()
-                                };
+                                let approval_id = event.id.clone();
                                 if execution_mode == ExecutionMode::Unattended {
                                     warn!(
                                         session_id = %session_id,
@@ -652,12 +609,6 @@ impl GatewayChannel {
                                     continue;
                                 }
 
-                                if let Some(previous) = pending_approval.take() {
-                                    if let Some(request_id) = previous.request_id.as_deref() {
-                                        self.approval_coordinator().remove(request_id).await;
-                                    }
-                                    let _ = session.submit(previous.abort_op()).await;
-                                }
                                 let registered = match self
                                     .approval_coordinator()
                                     .register(
@@ -669,6 +620,7 @@ impl GatewayChannel {
                                         ChannelApprovalKind::Patch,
                                         approval_capabilities,
                                         ApprovalRequestMetadata {
+                                            turn_id: req.turn_id.clone(),
                                             agent_id: approval_agent_id.clone(),
                                             policy_fingerprint: policy_fingerprint.clone(),
                                             cwd: approval_cwd.clone(),
@@ -699,12 +651,7 @@ impl GatewayChannel {
                                 };
                                 let request_id = registered.request_id.clone();
                                 invocation_approval_ids.push(request_id.clone());
-                                pending_approval = Some(PendingApproval {
-                                    core_id: approval_id,
-                                    request_id: Some(request_id.clone()),
-                                    kind: PendingApprovalKind::Patch,
-                                    summary: format!("patch approval {request_id}"),
-                                });
+                                waiting_for_approval = true;
                                 if let Some(ref mut notify) = on_approval {
                                     let files = &registered.envelope.redacted_summary;
                                     let reason = registered
@@ -737,19 +684,10 @@ impl GatewayChannel {
                     }
                     Err(_) => {
                         // Timeout.
-                        if let Some(pending) = pending_approval.take() {
-                            warn!(
-                                session_id = %session_id,
-                                pending_approval = %pending.summary,
-                                "agent invocation timed out while waiting for approval"
-                            );
-                            if let Some(request_id) = pending.request_id.as_deref() {
-                                self.approval_coordinator().remove(request_id).await;
-                            }
-                            let _ = session.submit(pending.abort_op()).await;
+                        if waiting_for_approval {
+                            // The common error path interrupts this turn and revokes all its requests.
                             return Err(anyhow::anyhow!(
-                                "agent invocation timed out while waiting for {}",
-                                pending.summary
+                                "agent invocation timed out while waiting for approval"
                             ));
                         }
                         warn!(session_id = %session_id, "agent invocation timed out");
@@ -760,12 +698,6 @@ impl GatewayChannel {
                 }
             }
 
-            if let Some(pending) = pending_approval.take() {
-                if let Some(request_id) = pending.request_id.as_deref() {
-                    self.approval_coordinator().remove(request_id).await;
-                }
-                let _ = session.submit(pending.abort_op()).await;
-            }
             remove_invocation_approvals(self.approval_coordinator(), &invocation_approval_ids)
                 .await;
 
@@ -1778,6 +1710,7 @@ mod tests {
                         ChannelApprovalKind::Patch,
                         ApprovalClientCapabilities::interactive(),
                         ApprovalRequestMetadata {
+                            turn_id: turn_id.to_owned(),
                             agent_id: "test-agent".to_owned(),
                             policy_fingerprint: "policy".to_owned(),
                             cwd: home.path().to_path_buf(),

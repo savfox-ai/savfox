@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
+use savfox_protocol::approvals::ExecPolicyAmendment;
 use savfox_protocol::dynamic_tools::DynamicToolResponse;
 use savfox_protocol::models::ResponseInputItem;
 use savfox_protocol::request_user_input::RequestUserInputResponse;
@@ -63,10 +64,19 @@ impl ActiveTurn {
     }
 }
 
+pub(crate) struct PendingApproval {
+    pub(crate) turn_id: String,
+    pub(crate) patch: bool,
+    pub(crate) amendment: Option<ExecPolicyAmendment>,
+    pub(crate) sender: oneshot::Sender<ReviewDecision>,
+}
+
 /// Mutable state for a single turn.
 #[derive(Default)]
 pub(crate) struct TurnState {
-    pending_approvals: HashMap<String, oneshot::Sender<ReviewDecision>>,
+    pending_approvals: HashMap<String, PendingApproval>,
+    approval_issued: bool,
+    input_issued: bool,
     pending_user_input: HashMap<String, oneshot::Sender<RequestUserInputResponse>>,
     pending_dynamic_tools: HashMap<String, oneshot::Sender<DynamicToolResponse>>,
     pending_input: Vec<ResponseInputItem>,
@@ -75,31 +85,48 @@ pub(crate) struct TurnState {
 impl TurnState {
     pub(crate) fn insert_pending_approval(
         &mut self,
-        key: String,
-        tx: oneshot::Sender<ReviewDecision>,
-    ) -> Option<oneshot::Sender<ReviewDecision>> {
-        self.pending_approvals.insert(key, tx)
-    }
-
-    pub(crate) fn remove_pending_approval(
-        &mut self,
-        key: &str,
-    ) -> Option<oneshot::Sender<ReviewDecision>> {
-        self.pending_approvals.remove(key)
-    }
-
-    pub(crate) fn pending_approval_key_if_unambiguous(&self) -> Option<String> {
-        let mut keys = self.pending_approvals.keys();
-        let first = keys.next()?.clone();
-        if keys.next().is_some() {
-            None
+        approval: PendingApproval,
+        escalation: bool,
+    ) -> String {
+        self.pending_approvals.retain(|_, p| !p.sender.is_closed());
+        // Keep the original turn key for the first ordinary prompt only.
+        // Never reuse it after a reply, withdrawal or sandbox escalation.
+        let id = if escalation {
+            format!("retry-{}", uuid::Uuid::new_v4())
+        } else if self.approval_issued {
+            uuid::Uuid::new_v4().to_string()
         } else {
-            Some(first)
-        }
+            approval.turn_id.clone()
+        };
+        self.approval_issued = true;
+        self.pending_approvals.insert(id.clone(), approval);
+        id
     }
 
-    pub(crate) fn has_pending_approval(&self, key: &str) -> bool {
-        self.pending_approvals.contains_key(key)
+    pub(crate) fn claim_approval(&mut self, id: &str, patch: bool) -> Option<PendingApproval> {
+        if self.pending_approvals.get(id)?.patch != patch {
+            return None;
+        }
+        self.pending_approvals
+            .remove(id)
+            .filter(|p| !p.sender.is_closed())
+    }
+
+    pub(crate) fn textual_approval(&self, target: Option<&str>) -> Option<(String, bool)> {
+        let mut live = self
+            .pending_approvals
+            .iter()
+            .filter(|(_, p)| !p.sender.is_closed());
+        let (id, pending) = if let Some(key) = target {
+            live.find(|(id, _)| id.as_str() == key)?
+        } else {
+            let (id, p) = live.next()?;
+            if live.next().is_some() || id != &p.turn_id {
+                return None;
+            }
+            (id, p)
+        };
+        Some((id.clone(), pending.patch))
     }
 
     pub(crate) fn clear_pending(&mut self) {
@@ -113,8 +140,16 @@ impl TurnState {
         &mut self,
         key: String,
         tx: oneshot::Sender<RequestUserInputResponse>,
-    ) -> Option<oneshot::Sender<RequestUserInputResponse>> {
-        self.pending_user_input.insert(key, tx)
+    ) -> String {
+        self.pending_user_input.retain(|_, tx| !tx.is_closed());
+        let id = if self.input_issued {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            key
+        };
+        self.input_issued = true;
+        self.pending_user_input.insert(id.clone(), tx);
+        id
     }
 
     pub(crate) fn remove_pending_user_input(
@@ -163,5 +198,73 @@ impl ActiveTurn {
     pub(crate) async fn clear_pending(&self) {
         let mut ts = self.turn_state.lock().await;
         ts.clear_pending();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn register(
+        state: &mut TurnState,
+        patch: bool,
+        escalation: bool,
+    ) -> (String, oneshot::Receiver<ReviewDecision>) {
+        let (sender, rx) = oneshot::channel();
+        let pending = PendingApproval {
+            turn_id: "turn".to_owned(),
+            patch,
+            amendment: None,
+            sender,
+        };
+        (state.insert_pending_approval(pending, escalation), rx)
+    }
+
+    #[test]
+    fn parallel_prompts_accept_only_their_own_live_reply() {
+        let mut state = TurnState::default();
+        let (first, mut a) = register(&mut state, false, false);
+        let (second, mut b) = register(&mut state, false, false);
+        let (patch, mut c) = register(&mut state, true, false);
+        assert!(state.textual_approval(None).is_none());
+        assert!(state.claim_approval(&patch, false).is_none());
+        for (id, is_patch, answer) in [
+            (&second, false, ReviewDecision::Denied),
+            (&patch, true, ReviewDecision::Approved),
+            (&first, false, ReviewDecision::ApprovedForSession),
+        ] {
+            state
+                .claim_approval(id, is_patch)
+                .expect("live")
+                .sender
+                .send(answer)
+                .expect("deliver");
+            assert!(state.claim_approval(id, is_patch).is_none());
+        }
+        assert_eq!(a.try_recv(), Ok(ReviewDecision::ApprovedForSession));
+        assert_eq!(b.try_recv(), Ok(ReviewDecision::Denied));
+        assert_eq!(c.try_recv(), Ok(ReviewDecision::Approved));
+        let (retry, receiver) = register(&mut state, false, true);
+        assert_ne!(first, retry);
+        assert!(state.claim_approval(&first, false).is_none());
+        assert!(state.textual_approval(None).is_none());
+        assert!(state.textual_approval(Some(&retry)).is_some());
+        drop(receiver);
+        assert!(state.claim_approval(&retry, false).is_none());
+    }
+
+    #[test]
+    fn parallel_user_questions_are_independent() {
+        let mut state = TurnState::default();
+        let (a, _a) = oneshot::channel();
+        let (b, _b) = oneshot::channel();
+        let first = state.insert_pending_user_input("turn".into(), a);
+        let second = state.insert_pending_user_input("turn".into(), b);
+        assert_ne!(first, second);
+        assert!(state.remove_pending_user_input(&second).is_some());
+        assert!(state.remove_pending_user_input(&second).is_none());
+        assert!(state.remove_pending_user_input(&first).is_some());
     }
 }

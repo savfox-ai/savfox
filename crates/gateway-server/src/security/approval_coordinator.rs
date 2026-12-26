@@ -99,6 +99,7 @@ pub(crate) enum ChannelApprovalKind {
 }
 
 pub(crate) struct ApprovalRequestMetadata {
+    pub(crate) turn_id: String,
     pub(crate) agent_id: String,
     pub(crate) policy_fingerprint: String,
     pub(crate) cwd: PathBuf,
@@ -377,7 +378,7 @@ impl ApprovalCoordinator {
             ApprovalDecisionKind::Deny,
             ApprovalDecisionKind::Abort,
         ];
-        if capabilities.supports_session_grants {
+        if capabilities.supports_session_grants && !core_approval_id.starts_with("retry-") {
             available_decisions.insert(1, ApprovalDecisionKind::ApproveSession);
         }
         if capabilities.supports_persisted_rules
@@ -407,10 +408,7 @@ impl ApprovalCoordinator {
             peer_id: Some(scope.peer_id.clone()),
             logical_session_id: scope.logical_session_id.clone(),
             core_session_id: core_session_id.to_string(),
-            // Core does not currently expose a separate turn id on approval
-            // events. The approval operation id is the exact per-session
-            // correlation key and is persisted in this compatibility field.
-            turn_id: core_approval_id.clone(),
+            turn_id: metadata.turn_id,
             environment_id: None,
             cwd: metadata.cwd,
             redacted_summary,
@@ -446,12 +444,13 @@ impl ApprovalCoordinator {
     ) -> PendingChannelApproval {
         let pending = self
             .register_with_ttl(
-                core_approval_id,
+                core_approval_id.clone(),
                 core_session_id,
                 scope,
                 kind,
                 capabilities,
                 ApprovalRequestMetadata {
+                    turn_id: core_approval_id,
                     agent_id: "test-agent".to_owned(),
                     policy_fingerprint: "test-policy".to_owned(),
                     cwd: PathBuf::from("."),
