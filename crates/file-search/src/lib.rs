@@ -97,8 +97,8 @@ pub trait SessionReporter: Send + Sync + 'static {
     /// Called when the debounced top-N changes.
     fn on_update(&self, snapshot: &FileSearchSnapshot);
 
-    /// Called when the session becomes idle or is cancelled. Guaranteed to be called at least once
-    /// per update_query.
+    /// Called when the session becomes idle or is cancelled. Consecutive updates
+    /// may share a completion when an older query has been superseded.
     fn on_complete(&self);
 }
 
@@ -109,10 +109,7 @@ pub struct FileSearchSession {
 impl FileSearchSession {
     /// Update the query. This should be cheap relative to re-walking.
     pub fn update_query(&self, pattern_text: &str) {
-        let _ = self
-            .inner
-            .work_tx
-            .send(WorkSignal::QueryUpdated(pattern_text.to_string()));
+        self.inner.pending.update(pattern_text, &self.inner.work_tx);
     }
 }
 
@@ -179,6 +176,7 @@ fn create_session_inner(
         cancelled: cancelled.clone(),
         shutdown: Arc::new(AtomicBool::new(false)),
         reporter,
+        pending: PendingQuery::default(),
         work_tx: work_tx.clone(),
     });
 
@@ -332,11 +330,38 @@ struct SessionInner {
     cancelled: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
     reporter: Arc<dyn SessionReporter>,
+    pending: PendingQuery,
     work_tx: Sender<WorkSignal>,
 }
 
+// An occupied slot owns exactly one wake-up, either queued or already
+// received. Taking the value re-arms the producer under the same lock.
+#[derive(Default)]
+struct PendingQuery(Mutex<Option<String>>);
+
+impl PendingQuery {
+    fn update(&self, query: &str, tx: &Sender<WorkSignal>) {
+        let mut slot = self.0.lock().expect("pending query");
+        if let Some(text) = slot.as_mut() {
+            text.clear();
+            text.push_str(query);
+        } else {
+            *slot = Some(query.to_owned());
+            let _ = tx.send(WorkSignal::QueryUpdated);
+        }
+    }
+
+    fn take(&self) -> String {
+        self.0
+            .lock()
+            .expect("pending query")
+            .take()
+            .expect("one value per wake-up")
+    }
+}
+
 enum WorkSignal {
-    QueryUpdated(String),
+    QueryUpdated,
     NucleoNotify,
     WalkComplete,
     Shutdown,
@@ -474,7 +499,8 @@ fn matcher_worker(
                     break;
                 };
                 match signal {
-                    WorkSignal::QueryUpdated(query) => {
+                    WorkSignal::QueryUpdated => {
+                        let query = inner.pending.take();
                         let append = query.starts_with(&last_query);
                         nucleo.pattern.reparse(
                             0,
@@ -772,6 +798,41 @@ mod tests {
         assert!(completed);
         let updates = reporter.updates();
         assert!(updates.iter().any(|snapshot| !snapshot.walk_complete));
+    }
+
+    #[test]
+    fn burst_keeps_one_latest_query_and_preserves_control_signals() {
+        let pending = PendingQuery::default();
+        let (tx, rx) = unbounded();
+        for i in 0..10_000 {
+            pending.update(&format!("typed-{i}"), &tx);
+        }
+        tx.send(WorkSignal::WalkComplete).unwrap();
+        assert_eq!(rx.len(), 2);
+        assert!(matches!(rx.recv(), Ok(WorkSignal::QueryUpdated)));
+        pending.update("type", &tx);
+        assert_eq!(pending.take(), "type");
+        pending.update("", &tx);
+        tx.send(WorkSignal::Shutdown).unwrap();
+        assert!(matches!(rx.recv(), Ok(WorkSignal::WalkComplete)));
+        assert!(matches!(rx.recv(), Ok(WorkSignal::QueryUpdated)));
+        assert_eq!(pending.take(), "");
+        assert!(matches!(rx.recv(), Ok(WorkSignal::Shutdown)));
+        assert!(rx.is_empty());
+    }
+
+    #[test]
+    fn burst_followed_by_backspace_reports_last_query() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("alpha.txt"), "alpha").unwrap();
+        let reporter = Arc::new(RecordingReporter::default());
+        let session = create_session(dir.path(), FileSearchOptions::default(), reporter.clone())
+            .expect("session");
+        for i in 0..10_000 {
+            session.update_query(&format!("alpha-{i}"));
+        }
+        session.update_query("alpha");
+        assert!(reporter.wait_for_query_matches("alpha", Duration::from_secs(5)));
     }
 
     #[test]
