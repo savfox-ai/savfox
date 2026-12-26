@@ -144,6 +144,8 @@ pub(super) fn render(
         if new_state.busy.get() {
             return;
         }
+        new_state.history.advance();
+        set(new_state.history_busy, false);
         set(new_state.session, String::new());
         set(new_state.messages, Vec::new());
         set(new_state.prompt, String::new());

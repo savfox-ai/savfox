@@ -2183,9 +2183,8 @@ mod tests {
 
     use super::{
         codex_app_server_args, codex_extra_args, detail_terminal_delegate_fields,
-        json_terminal_delegate_fields, json_terminal_permission_fields,
-        json_terminal_workspace_fields, model_option_label, model_select_value,
-        terminal_delegate_payload,
+        json_terminal_delegate_fields, json_terminal_workspace_fields, model_option_label,
+        model_select_value, terminal_delegate_payload,
     };
     use crate::api::types::{AgentTerminalDelegateConfig, AvailableModel};
 
