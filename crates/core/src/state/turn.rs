@@ -8,6 +8,7 @@ use savfox_protocol::approvals::ExecPolicyAmendment;
 use savfox_protocol::dynamic_tools::DynamicToolResponse;
 use savfox_protocol::models::ResponseInputItem;
 use savfox_protocol::request_user_input::RequestUserInputResponse;
+use savfox_protocol::user_input::UserInput;
 use tokio::sync::{Mutex, Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
@@ -39,6 +40,9 @@ pub(crate) enum TaskKind {
 }
 
 pub(crate) struct RunningTask {
+    pub(crate) input_write:
+        Option<futures::future::Shared<futures::future::BoxFuture<'static, ()>>>,
+    pub(crate) opening_input: Option<Vec<UserInput>>,
     pub(crate) done: Arc<Notify>,
     pub(crate) kind: TaskKind,
     pub(crate) task: Arc<dyn SessionTask>,
@@ -79,7 +83,12 @@ pub(crate) struct TurnState {
     input_issued: bool,
     pending_user_input: HashMap<String, oneshot::Sender<RequestUserInputResponse>>,
     pending_dynamic_tools: HashMap<String, oneshot::Sender<DynamicToolResponse>>,
-    pending_input: Vec<ResponseInputItem>,
+    pending_input: Vec<PendingInput>,
+}
+
+enum PendingInput {
+    Accepted(ResponseInputItem),
+    ToolContext(ResponseInputItem),
 }
 
 impl TurnState {
@@ -133,7 +142,6 @@ impl TurnState {
         self.pending_approvals.clear();
         self.pending_user_input.clear();
         self.pending_dynamic_tools.clear();
-        self.pending_input.clear();
     }
 
     pub(crate) fn insert_pending_user_input(
@@ -174,18 +182,25 @@ impl TurnState {
         self.pending_dynamic_tools.remove(key)
     }
 
-    pub(crate) fn push_pending_input(&mut self, input: ResponseInputItem) {
-        self.pending_input.push(input);
+    pub(crate) fn push_accepted_input(&mut self, input: ResponseInputItem) {
+        self.pending_input.push(PendingInput::Accepted(input));
     }
 
-    pub(crate) fn take_pending_input(&mut self) -> Vec<ResponseInputItem> {
-        if self.pending_input.is_empty() {
-            Vec::with_capacity(0)
-        } else {
-            let mut ret = Vec::new();
-            std::mem::swap(&mut ret, &mut self.pending_input);
-            ret
-        }
+    pub(crate) fn push_tool_context(&mut self, input: ResponseInputItem) {
+        self.pending_input.push(PendingInput::ToolContext(input));
+    }
+
+    pub(crate) fn take_pending_input(
+        &mut self,
+        include_tool_context: bool,
+    ) -> Vec<ResponseInputItem> {
+        self.pending_input
+            .drain(..)
+            .filter_map(|pending| match pending {
+                PendingInput::Accepted(item) => Some(item),
+                PendingInput::ToolContext(item) => include_tool_context.then_some(item),
+            })
+            .collect()
     }
 
     pub(crate) fn has_pending_input(&self) -> bool {
@@ -194,10 +209,11 @@ impl TurnState {
 }
 
 impl ActiveTurn {
-    /// Clear any pending approvals and input buffered for the current turn.
-    pub(crate) async fn clear_pending(&self) {
+    /// Detach accepted messages exactly once and discard transient tool context.
+    pub(crate) async fn take_interrupted_input(&self) -> Vec<ResponseInputItem> {
         let mut ts = self.turn_state.lock().await;
         ts.clear_pending();
+        ts.take_pending_input(false)
     }
 }
 

@@ -11,3 +11,7 @@ Core combines adjacent compatible streaming deltas up to 16 KiB. Each session bu
 The app-server `turn/interrupt` request uses `sessionId` and `turnId`. It cancels only that active turn. The `{}` response acknowledges cancellation cleanup, and `turn/completed` reports `status: "interrupted"`. If the turn is already complete, absent, or replaced, the server returns an invalid-request error (`-32600`) promptly and preserves the current turn. Clients must handle this normal completion/cancellation race.
 
 The app server associates errors and in-progress file changes with the originating turn, including when a previous turn completes late. When the gateway resumes an external Codex thread, it checks the returned thread ID before saving the binding or sending input.
+
+## Interrupted input
+
+If a turn is interrupted during preparation or before it consumes a follow-up message, accepted user messages stay in conversation history. Temporary context queued by tools is discarded. Restoring history does not automatically execute the interrupted request.

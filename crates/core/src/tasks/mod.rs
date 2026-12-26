@@ -13,7 +13,7 @@ pub(crate) use compact::CompactTask;
 pub(crate) use ghost_snapshot::GhostSnapshotTask;
 pub(crate) use regular::RegularTask;
 pub(crate) use review::ReviewTask;
-use savfox_protocol::models::{ContentItem, ResponseItem};
+use savfox_protocol::models::{ContentItem, ResponseInputItem, ResponseItem};
 use savfox_protocol::protocol::RolloutItem;
 use savfox_protocol::user_input::UserInput;
 use tokio::select;
@@ -118,6 +118,7 @@ impl Session {
 
         let task: Arc<dyn SessionTask> = Arc::new(task);
         let task_kind = task.kind();
+        let opening_input = (task_kind == TaskKind::Regular).then(|| input.clone());
 
         let cancellation_token = CancellationToken::new();
         let done = Arc::new(Notify::new());
@@ -167,6 +168,8 @@ impl Session {
             .ok();
 
         let running_task = RunningTask {
+            input_write: None,
+            opening_input,
             done,
             handle: Arc::new(AbortOnDropHandle::new(handle)),
             kind: task_kind,
@@ -180,8 +183,9 @@ impl Session {
     }
 
     pub async fn abort_all_tasks(self: &Arc<Self>, reason: TurnAbortReason) {
-        for task in self.take_all_running_tasks().await {
-            self.handle_task_abort(task, reason.clone()).await;
+        let turn = self.active_turn.lock().await.take();
+        if let Some(turn) = turn {
+            self.abort_detached_turn(turn, reason).await;
         }
         self.close_unified_exec_processes().await;
     }
@@ -189,7 +193,7 @@ impl Session {
     /// Runs on the submission coordinator, which prevents another submission
     /// from starting a new turn until cancellation and process cleanup finish.
     pub(crate) async fn interrupt_turn(self: &Arc<Self>, turn_id: &str) -> bool {
-        let tasks = {
+        let turn = {
             let mut active = self.active_turn.lock().await;
             if !active
                 .as_ref()
@@ -197,16 +201,13 @@ impl Session {
             {
                 return false;
             }
-            let Some(mut turn) = active.take() else {
+            let Some(turn) = active.take() else {
                 return false;
             };
-            turn.clear_pending().await;
-            turn.drain_tasks()
+            turn
         };
-        for task in tasks {
-            self.handle_task_abort(task, TurnAbortReason::Interrupted)
-                .await;
-        }
+        self.abort_detached_turn(turn, TurnAbortReason::Interrupted)
+            .await;
         self.close_unified_exec_processes().await;
         true
     }
@@ -222,10 +223,28 @@ impl Session {
         let Some(at) = active.as_mut() else {
             return;
         };
+        if !at
+            .tasks
+            .get(&turn_context.sub_id)
+            .is_some_and(|task| Arc::ptr_eq(&task.turn_context, &turn_context))
+        {
+            return;
+        }
         let Some(finished_task) = at.remove_task(&turn_context.sub_id) else {
             return;
         };
+        // A submission can still reach the queue after the final model event
+        // while the task is flushing. Preserve those messages on normal exit too.
         let should_close_processes = at.tasks.is_empty();
+        let late = if should_close_processes {
+            at.take_interrupted_input()
+                .await
+                .into_iter()
+                .map(ResponseItem::from)
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         if should_close_processes {
             // Keep the turn locked until its processes are gone: a new turn
             // must not start before this session-wide process cleanup finishes.
@@ -235,6 +254,10 @@ impl Session {
             *active = None;
         }
         drop(active);
+        if !late.is_empty() {
+            self.record_conversation_items(&turn_context, &late).await;
+            self.flush_rollout().await;
+        }
         let event = EventMsg::TurnComplete(TurnCompleteEvent { last_agent_message });
         self.send_event(turn_context.as_ref(), event).await;
         // The RunningTask owns this task's AbortOnDropHandle. Keep it alive
@@ -250,15 +273,11 @@ impl Session {
         *active = Some(turn);
     }
 
-    async fn take_all_running_tasks(&self) -> Vec<RunningTask> {
-        let mut active = self.active_turn.lock().await;
-        match active.take() {
-            Some(mut at) => {
-                at.clear_pending().await;
-
-                at.drain_tasks()
-            }
-            None => Vec::new(),
+    async fn abort_detached_turn(self: &Arc<Self>, mut turn: ActiveTurn, reason: TurnAbortReason) {
+        let mut pending = turn.take_interrupted_input().await;
+        for task in turn.drain_tasks() {
+            self.handle_task_abort(task, reason.clone(), std::mem::take(&mut pending))
+                .await;
         }
     }
 
@@ -269,7 +288,12 @@ impl Session {
             .await;
     }
 
-    async fn handle_task_abort(self: &Arc<Self>, task: RunningTask, reason: TurnAbortReason) {
+    async fn handle_task_abort(
+        self: &Arc<Self>,
+        task: RunningTask,
+        reason: TurnAbortReason,
+        pending: Vec<ResponseInputItem>,
+    ) {
         let sub_id = task.turn_context.sub_id.clone();
         if task.cancellation_token.is_cancelled() {
             return;
@@ -289,12 +313,24 @@ impl Session {
         }
 
         task.handle.abort();
+        if let Some(write) = task.input_write {
+            // Resume the same write if forced cancellation dropped its first waiter.
+            write.await;
+        }
 
         let session_ctx = Arc::new(SessionTaskContext::new(Arc::clone(self)));
         session_task
             .abort(session_ctx, Arc::clone(&task.turn_context))
             .await;
 
+        let mut retained: Vec<ResponseItem> = task
+            .opening_input
+            .filter(|items| !items.is_empty())
+            .map(crate::input::prepare_user_input)
+            .into_iter()
+            .chain(pending)
+            .map(ResponseItem::from)
+            .collect();
         if reason == TurnAbortReason::Interrupted {
             let marker = ResponseItem::Message {
                 id: None,
@@ -307,12 +343,16 @@ impl Session {
                 end_turn: None,
                 phase: None,
             };
-            self.record_into_history(std::slice::from_ref(&marker), task.turn_context.as_ref())
+            retained.push(marker);
+        }
+        if !retained.is_empty() {
+            self.record_into_history(&retained, task.turn_context.as_ref())
                 .await;
-            self.persist_rollout_items(&[RolloutItem::ResponseItem(marker)])
-                .await;
-            // Ensure the marker is durably visible before emitting TurnAborted: some clients
-            // synchronously re-read the rollout on receipt of the abort event.
+            let items = retained
+                .into_iter()
+                .map(RolloutItem::ResponseItem)
+                .collect::<Vec<_>>();
+            self.persist_rollout_items(&items).await;
             self.flush_rollout().await;
         }
 

@@ -883,7 +883,7 @@ impl Session {
         match active.as_mut() {
             Some(at) => {
                 let mut ts = at.turn_state.lock().await;
-                ts.push_pending_input(crate::input::prepare_user_input(input));
+                ts.push_accepted_input(crate::input::prepare_user_input(input));
                 Ok(())
             }
             None => Err(input),
@@ -900,22 +900,11 @@ impl Session {
             Some(at) => {
                 let mut ts = at.turn_state.lock().await;
                 for item in input {
-                    ts.push_pending_input(item);
+                    ts.push_tool_context(item);
                 }
                 Ok(())
             }
             None => Err(input),
-        }
-    }
-
-    pub async fn get_pending_input(&self) -> Vec<ResponseInputItem> {
-        let mut active = self.active_turn.lock().await;
-        match active.as_mut() {
-            Some(at) => {
-                let mut ts = at.turn_state.lock().await;
-                ts.take_pending_input()
-            }
-            None => Vec::with_capacity(0),
         }
     }
 
@@ -2329,6 +2318,81 @@ mod tests {
         }
         // No extra events should be emitted after an abort.
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn interruption_finishes_an_input_write_abandoned_after_dequeue() {
+        let (session, tc, _rx) = make_session_and_context_with_rx().await;
+        session
+            .spawn_task(
+                tc.clone(),
+                vec![UserInput::Text {
+                    text: "claimed-marker".into(),
+                    text_elements: vec![],
+                }],
+                NeverEndingTask {
+                    kind: TaskKind::Regular,
+                    listen_to_cancellation_token: true,
+                },
+            )
+            .await;
+        let state = session.state.lock().await;
+        {
+            let mut write = Box::pin(session.record_turn_input(&tc, true));
+            assert!(futures::poll!(&mut write).is_pending());
+            assert!(
+                session.active_turn.lock().await.as_ref().unwrap().tasks[&tc.sub_id]
+                    .input_write
+                    .is_some()
+            );
+        }
+        drop(state);
+        assert!(session.interrupt_turn(&tc.sub_id).await);
+        let history = session.clone_history().await;
+        let body = serde_json::to_string(history.raw_items()).unwrap();
+        assert_eq!(body.matches("claimed-marker").count(), 1);
+        assert!(body.find("claimed-marker") < body.find("turn_aborted"));
+    }
+
+    #[tokio::test]
+    async fn restore_queued_messages_once_without_transient_tool_context() {
+        let (session, tc, rx) = make_session_and_context_with_rx().await;
+        let text = |s: &str| {
+            vec![UserInput::Text {
+                text: s.into(),
+                text_elements: vec![],
+            }]
+        };
+        session
+            .spawn_task(
+                tc.clone(),
+                text("opening-marker"),
+                NeverEndingTask {
+                    kind: TaskKind::Regular,
+                    listen_to_cancellation_token: true,
+                },
+            )
+            .await;
+        session.inject_input(text("accepted-marker")).await.unwrap();
+        session
+            .inject_response_items(vec![crate::input::prepare_user_input(text(
+                "transient-marker",
+            ))])
+            .await
+            .unwrap();
+        assert!(session.interrupt_turn(&tc.sub_id).await);
+        assert!(matches!(
+            rx.recv().await.unwrap().msg,
+            EventMsg::TurnAborted(_)
+        ));
+        assert!(!session.interrupt_turn(&tc.sub_id).await);
+        let history = session.clone_history().await;
+        let body = serde_json::to_string(history.raw_items()).unwrap();
+        assert_eq!(body.matches("opening-marker").count(), 1);
+        assert_eq!(body.matches("accepted-marker").count(), 1);
+        assert!(!body.contains("transient-marker"));
+        assert!(body.find("opening-marker") < body.find("accepted-marker"));
+        assert!(body.find("accepted-marker") < body.find("turn_aborted"));
     }
 
     #[tokio::test]
