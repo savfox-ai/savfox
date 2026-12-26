@@ -60,13 +60,13 @@ impl Approval {
 /// Sends messages to the client and manages request callbacks.
 pub(crate) struct OutgoingMessageSender {
     next_request_id: AtomicI64,
-    sender: mpsc::UnboundedSender<OutgoingMessage>,
+    sender: mpsc::Sender<OutgoingMessage>,
     // None permanently closes registration when the input stream ends.
     callbacks: Mutex<Option<Callbacks>>,
 }
 
 impl OutgoingMessageSender {
-    pub(crate) fn new(sender: mpsc::UnboundedSender<OutgoingMessage>) -> Self {
+    pub(crate) fn new(sender: mpsc::Sender<OutgoingMessage>) -> Self {
         Self {
             next_request_id: AtomicI64::new(0),
             sender,
@@ -104,7 +104,13 @@ impl OutgoingMessageSender {
             method: "elicitation/create".to_owned(),
             params: Some(params),
         };
-        if self.sender.send(OutgoingMessage::Request(request)).is_ok() {
+        // Never block callback resolution behind a stalled writer. A full
+        // queue denies the approval immediately without registering it.
+        if self
+            .sender
+            .try_send(OutgoingMessage::Request(request))
+            .is_ok()
+        {
             callbacks.insert(id, Callback { parent, sender });
         }
         approval
@@ -156,7 +162,7 @@ impl OutgoingMessageSender {
         }
 
         let outgoing_message = OutgoingMessage::Response(OutgoingResponse { id, result });
-        let _ = self.sender.send(outgoing_message);
+        let _ = self.sender.send(outgoing_message).await;
     }
 
     /// This is used with the MCP server, but not the more general JSON-RPC app
@@ -182,19 +188,19 @@ impl OutgoingMessageSender {
 
         self.send_notification(OutgoingNotification {
             method: "savfox/event".to_owned(),
-            params: Some(params.clone()),
+            params: Some(params),
         })
         .await;
     }
 
     pub(crate) async fn send_notification(&self, notification: OutgoingNotification) {
         let outgoing_message = OutgoingMessage::Notification(notification);
-        let _ = self.sender.send(outgoing_message);
+        let _ = self.sender.send(outgoing_message).await;
     }
 
     pub(crate) async fn send_error(&self, id: RequestId, error: ErrorData) {
         let outgoing_message = OutgoingMessage::Error(OutgoingError { id, error });
-        let _ = self.sender.send(outgoing_message);
+        let _ = self.sender.send(outgoing_message).await;
     }
 }
 
@@ -299,11 +305,8 @@ mod tests {
 
     use super::*;
 
-    fn approval_fixture() -> (
-        Arc<OutgoingMessageSender>,
-        mpsc::UnboundedReceiver<OutgoingMessage>,
-    ) {
-        let (sender, receiver) = mpsc::unbounded_channel();
+    fn approval_fixture() -> (Arc<OutgoingMessageSender>, mpsc::Receiver<OutgoingMessage>) {
+        let (sender, receiver) = mpsc::channel(8);
         (Arc::new(OutgoingMessageSender::new(sender)), receiver)
     }
 
@@ -398,7 +401,7 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_response_omits_new_sdk_result_discriminator() {
-        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let (sender, mut receiver) = mpsc::channel(8);
         let outgoing = OutgoingMessageSender::new(sender);
         let response = rmcp::model::CallToolResult::structured(json!({"answer":42}));
         assert!(
@@ -439,27 +442,70 @@ mod tests {
 
     #[test]
     fn outgoing_notification_serializes_as_jsonrpc_notification() {
-        let msg: OutgoingJsonRpcMessage = OutgoingMessage::Notification(OutgoingNotification {
-            method: "notifications/initialized".to_owned(),
+        for params in [None, Some(json!(null)), Some(json!({"progress": 2}))] {
+            let msg: OutgoingJsonRpcMessage = OutgoingMessage::Notification(OutgoingNotification {
+                method: "notifications/initialized".to_owned(),
+                params: params.clone(),
+            })
+            .into();
+            let value = serde_json::to_value(msg).expect("message should serialize");
+            let obj = value.as_object().expect("json object");
+            assert_eq!(obj.get("jsonrpc"), Some(&json!("2.0")));
+            assert_eq!(obj.get("method"), Some(&json!("notifications/initialized")));
+            assert_eq!(obj.get("params"), params.as_ref());
+            assert!(obj.get("notification").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_writer_bounds_output_preserves_order_and_denies_unsent_approvals() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let outgoing = Arc::new(OutgoingMessageSender::new(tx));
+        let notification = || OutgoingNotification {
+            method: "savfox/event".to_owned(),
             params: None,
-        })
-        .into();
-
-        let value = serde_json::to_value(msg).expect("message should serialize");
-        let obj = value.as_object().expect("json object");
-
-        assert_eq!(obj.get("jsonrpc"), Some(&json!("2.0")));
-        assert_eq!(obj.get("method"), Some(&json!("notifications/initialized")));
-        assert_eq!(obj.get("params"), Some(&serde_json::Value::Null));
-        assert!(
-            obj.get("notification").is_none(),
-            "rmcp notification must flatten to JSON-RPC method/params"
+        };
+        outgoing.send_notification(notification()).await;
+        let approval = outgoing.request_approval(RequestId::Number(9), Ok(json!({})));
+        assert!(outgoing.callbacks().as_ref().unwrap().is_empty());
+        assert_eq!(
+            approval.wait(Duration::from_secs(1)).await,
+            ReviewDecision::Denied
         );
+
+        let response = outgoing.send_response(RequestId::Number(9), ());
+        tokio::pin!(response);
+        tokio::select! {
+            biased;
+            () = &mut response => panic!("full queue accepted response"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert!(matches!(
+            rx.recv().await,
+            Some(OutgoingMessage::Notification(_))
+        ));
+        response.await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(OutgoingMessage::Response(_))
+        ));
+        outgoing.send_notification(notification()).await;
+        let blocked = outgoing.send_notification(notification());
+        tokio::pin!(blocked);
+        tokio::select! {
+            biased;
+            () = &mut blocked => panic!("full queue accepted notification"),
+            _ = tokio::task::yield_now() => {}
+        }
+        drop(rx);
+        tokio::time::timeout(Duration::from_secs(1), blocked)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
     async fn test_send_event_as_notification() -> Result<()> {
-        let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<OutgoingMessage>();
+        let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<OutgoingMessage>(8);
         let outgoing_message_sender = OutgoingMessageSender::new(outgoing_tx);
 
         let session_id = SessionId::new();
@@ -502,7 +548,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_send_event_as_notification_with_meta() -> Result<()> {
-        let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<OutgoingMessage>();
+        let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<OutgoingMessage>(8);
         let outgoing_message_sender = OutgoingMessageSender::new(outgoing_tx);
 
         let conversation_id = SessionId::new();
@@ -567,7 +613,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_send_event_as_notification_with_meta_and_session_id() -> Result<()> {
-        let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<OutgoingMessage>();
+        let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<OutgoingMessage>(8);
         let outgoing_message_sender = OutgoingMessageSender::new(outgoing_tx);
 
         let session_id = SessionId::new();
