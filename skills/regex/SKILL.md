@@ -1,4 +1,4 @@
-﻿---
+---
 name: regex
 description: Find and transform text using regular expressions with grep and sed.
 version: "1.0.0"

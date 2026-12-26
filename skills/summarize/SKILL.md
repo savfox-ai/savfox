@@ -1,4 +1,4 @@
-﻿---
+---
 name: summarize
 description: "Summarize text content, documents, web pages, and code files"
 version: "1.0.0"

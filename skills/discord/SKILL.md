@@ -1,4 +1,4 @@
-﻿---
+---
 name: discord
 description: Manage Discord servers, channels, messages, and bot interactions.
 version: "1.0.0"

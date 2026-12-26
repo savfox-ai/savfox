@@ -1,4 +1,4 @@
-﻿---
+---
 name: apple-reminders
 description: Manage Apple Reminders on macOS using AppleScript.
 version: "1.0.0"

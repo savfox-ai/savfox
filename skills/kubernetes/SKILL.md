@@ -1,4 +1,4 @@
-﻿---
+---
 name: kubernetes
 description: Manage Kubernetes clusters and workloads with kubectl.
 version: "1.0.0"

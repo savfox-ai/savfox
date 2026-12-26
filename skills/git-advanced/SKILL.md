@@ -1,4 +1,4 @@
-﻿---
+---
 name: git-advanced
 description: Advanced git operations beyond basic commit/push workflows.
 version: "1.0.0"

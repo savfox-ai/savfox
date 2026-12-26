@@ -1,4 +1,4 @@
-﻿---
+---
 name: openai-image
 description: Generate, edit, and create variations of images using OpenAI DALL-E.
 version: "1.0.0"

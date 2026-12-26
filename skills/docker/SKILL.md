@@ -1,4 +1,4 @@
-﻿---
+---
 name: docker
 description: Manage Docker containers, images, and compose services.
 version: "1.0.0"

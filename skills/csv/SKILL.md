@@ -1,4 +1,4 @@
-﻿---
+---
 name: csv
 description: Process and analyze CSV files using csvkit, awk, and Python.
 version: "1.0.0"

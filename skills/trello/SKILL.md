@@ -1,4 +1,4 @@
-﻿---
+---
 name: trello
 description: Manage Trello boards, lists, and cards for project management.
 version: "1.0.0"

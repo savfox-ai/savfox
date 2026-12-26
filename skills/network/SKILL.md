@@ -1,4 +1,4 @@
-﻿---
+---
 name: network
 description: Network diagnostics, DNS lookups, and port scanning.
 version: "1.0.0"

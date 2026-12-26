@@ -530,9 +530,8 @@ mod tests {
         );
 
         let mut skills = load_skills(&cfg);
-        skills
-            .skills
-            .retain(|skill| skill.path.starts_with(&cfg.savfox_home));
+        let home = dunce::canonicalize(&cfg.savfox_home).expect("temporary skills directory");
+        skills.skills.retain(|skill| skill.path.starts_with(&home));
         let res = get_user_instructions(
             &cfg,
             skills.errors.is_empty().then_some(skills.skills.as_slice()),
@@ -561,9 +560,8 @@ mod tests {
         create_skill(cfg.savfox_home.clone(), "linting", "run clippy");
 
         let mut skills = load_skills(&cfg);
-        skills
-            .skills
-            .retain(|skill| skill.path.starts_with(&cfg.savfox_home));
+        let home = dunce::canonicalize(&cfg.savfox_home).expect("temporary skills directory");
+        skills.skills.retain(|skill| skill.path.starts_with(&home));
         let res = get_user_instructions(
             &cfg,
             skills.errors.is_empty().then_some(skills.skills.as_slice()),

@@ -1,4 +1,4 @@
-﻿---
+---
 name: playwright
 description: Browser automation and testing with Playwright.
 version: "1.0.0"

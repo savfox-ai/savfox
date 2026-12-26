@@ -752,6 +752,7 @@ fn resolve_color_str(value: Option<String>, field: &'static str) -> Option<Strin
 }
 
 fn extract_frontmatter(contents: &str) -> Option<String> {
+    let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
     let mut lines = contents.lines();
     if !matches!(lines.next(), Some(line) if line.trim() == "---") {
         return None;
@@ -793,6 +794,29 @@ mod tests {
     use crate::config_loader::{
         ConfigLayerEntry, ConfigLayerStack, ConfigRequirements, ConfigRequirementsToml,
     };
+
+    #[test]
+    fn skill_headers_allow_one_leading_bom_only() {
+        let valid = "\u{feff}---\r\nname: example\r\n---\r\nbody";
+        assert_eq!(extract_frontmatter(valid).as_deref(), Some("name: example"));
+        assert!(extract_frontmatter(&format!("\u{feff}{valid}")).is_none());
+        assert!(extract_frontmatter("---\nname: test\n---invalid").is_none());
+    }
+
+    #[test]
+    fn bundled_skills_load_with_unique_names() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let mut names = HashSet::new();
+        for dir in fs::read_dir(root).unwrap() {
+            let dir = dir.unwrap();
+            if dir.file_type().unwrap().is_dir() {
+                let skill =
+                    parse_skill_file(&dir.path().join("SKILL.md"), SkillScope::User).unwrap();
+                assert!(names.insert(skill.name));
+            }
+        }
+        assert!(!names.is_empty());
+    }
 
     const REPO_ROOT_CONFIG_DIR_NAME: &str = ".savfox";
 

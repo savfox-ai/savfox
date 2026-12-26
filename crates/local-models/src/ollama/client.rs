@@ -1,7 +1,6 @@
-use std::collections::VecDeque;
 use std::io;
 
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use semver::Version;
@@ -136,42 +135,7 @@ impl OllamaClient {
             )));
         }
 
-        let mut stream = resp.bytes_stream();
-        let mut buf = BytesMut::new();
-        let _pending: VecDeque<PullEvent> = VecDeque::new();
-
-        // Using an async stream adaptor backed by unfold-like manual loop.
-        let s = async_stream::stream! {
-            while let Some(chunk) = stream.next().await {
-                match chunk {
-                    Ok(bytes) => {
-                        buf.extend_from_slice(&bytes);
-                        while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
-                            let line = buf.split_to(pos + 1);
-                            if let Ok(text) = std::str::from_utf8(&line) {
-                                let text = text.trim();
-                                if text.is_empty() { continue; }
-                                if let Ok(value) = serde_json::from_str::<JsonValue>(text) {
-                                    for ev in pull_events_from_value(&value) { yield ev; }
-                                    if let Some(err_msg) = value.get("error").and_then(|e| e.as_str()) {
-                                        yield PullEvent::Error(err_msg.to_owned());
-                                        return;
-                                    }
-                                    if let Some(status) = value.get("status").and_then(|s| s.as_str())
-                                        && status == "success" { yield PullEvent::Success; return; }
-                                }
-                            }
-                        }
-                    }
-                    Err(_) => {
-                        // Connection error: end the stream.
-                        return;
-                    }
-                }
-            }
-        };
-
-        Ok(Box::pin(s))
+        Ok(pull_events(resp.bytes_stream()))
     }
 
     /// High-level helper to pull a model and drive a progress reporter.
@@ -219,11 +183,92 @@ impl OllamaClient {
     }
 }
 
+fn pull_events<E: std::fmt::Display + Send + 'static>(
+    stream: impl futures::Stream<Item = Result<Bytes, E>> + Send + 'static,
+) -> BoxStream<'static, PullEvent> {
+    const MAX_RECORD_LEN: usize = 1024 * 1024;
+    Box::pin(async_stream::stream! {
+        // Complete the last record only on clean EOF, including streams without a final LF.
+        let mut stream = Box::pin(stream.chain(futures::stream::iter([Ok(Bytes::from_static(b"\n"))])));
+        let mut line = BytesMut::new();
+        while let Some(chunk) = stream.next().await {
+            let bytes = match chunk {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    yield PullEvent::Error(format!("Ollama transport error: {error}"));
+                    return;
+                }
+            };
+            for fragment in bytes.split_inclusive(|b| *b == b'\n') {
+                if line.len() + fragment.len() > MAX_RECORD_LEN {
+                    yield PullEvent::Error("Ollama pull record too large".to_owned());
+                    return;
+                }
+                line.extend_from_slice(fragment);
+                if !fragment.ends_with(b"\n") { continue; }
+                let record = line.split();
+                if record.trim_ascii().is_empty() { continue; }
+                let value = match serde_json::from_slice::<JsonValue>(&record) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        yield PullEvent::Error(format!("Invalid Ollama pull record: {error}"));
+                        return;
+                    }
+                };
+                if let Some(message) = value.get("error").and_then(JsonValue::as_str) {
+                    yield PullEvent::Error(message.to_owned());
+                    return;
+                }
+                for event in pull_events_from_value(&value) {
+                    let done = matches!(event, PullEvent::Success);
+                    yield event;
+                    if done { return; }
+                }
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[tokio::test]
+    async fn pull_records_survive_fragmentation_and_clean_eof() {
+        for suffix in ["", "\n"] {
+            let data = format!("{{\"status\":\"下载\"}}\n{{\"status\":\"success\"}}{suffix}");
+            let parts = data
+                .into_bytes()
+                .into_iter()
+                .map(|b| Ok::<_, &str>(Bytes::from(vec![b])));
+            let events = pull_events(futures::stream::iter(parts))
+                .collect::<Vec<_>>()
+                .await;
+            assert!(matches!(
+                events.as_slice(),
+                [
+                    PullEvent::Status(_),
+                    PullEvent::Status(_),
+                    PullEvent::Success
+                ]
+            ));
+        }
+        let mut invalid = pull_events(futures::stream::iter([Ok::<_, &str>(Bytes::from_static(
+            b"{",
+        ))]));
+        assert!(
+            matches!(invalid.next().await, Some(PullEvent::Error(msg)) if msg.contains("Invalid"))
+        );
+        let mut broken = pull_events(futures::stream::iter([
+            Ok(Bytes::from_static(b"{")),
+            Err("reset"),
+        ]));
+        assert!(
+            matches!(broken.next().await, Some(PullEvent::Error(msg)) if msg.contains("transport"))
+        );
+    }
 
     // Happy-path tests using a mock HTTP server; skip if sandbox network is disabled.
     #[tokio::test]

@@ -1,4 +1,4 @@
-﻿---
+---
 name: rust
 description: Build, test, and manage Rust projects with Cargo.
 version: "1.0.0"

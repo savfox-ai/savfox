@@ -1,4 +1,4 @@
-﻿---
+---
 name: slack
 description: Send messages and manage Slack workspace channels, users, and integrations.
 version: "1.0.0"
