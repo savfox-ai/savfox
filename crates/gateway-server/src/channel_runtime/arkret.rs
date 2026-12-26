@@ -6154,13 +6154,11 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(request.device_id, None);
         assert_eq!(
-            request
-                .agent_verification_method
-                .as_ref()
-                .map(arkret::DidUrl::as_str),
-            Some(verification_method.as_str())
+            request.endpoint,
+            arkret::EndpointId::AgentRuntime {
+                verification_method: arkret::DidUrl::new(verification_method.clone()).unwrap(),
+            }
         );
         assert_eq!(
             request
