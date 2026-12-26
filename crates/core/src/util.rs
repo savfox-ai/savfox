@@ -49,14 +49,17 @@ pub(crate) fn stream_retry_delay(
     error: &crate::error::SavfoxError,
     retries: u64,
     limit: u64,
+    remaining: &mut Duration,
 ) -> Option<Duration> {
     if retries >= limit || !error.is_retryable() {
         return None;
     }
-    match error {
-        crate::error::SavfoxError::Stream(_, Some(delay)) => Some(*delay),
-        _ => Some(backoff(retries + 1)),
-    }
+    let delay = match error {
+        crate::error::SavfoxError::Stream(_, Some(delay)) => *delay,
+        _ => backoff(retries + 1),
+    };
+    *remaining = remaining.checked_sub(delay)?;
+    Some(delay)
 }
 
 pub(crate) fn error_or_panic(message: impl std::string::ToString) {
@@ -126,13 +129,35 @@ mod tests {
     fn stream_retry_delay_honors_hints_and_provider_limit() {
         use crate::error::SavfoxError;
         use pretty_assertions::assert_eq;
+        let mut remaining = savfox_http_client::MAX_RETRY_WAIT;
         let delay = Duration::from_secs(12);
         let stream = SavfoxError::Stream("retry".into(), Some(delay));
-        assert_eq!(stream_retry_delay(&stream, 0, 1), Some(delay));
-        assert_eq!(stream_retry_delay(&stream, 1, 1), None);
-        assert_eq!(stream_retry_delay(&stream, 0, 0), None);
-        assert_eq!(stream_retry_delay(&SavfoxError::QuotaExceeded, 0, 3), None);
-        assert!(stream_retry_delay(&SavfoxError::Timeout, 0, 1).is_some());
+        assert_eq!(
+            stream_retry_delay(&stream, 0, 1, &mut remaining),
+            Some(delay)
+        );
+        assert_eq!(stream_retry_delay(&stream, 1, 1, &mut remaining), None);
+        assert_eq!(stream_retry_delay(&stream, 0, 0, &mut remaining), None);
+        assert_eq!(
+            stream_retry_delay(&SavfoxError::QuotaExceeded, 0, 3, &mut remaining),
+            None
+        );
+        assert!(stream_retry_delay(&SavfoxError::Timeout, 0, 1, &mut remaining).is_some());
+    }
+
+    #[test]
+    fn stream_retries_share_a_bounded_sleep_budget() {
+        use crate::error::SavfoxError;
+        let mut remaining = savfox_http_client::MAX_RETRY_WAIT;
+        for (seconds, allowed) in [(3600, false), (0, true), (60, true), (1, false)] {
+            let delay = Duration::from_secs(seconds);
+            let error = SavfoxError::Stream("retry".into(), Some(delay));
+            assert_eq!(
+                stream_retry_delay(&error, 0, 3, &mut remaining),
+                allowed.then_some(delay)
+            );
+        }
+        assert_eq!(remaining, Duration::ZERO);
     }
 
     #[test]

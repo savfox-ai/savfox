@@ -75,6 +75,7 @@ async fn run_compact_task_inner(
 
     let max_retries = turn_context.client.get_provider().stream_max_retries();
     let mut retries = 0;
+    let mut remaining_wait = savfox_http_client::MAX_RETRY_WAIT;
 
     // TODO: If we need to guarantee the persisted mode always matches the prompt used for this
     // turn, capture it in TurnContext at creation time. Using SessionConfiguration here avoids
@@ -135,7 +136,9 @@ async fn run_compact_task_inner(
                 return;
             }
             Err(e) => {
-                if let Some(delay) = stream_retry_delay(&e, retries, max_retries) {
+                if let Some(delay) =
+                    stream_retry_delay(&e, retries, max_retries, &mut remaining_wait)
+                {
                     retries += 1;
                     sess.notify_stream_error(
                         turn_context.as_ref(),
