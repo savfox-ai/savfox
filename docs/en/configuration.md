@@ -2,6 +2,10 @@
 
 Savfox uses a layered configuration system with support for profiles, CLI overrides, and feature flags.
 
+## Streaming requests
+
+For HTTP model streams, each attempt has one `stream_idle_timeout_ms` budget for uploading the request, waiting for headers and reading an error body. After successful headers the timeout applies to idle periods between events. Active streams can run longer.
+
 ## Config File Location
 
 ```
