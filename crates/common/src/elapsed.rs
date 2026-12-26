@@ -11,8 +11,8 @@ pub fn format_elapsed(start_time: Instant) -> String {
 ///
 /// Formatting rules:
 /// * < 1 s  ->  "{milli}ms"
-/// * < 60 s ->  "{sec:.2}s" (two decimal places)
-/// * >= 60 s ->  "{min}m {sec:02}s"
+/// * < 59.995 s ->  "{sec:.2}s" (two decimal places)
+/// * >= 59.995 s ->  "{min}m {sec:02}s"
 #[must_use]
 pub fn format_duration(duration: Duration) -> String {
     let millis = duration.as_millis() as i64;
@@ -22,9 +22,10 @@ pub fn format_duration(duration: Duration) -> String {
 fn format_elapsed_millis(millis: i64) -> String {
     if millis < 1000 {
         format!("{millis}ms")
-    } else if millis < 60_000 {
+    } else if millis < 59_995 {
         format!("{:.2}s", millis as f64 / 1000.0)
     } else {
+        let millis = millis.max(60_000);
         let minutes = millis / 60_000;
         let seconds = (millis % 60_000) / 1000;
         format!("{minutes}m {seconds:02}s")
@@ -48,14 +49,15 @@ mod tests {
 
     #[test]
     fn test_format_duration_seconds() {
-        // Durations between 1s (inclusive) and 60s (exclusive) should be
+        // Durations between 1s (inclusive) and 59.995s (exclusive) should be
         // printed with 2-decimal-place seconds.
         let dur = Duration::from_millis(1_500); // 1.5s
         assert_eq!(format_duration(dur), "1.50s");
 
-        // 59.999s rounds to 60.00s
-        let dur2 = Duration::from_millis(59_999);
-        assert_eq!(format_duration(dur2), "60.00s");
+        assert_eq!(format_duration(Duration::from_millis(59_994)), "59.99s");
+        for millis in [59_995, 59_999, 60_000, 60_001] {
+            assert_eq!(format_duration(Duration::from_millis(millis)), "1m 00s");
+        }
     }
 
     #[test]
