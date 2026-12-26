@@ -47,6 +47,35 @@ pub(crate) async fn build_history_payload(
     principal: Option<&str>,
     search: Option<HistorySearch>,
 ) -> Value {
+    let query_id = search.as_ref().map(|q| q.query_id.clone());
+    let mut result = load_history_payload(
+        session_ref,
+        limit,
+        source_channel,
+        session_store,
+        channel,
+        principal,
+        search,
+    )
+    .await;
+    if let Some(id) = query_id {
+        result["query_id"] = json!(id);
+        if result.get("next_before_index").is_none() {
+            result["next_before_index"] = Value::Null;
+        }
+    }
+    result
+}
+
+async fn load_history_payload(
+    session_ref: &str,
+    limit: usize,
+    source_channel: Option<&str>,
+    session_store: &Arc<SessionStore>,
+    channel: &Arc<GatewayChannel>,
+    principal: Option<&str>,
+    search: Option<HistorySearch>,
+) -> Value {
     let entry = session_store.get(session_ref).await;
 
     let session_id = entry
@@ -92,7 +121,7 @@ pub(crate) async fn build_history_payload(
     let history_entry = entry.clone();
     let history_source = source_channel.map(str::to_owned);
     let history_path = path.clone();
-    let query_id = search.as_ref().map(|q| q.query_id.clone());
+    let searching = search.is_some();
     // Closing the receiver on request cancellation also stops a cold index scan.
     let (stop, guard) = tokio::sync::oneshot::channel();
     let page = tokio::task::spawn_blocking(move || {
@@ -128,8 +157,7 @@ pub(crate) async fn build_history_payload(
                 "messages": messages,
                 "limit": limit,
             });
-            if let Some(id) = query_id {
-                payload["query_id"] = json!(id);
+            if searching {
                 payload["next_before_index"] = json!(page.next_before_index);
             }
             payload
@@ -370,7 +398,7 @@ fn read_page(
 ) -> std::io::Result<HistoryPage> {
     let filter = source_channel
         .map(str::trim)
-        .filter(|s| !s.is_empty() && entry.is_some());
+        .filter(|s| !s.is_empty() && (entry.is_some() || search.is_some()));
     with_index(path, stop, |reader, idx| {
         let mut messages = Vec::new();
         let before = search.and_then(|s| s.before_index).unwrap_or(usize::MAX);
@@ -948,6 +976,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(matches.messages, filtered.messages);
+        // Missing session metadata must not silently widen a channel-scoped search.
+        let unscoped = super::read_page(file.path(), 2, None, None, Some(&query), None).unwrap();
+        assert_eq!(unscoped.messages.len(), 2);
+        let unknown =
+            super::read_page(file.path(), 2, None, Some("telegram:a"), Some(&query), None).unwrap();
+        assert!(unknown.messages.is_empty());
         assert!(
             super::read_history_page(file.path(), 0, Some(&entry), None)
                 .unwrap()
