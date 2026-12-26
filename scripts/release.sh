@@ -19,8 +19,9 @@ if [[ -n "$(git status --porcelain)" ]]; then
     echo "Error: release preparation requires a clean working tree"
     exit 1
 fi
-command -v python3 >/dev/null
-NEW_VERSION=$(python3 scripts/prepare-release.py "$BUMP_TYPE")
+PYTHON="${PYTHON:-python3}"
+command -v "$PYTHON" >/dev/null
+NEW_VERSION=$("$PYTHON" scripts/prepare-release.py "$BUMP_TYPE")
 git check-ref-format "refs/tags/v${NEW_VERSION}"
 if git rev-parse --verify "refs/tags/v${NEW_VERSION}" >/dev/null 2>&1; then
     echo "Error: release tag already exists: v${NEW_VERSION}"

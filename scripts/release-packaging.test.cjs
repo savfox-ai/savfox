@@ -6,6 +6,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const { packageNpm } = require('../nodejs/scripts/package-npm.cjs');
 const repo = path.resolve(__dirname, '..');
+const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 
 function temporary(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'savfox-release-'));
@@ -18,21 +19,28 @@ function temporary(t) {
 
 for (const [bump, version] of [['patch', '0.3.2'], ['minor', '0.4.0'], ['major', '1.0.0']]) {
   test(`release ${bump} keeps local requirements and locked packages consistent`, t => {
-    const root = temporary(t);
-    fs.writeFileSync(path.join(root, 'Cargo.toml'), '[workspace]\nmembers=["a","b"]\nresolver="3"\n[workspace.package]\nversion="0.3.1"\nedition="2024"\n[workspace.dependencies]\na = { path="a", version="0.3.1" }\n');
+    const base = temporary(t);
+    const root = path.join(base, 'workspace');
+    fs.mkdirSync(root);
+    fs.mkdirSync(path.join(base, 'external/src'), { recursive: true });
+    fs.writeFileSync(path.join(base, 'external/src/lib.rs'), '');
+    fs.writeFileSync(path.join(base, 'external/Cargo.toml'), '[package]\nname="external"\nversion="0.3.0"\nedition="2024"\n');
+    fs.writeFileSync(path.join(root, 'Cargo.toml'), '[workspace]\nmembers=["a","b"]\nresolver="3"\n[workspace.package]\nversion="0.3.1"\nedition="2024"\n[workspace.dependencies]\nrenamed = { package="a", path="a", version="0.3.1" }\nexternal = { path="../external", version="0.3.0" }\n');
     for (const name of ['a', 'b']) {
       fs.mkdirSync(path.join(root, name, 'src'), { recursive: true });
       fs.writeFileSync(path.join(root, name, 'src/lib.rs'), 'pub fn fixture() {}\n');
-      fs.writeFileSync(path.join(root, name, 'Cargo.toml'), `[package]\nname="${name}"\nversion.workspace=true\nedition.workspace=true\n${name === 'b' ? '[dependencies]\na.workspace=true\n' : ''}`);
+      fs.writeFileSync(path.join(root, name, 'Cargo.toml'), `[package]\nname="${name}"\nversion.workspace=true\nedition.workspace=true\n${name === 'b' ? '[dependencies]\nrenamed.workspace=true\nexternal.workspace=true\n' : ''}`);
     }
     const lock = spawnSync('cargo', ['generate-lockfile', '--offline'], { cwd: root, encoding: 'utf8' });
     assert.equal(lock.status, 0, lock.stderr);
-    const result = spawnSync('python', [path.join(repo, 'scripts/prepare-release.py'), bump, '--root', root], { encoding: 'utf8' });
+    const result = spawnSync(python, [path.join(repo, 'scripts/prepare-release.py'), bump, '--root', root], { encoding: 'utf8' });
+    assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), version);
     const checked = spawnSync('cargo', ['check', '--locked', '--offline'], { cwd: root, encoding: 'utf8' });
     assert.equal(checked.status, 0, checked.stderr);
     const manifest = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8');
+    assert.match(manifest, /external = .*version="0.3.0"/);
     assert.ok(manifest.includes(`version = "${version}"`));
   });
 }
@@ -123,7 +131,8 @@ test('failed release resolution restores manifest and lock bytes including CRLF'
   const generated = spawnSync('cargo', ['generate-lockfile', '--offline'], { cwd: root, encoding: 'utf8' });
   assert.equal(generated.status, 0, generated.stderr);
   const lock = fs.readFileSync(path.join(root, 'Cargo.lock'));
-  const result = spawnSync('python', [path.join(repo, 'scripts/prepare-release.py'), 'minor', '--root', root], { encoding: 'utf8' });
+  const result = spawnSync(python, [path.join(repo, 'scripts/prepare-release.py'), 'minor', '--root', root], { encoding: 'utf8' });
+  assert.ifError(result.error);
   assert.notEqual(result.status, 0);
   assert.equal(fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8'), original);
   assert.deepEqual(fs.readFileSync(path.join(root, 'Cargo.lock')), lock);
@@ -150,7 +159,7 @@ test('binary builder uses the shared matrix and workspace from an unrelated dire
   assert.equal(result.status, 0, result.stderr);
   const builds = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(builds.map(build => build.target), require('../nodejs/platforms.json').filter(p => p.os !== 'win32').map(p => p.target));
-  assert.ok(builds.every(build => path.resolve(build.cwd) === path.resolve(root)));
+  assert.ok(builds.every(build => fs.realpathSync(build.cwd) === fs.realpathSync(root)));
 });
 
 for (const propagated of [true, false]) {
