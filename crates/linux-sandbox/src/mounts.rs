@@ -87,7 +87,7 @@ fn is_git_pointer_file(path: &AbsolutePathBuf) -> bool {
 fn resolve_gitdir_from_file(dot_git: &AbsolutePathBuf) -> Result<AbsolutePathBuf> {
     let contents = std::fs::read_to_string(dot_git.as_path()).map_err(SavfoxError::from)?;
     let trimmed = contents.trim();
-    let (_, gitdir_raw) = trimmed.split_once(':').ok_or_else(|| {
+    let gitdir_raw = trimmed.strip_prefix("gitdir:").ok_or_else(|| {
         SavfoxError::UnsupportedOperation(format!(
             "Expected {path} to contain a gitdir pointer, but it did not match `gitdir: <path>`.",
             path = dot_git.as_path().display()
@@ -108,9 +108,9 @@ fn resolve_gitdir_from_file(dot_git: &AbsolutePathBuf) -> Result<AbsolutePathBuf
         ))
     })?;
     let gitdir_path = AbsolutePathBuf::resolve_path_against_base(gitdir_raw, base)?;
-    if !gitdir_path.as_path().exists() {
+    if !gitdir_path.as_path().is_dir() {
         return Err(SavfoxError::UnsupportedOperation(format!(
-            "Resolved gitdir path {path} does not exist.",
+            "Resolved gitdir path {path} is not an existing directory.",
             path = gitdir_path.as_path().display()
         )));
     }
@@ -306,6 +306,34 @@ mod tests {
         assert_eq!(targets.len(), 2);
         assert_eq!(targets[0].as_path(), dot_git.as_path());
         assert_eq!(targets[1].as_path(), gitdir.as_path());
+    }
+
+    #[test]
+    fn relative_gitdir_requires_the_marker_and_a_directory() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let dot_git = root.path().join(".git");
+        let pointer = AbsolutePathBuf::try_from(dot_git.as_path()).expect("pointer");
+        let target = root.path().join("metadata");
+        std::fs::create_dir(&target).expect("metadata");
+        std::fs::write(&dot_git, " gitdir: metadata\r\n").expect("relative pointer");
+        assert_eq!(
+            super::resolve_gitdir_from_file(&pointer)
+                .expect("valid")
+                .as_path(),
+            target.as_path()
+        );
+        for invalid in [
+            "other: metadata",
+            "gitdir: ",
+            "gitdir: .git",
+            "gitdir: missing",
+        ] {
+            std::fs::write(&dot_git, invalid).expect("pointer");
+            assert!(matches!(
+                super::resolve_gitdir_from_file(&pointer),
+                Err(SavfoxError::UnsupportedOperation(_))
+            ));
+        }
     }
 
     #[test]
