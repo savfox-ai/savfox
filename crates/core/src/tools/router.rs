@@ -158,6 +158,12 @@ impl ToolRouter {
         } = call;
         let payload_outputs_custom = matches!(payload, ToolPayload::Custom { .. });
         if let Err(error) = session.services.agent_control.check_tool_start(&tool_name) {
+            if matches!(payload, ToolPayload::Mcp { .. }) {
+                return Ok(ResponseInputItem::McpToolCallOutput {
+                    call_id,
+                    result: Err(error.to_string()),
+                });
+            }
             return Ok(Self::failure_response(
                 call_id,
                 payload_outputs_custom,
