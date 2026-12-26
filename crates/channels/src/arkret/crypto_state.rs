@@ -1052,7 +1052,9 @@ impl FileArkretCryptoStore {
         };
         let verification_method = arkret::DidUrl::new(verification_method.to_owned())
             .map_err(|error| anyhow::anyhow!("invalid Arkret verification method: {error}"))?;
-        let sender_endpoint = arkret_wire::EndpointId::AgentRuntime { verification_method: verification_method.clone() };
+        let sender_endpoint = arkret_wire::EndpointId::AgentRuntime {
+            verification_method: verification_method.clone(),
+        };
         let binding = arkret_wire::SignalAeadBinding {
             scope_ref: &scope_ref,
             sender_actor_id: &actor_id,
@@ -2354,8 +2356,7 @@ impl FileArkretCryptoStore {
             let binding: DirectConversationBindingFacts = serde_json::from_value(value.clone())?;
             binding.validate_shape()?;
             anyhow::ensure!(
-                binding.pair_key == *pair_key
-                    && binding.unordered_participant_ids.contains(actor),
+                binding.pair_key == *pair_key && binding.unordered_participant_ids.contains(actor),
                 "Direct binding current does not authorize this Realm participant"
             );
             payloads.push(binding);
@@ -4417,7 +4418,9 @@ mod tests {
                     .confirm_key_package_uploads(records, &partial)
                     .is_err()
             );
-            let retained = store.pending_key_package_uploads(&initial.endpoint).unwrap();
+            let retained = store
+                .pending_key_package_uploads(&initial.endpoint)
+                .unwrap();
             assert_eq!(
                 serde_json::to_value(&retained).unwrap(),
                 serde_json::to_value(&pending).unwrap()
