@@ -1,10 +1,11 @@
 #![allow(clippy::needless_continue, clippy::ref_option, clippy::unused_self)]
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::time::Duration;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use anyhow::{Context, Result, bail};
@@ -356,10 +357,55 @@ fn parse_dynamic_tools_arg(dynamic_tools: &Option<String>) -> Result<Option<Vec<
     Ok(Some(tools))
 }
 
+const MAX_PENDING_NOTIFICATIONS: usize = 1024;
+const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
+
+// A blocking pipe read cannot observe our request deadline. Keep one reader
+// for the lifetime of the child and bound both read-ahead and frame size.
+fn read_stdout(mut input: impl BufRead + Send + 'static) -> mpsc::Receiver<Result<String>> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        loop {
+            let mut line = String::new();
+            let result = match input
+                .by_ref()
+                .take((MAX_FRAME_BYTES + 1) as u64)
+                .read_line(&mut line)
+            {
+                Ok(0) => return,
+                Ok(n) if n > MAX_FRAME_BYTES => Err(anyhow::anyhow!(
+                    "app-server frame exceeded {MAX_FRAME_BYTES} bytes"
+                )),
+                Ok(_) => Ok(line),
+                Err(err) => {
+                    Err(anyhow::Error::new(err).context("failed to read from savfox app-server"))
+                }
+            };
+            let failed = result.is_err();
+            if sender.send(result).is_err() || failed {
+                return;
+            }
+        }
+    });
+    receiver
+}
+
+fn receive_line(stdout: &mpsc::Receiver<Result<String>>, deadline: Instant) -> Result<String> {
+    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        bail!("timed out awaiting app-server output");
+    };
+    match stdout.recv_timeout(remaining) {
+        Ok(line) => line,
+        Err(mpsc::RecvTimeoutError::Timeout) => bail!("timed out awaiting app-server output"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => bail!("savfox app-server closed stdout"),
+    }
+}
+
 struct SavfoxClient {
     child: Child,
     stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
+    stdout: mpsc::Receiver<Result<String>>,
     pending_notifications: VecDeque<JSONRPCNotification>,
 }
 
@@ -389,7 +435,7 @@ impl SavfoxClient {
         Ok(Self {
             child: savfox_app_server,
             stdin: Some(stdin),
-            stdout: BufReader::new(stdout),
+            stdout: read_stdout(BufReader::new(stdout)),
             pending_notifications: VecDeque::new(),
         })
     }
@@ -547,8 +593,12 @@ impl SavfoxClient {
     where
         T: DeserializeOwned,
     {
+        let deadline = Instant::now() + RESPONSE_TIMEOUT;
         loop {
-            let message = self.read_jsonrpc_message()?;
+            let message = self.read_jsonrpc_message(deadline).with_context(|| {
+                let last = self.pending_notifications.back().map(|n| n.method.as_str());
+                format!("awaiting {method} {request_id:?}, last notification {last:?}")
+            })?;
 
             match message {
                 JsonRpcMessage::Response(JSONRPCResponse { id, result }) => {
@@ -563,6 +613,12 @@ impl SavfoxClient {
                     }
                 }
                 JsonRpcMessage::Notification(notification) => {
+                    if self.pending_notifications.len() >= MAX_PENDING_NOTIFICATIONS {
+                        bail!(
+                            "awaiting {method} {request_id:?} exceeded {MAX_PENDING_NOTIFICATIONS} pending notifications, latest method {:?}",
+                            notification.method
+                        );
+                    }
                     self.pending_notifications.push_back(notification);
                 }
                 JsonRpcMessage::Request(request) => {
@@ -577,8 +633,9 @@ impl SavfoxClient {
             return Ok(notification);
         }
 
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
-            let message = self.read_jsonrpc_message()?;
+            let message = self.read_jsonrpc_message(deadline)?;
 
             match message {
                 JsonRpcMessage::Notification(notification) => return Ok(notification),
@@ -593,18 +650,9 @@ impl SavfoxClient {
         }
     }
 
-    fn read_jsonrpc_message(&mut self) -> Result<JsonRpcMessage> {
+    fn read_jsonrpc_message(&mut self, deadline: Instant) -> Result<JsonRpcMessage> {
         loop {
-            let mut response_line = String::new();
-            let bytes = self
-                .stdout
-                .read_line(&mut response_line)
-                .context("failed to read from savfox app-server")?;
-
-            if bytes == 0 {
-                bail!("savfox app-server closed stdout");
-            }
-
+            let response_line = receive_line(&self.stdout, deadline)?;
             let trimmed = response_line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -771,5 +819,68 @@ impl Drop for SavfoxClient {
 
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_and_busy_readers_observe_deadline() -> Result<()> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        assert!(receive_line(&rx, Instant::now() + Duration::from_millis(5)).is_err());
+        tx.send(Ok("busy".to_owned()))?;
+        assert!(receive_line(&rx, Instant::now() - Duration::from_secs(1)).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn fake_client(input: Vec<u8>) -> Result<SavfoxClient> {
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?;
+        Ok(SavfoxClient {
+            stdin: child.stdin.take(),
+            child,
+            stdout: read_stdout(std::io::Cursor::new(input)),
+            pending_notifications: VecDeque::new(),
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn notification_flood_stops_at_limit_with_request_context() -> Result<()> {
+        let input = br#"{"method":"tick"}
+"#
+        .repeat(MAX_PENDING_NOTIFICATIONS + 1);
+        let mut client = fake_client(input)?;
+        let Err(error) = client.wait_for_response::<Value>(RequestId::Integer(77), "test") else {
+            bail!("missing response");
+        };
+        let message = error.to_string();
+        assert!(message.contains("77") && message.contains("tick"));
+        assert_eq!(
+            client.pending_notifications.len(),
+            MAX_PENDING_NOTIFICATIONS
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interleaved_notifications_remain_fifo() -> Result<()> {
+        let mut client = fake_client(
+            br#"{"method":"one"}
+{"method":"two"}
+{"id":77,"result":true}
+"#
+            .to_vec(),
+        )?;
+        assert!(client.wait_for_response::<bool>(RequestId::Integer(77), "test")?);
+        assert_eq!(client.next_notification()?.method, "one");
+        assert_eq!(client.next_notification()?.method, "two");
+        Ok(())
     }
 }

@@ -12,7 +12,7 @@ use rmcp::model::{
 };
 use savfox_mcp_server::SavfoxToolCallParam;
 use serde_json::json;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 pub struct McpProcess {
@@ -261,19 +261,22 @@ impl McpProcess {
 
 type Message = JsonRpcMessage<CustomRequest, serde_json::Value, CustomNotification>;
 
-// An outer timeout can cancel a wait mid-frame. Lines keeps that partial frame
-// and the queue retains every complete message owned by another waiter.
+// An outer timeout can cancel a wait mid-frame. Keep that partial frame
+// across waits, separately from complete messages owned by another waiter.
+const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PENDING_MESSAGES: usize = 1024;
 
 struct Inbox<R> {
-    lines: Lines<R>,
+    input: R,
+    frame: Vec<u8>,
     pending: VecDeque<Message>,
 }
 
 impl<R: AsyncBufRead + Unpin> Inbox<R> {
     fn new(input: R) -> Self {
         Self {
-            lines: input.lines(),
+            input,
+            frame: Vec::new(),
             pending: VecDeque::new(),
         }
     }
@@ -283,12 +286,25 @@ impl<R: AsyncBufRead + Unpin> Inbox<R> {
             return self.pending.remove(i).context("missing buffered message");
         }
         loop {
-            let line = self
-                .lines
-                .next_line()
-                .await?
-                .context("MCP stdout closed while awaiting message")?;
-            let msg: Message = serde_json::from_str(&line)?;
+            // read_until appends to the retained buffer even on cancellation.
+            // Count the delimiter and use one extra byte to detect overflow
+            // while an unterminated producer is still holding stdout open.
+            let remaining = MAX_FRAME_BYTES + 1 - self.frame.len();
+            (&mut self.input)
+                .take(remaining as u64)
+                .read_until(b'\n', &mut self.frame)
+                .await?;
+            anyhow::ensure!(
+                self.frame.len() <= MAX_FRAME_BYTES,
+                "MCP test frame exceeded {MAX_FRAME_BYTES} bytes"
+            );
+            anyhow::ensure!(
+                !self.frame.is_empty(),
+                "MCP stdout closed while awaiting message"
+            );
+            let parsed = serde_json::from_slice(&self.frame);
+            self.frame.clear();
+            let msg: Message = parsed?;
             if let JsonRpcMessage::Error(error) = &msg
                 && error.id.is_none()
             {
@@ -396,4 +412,17 @@ async fn unmatched_traffic_is_bounded() {
         .expect_err("queue must stop growing");
     assert!(error.to_string().contains("unmatched messages"));
     assert_eq!(inbox.pending.len(), MAX_PENDING_MESSAGES);
+}
+
+#[tokio::test]
+async fn oversized_unterminated_frame_fails_before_eof() -> anyhow::Result<()> {
+    let (mut writer, reader) = tokio::io::duplex(MAX_FRAME_BYTES + 1);
+    let mut inbox = Inbox::new(BufReader::new(reader));
+    writer.write_all(&vec![b' '; MAX_FRAME_BYTES + 1]).await?;
+    let error = tokio::time::timeout(std::time::Duration::from_secs(2), inbox.take(|_| true))
+        .await?
+        .expect_err("oversized frame");
+    assert!(error.to_string().contains("frame exceeded"));
+    assert_eq!(inbox.frame.len(), MAX_FRAME_BYTES + 1);
+    Ok(())
 }
