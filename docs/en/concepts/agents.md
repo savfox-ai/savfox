@@ -335,6 +335,9 @@ terminal session directory and resumes it on subsequent messages. `per_turn`
 starts a fresh thread each time. The child process is stopped after each turn
 or timeout; Codex retains the conversation history. Resumed turns send only the
 new prompt and attachment manifest, rather than replaying Savfox history.
+The gateway requires a turn ID in the start response. It buffers early output
+within the configured limit and ignores notifications tagged with another turn.
+Older notifications without turn IDs remain supported.
 
 Codex uses its own authentication, model, sandbox, and approval configuration.
 Use app-server CLI configuration arguments to override these settings. Approval
