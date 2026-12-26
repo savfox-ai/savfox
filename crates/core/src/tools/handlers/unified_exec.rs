@@ -120,7 +120,6 @@ impl ToolHandler for UnifiedExecHandler {
         let response = match tool_name.as_str() {
             "exec_command" => {
                 let args: ExecCommandArgs = parse_arguments(&arguments)?;
-                let process_id = manager.allocate_process_id().await;
                 let command = get_command(&args, session.user_shell());
 
                 let ExecCommandArgs {
@@ -153,7 +152,6 @@ impl ToolHandler for UnifiedExecHandler {
                     && !allows_explicit_escalation
                 {
                     let approval_policy = context.turn.approval_policy;
-                    manager.release_process_id(&process_id).await;
                     return model_err(format!(
                         "approval policy is {approval_policy:?}; reject command — you cannot ask for escalated permissions if the approval policy is {approval_policy:?}"
                     ));
@@ -176,7 +174,6 @@ impl ToolHandler for UnifiedExecHandler {
                 )
                 .await?
                 {
-                    manager.release_process_id(&process_id).await;
                     return Ok(output);
                 }
 
@@ -184,7 +181,6 @@ impl ToolHandler for UnifiedExecHandler {
                     .exec_command(
                         ExecCommandRequest {
                             command,
-                            process_id,
                             yield_time_ms,
                             max_output_tokens,
                             workdir,
