@@ -10885,6 +10885,7 @@ version = "0.3.1"
 dependencies = [
  "anyhow",
  "pretty_assertions",
+ "regex-lite",
  "savfox-utils",
  "schemars 1.2.3",
  "serde",
