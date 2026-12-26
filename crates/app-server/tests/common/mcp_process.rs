@@ -15,7 +15,7 @@ use savfox_app_server_protocol::{
     SessionStartParams, SessionUnarchiveParams, TurnInterruptParams, TurnStartParams,
 };
 use savfox_core::default_client::SAVFOX_INTERNAL_ORIGINATOR_OVERRIDE_ENV_VAR;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 pub struct McpProcess {
@@ -26,7 +26,7 @@ pub struct McpProcess {
     #[allow(dead_code)]
     process: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    stdout: Lines<BufReader<ChildStdout>>,
     pending_messages: VecDeque<JsonRpcMessage>,
 }
 
@@ -96,7 +96,7 @@ impl McpProcess {
             next_request_id: AtomicI64::new(0),
             process,
             stdin,
-            stdout,
+            stdout: stdout.lines(),
             pending_messages: VecDeque::new(),
         })
     }
@@ -497,9 +497,7 @@ impl McpProcess {
     }
 
     async fn read_jsonrpc_message(&mut self) -> anyhow::Result<JsonRpcMessage> {
-        let mut line = String::new();
-        self.stdout.read_line(&mut line).await?;
-        let message = serde_json::from_str::<JsonRpcMessage>(&line)?;
+        let message = read_frame(&mut self.stdout).await?;
         eprintln!("read message from stdout: {message:?}");
         Ok(message)
     }
@@ -601,6 +599,10 @@ impl McpProcess {
             if predicate(&message) {
                 return Ok(message);
             }
+            anyhow::ensure!(
+                self.pending_messages.len() < 1024,
+                "app-server test inbox exceeded 1024 unmatched messages"
+            );
             self.pending_messages.push_back(message);
         }
     }
@@ -623,4 +625,50 @@ impl McpProcess {
             JsonRpcMessage::Notification(_) => None,
         }
     }
+}
+
+// Lines retains the already consumed prefix when an outer timeout cancels
+// next_line. The same reader must be used for every wait on the connection.
+async fn read_frame<R: AsyncBufRead + Unpin>(
+    lines: &mut Lines<R>,
+) -> anyhow::Result<JsonRpcMessage> {
+    let line = lines
+        .next_line()
+        .await?
+        .context("app-server stdout closed while awaiting message")?;
+    Ok(serde_json::from_str(&line)?)
+}
+
+#[tokio::test]
+async fn cancellation_preserves_partial_response_and_following_notification() -> anyhow::Result<()>
+{
+    let (mut writer, reader) = tokio::io::duplex(256);
+    let mut lines = BufReader::new(reader).lines();
+    writer.write_all(br#"{"id":1,"res"#).await?;
+    tokio::select! {
+        biased;
+        result = read_frame(&mut lines) => anyhow::bail!("incomplete frame returned {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    writer
+        .write_all(
+            br#"ult":true}
+{"method":"next"}
+"#,
+        )
+        .await?;
+    drop(writer);
+    assert!(matches!(
+        read_frame(&mut lines).await?,
+        JsonRpcMessage::Response(JSONRPCResponse {
+            id: RequestId::Integer(1),
+            ..
+        })
+    ));
+    assert!(matches!(
+        read_frame(&mut lines).await?,
+        JsonRpcMessage::Notification(_)
+    ));
+    assert!(read_frame(&mut lines).await.is_err());
+    Ok(())
 }
