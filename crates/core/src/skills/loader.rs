@@ -136,6 +136,10 @@ where
         discover_skills_under_root(&root.path, root.scope, &mut outcome);
     }
 
+    finish_skill_discovery(outcome)
+}
+
+pub(crate) fn finish_skill_discovery(mut outcome: SkillLoadOutcome) -> SkillLoadOutcome {
     let mut seen: HashSet<PathBuf> = HashSet::new();
     outcome
         .skills
