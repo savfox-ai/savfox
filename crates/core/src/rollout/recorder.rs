@@ -259,7 +259,7 @@ impl RolloutRecorder {
                     path,
                     conversation_id: session_id,
                     timestamp,
-                } = create_log_file(config, conversation_id)?;
+                } = create_log_file(&config.savfox_home, conversation_id)?;
 
                 let timestamp = timestamp.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
 
@@ -490,21 +490,27 @@ struct LogFileInfo {
     timestamp: RolloutTimestamp,
 }
 
-fn create_log_file(config: &Config, conversation_id: SessionId) -> std::io::Result<LogFileInfo> {
+fn create_log_file(home: &Path, conversation_id: SessionId) -> std::io::Result<LogFileInfo> {
     // Resolve ~/.savfox/sessions and create it if missing.
     let timestamp = RolloutTimestamp::now();
-    let mut dir = config.savfox_home.clone();
-    dir.push(SESSIONS_SUBDIR);
-    fs::create_dir_all(&dir)?;
+    let dir = home.join(SESSIONS_SUBDIR);
+    let mut directory = fs::DirBuilder::new();
+    directory.recursive(true);
+    let mut options = fs::OpenOptions::new();
+    // Set modes at creation so existing user-managed permissions are preserved.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        directory.mode(0o700);
+        options.mode(0o600);
+    }
+    directory.create(&dir)?;
 
     // Use UUID v7 as the filename (UUID v7 already embeds timestamp)
     let filename = format!("{conversation_id}.jsonl");
 
     let path = dir.join(filename);
-    let file = std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(&path)?;
+    let file = options.append(true).create(true).open(&path)?;
 
     Ok(LogFileInfo {
         file,
@@ -662,4 +668,48 @@ fn extract_session_cwd(head: &[serde_json::Value]) -> Option<PathBuf> {
         let meta_line = serde_json::from_value::<SessionMetaLine>(value.clone()).ok()?;
         Some(meta_line.meta.cwd)
     })
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn private_rollout_creation() -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    use pretty_assertions::assert_eq;
+
+    use super::session_index::append_session_name;
+
+    // Never change the process-wide umask of the parallel test runner.
+    const CHILD: &str = "SAVFOX_TEST_ROLLOUT_UMASK";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new("sh")
+            .args([
+                "-c",
+                r#"umask 022 && exec "$1" private_rollout_creation"#,
+                "sh",
+            ])
+            .arg(std::env::current_exe()?)
+            .env(CHILD, "1")
+            .status()?;
+        assert!(status.success());
+        return Ok(());
+    }
+
+    let home = tempfile::tempdir()?;
+    let id = SessionId::new();
+    let path = create_log_file(home.path(), id)?.path;
+    let dir = home.path().join(SESSIONS_SUBDIR);
+    let index = home.path().join("session_index.jsonl");
+    append_session_name(home.path(), id, "first").await?;
+    for (file, mode) in [(&dir, 0o700), (&path, 0o600), (&index, 0o600)] {
+        assert_eq!(fs::metadata(file)?.permissions().mode() & 0o777, mode);
+        fs::set_permissions(file, fs::Permissions::from_mode(mode | 0o040))?;
+    }
+    create_log_file(home.path(), id)?;
+    append_session_name(home.path(), id, "second").await?;
+    for (file, mode) in [(&dir, 0o740), (&path, 0o640), (&index, 0o640)] {
+        assert_eq!(fs::metadata(file)?.permissions().mode() & 0o777, mode);
+    }
+    assert_eq!(fs::read_to_string(index)?.lines().count(), 2);
+    Ok(())
 }

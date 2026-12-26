@@ -236,3 +236,7 @@ savfox app-server generate-json-schema -o ./schema
 ```
 
 This produces a JSON Schema file that editors can use for autocompletion and validation of `config.toml`.
+
+## Local session privacy
+
+On Unix, the session recorder creates new session directories with mode `0700` and new conversation logs and the session name index with mode `0600`. A stricter umask can reduce these permissions. Opening or resuming a session leaves existing permissions unchanged.
