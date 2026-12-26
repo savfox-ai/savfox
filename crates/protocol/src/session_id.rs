@@ -113,14 +113,51 @@ impl JsonSchema for SessionId {
         "SessionId".into()
     }
 
-    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-        <String>::json_schema(generator)
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        // Uuid::parse_str accepts all UUID versions and four representations.
+        // The JSON Schema "uuid" format alone excludes the noncanonical forms.
+        let hex = "[0-9a-fA-F]";
+        let hyphenated = format!("{hex}{{8}}(-{hex}{{4}}){{3}}-{hex}{{12}}");
+        let urn = "[uU][rR][nN]:[uU][uU][iI][dD]:";
+        schemars::json_schema!({
+            "type": "string",
+            "pattern": format!("^({hex}{{32}}|({urn})?{hyphenated}|[{{]{hyphenated}[}}])$"),
+            "description": "Session UUID. New sessions use v7. Older UUID versions remain valid."
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn schema_matches_session_id_parser() -> Result<(), Box<dyn std::error::Error>> {
+        let schema = serde_json::to_value(schemars::schema_for!(SessionId))?;
+        let pattern =
+            regex_lite::Regex::new(schema["pattern"].as_str().ok_or("missing UUID pattern")?)?;
+        let legacy = Uuid::new_v4();
+        for value in [
+            SessionId::new().to_string(),
+            Uuid::nil().to_string(),
+            legacy.to_string(),
+            legacy.simple().to_string(),
+            legacy.braced().to_string(),
+            legacy.urn().to_string().to_uppercase(),
+            "session".to_owned(),
+            format!("{{{}}}", legacy.simple()),
+            format!("urn:uuid:{}", legacy.simple()),
+            format!("{legacy}x"),
+            "00000000-0000-0000-0000-00000000000z".to_owned(),
+        ] {
+            assert_eq!(
+                pattern.is_match(&value),
+                SessionId::from_string(&value).is_ok(),
+                "{value}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn test_session_id_default_is_not_zeroes() {
         let id = SessionId::default();
