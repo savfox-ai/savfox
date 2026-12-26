@@ -64,3 +64,7 @@ A `token_count` event with a new provider usage sample includes `usage_attributi
 ## File search match positions
 
 The optional `indices` array on an app-server `FuzzyFileSearchResult` contains sorted, zero-based extended grapheme cluster positions in the relative `path`. For example, in `e\u0301x` (a decomposed é followed by x), the position of x is 1.
+
+## Interactive replies
+
+Reply to each approval or question with its event ID. The payload turn ID groups activity for display. Requests expire on cancellation or reply. Running a command again outside the sandbox requires a new explicit decision, even after session approval. A bare + or - only answers an unambiguous initial approval.

@@ -99,7 +99,11 @@ impl Approvable<UnifiedExecRequest> for UnifiedExecRuntime<'_> {
         req: &'b UnifiedExecRequest,
         ctx: ApprovalCtx<'b>,
     ) -> BoxFuture<'b, ReviewDecision> {
-        let keys = self.approval_keys(req);
+        let keys = if ctx.escalation {
+            Vec::new()
+        } else {
+            self.approval_keys(req)
+        };
         let session = ctx.session;
         let turn = ctx.turn;
         let call_id = ctx.call_id.to_owned();
@@ -118,9 +122,14 @@ impl Approvable<UnifiedExecRequest> for UnifiedExecRuntime<'_> {
                         command,
                         cwd,
                         reason,
-                        req.exec_approval_requirement
-                            .proposed_execpolicy_amendment()
-                            .cloned(),
+                        if ctx.escalation {
+                            None
+                        } else {
+                            req.exec_approval_requirement
+                                .proposed_execpolicy_amendment()
+                                .cloned()
+                        },
+                        ctx.escalation,
                     )
                     .await
             })

@@ -660,12 +660,12 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
         } = envelope;
         if !lifecycle.interrupted {
             let reply = match &event.msg {
-                EventMsg::ExecApprovalRequest(req) => Some(Op::ExecApproval {
-                    id: req.call_id.clone(),
+                EventMsg::ExecApprovalRequest(_) => Some(Op::ExecApproval {
+                    id: event.id.clone(),
                     decision: ReviewDecision::Denied,
                 }),
-                EventMsg::ApplyPatchApprovalRequest(req) => Some(Op::PatchApproval {
-                    id: req.call_id.clone(),
+                EventMsg::ApplyPatchApprovalRequest(_) => Some(Op::PatchApproval {
+                    id: event.id.clone(),
                     decision: ReviewDecision::Denied,
                 }),
                 EventMsg::ElicitationRequest(ev) => Some(Op::ResolveElicitation {

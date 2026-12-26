@@ -106,6 +106,7 @@ pub(crate) struct ApprovalCtx<'a> {
     pub turn: &'a TurnContext,
     pub call_id: &'a str,
     pub retry_reason: Option<String>,
+    pub escalation: bool,
 }
 
 // Specifies what tool orchestrator should do with a given tool call.
@@ -208,14 +209,6 @@ pub(crate) trait Approvable<Req> {
     /// Defaults to `NoOverride`.
     fn sandbox_mode_for_first_attempt(&self, _req: &Req) -> SandboxOverride {
         SandboxOverride::NoOverride
-    }
-
-    fn should_bypass_approval(&self, policy: AskForApproval, already_approved: bool) -> bool {
-        if already_approved {
-            // We do not ask one more time
-            return true;
-        }
-        matches!(policy, AskForApproval::Never)
     }
 
     /// Return `Some(_)` to specify a custom exec approval requirement, or `None`

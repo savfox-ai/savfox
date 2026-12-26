@@ -87,9 +87,7 @@ pub(crate) async fn apply_bespoke_event_handling(
 
             let first_start = {
                 let mut map = turn_summary_store.lock().await;
-                let summary = map
-                    .entry((conversation_id, event_turn_id.clone()))
-                    .or_default();
+                let summary = map.entry((conversation_id, turn_id.clone())).or_default();
                 summary.file_change_started.insert(item_id.clone())
             };
             if first_start {
@@ -100,7 +98,7 @@ pub(crate) async fn apply_bespoke_event_handling(
                 };
                 let notification = ItemStartedNotification {
                     session_id: conversation_id.to_string(),
-                    turn_id: event_turn_id.clone(),
+                    turn_id: turn_id.clone(),
                     item,
                 };
                 outgoing
@@ -123,6 +121,7 @@ pub(crate) async fn apply_bespoke_event_handling(
                 .spawn_task(async move {
                     on_file_change_request_approval_response(
                         event_turn_id,
+                        turn_id,
                         conversation_id,
                         item_id,
                         patch_changes,
@@ -174,6 +173,7 @@ pub(crate) async fn apply_bespoke_event_handling(
                 .spawn_task(async move {
                     on_command_execution_request_approval_response(
                         event_turn_id,
+                        turn_id,
                         conversation_id,
                         item_id,
                         command_string,
@@ -1350,6 +1350,7 @@ fn map_file_change_approval_decision(
 
 #[allow(clippy::too_many_arguments)]
 async fn on_file_change_request_approval_response(
+    request_id: String,
     event_turn_id: String,
     conversation_id: SessionId,
     item_id: String,
@@ -1397,7 +1398,7 @@ async fn on_file_change_request_approval_response(
 
     if let Err(err) = savfox
         .submit(Op::PatchApproval {
-            id: event_turn_id,
+            id: request_id,
             decision,
         })
         .await
@@ -1408,6 +1409,7 @@ async fn on_file_change_request_approval_response(
 
 #[allow(clippy::too_many_arguments)]
 async fn on_command_execution_request_approval_response(
+    request_id: String,
     event_turn_id: String,
     conversation_id: SessionId,
     item_id: String,
@@ -1478,7 +1480,7 @@ async fn on_command_execution_request_approval_response(
 
     if let Err(err) = conversation
         .submit(Op::ExecApproval {
-            id: event_turn_id,
+            id: request_id,
             decision,
         })
         .await
