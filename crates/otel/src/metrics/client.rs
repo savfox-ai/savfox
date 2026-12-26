@@ -155,13 +155,22 @@ impl MetricsClientInner {
 
     fn shutdown(&self) -> Result<()> {
         debug!("flushing OTEL metrics");
-        self.meter_provider
-            .force_flush()
-            .map_err(|source| MetricsError::ProviderShutdown { source })?;
-        self.meter_provider
-            .shutdown()
-            .map_err(|source| MetricsError::ProviderShutdown { source })?;
-        Ok(())
+        finish_provider(
+            || self.meter_provider.force_flush(),
+            || self.meter_provider.shutdown(),
+        )
+    }
+}
+
+fn finish_provider(
+    flush: impl FnOnce() -> opentelemetry_sdk::error::OTelSdkResult,
+    shutdown: impl FnOnce() -> opentelemetry_sdk::error::OTelSdkResult,
+) -> Result<()> {
+    match (flush(), shutdown()) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(source), Ok(())) => Err(MetricsError::ProviderFlush { source }),
+        (Ok(()), Err(source)) => Err(MetricsError::ProviderShutdown { source }),
+        (Err(flush), Err(source)) => Err(MetricsError::ProviderFlushAndShutdown { flush, source }),
     }
 }
 
@@ -367,5 +376,46 @@ fn build_otlp_metric_exporter(
                 .build()
                 .map_err(|source| MetricsError::ExporterBuild { source })
         }
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+    use opentelemetry_sdk::error::OTelSdkError;
+
+    #[test]
+    fn always_attempts_shutdown_and_reports_both_failures() {
+        let mut calls = 0;
+        for flush_fails in [false, true] {
+            for stop_fails in [false, true] {
+                let operation = |fail| {
+                    if fail {
+                        Err(OTelSdkError::AlreadyShutdown)
+                    } else {
+                        Ok(())
+                    }
+                };
+                let result = finish_provider(
+                    || operation(flush_fails),
+                    || {
+                        calls += 1;
+                        operation(stop_fails)
+                    },
+                );
+                assert!(matches!(
+                    (flush_fails, stop_fails, result),
+                    (false, false, Ok(()))
+                        | (false, true, Err(MetricsError::ProviderShutdown { .. }))
+                        | (true, false, Err(MetricsError::ProviderFlush { .. }))
+                        | (
+                            true,
+                            true,
+                            Err(MetricsError::ProviderFlushAndShutdown { .. })
+                        )
+                ));
+            }
+        }
+        assert_eq!(calls, 4);
     }
 }

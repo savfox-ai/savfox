@@ -29,7 +29,20 @@ pub enum MetricsError {
     #[error("invalid OTLP metrics configuration: {message}")]
     InvalidConfig { message: String },
 
-    #[error("failed to flush or shutdown metrics provider")]
+    #[error("failed to flush metrics provider")]
+    ProviderFlush {
+        #[source]
+        source: opentelemetry_sdk::error::OTelSdkError,
+    },
+
+    #[error("failed to flush metrics provider ({flush}) and shut it down ({source})")]
+    ProviderFlushAndShutdown {
+        flush: opentelemetry_sdk::error::OTelSdkError,
+        #[source]
+        source: opentelemetry_sdk::error::OTelSdkError,
+    },
+
+    #[error("failed to shut down metrics provider")]
     ProviderShutdown {
         #[source]
         source: opentelemetry_sdk::error::OTelSdkError,
