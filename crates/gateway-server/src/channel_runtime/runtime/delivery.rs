@@ -192,6 +192,35 @@ async fn write_dead_letter(
     }
 }
 
+enum Attempt {
+    Delivered,
+    Failed(anyhow::Error),
+    Unknown(anyhow::Error),
+}
+
+// A deadline can expire after the remote endpoint accepted the POST, before
+// the Telegram adapter gets a chance to classify its receipt. An unknown
+// result must bypass both the retry loop and the dead-letter replay queue.
+fn classify_attempt(
+    channel: &str,
+    timeout: Duration,
+    result: Result<anyhow::Result<()>, tokio::time::error::Elapsed>,
+) -> Attempt {
+    use savfox_channels::telegram::client::DeliveryUnknown;
+    match result {
+        Ok(Ok(())) => Attempt::Delivered,
+        Ok(Err(err)) if err.is::<DeliveryUnknown>() => Attempt::Unknown(err),
+        Ok(Err(err)) => Attempt::Failed(err),
+        Err(_) if channel.starts_with("telegram:") => {
+            Attempt::Unknown(DeliveryUnknown::TimedOut.into())
+        }
+        Err(_) => Attempt::Failed(anyhow::anyhow!(
+            "send timeout after {}ms",
+            timeout.as_millis()
+        )),
+    }
+}
+
 pub(super) async fn send_approval_with_retry(
     gateway_channel: &GatewayChannel,
     channel_id: &str,
@@ -208,7 +237,7 @@ pub(super) async fn send_approval_with_retry(
     let base_backoff = policy.backoff_ms.max(1);
     for attempt in 1..=max_attempt_count {
         let started = Instant::now();
-        match tokio::time::timeout(
+        let result = tokio::time::timeout(
             timeout,
             gateway_channel.send_approval_message_with_context(
                 channel_id,
@@ -218,14 +247,18 @@ pub(super) async fn send_approval_with_retry(
                 saved_channel_config_id,
             ),
         )
-        .await
-        {
-            Ok(Ok(())) => {
-                record_send_metrics(channel_id, true, started.elapsed().as_millis() as u64).await;
-                return Ok(());
-            }
-            Ok(Err(error)) if attempt >= max_attempt_count => {
-                record_send_metrics(channel_id, false, started.elapsed().as_millis() as u64).await;
+        .await;
+        let outcome = classify_attempt(channel_id, timeout, result);
+        record_send_metrics(
+            channel_id,
+            matches!(outcome, Attempt::Delivered),
+            started.elapsed().as_millis() as u64,
+        )
+        .await;
+        match outcome {
+            Attempt::Delivered => return Ok(()),
+            Attempt::Unknown(error) => return Err(error),
+            Attempt::Failed(error) if attempt >= max_attempt_count => {
                 write_dead_letter(
                     gateway_channel,
                     &policy_cfg,
@@ -241,26 +274,7 @@ pub(super) async fn send_approval_with_retry(
                 .await;
                 return Err(error);
             }
-            Err(_) if attempt >= max_attempt_count => {
-                record_send_metrics(channel_id, false, started.elapsed().as_millis() as u64).await;
-                let error = anyhow::anyhow!("approval send timeout after {}ms", policy.timeout_ms);
-                write_dead_letter(
-                    gateway_channel,
-                    &policy_cfg,
-                    channel_id,
-                    &notification.text,
-                    &error.to_string(),
-                    thread_id,
-                    reply_target,
-                    saved_channel_config_id,
-                    attempt,
-                    &notification.request_id,
-                )
-                .await;
-                return Err(error);
-            }
-            Ok(Err(_)) | Err(_) => {
-                record_send_metrics(channel_id, false, started.elapsed().as_millis() as u64).await;
+            Attempt::Failed(_) => {
                 tokio::time::sleep(Duration::from_millis(
                     base_backoff.saturating_mul(attempt as u64),
                 ))
@@ -346,10 +360,15 @@ pub(super) async fn send_with_retry(
             )
             .await;
 
-            match send_result {
-                Ok(Ok(())) => {
-                    let latency_ms = started.elapsed().as_millis() as u64;
-                    record_send_metrics(channel_id, true, latency_ms).await;
+            let outcome = classify_attempt(channel_id, timeout, send_result);
+            record_send_metrics(
+                channel_id,
+                matches!(outcome, Attempt::Delivered),
+                started.elapsed().as_millis() as u64,
+            )
+            .await;
+            match outcome {
+                Attempt::Delivered => {
                     if policy.threading == ThreadingPolicy::First
                         && include_threading
                         && let Some(key) = thread_key.as_ref()
@@ -358,47 +377,12 @@ pub(super) async fn send_with_retry(
                     }
                     break;
                 }
-                Ok(Err(err)) => {
-                    let latency_ms = started.elapsed().as_millis() as u64;
-                    record_send_metrics(channel_id, false, latency_ms).await;
-                    // A retry or dead-letter replay could duplicate an accepted message.
-                    if err.is::<savfox_channels::telegram::client::DeliveryUnknown>() {
-                        return Err(err);
-                    }
+                Attempt::Unknown(err) => return Err(err),
+                Attempt::Failed(err) => {
                     if attempt >= max_attempt_count {
                         let chunk_error = if chunk_texts.len() > 1 {
                             format!(
                                 "chunk {}/{} failed: {err}",
-                                chunk_index + 1,
-                                chunk_texts.len()
-                            )
-                        } else {
-                            err.to_string()
-                        };
-                        write_dead_letter(
-                            gateway_channel,
-                            &policy_cfg,
-                            channel_id,
-                            chunk_text,
-                            &chunk_error,
-                            scoped_thread_id,
-                            scoped_reply_target,
-                            saved_channel_config_id,
-                            attempt,
-                            &delivery_operation_id,
-                        )
-                        .await;
-                        return Err(err);
-                    }
-                }
-                Err(_) => {
-                    let latency_ms = started.elapsed().as_millis() as u64;
-                    record_send_metrics(channel_id, false, latency_ms).await;
-                    if attempt >= max_attempt_count {
-                        let err = anyhow::anyhow!("send timeout after {}ms", policy.timeout_ms);
-                        let chunk_error = if chunk_texts.len() > 1 {
-                            format!(
-                                "chunk {}/{} timeout: {err}",
                                 chunk_index + 1,
                                 chunk_texts.len()
                             )
@@ -430,4 +414,41 @@ pub(super) async fn send_with_retry(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Attempt, Duration, classify_attempt};
+    use savfox_channels::telegram::client::DeliveryUnknown;
+
+    #[tokio::test]
+    async fn telegram_deadline_and_interrupted_receipts_bypass_retries_and_replay() {
+        let timeout = Duration::from_millis(1);
+        let expired = || tokio::time::timeout(timeout, std::future::pending());
+        for (result, expected) in [
+            (expired().await, DeliveryUnknown::TimedOut),
+            (
+                Ok(Err(DeliveryUnknown::Interrupted.into())),
+                DeliveryUnknown::Interrupted,
+            ),
+        ] {
+            let Attempt::Unknown(error) = classify_attempt("telegram:1234", timeout, result) else {
+                panic!("unconfirmed Telegram sends must not be queued or replayed");
+            };
+            assert_eq!(error.downcast_ref::<DeliveryUnknown>(), Some(&expected));
+        }
+        assert!(matches!(
+            classify_attempt("slack:1234", timeout, expired().await),
+            Attempt::Failed(_)
+        ));
+        let rejection = Ok(Err(anyhow::anyhow!("explicit rejection")));
+        assert!(matches!(
+            classify_attempt("telegram:1234", timeout, rejection),
+            Attempt::Failed(_)
+        ));
+        assert!(matches!(
+            classify_attempt("telegram:1234", timeout, Ok(Ok(()))),
+            Attempt::Delivered
+        ));
+    }
 }
