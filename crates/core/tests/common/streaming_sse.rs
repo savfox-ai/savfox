@@ -68,14 +68,16 @@ pub async fn start_streaming_sse_server(
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
 
     let task = tokio::spawn(async move {
+        let mut connections = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
                 _ = &mut shutdown_rx => break,
+                _ = connections.join_next(), if !connections.is_empty() => {},
                 accept_res = listener.accept() => {
                     let (mut stream, _) = accept_res.expect("accept streaming SSE connection");
                     let state = Arc::clone(&state);
                     let requests = Arc::clone(&requests_for_task);
-                    tokio::spawn(async move {
+                    connections.spawn(async move {
                         let (request, body_prefix) = read_http_request(&mut stream).await;
                         let Some((method, path)) = parse_request_line(&request) else {
                             let _ = write_http_response(&mut stream, 400, "bad request", "text/plain").await;
@@ -140,6 +142,7 @@ pub async fn start_streaming_sse_server(
                 }
             }
         }
+        connections.shutdown().await;
     });
 
     (
@@ -686,5 +689,32 @@ data: {"type":"response.completed","response":{"id":"resp-1"}}
         let (server, _) = start_streaming_sse_server(Vec::new()).await;
         let shutdown = timeout(Duration::from_millis(200), server.shutdown()).await;
         assert!(shutdown.is_ok());
+    }
+
+    #[tokio::test]
+    async fn shutdown_cancels_and_joins_gated_connections() {
+        let (tx, rx) = oneshot::channel();
+        let (server, mut completions) = start_streaming_sse_server(vec![vec![StreamingSseChunk {
+            gate: Some(rx),
+            body: "event: late\n\n".into(),
+        }]])
+        .await;
+        let mut stream = connect(server.uri()).await;
+        send_request(
+            &mut stream,
+            "POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
+        )
+        .await;
+        let (_, remainder) = read_until(&mut stream, "\r\n\r\n").await;
+        assert!(remainder.is_empty());
+        timeout(Duration::from_secs(2), server.shutdown())
+            .await
+            .expect("shutdown without opening gate");
+        assert!(tx.send(()).is_err());
+        assert!(matches!(
+            completions[0].try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        assert_eq!(read_to_end(&mut stream).await, "");
     }
 }

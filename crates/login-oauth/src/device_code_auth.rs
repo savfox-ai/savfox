@@ -21,6 +21,7 @@ pub struct DeviceCode {
     pub user_code: String,
     device_auth_id: String,
     interval: u64,
+    deadline: Instant,
 }
 
 #[derive(Deserialize)]
@@ -101,38 +102,30 @@ async fn request_user_code(
 async fn poll_for_token(
     client: &reqwest::Client,
     auth_base_url: &str,
-    device_auth_id: &str,
-    user_code: &str,
-    interval: u64,
+    code: &DeviceCode,
 ) -> std::io::Result<CodeSuccessResp> {
     let url = format!("{auth_base_url}/deviceauth/token");
     let body = serde_json::to_string(&TokenPollReq {
-        device_auth_id: device_auth_id.to_owned(),
-        user_code: user_code.to_owned(),
+        device_auth_id: code.device_auth_id.clone(),
+        user_code: code.user_code.clone(),
     })
     .map_err(io::Error::other)?;
-    poll_until(
-        Instant::now() + Duration::from_secs(15 * 60),
-        interval,
-        || async {
-            let resp = client
-                .post(&url)
-                .header("Content-Type", "application/json")
-                .body(body.clone())
-                .send()
-                .await
-                .map_err(io::Error::other)?;
-            match resp.status() {
-                status if status.is_success() => {
-                    resp.json().await.map(Some).map_err(io::Error::other)
-                }
-                StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Ok(None),
-                status => Err(io::Error::other(format!(
-                    "device auth failed with status {status}"
-                ))),
-            }
-        },
-    )
+    poll_until(code.deadline, code.interval, || async {
+        let resp = client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .body(body.clone())
+            .send()
+            .await
+            .map_err(io::Error::other)?;
+        match resp.status() {
+            status if status.is_success() => resp.json().await.map(Some).map_err(io::Error::other),
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Ok(None),
+            status => Err(io::Error::other(format!(
+                "device auth failed with status {status}"
+            ))),
+        }
+    })
     .await
 }
 
@@ -185,6 +178,7 @@ pub async fn request_device_code(opts: &ServerOptions) -> std::io::Result<Device
         user_code: uc.user_code,
         device_auth_id: uc.device_auth_id,
         interval: uc.interval,
+        deadline: Instant::now() + Duration::from_secs(15 * 60),
     })
 }
 
@@ -196,14 +190,7 @@ pub async fn complete_device_code_login(
     let base_url = opts.issuer.trim_end_matches('/');
     let api_base_url = format!("{base_url}/api/accounts");
 
-    let code_resp = poll_for_token(
-        &client,
-        &api_base_url,
-        &device_code.device_auth_id,
-        &device_code.user_code,
-        device_code.interval,
-    )
-    .await?;
+    let code_resp = poll_for_token(&client, &api_base_url, &device_code).await?;
 
     let pkce = PkceCodes {
         code_verifier: code_resp.code_verifier,
@@ -279,5 +266,28 @@ mod deadline_tests {
             assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::TimedOut));
             assert_eq!(Instant::now(), deadline);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn caller_delay_consumes_device_code_lifetime() {
+        let code = DeviceCode {
+            verification_url: String::new(),
+            user_code: String::new(),
+            device_auth_id: String::new(),
+            interval: 60,
+            deadline: Instant::now() + Duration::from_secs(900),
+        };
+        tokio::time::advance(Duration::from_secs(600)).await;
+        let mut calls = 0;
+        let result = poll_until(code.deadline, code.interval, || {
+            calls += 1;
+            std::future::ready(Ok(None))
+        })
+        .await;
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::TimedOut));
+        assert_eq!(calls, 5);
+        assert_eq!(Instant::now(), code.deadline);
+        let result = poll_for_token(&reqwest::Client::new(), "invalid", &code).await;
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::TimedOut));
     }
 }
