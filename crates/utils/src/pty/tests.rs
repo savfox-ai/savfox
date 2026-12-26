@@ -50,6 +50,33 @@ async fn exit_code_and_final_output_are_observable_for_pipe_and_pty() -> anyhow:
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pty_unix_preserves_arguments() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::Builder::new().prefix("pty shim ").tempdir()?;
+    let shim = temp.path().join("test-pty-shim");
+    std::fs::write(&shim, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n")?;
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700))?;
+    let args = vec![
+        "space argument".to_owned(),
+        "a&b".to_owned(),
+        "中文".to_owned(),
+    ];
+    let env_map = std::env::vars().collect();
+    let spawned =
+        spawn_pty_process(&shim.to_string_lossy(), &args, temp.path(), &env_map, &None).await?;
+    let (output, code) =
+        collect_output_until_exit(spawned.output_rx, spawned.exit_rx, 10_000).await;
+    assert_eq!(code, 0);
+    assert_eq!(
+        std::str::from_utf8(&output)?.lines().collect::<Vec<_>>(),
+        args
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pty_windows_npm_shim_preserves_arguments() -> anyhow::Result<()> {
     let temp = tempfile::Builder::new().prefix("pty shim ").tempdir()?;
