@@ -170,7 +170,68 @@ struct UnifiedExecProcessSummary {
     key: String,
     call_id: String,
     command_display: String,
-    recent_chunks: Vec<String>,
+    output: RecentOutput,
+}
+
+#[derive(Default)]
+struct RecentOutput {
+    lines: Vec<String>,
+    partial: Vec<u8>,
+}
+
+impl RecentOutput {
+    const MAX_LINES: usize = 3;
+    const MAX_LINE_BYTES: usize = 8192;
+
+    fn push(&mut self, bytes: &[u8]) {
+        for part in bytes.split_inclusive(|&byte| byte == b'\n') {
+            let complete = part.ends_with(b"\n");
+            let data = part.strip_suffix(b"\n").unwrap_or(part);
+            // Keep a bounded suffix even when a command never emits a newline.
+            let excess = (self.partial.len() + data.len()).saturating_sub(Self::MAX_LINE_BYTES);
+            let skip = excess.saturating_sub(self.partial.len());
+            self.partial.drain(..excess.min(self.partial.len()));
+            self.partial.extend_from_slice(&data[skip..]);
+            if excess > 0 {
+                let continuation = self
+                    .partial
+                    .iter()
+                    .take_while(|&&byte| byte & 0xc0 == 0x80)
+                    .count();
+                self.partial.drain(..continuation);
+            }
+            if complete {
+                let text = String::from_utf8_lossy(&self.partial);
+                let line = text.trim_end();
+                if !line.is_empty() {
+                    self.lines.push(line.to_owned());
+                    if self.lines.len() > Self::MAX_LINES {
+                        self.lines.remove(0);
+                    }
+                }
+                self.partial.clear();
+            }
+        }
+    }
+
+    fn preview(&self) -> Vec<String> {
+        let mut lines = self.lines.clone();
+        let mut tail = self.partial.as_slice();
+        if let Err(err) = std::str::from_utf8(tail)
+            && err.error_len().is_none()
+        {
+            tail = &tail[..err.valid_up_to()];
+        }
+        let text = String::from_utf8_lossy(tail);
+        let line = text.trim_end();
+        if !line.is_empty() {
+            lines.push(line.to_owned());
+            if lines.len() > Self::MAX_LINES {
+                lines.remove(0);
+            }
+        }
+        lines
+    }
 }
 
 struct UnifiedExecWaitState {
@@ -1526,13 +1587,13 @@ impl ChatScreen {
         {
             existing.call_id = ev.call_id.clone();
             existing.command_display = command_display;
-            existing.recent_chunks.clear();
+            existing.output = RecentOutput::default();
         } else {
             self.unified_exec_processes.push(UnifiedExecProcessSummary {
                 key,
                 call_id: ev.call_id.clone(),
                 command_display,
-                recent_chunks: Vec::new(),
+                output: RecentOutput::default(),
             });
         }
         self.sync_unified_exec_footer();
@@ -1567,20 +1628,7 @@ impl ChatScreen {
             return;
         };
 
-        let text = String::from_utf8_lossy(chunk);
-        for line in text
-            .lines()
-            .map(str::trim_end)
-            .filter(|line| !line.is_empty())
-        {
-            process.recent_chunks.push(line.to_owned());
-        }
-
-        const MAX_RECENT_CHUNKS: usize = 3;
-        if process.recent_chunks.len() > MAX_RECENT_CHUNKS {
-            let drop_count = process.recent_chunks.len() - MAX_RECENT_CHUNKS;
-            process.recent_chunks.drain(0..drop_count);
-        }
+        process.output.push(chunk);
     }
 
     fn clear_unified_exec_processes(&mut self) {
@@ -3768,7 +3816,7 @@ impl ChatScreen {
             .iter()
             .map(|process| history_cell::UnifiedExecProcessDetails {
                 command_display: process.command_display.clone(),
-                recent_chunks: process.recent_chunks.clone(),
+                recent_chunks: process.output.preview(),
             })
             .collect();
         self.add_to_history(history_cell::new_unified_exec_processes_output(processes));

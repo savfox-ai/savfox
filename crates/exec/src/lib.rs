@@ -748,6 +748,9 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
     last.push_str(&event_processor.final_output());
     let output_result = writer.finish(last, &mut stop_rx).await;
     if lifecycle.interrupted || *stop_rx.borrow() {
+        if let Err(err) = output_result {
+            eprintln!("savfox exec: {err}");
+        }
         std::process::exit(130);
     }
     output_result?;
