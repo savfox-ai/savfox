@@ -181,13 +181,22 @@ install() (
 # Emit one literal word in the target shell's single-quote syntax.
 quote_shell_word() {
     local value="$1"
-    if [[ "$2" == fish ]]; then
-        value="${value//\\/\\\\}"
-        value="${value//\'/\\\'}"
-    else
-        value="${value//\'/\'\\\'\'}"
-    fi
-    printf "'%s'" "$value"
+    # Bash 3.2 interprets backslashes in parameter replacements differently
+    # from later Bash versions. Emit each escape literally with printf instead.
+    local char
+    printf "'"
+    while [[ -n "$value" ]]; do
+        char="${value:0:1}"
+        value="${value:1}"
+        if [[ "$char" == "'" && "$2" != fish ]]; then
+            printf '%s' "'\\''"
+        elif [[ "$char" == "'" || ( "$char" == "\\" && "$2" == fish ) ]]; then
+            printf '\\%s' "$char"
+        else
+            printf '%s' "$char"
+        fi
+    done
+    printf "'"
 }
 
 setup_path() {
