@@ -7,5 +7,6 @@ The server reads JSON-RPC messages from stdin, processes them through a `Message
 The stdio writer uses a bounded FIFO queue. Responses, errors and events
 wait for capacity, preserving event order when the client reads slowly.
 An approval request that cannot be queued immediately is denied. No
-callback is registered for that request. For notifications without
+callback is registered for that request. The writer skips queued approvals
+that have expired or been cancelled before dequeue. For notifications without
 parameters the wire message omits `params`.
