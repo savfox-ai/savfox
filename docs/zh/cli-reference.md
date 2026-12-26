@@ -163,6 +163,11 @@ savfox app-server generate-ts -o ./types           # 生成 TypeScript 类型绑
 savfox app-server generate-json-schema -o ./schema  # 生成 JSON Schema
 ```
 
+`generate-ts` 在输出目录的 `.savfox-typescript.json` 中记录生成文件。
+更新绑定时请保留清单，以便清理已过期的导出。
+生成器在临时目录构建索引并进行格式化，跳过无关文件。
+如果生成路径与手写文件冲突，生成器会停止并保留原文件。
+
 ### `sandbox`
 
 在平台原生沙箱中运行命令。
