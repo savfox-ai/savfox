@@ -217,10 +217,14 @@ impl PendingClient {
             Some(duration) => time::timeout(duration, transport)
                 .await
                 .map_err(|_| anyhow!("timed out handshaking with MCP server after {duration:?}"))?
-                .map_err(|err| anyhow!("handshaking with MCP server failed: {err}"))?,
-            None => transport
-                .await
-                .map_err(|err| anyhow!("handshaking with MCP server failed: {err}"))?,
+                .map_err(|err| {
+                    let message = format!("handshaking with MCP server failed: {err}");
+                    anyhow::Error::new(err).context(message)
+                })?,
+            None => transport.await.map_err(|err| {
+                let message = format!("handshaking with MCP server failed: {err}");
+                anyhow::Error::new(err).context(message)
+            })?,
         };
 
         let initialize_result_rmcp = service
