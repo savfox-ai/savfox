@@ -3278,12 +3278,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fearless_simd"
-version = "1.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
-
-[[package]]
 name = "feishu-sdk"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4403,12 +4397,6 @@ name = "http-range-header"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9171a2ea8a68358193d15dd5d70c1c10a2afc3e7e4c5bc92bc9f025cebd7359c"
-
-[[package]]
-name = "http-range-header"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9da4ef94fe6551507165b22e3685e13c3bb5fbcabb64d38615c80b44c85d2be"
 
 [[package]]
 name = "httparse"
@@ -8124,9 +8112,9 @@ dependencies = [
  "futures",
  "parking_lot 0.12.5",
  "pin-project-lite",
- "rama-error 0.4.0",
- "rama-macros 0.4.0",
- "rama-utils 0.4.0",
+ "rama-error",
+ "rama-macros",
+ "rama-utils",
  "serde",
  "serde_json",
  "tokio",
@@ -8135,34 +8123,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-appender",
-]
-
-[[package]]
-name = "rama-core"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48796eb7d13d3584e0dd5aeeecd5278b7ffb5ed58d608f6d85a4b0e0fb05c6de"
-dependencies = [
- "ahash",
- "asynk-strim",
- "bytes",
- "futures",
- "memchr",
- "parking_lot 0.13.0",
- "pin-project-lite",
- "rama-error 0.5.0",
- "rama-macros 0.5.0",
- "rama-utils 0.5.0",
- "rand 0.10.5",
- "serde",
- "serde_json",
- "slab",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "tracing",
- "tracing-appender",
- "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -8175,9 +8135,9 @@ dependencies = [
  "base64 0.23.1",
  "openssl-probe",
  "rama-boring",
- "rama-core 0.4.0",
- "rama-net 0.4.0",
- "rama-utils 0.4.0",
+ "rama-core",
+ "rama-net",
+ "rama-utils",
  "rustls-pki-types",
  "schannel",
  "security-framework",
@@ -8192,27 +8152,27 @@ dependencies = [
 
 [[package]]
 name = "rama-dns"
-version = "0.5.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75ba38ee36371d1a8b3abd592985505fb9237c780d9f96aa228c86fef31b9c3f"
+checksum = "83bd6d3388c4767320ed6b93fe4d7ce9db3d1906d6b68af3ae031463a0a38d23"
 dependencies = [
  "ahash",
  "arc-swap",
  "base64 0.23.1",
- "cc",
+ "bindgen",
  "libc",
  "moka",
- "parking_lot 0.13.0",
+ "parking_lot 0.12.5",
  "pin-project-lite",
- "rama-core 0.5.0",
- "rama-net 0.5.0",
- "rama-unix 0.5.0",
- "rama-utils 0.5.0",
+ "rama-core",
+ "rama-net",
+ "rama-unix",
+ "rama-utils",
  "rand 0.10.5",
  "serde",
  "serde_json",
  "tokio",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8220,15 +8180,6 @@ name = "rama-error"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29d4648eb9886eb028f1a31e3eeaa4fff3b05e217a59a6080e648a3f8fa40238"
-
-[[package]]
-name = "rama-error"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "179bf85b41bbba6faa81ef353addc8704c8a792a9491bc340343d602bfe37fa9"
-dependencies = [
- "tokio",
-]
 
 [[package]]
 name = "rama-http"
@@ -8241,54 +8192,22 @@ dependencies = [
  "bitflags 2.13.2",
  "const_format",
  "csv",
- "http-range-header 0.4.2",
+ "http-range-header",
  "httpdate",
  "iri-string",
  "jiff 0.2.38",
  "parking_lot 0.12.5",
  "percent-encoding",
  "pin-project-lite",
- "rama-core 0.4.0",
- "rama-http-headers 0.4.0",
- "rama-http-types 0.4.0",
- "rama-json 0.4.0",
- "rama-net 0.4.0",
- "rama-utils 0.4.0",
+ "rama-core",
+ "rama-http-headers",
+ "rama-http-types",
+ "rama-json",
+ "rama-net",
+ "rama-utils",
  "rand 0.10.5",
  "serde",
  "serde_html_form",
- "serde_json",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "rama-http"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0b4bcba437fd4b5d1c6c34ebac4553c9d2009f780b88d4a384a56e76f9d9745"
-dependencies = [
- "ahash",
- "base64 0.23.1",
- "bitflags 2.13.2",
- "const_format",
- "csv",
- "http-range-header 1.1.0",
- "iri-string",
- "jiff 1.1.1",
- "memchr",
- "moka",
- "parking_lot 0.13.0",
- "percent-encoding",
- "pin-project-lite",
- "rama-core 0.5.0",
- "rama-http-headers 0.5.0",
- "rama-http-types 0.5.0",
- "rama-json 0.5.0",
- "rama-net 0.5.0",
- "rama-utils 0.5.0",
- "rand 0.10.5",
- "serde",
  "serde_json",
  "tokio",
  "uuid",
@@ -8302,16 +8221,16 @@ checksum = "2846313e3645fe95e1880babda045ba94dc9474a95763e6427c7a972a5cb0a4b"
 dependencies = [
  "parking_lot 0.12.5",
  "pin-project-lite",
- "rama-core 0.4.0",
- "rama-http 0.4.0",
+ "rama-core",
+ "rama-http",
  "rama-http-core",
- "rama-http-headers 0.4.0",
- "rama-http-types 0.4.0",
- "rama-net 0.4.0",
- "rama-tcp 0.4.0",
+ "rama-http-headers",
+ "rama-http-types",
+ "rama-net",
+ "rama-tcp",
  "rama-tls",
- "rama-unix 0.4.0",
- "rama-utils 0.4.0",
+ "rama-unix",
+ "rama-utils",
  "tokio",
  "tokio-util",
 ]
@@ -8331,11 +8250,11 @@ dependencies = [
  "itoa",
  "parking_lot 0.12.5",
  "pin-project-lite",
- "rama-core 0.4.0",
- "rama-http 0.4.0",
- "rama-http-types 0.4.0",
- "rama-net 0.4.0",
- "rama-utils 0.4.0",
+ "rama-core",
+ "rama-http",
+ "rama-http-types",
+ "rama-net",
+ "rama-utils",
  "slab",
  "tokio",
  "tokio-test",
@@ -8353,31 +8272,11 @@ dependencies = [
  "const_format",
  "httpdate",
  "jiff 0.2.38",
- "rama-core 0.4.0",
- "rama-http-types 0.4.0",
- "rama-macros 0.4.0",
- "rama-net 0.4.0",
- "rama-utils 0.4.0",
- "rand 0.10.5",
- "serde",
- "sha1 0.11.0",
-]
-
-[[package]]
-name = "rama-http-headers"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "595e3691d115e5689c6d222c620bb7d791132605248c0fbeaaddd6bbe2769e3e"
-dependencies = [
- "ahash",
- "base64 0.23.1",
- "const_format",
- "jiff 1.1.1",
- "rama-core 0.5.0",
- "rama-http-types 0.5.0",
- "rama-macros 0.5.0",
- "rama-net 0.5.0",
- "rama-utils 0.5.0",
+ "rama-core",
+ "rama-http-types",
+ "rama-macros",
+ "rama-net",
+ "rama-utils",
  "rand 0.10.5",
  "serde",
  "sha1 0.11.0",
@@ -8402,46 +8301,15 @@ dependencies = [
  "nom 8.0.0",
  "parking_lot 0.12.5",
  "pin-project-lite",
- "rama-core 0.4.0",
- "rama-json 0.4.0",
- "rama-net 0.4.0",
+ "rama-core",
+ "rama-json",
+ "rama-net",
  "rama-tls",
- "rama-utils 0.4.0",
+ "rama-utils",
  "rand 0.10.5",
  "serde",
  "serde_json",
  "sha2 0.11.3",
- "sync_wrapper",
- "tokio",
-]
-
-[[package]]
-name = "rama-http-types"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69f13dc6c55644f1158ab904184fb4396f81cfac6270bddd17f2297f10f9400c"
-dependencies = [
- "bytes",
- "fnv",
- "futures-core",
- "httparse",
- "itoa",
- "md5",
- "memchr",
- "mime",
- "mime_guess",
- "parking_lot 0.13.0",
- "pin-project-lite",
- "rama-core 0.5.0",
- "rama-json 0.5.0",
- "rama-net 0.5.0",
- "rama-quic-proto",
- "rama-utils 0.5.0",
- "rand 0.10.5",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "simdutf8",
  "sync_wrapper",
  "tokio",
 ]
@@ -8453,26 +8321,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4aa8ad4c1fcd8195a08ed8d965227d92a73ac724fd0eb671d56344143bff9599"
 dependencies = [
  "itoa",
- "rama-utils 0.4.0",
+ "rama-utils",
  "ryu",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "rama-json"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75080ba0c9d58affb7030ba450089a2cb66aafb77c3c8043e1caff7d689f1640"
-dependencies = [
- "fearless_simd",
- "itoa",
- "rama-core 0.5.0",
- "rama-utils 0.5.0",
- "ryu",
- "serde",
- "serde_json",
- "simdutf8",
 ]
 
 [[package]]
@@ -8480,18 +8332,6 @@ name = "rama-macros"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef9db95b84ce394a2c3d40a2136285361c8fa29688bdc80d164f64f4218e3824"
-dependencies = [
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
-name = "rama-macros"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81145bdbedca142e5bf5997190c5b1864bb769382ae291ecc67d1d70d954fa6e"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -8526,9 +8366,9 @@ dependencies = [
  "pin-project-lite",
  "psl",
  "radix_trie 0.3.0",
- "rama-core 0.4.0",
- "rama-macros 0.4.0",
- "rama-utils 0.4.0",
+ "rama-core",
+ "rama-macros",
+ "rama-utils",
  "serde",
  "serde_html_form",
  "socket2",
@@ -8538,70 +8378,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "rama-net"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6dfd61bf14499e7217362e8298041c6376a76dc346a841f20a820a18baa4b350"
-dependencies = [
- "ahash",
- "arc-swap",
- "base64 0.23.1",
- "bitflags 2.13.2",
- "cc",
- "const_format",
- "core-foundation",
- "csv",
- "indexmap 2.15.0",
- "ipnet",
- "itertools 0.15.0",
- "itoa",
- "jni",
- "libc",
- "lru-slab",
- "memchr",
- "mime",
- "moka",
- "ndk-context",
- "parking_lot 0.13.0",
- "percent-encoding",
- "pin-project-lite",
- "psl",
- "radix_trie 0.3.0",
- "rama-core 0.5.0",
- "rama-macros 0.5.0",
- "rama-utils 0.5.0",
- "serde",
- "serde_html_form",
- "socket2",
- "tokio",
- "typeid",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "rama-quic-proto"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54fc6ead7ad047427f2023236d74d3233a3bd1bce701898dd2bf77a2069ad20a"
-dependencies = [
- "rama-core 0.5.0",
- "rama-utils 0.5.0",
- "rand 0.10.5",
- "serde",
-]
-
-[[package]]
 name = "rama-socks5"
-version = "0.5.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e39a91172b793e42a7eb09a00a0c51b2956698fa2863e50bba041b1e18beb3f1"
+checksum = "c2119ea74c51a9b74905cc2568ff82aa682f2fe23adab5a7e22b0365875fd4fb"
 dependencies = [
  "byteorder",
- "rama-core 0.5.0",
- "rama-net 0.5.0",
- "rama-tcp 0.5.0",
+ "rama-core",
+ "rama-net",
+ "rama-tcp",
  "rama-udp",
- "rama-utils 0.5.0",
+ "rama-utils",
  "tokio",
 ]
 
@@ -8613,28 +8400,11 @@ checksum = "92a334276310d0ac3683b62f1766069a81bfacd23ccf27e9adb19ce2f7ef927a"
 dependencies = [
  "libc",
  "pin-project-lite",
- "rama-core 0.4.0",
- "rama-net 0.4.0",
- "rama-utils 0.4.0",
+ "rama-core",
+ "rama-net",
+ "rama-utils",
  "rand 0.10.5",
  "tokio",
-]
-
-[[package]]
-name = "rama-tcp"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa448d4f0124789160e4c476eb5a2a549e64d39be75f08a94f769128d22933c7"
-dependencies = [
- "libc",
- "parking_lot 0.13.0",
- "pin-project-lite",
- "rama-core 0.5.0",
- "rama-net 0.5.0",
- "rama-utils 0.5.0",
- "rand 0.10.5",
- "tokio",
- "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -8653,10 +8423,10 @@ dependencies = [
  "nom 8.0.0",
  "parking_lot 0.12.5",
  "pin-project-lite",
- "rama-core 0.4.0",
+ "rama-core",
  "rama-crypto",
- "rama-net 0.4.0",
- "rama-utils 0.4.0",
+ "rama-net",
+ "rama-utils",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -8676,29 +8446,25 @@ dependencies = [
  "pin-project-lite",
  "rama-boring",
  "rama-boring-tokio",
- "rama-core 0.4.0",
+ "rama-core",
  "rama-crypto",
- "rama-net 0.4.0",
+ "rama-net",
  "rama-tls",
- "rama-utils 0.4.0",
+ "rama-utils",
  "tokio",
 ]
 
 [[package]]
 name = "rama-udp"
-version = "0.5.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78708d220ec4f0f6352f19554c4dfd5d811def3901d0a0ed95c5f6fa92af9e49"
+checksum = "98ca0c2ba4720da429103d454395a5fb9459888ddc7b2530777b090a6f9688a5"
 dependencies = [
- "ahash",
- "libc",
- "parking_lot 0.13.0",
- "rama-core 0.5.0",
- "rama-net 0.5.0",
- "rama-utils 0.5.0",
+ "rama-core",
+ "rama-net",
+ "rama-utils",
  "tokio",
  "tokio-util",
- "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -8709,23 +8475,9 @@ checksum = "bcd36e79e794df59c35fb26814fbef60aef8e3a26c2e1b036cea34fe182dc44c"
 dependencies = [
  "libc",
  "pin-project-lite",
- "rama-core 0.4.0",
- "rama-net 0.4.0",
- "rama-utils 0.4.0",
- "tokio",
-]
-
-[[package]]
-name = "rama-unix"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9af3e9b948e7e45ef047cdeef323b2e2bf270c8069933ff50e81a40ec24bd842"
-dependencies = [
- "libc",
- "pin-project-lite",
- "rama-core 0.5.0",
- "rama-net 0.5.0",
- "rama-utils 0.5.0",
+ "rama-core",
+ "rama-net",
+ "rama-utils",
  "tokio",
 ]
 
@@ -8739,30 +8491,7 @@ dependencies = [
  "memchr",
  "parking_lot 0.12.5",
  "pin-project-lite",
- "rama-macros 0.4.0",
- "regex",
- "serde",
- "smallvec",
- "smol_str",
- "tokio",
- "tracing",
- "wildcard",
-]
-
-[[package]]
-name = "rama-utils"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ae165dde4eb8603cf8b3d83fdf9b8ac34540c28f34c6f9561d0bb9d3e32ad41"
-dependencies = [
- "atomic-waker",
- "base64 0.23.1",
- "const_format",
- "libc",
- "memchr",
- "parking_lot 0.13.0",
- "pin-project-lite",
- "rama-macros 0.5.0",
+ "rama-macros",
  "regex",
  "serde",
  "smallvec",
@@ -10830,16 +10559,16 @@ dependencies = [
  "globset",
  "jiff 1.1.1",
  "pretty_assertions",
- "rama-core 0.5.0",
+ "rama-core",
  "rama-dns",
- "rama-http 0.5.0",
+ "rama-http",
  "rama-http-backend",
- "rama-net 0.4.0",
+ "rama-net",
  "rama-socks5",
- "rama-tcp 0.5.0",
+ "rama-tcp",
  "rama-tls",
  "rama-tls-boring",
- "rama-unix 0.5.0",
+ "rama-unix",
  "savfox-config",
  "savfox-core",
  "savfox-utils",

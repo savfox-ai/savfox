@@ -109,13 +109,42 @@ pub(crate) struct ConfigState {
 #[derive(Clone)]
 pub(crate) struct LayerMtime {
     pub(crate) path: PathBuf,
-    pub(crate) mtime: Option<SystemTime>,
+    revision: Option<LayerRevision>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LayerRevision {
+    modified: Option<SystemTime>,
+    created: Option<SystemTime>,
+    length: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl LayerRevision {
+    fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        let meta = path.metadata().ok()?;
+        Some(Self {
+            modified: meta.modified().ok(),
+            created: meta.created().ok(),
+            length: meta.len(),
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
 }
 
 impl LayerMtime {
     pub(crate) fn new(path: PathBuf) -> Self {
-        let mtime = path.metadata().and_then(|m| m.modified()).ok();
-        Self { path, mtime }
+        let revision = LayerRevision::read(&path);
+        Self { path, revision }
+    }
+
+    fn changed(&self) -> bool {
+        LayerRevision::read(&self.path) != self.revision
     }
 }
 
@@ -436,15 +465,7 @@ impl NetworkProxyState {
     async fn reload_if_needed(&self) -> Result<()> {
         let needs_reload = {
             let guard = self.state.read().await;
-            guard.layer_mtimes.iter().any(|layer| {
-                let metadata = std::fs::metadata(&layer.path).ok();
-                match (metadata.and_then(|m| m.modified().ok()), layer.mtime) {
-                    (Some(new_mtime), Some(old_mtime)) => new_mtime > old_mtime,
-                    (Some(_), None) => true,
-                    (None, Some(_)) => true,
-                    (None, None) => false,
-                }
-            })
+            guard.layer_mtimes.iter().any(LayerMtime::changed)
         };
 
         if !needs_reload {
@@ -590,6 +611,35 @@ mod tests {
     use crate::config::{NetworkPolicy, NetworkProxyConfig, NetworkProxySettings};
     use crate::policy::compile_globset;
     use crate::state::{NetworkProxyConstraints, validate_policy_against_constraints};
+
+    #[test]
+    fn layer_detects_restore_replacement_and_removal() -> std::io::Result<()> {
+        use std::fs::File;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        let missing = LayerMtime::new(path.clone());
+        let file = File::create(&path)?;
+        assert!(missing.changed());
+        let initial = LayerMtime::new(path.clone());
+        assert!(!initial.changed());
+        let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        file.set_modified(past)?;
+        drop(file);
+        assert!(initial.changed());
+
+        let restored = LayerMtime::new(path.clone());
+        let replacement = tempfile::NamedTempFile::new_in(dir.path())?;
+        replacement.as_file().set_modified(past)?;
+        replacement.persist(&path)?;
+        // A restored file can have exactly the same mtime and length.
+        #[cfg(unix)]
+        assert!(restored.changed());
+        let current = LayerMtime::new(restored.path);
+        std::fs::remove_file(path)?;
+        assert!(current.changed());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn host_blocked_denied_wins_over_allowed() {
