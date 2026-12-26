@@ -188,6 +188,8 @@ struct HistoryPage {
     rollout_items: usize,
     #[cfg(test)]
     bytes_read: u64,
+    #[cfg(test)]
+    index_bytes: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -204,6 +206,15 @@ struct RoleIndex {
 }
 
 impl RoleIndex {
+    fn merge(&mut self, mut appended: Self) {
+        if appended.response && !self.response {
+            // A response supersedes the previously cached fallback events.
+            *self = appended;
+        } else if self.response == appended.response {
+            self.positions.append(&mut appended.positions);
+        }
+    }
+
     fn push(&mut self, pos: Position, response: bool) {
         if response && !self.response {
             self.positions.clear();
@@ -275,16 +286,24 @@ impl HistoryReader {
                             .modified()
                             .is_ok_and(|t| Some(t) == stamp.modified().ok())))
         });
-        if !reusable
-            || self.read_at(idx.length - idx.tail.len() as u64, idx.tail.len())? != idx.tail
-        {
-            *idx = HistoryIndex::default();
+        let reusable = reusable
+            && self.read_at(idx.length - idx.tail.len() as u64, idx.tail.len())? == idx.tail;
+        if reusable && idx.length == size {
+            return Ok(());
         }
-        if idx.length < size {
-            self.file.seek(SeekFrom::Start(idx.length))?;
-            let mut reader = std::io::BufReader::new((&mut self.file).take(size - idx.length));
+        // Stage only new offsets. A cancellation, malformed replacement or I/O
+        // error must not destroy the last complete index or partly replace a role.
+        let mut staged = HistoryIndex::default();
+        if reusable {
+            staged.length = idx.length;
+            staged.items = idx.items;
+            staged.session = idx.session;
+        }
+        if staged.length < size {
+            self.file.seek(SeekFrom::Start(staged.length))?;
+            let mut reader = std::io::BufReader::new((&mut self.file).take(size - staged.length));
             let mut bytes = Vec::new();
-            while idx.length < size {
+            while staged.length < size {
                 check_cancelled(stop)?;
                 bytes.clear();
                 let length = reader.read_until(b'\n', &mut bytes)?;
@@ -292,34 +311,45 @@ impl HistoryReader {
                     return Err(std::io::ErrorKind::UnexpectedEof.into());
                 }
                 let pos = Position {
-                    index: idx.items,
-                    offset: idx.length,
+                    index: staged.items,
+                    offset: staged.length,
                     length,
                 };
                 self.bytes += length as u64;
-                idx.length += length as u64;
-                idx.complete = bytes.ends_with(b"\n");
+                staged.length += length as u64;
+                staged.complete = bytes.ends_with(b"\n");
                 if let Ok(line) = serde_json::from_slice::<RolloutLine>(&bytes) {
-                    idx.session |= matches!(line.item, RolloutItem::SessionMeta(_));
-                    idx.items += 1;
+                    staged.session |= matches!(line.item, RolloutItem::SessionMeta(_));
+                    staged.items += 1;
                     if let Some((role, _, source)) = history_message(&line.item) {
                         let target = if role == "user" {
-                            &mut idx.users
+                            &mut staged.users
                         } else {
-                            &mut idx.assistants
+                            &mut staged.assistants
                         };
                         target.push(pos, source != "event");
                     }
                 }
             }
             let n = size.min(128);
-            idx.tail = self.read_at(size - n, n as usize)?;
-            idx.stamp = Some(stamp);
+            staged.tail = self.read_at(size - n, n as usize)?;
+            staged.stamp = Some(stamp);
         }
-        if !idx.session {
+        if !staged.session {
             return Err(std::io::Error::other(
                 "failed to parse session ID from rollout file",
             ));
+        }
+        if reusable {
+            idx.users.merge(staged.users);
+            idx.assistants.merge(staged.assistants);
+            idx.length = staged.length;
+            idx.items = staged.items;
+            idx.complete = staged.complete;
+            idx.stamp = staged.stamp;
+            idx.tail = staged.tail;
+        } else {
+            *idx = staged;
         }
         Ok(())
     }
@@ -394,11 +424,14 @@ fn with_index<T>(
             .map(|(_, idx)| idx)
             .unwrap_or_default()
     };
-    reader.refresh(&mut idx, stop)?;
-    // A cancelled page read still leaves a usable, fully refreshed index.
-    let result = read(&mut reader, &idx);
+    // Return the last complete index to the cache after either kind of failure.
+    let result = reader
+        .refresh(&mut idx, stop)
+        .and_then(|()| read(&mut reader, &idx));
     // Bound retained memory even for a stream of distinct, very large rollouts.
-    if idx.users.positions.capacity() + idx.assistants.positions.capacity() <= 1_048_576 {
+    if idx.session
+        && idx.users.positions.capacity() + idx.assistants.positions.capacity() <= 1_048_576
+    {
         let mut cache = CACHE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -509,6 +542,8 @@ fn read_page(
             rollout_items: idx.items,
             #[cfg(test)]
             bytes_read: reader.bytes,
+            #[cfg(test)]
+            index_bytes: start_bytes,
         })
     })
 }
@@ -885,7 +920,7 @@ mod tests {
                 .map(|_| {
                     scope.spawn(|| {
                         barrier.wait();
-                        read_history_page(path, 1, None, None).unwrap().bytes_read
+                        read_history_page(path, 1, None, None).unwrap().index_bytes
                     })
                 })
                 .collect();
@@ -903,6 +938,36 @@ mod tests {
             matches!(super::HistoryRead::acquire(path, Some(&stop)), Err(e) if e.kind() == std::io::ErrorKind::Interrupted)
         );
         assert!(super::HistoryRead::acquire(&path.with_extension("other"), None).is_ok());
+    }
+
+    #[test]
+    fn failed_refresh_keeps_previous_offsets_for_a_restored_append() {
+        let event = RolloutItem::EventMsg(EventMsg::AgentMessage(AgentMessageEvent {
+            message: "answer".into(),
+        }));
+        let file = history_file(&vec![event.clone(); 1000]);
+        let path = file.path();
+        let cold = read_history_page(path, 1, None, None).unwrap();
+        let mut bytes = std::fs::read(path).unwrap();
+        assert!(cold.index_bytes >= bytes.len() as u64);
+        std::fs::write(path, b"incomplete").unwrap();
+        assert!(read_history_page(path, 1, None, None).is_err());
+
+        writeln!(
+            bytes,
+            "{}",
+            serde_json::to_string(&RolloutLine {
+                timestamp: "test".into(),
+                item: event,
+            })
+            .unwrap()
+        )
+        .unwrap();
+        std::fs::write(path, bytes).unwrap();
+        let restored = read_history_page(path, 1, None, None).unwrap();
+        assert_eq!(restored.messages_total, 1001);
+        assert!(restored.index_bytes < 1024);
+        assert!(restored.bytes_read > restored.index_bytes);
     }
 
     #[test]
