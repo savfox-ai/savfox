@@ -20,9 +20,11 @@ struct ContentView: View {
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                     if let url = GatewayWebURL.parse(address) {
+                        Text(url.absoluteString)
+                            .textSelection(.enabled)
                         Link("Open Gateway in browser", destination: url)
                     } else {
-                        Text("Enter an HTTP or HTTPS address. Use the browser to sign in.")
+                        Text("Use HTTP or HTTPS without credentials, query or fragment. Encode spaces as %20. Sign in using the browser.")
                             .foregroundStyle(.secondary)
                     }
                 }

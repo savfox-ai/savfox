@@ -6,6 +6,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -27,7 +29,10 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun SavfoxApp() {
-    var address by remember { mutableStateOf("") }
+    // Restore only validated URLs. Never persist rejected credentials or query parameters.
+    var address by rememberSaveable(stateSaver = Saver<String, String>(
+        save = { GatewayWebURL.parse(it) }, restore = { it }
+    )) { mutableStateOf("") }
     var failed by remember { mutableStateOf(false) }
     val browser = LocalUriHandler.current
     val url = GatewayWebURL.parse(address)
@@ -45,7 +50,12 @@ fun SavfoxApp() {
             singleLine = true,
             isError = address.isNotBlank() && url == null,
         )
-        Text("Enter an HTTP or HTTPS address. Use the browser to sign in.")
+        if (url != null) {
+            Text(url)
+        } else {
+            Text("Use HTTP or HTTPS without credentials, query or fragment. Encode spaces as %20.")
+        }
+        Text("Use the browser to sign in.")
         Button(enabled = url != null, onClick = {
             if (url != null) {
                 try {
