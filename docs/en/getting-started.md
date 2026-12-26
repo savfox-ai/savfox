@@ -10,14 +10,13 @@
 
 ### From Source
 
-Place `arkret-rust-sdk`, `garth`, and `bridges` under `arkret-org/` as shown in
-[CONTRIBUTING.md](../../CONTRIBUTING.md#setup). Cargo uses the current local
-sources. Run these commands from the parent directory of `arkret-org/`.
+From an empty directory, prepare the [sibling source trees](../../CONTRIBUTING.md#setup) with Bash and Git. Existing checkouts are never overwritten.
 
 ```bash
 git clone https://github.com/savfox-ai/savfox.git savfox-ai/savfox
 cd savfox-ai/savfox
-cargo install --path crates/savfox-cli
+bash scripts/prepare-arkret.sh
+cargo install --locked --path crates/savfox-cli
 ```
 
 ### Release installer

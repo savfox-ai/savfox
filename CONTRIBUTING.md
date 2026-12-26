@@ -25,17 +25,25 @@ savfox-ai/
   savfox/
 ```
 
-From the directory containing `arkret-org/`, run
+For a fresh build, start in an empty directory. Git and Bash prepare the exact
+revisions listed in `scripts/arkret-sources.txt`. CI and both Docker build stages
+use the same inputs. The script refuses to overwrite a dirty or mismatched
+checkout. Skip the script when intentionally developing against local edits.
 
 ```bash
 git clone https://github.com/savfox-ai/savfox.git savfox-ai/savfox
 cd savfox-ai/savfox
-cargo build
+bash scripts/prepare-arkret.sh
+cargo build --locked
 node scripts/check-crate-boundaries.cjs
 ```
 
 If a local dependency changes its manifest, review `git diff -- Cargo.lock`
 after building. The boundary check uses `--locked`.
+
+Release preparation requires Python 3.11 or later with tomllib. Set
+`PYTHON=python3.12` if your default python3 is older. Only workspace path
+dependencies are bumped. Pinned sibling packages keep their own versions.
 
 ### Install Git Hooks
 

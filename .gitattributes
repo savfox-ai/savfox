@@ -1,0 +1,2 @@
+scripts/prepare-arkret.sh text eol=lf
+scripts/arkret-sources.txt text eol=lf
