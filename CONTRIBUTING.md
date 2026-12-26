@@ -41,8 +41,8 @@ node scripts/check-crate-boundaries.cjs
 If a local dependency changes its manifest, review `git diff -- Cargo.lock`
 after building. The boundary check uses `--locked`.
 
-Release preparation requires Python 3.11 or later with tomllib. Set
-`PYTHON=python3.12` if your default python3 is older. Only workspace path
+Release preparation requires Python 3.11 or later with tomllib. The release script
+checks versioned interpreters on PATH. Set `PYTHON` to choose a specific one. Only workspace path
 dependencies are bumped. Pinned sibling packages keep their own versions.
 
 ### Install Git Hooks
@@ -201,7 +201,8 @@ The minimal recipe (see [`docs/en/providers/custom.md`](docs/en/providers/custom
 ## Preparing a release
 
 From a clean working tree, run `scripts/release.sh patch` (or `minor` / `major`).
-Python 3.11+ is required for TOML parsing. Preparation updates the workspace
+The script prepares missing sibling repositories and rejects dirty or mismatched
+revisions before editing Cargo files. Preparation updates the workspace
 version, internal path dependency requirements and Cargo.lock together, then
 runs `cargo check --locked --workspace --all-targets` before creating a commit
 and tag. A failed version/lock resolution restores the original manifest and

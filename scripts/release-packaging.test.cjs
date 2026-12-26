@@ -198,3 +198,41 @@ for (const propagated of [true, false]) {
     }
   });
 }
+
+test('release entry point checks sibling revisions before changing any Cargo file', t => {
+  if (process.platform === 'win32') return t.skip('Unix executable and shell entry point');
+  const base = temporary(t);
+  const root = path.join(base, 'savfox-ai', 'savfox');
+  const scripts = path.join(root, 'scripts');
+  const sibling = path.join(base, 'arkret-org', 'garth');
+  fs.mkdirSync(scripts, { recursive: true });
+  fs.mkdirSync(sibling, { recursive: true });
+  const git = (cwd, ...args) => {
+    const result = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+      '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  for (const dir of [sibling, root]) {
+    git(dir, 'init', '-q');
+    fs.writeFileSync(path.join(dir, 'Cargo.toml'), '[workspace]\n');
+  }
+  git(sibling, 'add', '.');
+  git(sibling, 'commit', '-qm', 'fixture');
+  const revision = git(sibling, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(scripts, 'arkret-sources.txt'), `garth ${revision}\n`);
+  for (const file of ['release.sh', 'prepare-arkret.sh', 'prepare-release.py']) {
+    fs.copyFileSync(path.join(repo, 'scripts', file), path.join(scripts, file));
+  }
+  git(root, 'add', '.');
+  git(root, 'commit', '-qm', 'fixture');
+  fs.appendFileSync(path.join(sibling, 'Cargo.toml'), '# local work\n');
+  const result = spawnSync(path.join(scripts, 'release.sh'), ['patch'], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, PYTHON: python },
+  });
+  assert.ifError(result.error);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Local changes in .*garth/);
+  assert.equal(git(root, 'status', '--porcelain'), '');
+  assert.equal(fs.readFileSync(path.join(sibling, 'Cargo.toml'), 'utf8'), '[workspace]\n# local work\n');
+});
