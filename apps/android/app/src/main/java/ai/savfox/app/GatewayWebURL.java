@@ -7,6 +7,10 @@ final class GatewayWebURL {
 
     static String parse(String address) {
         try {
+            // Do not silently strip pasted controls at either end of the address.
+            for (int i = 0; i < address.length(); ++i) {
+                if (Character.isISOControl(address.charAt(i))) return null;
+            }
             URI uri = URI.create(address.trim());
             String scheme = uri.getScheme();
             if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) return null;

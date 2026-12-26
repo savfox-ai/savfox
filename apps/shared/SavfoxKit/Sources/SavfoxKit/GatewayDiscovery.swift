@@ -29,9 +29,12 @@ public class GatewayDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDe
 
     /// Start searching for gateways on the local network.
     public func startDiscovery() {
+        startDiscovery(using: NetServiceBrowser())
+    }
+
+    func startDiscovery(using browser: NetServiceBrowser) {
         stopDiscovery()
         gateways.removeAll()
-        let browser = NetServiceBrowser()
         self.browser = browser
         browser.delegate = self
         browser.searchForServices(ofType: GatewayDiscovery.serviceType, inDomain: "local.")
