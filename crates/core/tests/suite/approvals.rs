@@ -533,24 +533,29 @@ fn parse_result(item: &Value) -> CommandResult {
     }
 }
 
-async fn expect_exec_approval(
-    test: &TestSavfox,
-    expected_command: &str,
-) -> (String, ExecApprovalRequestEvent) {
-    let event = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+async fn next_approval(test: &TestSavfox) -> savfox_core::protocol::Event {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let event = test.savfox.next_event().await.expect("event stream");
             if matches!(
                 event.msg,
-                EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
+                EventMsg::ExecApprovalRequest(_)
+                    | EventMsg::ApplyPatchApprovalRequest(_)
+                    | EventMsg::TurnComplete(_)
             ) {
                 break event;
             }
         }
     })
     .await
-    .expect("approval request");
+    .expect("approval request")
+}
 
+async fn expect_exec_approval(
+    test: &TestSavfox,
+    expected_command: &str,
+) -> (String, ExecApprovalRequestEvent) {
+    let event = next_approval(test).await;
     match event.msg {
         EventMsg::ExecApprovalRequest(approval) => {
             let last_arg = approval
@@ -569,19 +574,12 @@ async fn expect_exec_approval(
 async fn expect_patch_approval(
     test: &TestSavfox,
     expected_call_id: &str,
-) -> ApplyPatchApprovalRequestEvent {
-    let event = wait_for_event(&test.savfox, |event| {
-        matches!(
-            event,
-            EventMsg::ApplyPatchApprovalRequest(_) | EventMsg::TurnComplete(_)
-        )
-    })
-    .await;
-
-    match event {
+) -> (String, ApplyPatchApprovalRequestEvent) {
+    let event = next_approval(test).await;
+    match event.msg {
         EventMsg::ApplyPatchApprovalRequest(approval) => {
             assert_eq!(approval.call_id, expected_call_id);
-            approval
+            (event.id, approval)
         }
         EventMsg::TurnComplete(_) => panic!("expected patch approval request before completion"),
         other => panic!("unexpected event: {other:?}"),
@@ -1696,7 +1694,7 @@ async fn run_scenario(scenario: &ScenarioSpec) -> Result<()> {
             decision,
             expected_reason,
         } => {
-            let approval = expect_patch_approval(&test, call_id).await;
+            let (request_id, approval) = expect_patch_approval(&test, call_id).await;
             if let Some(expected_reason) = expected_reason {
                 assert_eq!(
                     approval.reason.as_deref(),
@@ -1707,7 +1705,7 @@ async fn run_scenario(scenario: &ScenarioSpec) -> Result<()> {
             }
             test.savfox
                 .submit(Op::PatchApproval {
-                    id: "0".into(),
+                    id: request_id,
                     decision: decision.clone(),
                 })
                 .await?;
@@ -1782,10 +1780,10 @@ async fn approving_apply_patch_for_session_skips_future_prompts_for_same_file() 
         sandbox_policy.clone(),
     )
     .await?;
-    let _ = expect_patch_approval(&test, call_id_1).await;
+    let (request_id, _) = expect_patch_approval(&test, call_id_1).await;
     test.savfox
         .submit(Op::PatchApproval {
-            id: "0".into(),
+            id: request_id,
             decision: ReviewDecision::ApprovedForSession,
         })
         .await?;
