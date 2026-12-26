@@ -11,7 +11,7 @@ use super::crypto_state::mls_key_package_record_from_claim;
 pub struct VerifiedMlsLeafAuthority {
     pub actor_id: ActorId,
     pub endpoint: MlsEndpointIdentity,
-    pub device_authorize_event_id: Option<EventId>,
+    pub authorization_event_id: EventId,
 }
 
 impl VerifiedMlsLeafAuthority {
@@ -25,7 +25,7 @@ impl VerifiedMlsLeafAuthority {
         Self {
             actor_id: claim.actor_id.clone(),
             endpoint,
-            device_authorize_event_id: claim.device_authorize_event_id.clone(),
+            authorization_event_id: claim.authorization_event_id.clone(),
         }
     }
 }

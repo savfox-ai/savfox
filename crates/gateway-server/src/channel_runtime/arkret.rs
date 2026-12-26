@@ -2357,8 +2357,8 @@ fn build_signed_keypackage_upload_request(
     Ok(serde_json::from_value(serde_json::json!({
         "endpoint_auth_bundles": [entry],
         "actor_id": actor_id,
-        "agent_verification_method": arkret::DidUrl::new(verification_method.to_owned())
-            .map_err(anyhow::Error::msg)?,
+        "endpoint": {"kind":"agent_runtime","verification_method": arkret::DidUrl::new(verification_method.to_owned())
+            .map_err(anyhow::Error::msg)?},
         "agent_key_authorize_event_id": EventId::new(authorized_event_ref.to_owned())?,
         "keypackages": key_packages,
     }))?)

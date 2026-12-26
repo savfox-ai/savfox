@@ -1050,10 +1050,13 @@ impl FileArkretCryptoStore {
         let signal_key_ref = arkret_wire::SignalKeyRef {
             group_state_ref: group_state_ref.clone(),
         };
+        let verification_method = arkret::DidUrl::new(verification_method.to_owned())
+            .map_err(|error| anyhow::anyhow!("invalid Arkret verification method: {error}"))?;
+        let sender_endpoint = arkret_wire::EndpointId::AgentRuntime { verification_method: verification_method.clone() };
         let binding = arkret_wire::SignalAeadBinding {
             scope_ref: &scope_ref,
             sender_actor_id: &actor_id,
-            sender_device_id: None,
+            sender_endpoint: &sender_endpoint,
             authority_commit_id: &authority_head.commit_id,
             signal_class: arkret_wire::SignalClass::Session,
             sent_at,
@@ -1088,12 +1091,10 @@ impl FileArkretCryptoStore {
         );
         self.save(&mut state)?;
 
-        let verification_method = arkret::DidUrl::new(verification_method.to_owned())
-            .map_err(|error| anyhow::anyhow!("invalid Arkret verification method: {error}"))?;
         let mut envelope = arkret_wire::SignalEnvelope {
             scope_ref,
             sender_actor_id: actor_id,
-            sender_device_id: None,
+            sender_endpoint,
             authority_commit_id: authority_head.commit_id.clone(),
             signal_class: arkret_wire::SignalClass::Session,
             sent_at,
@@ -4779,7 +4780,9 @@ mod tests {
                 agent_key_authorize_event_id,
             } => {
                 assert_eq!(authorization, agent_key_authorize_event_id);
-                request["target_agent_id"] = json!(agent_id);
+                let account = package.actor_id.as_account_id().unwrap();
+                assert_eq!(&account.principal_id, agent_id);
+                request["target_agent_account_id"] = json!(account);
                 request["target_agent_verification_method"] = json!(verification_method);
                 request["target_agent_key_authorize_event_id"] = json!(authorization);
                 arkret::EndpointId::AgentRuntime {
@@ -7052,14 +7055,12 @@ mod tests {
             claim_id: claim_id.to_owned(),
             keypackage_ref: bob_key_package.keypackage_ref.to_string(),
             actor_id: bob_key_package.actor_id.clone(),
-            device_id: Some(DeviceId::new(bob_device.to_owned()).unwrap()),
-            agent_verification_method: None,
+            endpoint: arkret::EndpointId::Device {
+                device_id: DeviceId::new(bob_device.to_owned()).unwrap(),
+            },
             keypackage: bob_key_package.keypackage.clone(),
             capabilities: bob_key_package.capabilities.clone(),
-            device_authorize_event_id: Some(
-                EventId::new(FIXTURE_EVENT_9.as_str().to_owned()).unwrap(),
-            ),
-            agent_key_authorize_event_id: None,
+            authorization_event_id: FIXTURE_EVENT_9.clone(),
             expires_at: arkret_canonical::Timestamp::now()
                 + jiff::SignedDuration::from_hours((1) * 24),
             revocation_status: Some("active".to_owned()),

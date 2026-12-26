@@ -136,14 +136,13 @@ fn verify_request(
 #[test]
 fn authorized_agent_requester_signs_its_native_identity_and_target_generation() {
     let mut f = fixture();
-    f.fields.requester_account_id = None;
+    f.fields.requester_account_id = Some(arkret::AccountId::new(
+        DidCoreId::new("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG").unwrap(),
+        f.binding.source_id.clone(),
+    ));
     let method = "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime";
     let authorization = PeerKeyPackageRequesterAuthorization::Agent {
         verification_method: DidUrl::new(method).unwrap(),
-        requester_agent_id: DidCoreId::new(
-            "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
-        )
-        .unwrap(),
         agent_key_authorize_event_id: f.committer.authorization_event_ref.clone(),
         signed_at: f.now,
         signature: signature(method, 7, b""),
@@ -161,23 +160,58 @@ fn authorized_agent_requester_signs_its_native_identity_and_target_generation() 
     let mut other = f.fields.clone();
     other.target_membership_commit_id = Some(StreamCommitId::from_digest([22; 32]));
     assert!(verify_request(&request, &other).is_err());
-    let mut wrong = authorization;
-    if let PeerKeyPackageRequesterAuthorization::Agent {
-        requester_agent_id, ..
-    } = &mut wrong
-    {
-        *requester_agent_id = DidCoreId::new("ak:did_core:web:other.example").unwrap();
+    let mut wrong_principal = f.fields.requester_account_id.clone().unwrap();
+    wrong_principal.principal_id = DidCoreId::new("ak:did_core:web:other.example").unwrap();
+    let mut wrong_station = f.fields.requester_account_id.clone().unwrap();
+    wrong_station.station_id = f.binding.destination_id.clone();
+    for wrong in [None, Some(wrong_principal), Some(wrong_station)] {
+        let mut fields = f.fields.clone();
+        fields.requester_account_id = wrong;
+        assert!(verify_request(&request, &fields).is_err());
+        assert!(
+            build_mls_key_packages_claim_request(
+                fields,
+                ArkretMlsClaimEvidence::Independent,
+                f.binding.clone(),
+                authorization.clone(),
+                &tests::key_ref(),
+            )
+            .is_err()
+        );
     }
-    assert!(
-        build_mls_key_packages_claim_request(
-            f.fields,
-            ArkretMlsClaimEvidence::Independent,
-            f.binding,
-            wrong,
-            &tests::key_ref(),
-        )
-        .is_err()
+    let mut legacy = serde_json::to_value(&request).unwrap();
+    legacy["requester_authorization"]["requester_agent_id"] =
+        serde_json::json!(f.fields.requester_account_id.unwrap().principal_id);
+    assert!(serde_json::from_value::<KeyPackagesClaimRequestBody>(legacy).is_err());
+}
+
+#[test]
+fn agent_target_requires_the_signed_account_station_and_method() {
+    let mut f = fixture();
+    f.fields.target_account_id = None;
+    f.fields.target_device_ids.clear();
+    f.fields.target_agent_account_id = Some(arkret::AccountId::new(
+        DidCoreId::new("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG").unwrap(),
+        f.binding.destination_id.clone(),
+    ));
+    f.fields.target_agent_verification_method = Some(
+        DidUrl::new("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime").unwrap(),
     );
+    f.fields.target_agent_key_authorize_event_id = Some(f.target.authorization_event_ref.clone());
+    let signed = f.authorize(ArkretMlsClaimEvidence::Independent).unwrap();
+    verify_request(&signed, &f.fields).unwrap();
+    f.fields
+        .target_agent_account_id
+        .as_mut()
+        .unwrap()
+        .station_id = f.binding.source_id.clone();
+    assert!(verify_request(&signed, &f.fields).is_err());
+    assert!(f.authorize(ArkretMlsClaimEvidence::Independent).is_err());
+    let target = f.fields.target_agent_account_id.as_mut().unwrap();
+    target.station_id = f.binding.destination_id.clone();
+    target.principal_id = DidCoreId::new("ak:did_core:web:other.example").unwrap();
+    assert!(verify_request(&signed, &f.fields).is_err());
+    assert!(f.authorize(ArkretMlsClaimEvidence::Independent).is_err());
 }
 
 #[test]

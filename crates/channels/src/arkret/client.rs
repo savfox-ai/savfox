@@ -93,7 +93,7 @@ impl AgentSessionGrantTransport {
         request.validate()?;
         outcome.validate_binding(
             &self.issuer_id,
-            &arkret::AccountId::new(request.principal_id.clone(), self.issuer_id.clone()),
+            &request.agent_account_id,
             &request.proof.audience_id,
             &self.holder_public_key()?,
             arkret_canonical::Timestamp::now(),
@@ -276,7 +276,7 @@ impl SessionGrantTransport for AgentSessionGrantTransport {
                 Arc::clone(&self.dpop_signing_key),
                 prior.outcome.session_grant.as_str().to_owned(),
             )?;
-            if intent.principal_id != prior.request.principal_id
+            if intent.agent_account_id != prior.request.agent_account_id
                 || intent.agent_key_authorization_ref != prior.request.agent_key_authorization_ref
                 || intent.agent_session_refresh_proof.verification_method
                     != prior.request.proof.verification_method
@@ -363,7 +363,7 @@ fn mint_agent_session_refresh_proof(
 ) -> garth::Result<AgentSessionRefreshProof> {
     let request_canonical_digest = arkret::agent_session_refresh_request_digest(
         &state.session_grant,
-        &state.account_id.principal_id,
+        &state.account_id,
         agent_key_authorization_ref,
         &state.audience_id,
         verification_method,
@@ -465,7 +465,7 @@ impl AgentAuthenticatedTransportFactory {
         anyhow::ensure!(proof.jkt == self.dpop_jkt, "Agent content holder changed");
         let issued_at = arkret_canonical::Timestamp::now();
         let unsigned = AgentSessionGrantSigningInput::new(
-            self.account_id.principal_id.clone(),
+            self.account_id.clone(),
             self.requested_scope.clone(),
             self.agent_key_authorization_ref.clone(),
             arkret::RequestedAgentSessionGrantScope {
@@ -716,7 +716,7 @@ impl AuthenticatedTransportFactory for AgentAuthenticatedTransportFactory {
         Ok(SessionRefreshOptions {
             request: Some(SessionGrantRefreshRequestBody::Agent(
                 AgentSessionGrantRefreshRequestBody {
-                    principal_id: self.account_id.principal_id.clone(),
+                    agent_account_id: self.account_id.clone(),
                     agent_key_authorization_ref: self.agent_key_authorization_ref.clone(),
                     agent_session_refresh_proof: proof,
                 },
@@ -756,17 +756,34 @@ fn validate_mls_claim_request(request: &KeyPackagesClaimRequestBody) -> anyhow::
         "MLS claim Account and Station bindings differ"
     );
     if let PeerKeyPackageRequesterAuthorization::Agent {
-        requester_agent_id,
         verification_method,
         ..
     } = &request.requester_authorization
     {
         anyhow::ensure!(
             savfox_gateway_shared::arkret::agent_verification_method_matches_core_id(
-                requester_agent_id.as_str(),
+                request
+                    .requester_account_id
+                    .as_ref()
+                    .context("Agent claim lacks its requester Account")?
+                    .principal_id
+                    .as_str(),
                 verification_method.as_str()
             ),
             "MLS claim runtime method differs from the requester Agent"
+        );
+    }
+    if let (Some(target), Some(method)) = (
+        &request.target_agent_account_id,
+        &request.target_agent_verification_method,
+    ) {
+        anyhow::ensure!(
+            target.station_id == request.service_binding.destination_id
+                && savfox_gateway_shared::arkret::agent_verification_method_matches_core_id(
+                    target.principal_id.as_str(),
+                    method.as_str()
+                ),
+            "MLS claim target Agent differs from its runtime or Station"
         );
     }
     if request.claim_purpose == PeerKeyPackageClaimPurpose::RealmMembership
@@ -813,7 +830,7 @@ pub fn build_mls_key_packages_claim_request(
         expires_at: fields.expires_at,
         target_device_ids: fields.target_device_ids,
         target_keypackage_ref: fields.target_keypackage_ref,
-        target_agent_id: fields.target_agent_id,
+        target_agent_account_id: fields.target_agent_account_id,
         target_agent_verification_method: fields.target_agent_verification_method,
         target_agent_key_authorize_event_id: fields.target_agent_key_authorize_event_id,
         timeout_ms: fields.timeout_ms,
@@ -1858,7 +1875,6 @@ impl ArkretHttpClient {
         );
         if let Some(provider) = &self.session_provider {
             let PeerKeyPackageRequesterAuthorization::Agent {
-                requester_agent_id,
                 verification_method,
                 agent_key_authorize_event_id,
                 ..
@@ -1866,17 +1882,17 @@ impl ArkretHttpClient {
             else {
                 anyhow::bail!("An Agent session requires its own runtime claim signature");
             };
-            let account = arkret::AccountId::new(
-                requester_agent_id.clone(),
-                request.service_binding.source_id.clone(),
-            );
+            let account = request
+                .requester_account_id
+                .as_ref()
+                .context("Agent claim lacks its requester Account")?;
             let state = provider
                 .session()
                 .current_state()
                 .context("Agent claim session is unavailable")?;
             provider.factory().require_runtime_binding(
                 &state,
-                &account,
+                account,
                 verification_method.as_str(),
                 agent_key_authorize_event_id.as_str(),
             )?;
@@ -2485,7 +2501,7 @@ mod tests {
         .unwrap();
         let at = arkret_canonical::Timestamp::now();
         let input = AgentSessionGrantSigningInput::new(
-            state.account_id.principal_id.clone(),
+            state.account_id.clone(),
             savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap(),
             authorization_event(),
             arkret::RequestedAgentSessionGrantScope {
@@ -2929,7 +2945,7 @@ mod tests {
             first.request_canonical_digest,
             arkret::agent_session_refresh_request_digest(
                 &state.session_grant,
-                &state.account_id.principal_id,
+                &state.account_id,
                 &authorization_event,
                 &state.audience_id,
                 &first.verification_method,
@@ -2952,7 +2968,7 @@ mod tests {
         let state = agent_session_state();
         let issued_at = arkret_canonical::Timestamp::now();
         let unsigned = AgentSessionGrantSigningInput::new(
-            state.account_id.principal_id.clone(),
+            state.account_id.clone(),
             savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap(),
             authorization_event(),
             arkret::RequestedAgentSessionGrantScope {
@@ -3045,7 +3061,7 @@ mod tests {
                 .get("session_grant")
                 .is_none()
         );
-        assert_eq!(request.principal_id, state.account_id.principal_id);
+        assert_eq!(request.agent_account_id, state.account_id);
         assert_eq!(request.agent_key_authorization_ref, authorization_event());
         let wire = serde_json::to_value(&request).unwrap();
         assert!(wire.get("dpop_binding_proof").is_none());
@@ -3065,7 +3081,7 @@ mod tests {
             request.agent_session_refresh_proof.request_canonical_digest,
             arkret::agent_session_refresh_request_digest(
                 &state.session_grant,
-                &state.account_id.principal_id,
+                &state.account_id,
                 &other_authorization,
                 &state.audience_id,
                 &factory.verification_method
