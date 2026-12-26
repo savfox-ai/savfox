@@ -43,7 +43,7 @@ pub struct LogLossCounters {
     insert_failed: AtomicU64,
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub struct LogLossSnapshot {
     pub queue_full: u64,
     pub writer_closed: u64,
