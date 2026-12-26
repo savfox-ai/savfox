@@ -39,6 +39,8 @@ pub(crate) enum TaskKind {
 }
 
 pub(crate) struct RunningTask {
+    pub(crate) input_write:
+        Option<futures::future::Shared<futures::future::BoxFuture<'static, ()>>>,
     pub(crate) opening_input: Option<Vec<UserInput>>,
     pub(crate) done: Arc<Notify>,
     pub(crate) kind: TaskKind,

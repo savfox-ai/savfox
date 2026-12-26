@@ -168,6 +168,7 @@ impl Session {
             .ok();
 
         let running_task = RunningTask {
+            input_write: None,
             opening_input,
             done,
             handle: Arc::new(AbortOnDropHandle::new(handle)),
@@ -232,7 +233,18 @@ impl Session {
         let Some(finished_task) = at.remove_task(&turn_context.sub_id) else {
             return;
         };
+        // A submission can still reach the queue after the final model event
+        // while the task is flushing. Preserve those messages on normal exit too.
         let should_close_processes = at.tasks.is_empty();
+        let late = if should_close_processes {
+            at.take_interrupted_input()
+                .await
+                .into_iter()
+                .map(ResponseItem::from)
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         if should_close_processes {
             // Keep the turn locked until its processes are gone: a new turn
             // must not start before this session-wide process cleanup finishes.
@@ -242,6 +254,10 @@ impl Session {
             *active = None;
         }
         drop(active);
+        if !late.is_empty() {
+            self.record_conversation_items(&turn_context, &late).await;
+            self.flush_rollout().await;
+        }
         let event = EventMsg::TurnComplete(TurnCompleteEvent { last_agent_message });
         self.send_event(turn_context.as_ref(), event).await;
         // The RunningTask owns this task's AbortOnDropHandle. Keep it alive
@@ -297,6 +313,10 @@ impl Session {
         }
 
         task.handle.abort();
+        if let Some(write) = task.input_write {
+            // Resume the same write if forced cancellation dropped its first waiter.
+            write.await;
+        }
 
         let session_ctx = Arc::new(SessionTaskContext::new(Arc::clone(self)));
         session_task
