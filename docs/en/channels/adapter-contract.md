@@ -72,3 +72,13 @@ At minimum:
 - unit coverage for parsing and normalization helpers
 - contract-level tests for signature/auth verification when applicable
 - gateway integration smoke coverage for adapter registration and basic dispatch
+
+## Message fallback and receipts
+
+The default plain-text adapter sends the title, body and code blocks in order,
+skipping empty messages. Fences exceed the longest run of backticks in the code.
+
+Telegram `sendMessage` requires an affirmative `ok` and an integer
+`result.message_id` to confirm delivery. An interrupted, malformed or incomplete
+receipt after HTTP success leaves delivery unknown. The gateway reports this
+and avoids resending identical content. Check the chat before retrying.

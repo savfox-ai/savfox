@@ -361,6 +361,10 @@ pub(super) async fn send_with_retry(
                 Ok(Err(err)) => {
                     let latency_ms = started.elapsed().as_millis() as u64;
                     record_send_metrics(channel_id, false, latency_ms).await;
+                    // A retry or dead-letter replay could duplicate an accepted message.
+                    if err.is::<savfox_channels::telegram::client::DeliveryUnknown>() {
+                        return Err(err);
+                    }
                     if attempt >= max_attempt_count {
                         let chunk_error = if chunk_texts.len() > 1 {
                             format!(
