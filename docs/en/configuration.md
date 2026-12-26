@@ -227,6 +227,10 @@ Configuration is resolved in this order (later overrides earlier):
 5. **CLI overrides** — `-c key=value` flags
 6. **Cloud requirements** — Enterprise/managed settings (if applicable)
 
+## WebSocket recovery
+
+After a WebSocket failure, the current sampling request stays on HTTP. After five minutes or the server’s longer Retry-After delay, one subsequent request can probe WebSocket availability. HTTP 426 disables probes for the session.
+
 ## JSON Schema
 
 Export the config schema for editor integration:

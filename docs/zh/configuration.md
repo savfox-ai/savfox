@@ -162,6 +162,10 @@ savfox --disable some-feature exec "不使用该特性"
 5. **命令行覆盖** — `-c key=value` 选项
 6. **云端要求** — 企业/托管设置（如适用）
 
+## WebSocket 恢复
+
+WebSocket 故障后，本次采样继续使用 HTTP。等待五分钟或服务端 Retry-After 指定的更长时间后，允许一个后续请求试连。收到 HTTP 426 后，本会话停止试连。
+
 ## JSON Schema
 
 导出配置的 JSON Schema 供编辑器集成：
