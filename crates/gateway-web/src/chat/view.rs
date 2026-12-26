@@ -20,12 +20,12 @@ use crate::components::markdown_renderer::markdown;
 use crate::pages::common::{self, Query};
 use crate::ui::{AppContext, error_text, set};
 
-// A request owns the history result, error and loading flag only until another
-// request, a local submission or unmount invalidates its ticket.
+// Each asynchronous operation owns its result only until a newer operation
+// or a change to the view invalidates its ticket, even within one session.
 #[derive(Clone, Default)]
-struct HistoryGeneration(Rc<Cell<u64>>);
+struct RequestGeneration(Rc<Cell<u64>>);
 
-impl HistoryGeneration {
+impl RequestGeneration {
     fn advance(&self) -> u64 {
         let next = self.0.get().wrapping_add(1);
         self.0.set(next);
@@ -48,7 +48,8 @@ struct Conversation {
     reasoning: Cage<String>,
     busy: Cage<bool>,
     history_busy: Cage<bool>,
-    history: HistoryGeneration,
+    history: RequestGeneration,
+    submission: RequestGeneration,
     error: Cage<String>,
     request: Cage<String>,
     abort: Rc<RefCell<Option<web_sys::AbortController>>>,
@@ -57,29 +58,64 @@ struct Conversation {
     checkpoint_summary: Cage<String>,
 }
 
+impl Conversation {
+    fn new(scope: &Scope, path: &str) -> Self {
+        Self {
+            session: scope.cage(session_from_path(path)),
+            messages: scope.cage(Vec::new()),
+            prompt: scope.cage(String::new()),
+            agent: scope.cage(query_value(path, "agent").unwrap_or_else(|| "default".into())),
+            model: scope.cage(
+                query_value(path, "model")
+                    .unwrap_or_else(|| preference("savfox_default_model", "default")),
+            ),
+            thinking: scope.cage("medium".into()),
+            reasoning: scope.cage("stream".into()),
+            busy: scope.cage(false),
+            history_busy: scope.cage(false),
+            history: RequestGeneration::default(),
+            submission: RequestGeneration::default(),
+            error: scope.cage(String::new()),
+            request: scope.cage(String::new()),
+            abort: Rc::new(RefCell::new(None)),
+            updates: Rc::new(RefCell::new(None)),
+            terminal_input: scope.cage(String::new()),
+            checkpoint_summary: scope.cage(String::new()),
+        }
+    }
+
+    fn apply_history(&self, ticket: u64, session: &str, result: Result<Value, String>) {
+        if !self
+            .session
+            .try_get()
+            .is_ok_and(|current| self.history.accepts(ticket, session, &current))
+        {
+            return;
+        }
+        match result {
+            // The history handler also returns application errors inside
+            // successful RPC envelopes. A failed refresh must keep the view.
+            Ok(value) => match value.get("error").and_then(Value::as_str) {
+                Some(error) => set(self.error, error.to_owned()),
+                None => set(self.messages, parse_history_messages(&value)),
+            },
+            Err(error) => set(self.error, error),
+        }
+        set(self.history_busy, false);
+    }
+
+    fn clear_view(&self) {
+        self.history.advance();
+        self.submission.advance();
+        set(self.history_busy, false);
+        set(self.messages, Vec::new());
+        set(self.error, String::new());
+    }
+}
+
 pub fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
     let scope = &ctx.scope;
-    let state = Conversation {
-        session: scope.cage(session_from_path(path)),
-        messages: scope.cage(Vec::new()),
-        prompt: scope.cage(String::new()),
-        agent: scope.cage(query_value(path, "agent").unwrap_or_else(|| "default".into())),
-        model: scope.cage(
-            query_value(path, "model")
-                .unwrap_or_else(|| preference("savfox_default_model", "default")),
-        ),
-        thinking: scope.cage("medium".into()),
-        reasoning: scope.cage("stream".into()),
-        busy: scope.cage(false),
-        history_busy: scope.cage(false),
-        history: HistoryGeneration::default(),
-        error: scope.cage(String::new()),
-        request: scope.cage(String::new()),
-        abort: Rc::new(RefCell::new(None)),
-        updates: Rc::new(RefCell::new(None)),
-        terminal_input: scope.cage(String::new()),
-        checkpoint_summary: scope.cage(String::new()),
-    };
+    let state = Conversation::new(scope, path);
     let sessions = common::query(ctx, "sessions.list", None);
     let agents = common::query(ctx, "agents.list", None);
     let models = common::query(ctx, "models.list", None);
@@ -172,18 +208,7 @@ fn history_effect(ctx: &AppContext, state: &Conversation) {
                     Some(json!({"session_id":session,"limit":200})),
                 )
                 .await;
-            if !state
-                .session
-                .try_get()
-                .is_ok_and(|current| state.history.accepts(ticket, &session, &current))
-            {
-                return;
-            }
-            match result {
-                Ok(value) => set(state.messages, parse_history_messages(&value)),
-                Err(error) => set(state.error, error),
-            }
-            set(state.history_busy, false);
+            state.apply_history(ticket, &session, result);
         });
     });
 }
@@ -260,6 +285,8 @@ fn submit_chat(
         return;
     }
     let controller = file_controller.get();
+    let ticket = state.submission.advance();
+    let session = state.session.get_untracked();
     set(reading_attachments, true);
     set(state.error, String::new());
     let ctx = ctx.clone();
@@ -267,7 +294,17 @@ fn submit_chat(
     let agents = agents.get();
     let sessions = sessions.clone();
     ctx.clone().spawn(async move {
-        let attachments = match read_attachments(selected, controller.as_ref()).await {
+        let result = read_attachments(selected, controller.as_ref()).await;
+        // New Session can reset an already empty session ID while a file is
+        // loading. Invalidate both success and error before touching the draft.
+        if !state
+            .submission
+            .accepts(ticket, &session, &state.session.get_untracked())
+        {
+            set(reading_attachments, false);
+            return;
+        }
+        let attachments = match result {
             Ok(attachments) => attachments,
             Err(error) => {
                 set(state.error, error);
@@ -662,7 +699,7 @@ fn preference(key: &str, fallback: &str) -> String {
 mod tests {
     #[test]
     fn history_completion_cannot_replace_newer_or_locally_edited_messages() {
-        let history = super::HistoryGeneration::default();
+        let history = super::RequestGeneration::default();
         let pending = history.clone();
         let first = history.advance();
         assert!(!pending.accepts(first, "a", "b"));
@@ -671,6 +708,38 @@ mod tests {
         assert!(pending.accepts(refresh, "a", "a"));
         history.advance(); // A local send, disconnect or unmount.
         assert!(!pending.accepts(refresh, "a", "a"));
+    }
+
+    #[test]
+    fn stale_success_and_failure_do_not_change_the_current_view() {
+        use glory::prelude::*;
+        use serde_json::json;
+
+        let app = App::new(glory::ssr::Renderer::new);
+        let state = super::Conversation::new(app.scope(), "/sessions");
+        let file = state.submission.advance();
+        let old = state.history.advance();
+        let messages = json!({"messages":[{"role":"assistant","text":"current"}]});
+        state.clear_view();
+        assert!(!state.submission.accepts(file, "", ""));
+        state.apply_history(old, "", Ok(messages.clone()));
+        assert!(state.messages.get().is_empty());
+
+        let current = state.history.advance();
+        super::set(state.history_busy, true);
+        state.apply_history(old, "", Err("stale".into()));
+        assert!(state.history_busy.get());
+        assert!(state.error.get().is_empty());
+        state.apply_history(current, "", Ok(messages));
+        assert!(!state.history_busy.get());
+        assert_eq!(state.messages.get()[0].content, "current");
+
+        // An application error inside a successful RPC envelope must not
+        // clear messages already on screen.
+        let failed = state.history.advance();
+        state.apply_history(failed, "", Ok(json!({"messages":[],"error":"unavailable"})));
+        assert_eq!(state.messages.get()[0].content, "current");
+        assert_eq!(state.error.get(), "unavailable");
     }
 
     #[test]

@@ -144,10 +144,8 @@ pub(super) fn render(
         if new_state.busy.get() {
             return;
         }
-        new_state.history.advance();
-        set(new_state.history_busy, false);
+        new_state.clear_view();
         set(new_state.session, String::new());
-        set(new_state.messages, Vec::new());
         set(new_state.prompt, String::new());
         set(new_state.terminal_input, String::new());
         set(new_state.checkpoint_summary, String::new());
@@ -535,7 +533,7 @@ pub(super) fn render(
                         .label(label(ctx, "Clear current view", "清空当前视图"))
                         .on_activate(move || {
                             if !clear_state.busy.get() {
-                                set(clear_state.messages, Vec::new());
+                                clear_state.clear_view();
                             }
                         }),
                 ]),
