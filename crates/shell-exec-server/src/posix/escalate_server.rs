@@ -12,6 +12,7 @@ use savfox_core::exec::{ExecExpiration, process_exec_tool_call};
 use savfox_core::protocol_config_types::WindowsSandboxLevel;
 use savfox_core::sandboxing::SandboxPermissions;
 use tokio::process::Command;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::posix::escalate_protocol::{
@@ -50,7 +51,6 @@ impl EscalateServer {
         let client_socket = escalate_client.into_inner();
         client_socket.set_cloexec(false)?;
 
-        let escalate_task = tokio::spawn(escalate_task(escalate_server, self.policy.clone()));
         let mut env = std::env::vars().collect::<HashMap<String, String>>();
         env.insert(
             ESCALATE_SOCKET_ENV_VAR.to_owned(),
@@ -67,7 +67,7 @@ impl EscalateServer {
             timeout_ms: _,
             login,
         } = params;
-        let result = process_exec_tool_call(
+        let execution = process_exec_tool_call(
             savfox_core::exec::ExecParams {
                 command: vec![
                     self.bash_path.to_string_lossy().to_string(),
@@ -90,9 +90,8 @@ impl EscalateServer {
             &sandbox_state.sandbox_cwd,
             &sandbox_state.savfox_linux_sandbox_exe,
             None,
-        )
-        .await?;
-        escalate_task.abort();
+        );
+        let result = with_escalations(execution, escalate_server, self.policy.clone()).await?;
         let result = ExecResult {
             exit_code: result.exit_code,
             output: result.aggregated_output.text,
@@ -103,19 +102,52 @@ impl EscalateServer {
     }
 }
 
-async fn escalate_task(
+// Poll the listener in the execution's own scope. Dropping the execution
+// closes its socket and aborts every session, including pending approvals.
+// On normal completion or error also wait for task destruction before return.
+async fn with_escalations<T>(
+    execution: impl Future<Output = T>,
     socket: AsyncDatagramSocket,
     policy: Arc<dyn EscalationPolicy>,
+) -> T {
+    tokio::pin!(execution);
+    let mut sessions = JoinSet::new();
+    let result = tokio::select! {
+        result = &mut execution => result,
+        result = listen_for_escalations(socket, policy, &mut sessions) => {
+            if let Err(err) = result {
+                tracing::error!("escalation listener failed: {err:?}");
+            }
+            // Preserve the process cleanup and cancellation path.
+            execution.await
+        }
+    };
+    sessions.shutdown().await;
+    result
+}
+
+async fn listen_for_escalations(
+    socket: AsyncDatagramSocket,
+    policy: Arc<dyn EscalationPolicy>,
+    sessions: &mut JoinSet<()>,
 ) -> anyhow::Result<()> {
     loop {
-        let (_, mut fds) = socket.receive_with_fds().await?;
+        let (_, mut fds) = tokio::select! {
+            result = socket.receive_with_fds() => result?,
+            completed = sessions.join_next(), if !sessions.is_empty() => {
+                if let Some(Err(err)) = completed {
+                    tracing::error!("escalate session task failed: {err:?}");
+                }
+                continue;
+            }
+        };
         if fds.len() != 1 {
             tracing::error!("expected 1 fd in datagram handshake, got {}", fds.len());
             continue;
         }
         let stream_socket = AsyncSocket::from_fd(fds.remove(0))?;
         let policy = policy.clone();
-        tokio::spawn(async move {
+        sessions.spawn(async move {
             if let Err(err) = handle_escalate_session_with_policy(stream_socket, policy).await {
                 tracing::error!("escalate session failed: {err:?}");
             }
@@ -187,6 +219,7 @@ async fn handle_escalate_session_with_policy(
 
             let mut command = Command::new(file);
             command
+                .kill_on_drop(true)
                 .args(&argv[1..])
                 .arg0(argv[0].clone())
                 .envs(&env)
@@ -244,6 +277,44 @@ mod tests {
         ) -> Result<EscalateAction, rmcp::ErrorData> {
             Ok(self.action.clone())
         }
+    }
+
+    #[tokio::test]
+    async fn listener_and_inflight_sessions_follow_execution_lifetime() -> anyhow::Result<()> {
+        for outcome in [Some(Ok(())), Some(Err("launch failed")), None] {
+            let (server, client) = AsyncDatagramSocket::pair()?;
+            let (session, _waiting_peer) = AsyncSocket::pair()?;
+            let policy = Arc::new(DeterministicEscalationPolicy {
+                action: EscalateAction::Run,
+            });
+            let (finish, execution) = tokio::sync::oneshot::channel::<Result<(), &str>>();
+            let task = tokio::spawn(with_escalations(execution, server, policy.clone()));
+            client
+                .send_with_fds(b"hello", &[session.into_inner().into()])
+                .await?;
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while Arc::strong_count(&policy) < 3 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            if let Some(result) = outcome {
+                finish
+                    .send(result)
+                    .map_err(|_| anyhow::anyhow!("execution dropped"))?;
+                assert_eq!(task.await??, result);
+            } else {
+                task.abort();
+                assert!(task.await.is_err());
+            }
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while Arc::strong_count(&policy) != 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+        }
+        Ok(())
     }
 
     #[tokio::test]
