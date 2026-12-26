@@ -62,3 +62,37 @@ fn pipes_stdin_and_stdout_through_socket() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn peer_disconnect_drains_output_even_when_stdin_stays_open() -> anyhow::Result<()> {
+    use std::process::Stdio;
+    use std::time::Instant;
+
+    let dir = tempfile::TempDir::new()?;
+    let socket_path = dir.path().join("socket");
+    let listener = UnixListener::bind(&socket_path)?;
+    let mut child =
+        std::process::Command::new(savfox_utils::cargo_bin::cargo_bin("savfox-stdio-to-uds")?)
+            .arg(&socket_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+    let _keep_open = child.stdin.take().context("stdin pipe")?;
+    let (mut socket, _) = listener.accept()?;
+    socket.write_all(b"last reply")?;
+    drop(socket);
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while child.try_wait()?.is_none() {
+        if Instant::now() > deadline {
+            child.kill()?;
+            child.wait()?;
+            anyhow::bail!("adapter waited for stdin after peer disconnect");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let result = child.wait_with_output()?;
+    assert!(result.status.success());
+    assert_eq!(result.stdout, b"last reply");
+    Ok(())
+}
