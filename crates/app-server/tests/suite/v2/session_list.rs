@@ -7,7 +7,6 @@ use anyhow::Result;
 use app_test_support::{
     McpProcess, create_fake_rollout, create_fake_rollout_with_source, rollout_path, to_response,
 };
-use arkret_canonical::Timestamp;
 use pretty_assertions::assert_eq;
 use savfox_app_server_protocol::{
     GitInfo as ApiGitInfo, JSONRPCError, JSONRPCResponse, RequestId, SessionListResponse,
