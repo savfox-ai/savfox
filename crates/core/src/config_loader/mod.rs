@@ -35,10 +35,7 @@ use savfox_utils::absolute_path::{AbsolutePathBuf, AbsolutePathBufGuard};
 pub use state::{ConfigLayerEntry, ConfigLayerStack, ConfigLayerStackOrdering, LoaderOverrides};
 use toml::Value as TomlValue;
 
-use crate::config::{
-    CONFIG_JSON_FILE, CONFIG_TOML_FILE, CONFIG_YAML_FILE, CONFIG_YML_FILE, ConfigToml,
-    deserialize_config_toml_with_base,
-};
+use crate::config::{CONFIG_TOML_FILE, ConfigToml, deserialize_config_toml_with_base};
 use crate::config_loader::config_requirements::ConfigRequirementsWithSources;
 use crate::git_info::resolve_root_git_project_for_trust;
 
@@ -79,14 +76,8 @@ async fn resolve_preferred_config_file(
         )
     })?;
 
-    let candidates = [
-        default_toml_file.as_path().to_path_buf(),
-        default_parent.join(CONFIG_JSON_FILE),
-        default_parent.join(CONFIG_YAML_FILE),
-        default_parent.join(CONFIG_YML_FILE),
-    ];
-
-    for candidate in candidates {
+    for name in savfox_config::CONFIG_FILE_NAMES {
+        let candidate = default_parent.join(name);
         match tokio::fs::metadata(&candidate).await {
             Ok(meta) if meta.is_file() => return AbsolutePathBuf::from_absolute_path(candidate),
             Ok(_) => continue,
