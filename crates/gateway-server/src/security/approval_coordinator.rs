@@ -373,12 +373,19 @@ impl ApprovalCoordinator {
             ChannelApprovalKind::Exec { .. } => ApprovalKind::Exec,
             ChannelApprovalKind::Patch => ApprovalKind::Patch,
         };
+        // Apply the restriction at registration so rendering, text replies and
+        // authenticated decisions all use the same effective capabilities.
+        let mut capabilities = capabilities;
+        if core_approval_id.starts_with("retry-") {
+            capabilities.supports_session_grants = false;
+            capabilities.supports_persisted_rules = false;
+        }
         let mut available_decisions = vec![
             ApprovalDecisionKind::ApproveOnce,
             ApprovalDecisionKind::Deny,
             ApprovalDecisionKind::Abort,
         ];
-        if capabilities.supports_session_grants && !core_approval_id.starts_with("retry-") {
+        if capabilities.supports_session_grants {
             available_decisions.insert(1, ApprovalDecisionKind::ApproveSession);
         }
         if capabilities.supports_persisted_rules
@@ -595,6 +602,12 @@ impl ApprovalCoordinator {
         let request = pending
             .get(&request_id)
             .expect("request id selected from the same registry");
+        if parsed.request_id.is_none()
+            && (request.core_approval_id != request.envelope.turn_id
+                || request.core_approval_id.starts_with("retry-"))
+        {
+            return Err(ChannelApprovalReplyOutcome::Ambiguous);
+        }
         let supported = match parsed.action {
             ApprovalReplyAction::ApproveSession => request.supports_session_grant(),
             ApprovalReplyAction::AllowRule => request.supports_persisted_rule(),
@@ -921,6 +934,45 @@ mod tests {
 
     fn capabilities() -> ApprovalClientCapabilities {
         ApprovalClientCapabilities::interactive()
+    }
+
+    #[tokio::test]
+    async fn retry_approval_rejects_bare_and_session_decisions_without_consuming_the_prompt() {
+        let registry = ApprovalCoordinator::default();
+        let pending = registry
+            .register_for_test(
+                "retry-1".to_owned(),
+                SessionId::new(),
+                scope("alice"),
+                ChannelApprovalKind::Patch,
+                capabilities(),
+                DEFAULT_APPROVAL_TTL,
+            )
+            .await;
+        assert!(!pending.supports_session_grant());
+        assert!(matches!(
+            registry
+                .take_for_reply(&scope("alice"), &parse_reply("+").unwrap())
+                .await,
+            Err(ChannelApprovalReplyOutcome::Ambiguous)
+        ));
+        assert!(matches!(
+            registry
+                .take_authenticated(
+                    &pending.request_id,
+                    &pending.envelope.nonce,
+                    ApprovalReplyAction::ApproveSession
+                )
+                .await,
+            Err(AuthenticatedApprovalOutcome::UnsupportedDecision)
+        ));
+        let once = parse_reply(&format!("approve:{}", pending.request_id)).unwrap();
+        assert!(
+            registry
+                .take_for_reply(&scope("alice"), &once)
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]
