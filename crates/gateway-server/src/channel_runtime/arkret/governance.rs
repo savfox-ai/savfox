@@ -252,13 +252,9 @@ pub(crate) async fn admit_owned_agent_welcome_delivery(
         delivery,
         &accepted,
         &claim,
-        &account.actor_account_id.station_id,
+        &account.actor_account_id,
         &authorization_ref,
-        arkret::RecipientMlsDurableSigner::Agent {
-            recipient_agent_id: account.actor_account_id.principal_id.clone(),
-            recipient_agent_verification_method: verification_method,
-            agent_key_authorize_event_id: authorization_ref.clone(),
-        },
+        &verification_method,
         &roster,
     )?;
     Ok((admitted, accepted))

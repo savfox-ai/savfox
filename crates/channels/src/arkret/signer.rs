@@ -395,14 +395,17 @@ mod tests {
                 b"recipient-keypackage",
             ))
             .unwrap(),
-            recipient: arkret::RecipientMlsDurableSigner::Agent {
-                recipient_agent_id: arkret::DidCoreId::new(TEST_CORE_DID).unwrap(),
-                recipient_agent_verification_method: arkret::DidUrl::new(TEST_VM).unwrap(),
-                agent_key_authorize_event_id: arkret::EventId::from_digest(
-                    arkret::DigestSuite::Sha256,
-                    [42; 32],
-                ),
+            recipient_actor_id: arkret::ActorId::account(arkret::AccountId::new(
+                arkret::DidCoreId::new(TEST_CORE_DID).unwrap(),
+                arkret::DidCoreId::new("ak:did_core:web:service.example").unwrap(),
+            )),
+            recipient_endpoint: arkret::EndpointId::AgentRuntime {
+                verification_method: arkret::DidUrl::new(TEST_VM).unwrap(),
             },
+            authorization_event_id: arkret::EventId::from_digest(
+                arkret::DigestSuite::Sha256,
+                [42; 32],
+            ),
             recipient_id: arkret::DidCoreId::new("ak:did_core:web:service.example").unwrap(),
             effective_scope: arkret::ScopeRef::Realm {
                 realm_id: arkret::RealmId::new(

@@ -2214,19 +2214,17 @@ fn current_agent_receipt(
     account: &ArkretAccountConfig,
     request: &arkret::RecipientMlsDurableReceipt,
 ) -> bool {
-    let arkret::RecipientMlsDurableSigner::Agent {
-        recipient_agent_id,
-        recipient_agent_verification_method,
-        agent_key_authorize_event_id,
-    } = &request.recipient
+    let arkret::EndpointId::AgentRuntime {
+        verification_method,
+    } = &request.recipient_endpoint
     else {
         return false;
     };
     request.recipient_id == account.actor_account_id.station_id
-        && recipient_agent_id == &account.actor_account_id.principal_id
-        && Some(recipient_agent_verification_method.as_str())
-            == account.verification_method.as_deref()
-        && Some(agent_key_authorize_event_id.as_str()) == account.authorized_event_ref.as_deref()
+        && request.recipient_actor_id.as_account_id() == Some(&account.actor_account_id)
+        && Some(verification_method.as_str()) == account.verification_method.as_deref()
+        && request.signature.kid.as_str() == verification_method.as_str()
+        && Some(request.authorization_event_id.as_str()) == account.authorized_event_ref.as_deref()
 }
 
 /// Outcome of an explicit Agent runtime unbind, surfaced to the RPC caller.
@@ -5533,7 +5531,9 @@ mod tests {
     #[test]
     fn pending_welcome_consume_requires_the_original_agent_authorization() {
         let mut account = make_account();
-        let method = arkret::DidUrl::new("did:web:agent.example#runtime").unwrap();
+        let method =
+            arkret::DidUrl::new("did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime")
+                .unwrap();
         let authorization = EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [77; 32]);
         account.verification_method = Some(method.to_string());
         account.authorized_event_ref = Some(authorization.to_string());
@@ -5546,11 +5546,11 @@ mod tests {
             claim_request_token: arkret::Base64UrlString::new("Y2xhaW0tcmVxdWVzdC1pZC0x").unwrap(),
             keypackage_ref: arkret::NonEmptyString::new(format!("sha256:{}", "a1".repeat(32)))
                 .unwrap(),
-            recipient: arkret::RecipientMlsDurableSigner::Agent {
-                recipient_agent_id: account.actor_account_id.principal_id.clone(),
-                recipient_agent_verification_method: method.clone(),
-                agent_key_authorize_event_id: authorization,
+            recipient_actor_id: arkret::ActorId::account(account.actor_account_id.clone()),
+            recipient_endpoint: arkret::EndpointId::AgentRuntime {
+                verification_method: method.clone(),
             },
+            authorization_event_id: authorization,
             recipient_id: account.actor_account_id.station_id.clone(),
             effective_scope: arkret::ScopeRef::Realm {
                 realm_id: realm_id(),
@@ -5568,7 +5568,17 @@ mod tests {
                 signature: arkret::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
             },
         };
+        request.validate_shape().unwrap();
         assert!(current_agent_receipt(&account, &request));
+        let mut wrong_actor = request.clone();
+        let mut foreign = account.actor_account_id.clone();
+        foreign.station_id = DidCoreId::new("ak:did_core:web:foreign.example").unwrap();
+        wrong_actor.recipient_actor_id = arkret::ActorId::account(foreign);
+        assert!(!current_agent_receipt(&account, &wrong_actor));
+        let mut wrong_key = request.clone();
+        wrong_key.signature.kid =
+            arkret::NonEmptyString::new("did:web:foreign.example#other").unwrap();
+        assert!(!current_agent_receipt(&account, &wrong_key));
         let mut replaced = account.clone();
         replaced.authorized_event_ref = Some(
             EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [78; 32]).to_string(),

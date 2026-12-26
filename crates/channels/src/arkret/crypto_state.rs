@@ -2083,9 +2083,9 @@ impl FileArkretCryptoStore {
         delivery: &MlsWelcomeDelivery,
         accepted_commit: &arkret::CommittedEventFullView,
         claim_outcome: &arkret::KeyPackagesClaimResponseBody,
-        local_station: &DidCoreId,
+        recipient_account: &AccountId,
         endpoint_authorization: &EventId,
-        recipient: arkret::RecipientMlsDurableSigner,
+        verification_method: &arkret::DidUrl,
         roster: &ArkretMlsRosterMaterial,
     ) -> anyhow::Result<bool> {
         claim_outcome.validate_shape()?;
@@ -2096,42 +2096,16 @@ impl FileArkretCryptoStore {
             .context("MLS Welcome has no own-Station KeyPackage claim")?;
         let claimed_record =
             arkret::mls_key_package_record_for_accepted_add(claim, accepted_commit)?;
-        let recipient_matches = match (&claimed_record.endpoint, &recipient) {
-            (
-                MlsEndpointIdentity::HumanDevice {
-                    principal_id,
-                    device_id,
-                },
-                arkret::RecipientMlsDurableSigner::Device {
-                    recipient_account_id,
-                    recipient_device_id,
-                    ..
-                },
-            ) => {
-                &recipient_account_id.principal_id == principal_id
-                    && &recipient_account_id.station_id == local_station
-                    && recipient_device_id == device_id
-            }
-            (
-                MlsEndpointIdentity::AgentRuntime {
-                    agent_id,
-                    verification_method,
-                    agent_key_authorize_event_id,
-                },
-                arkret::RecipientMlsDurableSigner::Agent {
-                    recipient_agent_id,
-                    recipient_agent_verification_method,
-                    agent_key_authorize_event_id: receipt_authorization,
-                },
-            ) => {
-                recipient_agent_id == agent_id
-                    && recipient_agent_verification_method == verification_method
-                    && receipt_authorization == agent_key_authorize_event_id
-            }
-            _ => false,
-        };
+        let local_station = &recipient_account.station_id;
         anyhow::ensure!(
-            recipient_matches,
+            claim.actor_id.as_account_id() == Some(recipient_account)
+                && claim.actor_id == delivery.recipient_actor_id
+                && claim.endpoint == delivery.recipient_endpoint
+                && &claim.authorization_event_id == endpoint_authorization
+                && claim
+                    .endpoint
+                    .agent_verification_method()
+                    .is_none_or(|method| method == verification_method),
             "MLS Welcome durable signer differs from the claimed local endpoint"
         );
         super::mls_leaf_authority::verified_welcome_leaf_authority(
@@ -2199,8 +2173,13 @@ impl FileArkretCryptoStore {
                     && receipt.effective_scope == delivery.effective_scope
                     && receipt.mls_epoch == payload.next_epoch()
                     && &receipt.recipient_id == local_station
+                    && receipt.recipient_actor_id == claim.actor_id
+                    && receipt.recipient_endpoint == claim.endpoint
+                    && receipt.authorization_event_id == claim.authorization_event_id
+                    && receipt.signature.kid.as_str() == verification_method.as_str()
                     && receipt.keypackage_ref.as_str() == claim.keypackage_ref
-                    && receipt.claim_request_token == claim_outcome.claim_receipt.claim_request_token,
+                    && receipt.claim_request_token
+                        == claim_outcome.claim_receipt.claim_request_token,
                 "MLS Welcome replay differs from its signed durable original"
             );
             identity.signed_key_packages_consume_request(
@@ -2320,20 +2299,6 @@ impl FileArkretCryptoStore {
                 .get(&identity_key)
                 .context("durable MLS Welcome recipient identity is unavailable")?,
         )?;
-        let verification_method = match &recipient {
-            arkret::RecipientMlsDurableSigner::RealmDevice { .. } => {
-                anyhow::bail!("Realm Device durable receipts require Realm custody, not an Account MLS identity");
-            }
-            arkret::RecipientMlsDurableSigner::Agent {
-                recipient_agent_verification_method,
-                ..
-            } => recipient_agent_verification_method,
-            arkret::RecipientMlsDurableSigner::Device {
-                device_verification_method,
-                ..
-            } => device_verification_method,
-        }
-        .clone();
         let receipt = arkret::RecipientMlsDurableReceipt {
             claim_id: delivery.keypackage_claim_ref.clone(),
             domain: arkret::NonEmptyString::new("ak.mls.recipient_durable_receipt.v1")
@@ -2341,7 +2306,9 @@ impl FileArkretCryptoStore {
             claim_request_token: claim_outcome.claim_receipt.claim_request_token.clone(),
             keypackage_ref: arkret::NonEmptyString::new(&claim.keypackage_ref)
                 .map_err(anyhow::Error::msg)?,
-            recipient,
+            recipient_actor_id: claim.actor_id.clone(),
+            recipient_endpoint: claim.endpoint.clone(),
+            authorization_event_id: claim.authorization_event_id.clone(),
             recipient_id: local_station.clone(),
             effective_scope: delivery.effective_scope.clone(),
             mls_epoch: payload.next_epoch(),
@@ -7153,11 +7120,11 @@ mod tests {
                     .unwrap(),
                 keypackage_ref: arkret::NonEmptyString::new(package.keypackage_ref.as_str())
                     .unwrap(),
-                recipient: arkret::RecipientMlsDurableSigner::Device {
-                    recipient_account_id: account.clone(),
-                    recipient_device_id: owner.device_id.clone(),
-                    device_verification_method: owner.device_verification_method.clone(),
+                recipient_actor_id: ActorId::account(account.clone()),
+                recipient_endpoint: arkret::EndpointId::Device {
+                    device_id: owner.device_id.clone(),
                 },
+                authorization_event_id: owner.unit.founding_authorize().event_id.clone(),
                 recipient_id: account.station_id.clone(),
                 effective_scope: scope.clone(),
                 mls_epoch: 1,

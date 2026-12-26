@@ -1706,7 +1706,7 @@ impl ArkretHttpClient {
             canonical_target_uri: grant_htu,
         };
         let unsigned_request = AgentSessionGrantSigningInput::new(
-            principal_did.clone(),
+            account_id.clone(),
             requested_scope,
             agent_key_authorization_ref.clone(),
             agent_scope_request,
