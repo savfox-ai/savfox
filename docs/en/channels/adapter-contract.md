@@ -78,6 +78,10 @@ At minimum:
 The default plain-text adapter sends the title, body and code blocks in order,
 skipping empty messages. Fences exceed the longest run of backticks in the code.
 
+For Telegram replies and approval prompts, an expired send deadline or a
+broken connection after sending a request can leave delivery unknown. Do
+not automatically retry or replay such sends from the dead-letter queue.
+
 Telegram `sendMessage` requires an affirmative `ok` and an integer
 `result.message_id` to confirm delivery. An interrupted, malformed or incomplete
 receipt after HTTP success leaves delivery unknown. The gateway reports this

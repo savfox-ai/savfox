@@ -153,17 +153,26 @@ pub async fn send_message_with_inline_keyboard(
         .body(body.to_string())
         .send()
         .await
-        .map_err(reqwest::Error::without_url)?;
+        .map_err(|error| -> anyhow::Error {
+            if error.is_connect() || error.is_builder() {
+                error.without_url().into()
+            } else {
+                // A broken connection may follow a successfully written POST.
+                DeliveryUnknown::NoResponse.into()
+            }
+        })?;
 
     let message_id = read_receipt(response).await?;
     debug!(target: "savfox::channels::telegram", chat_id, message_id, "send_message ok");
     Ok(Some(message_id))
 }
 
-/// Telegram accepted the request at the HTTP layer but its delivery receipt
-/// could not be verified. Sending the same message again can duplicate it.
+/// The send may have reached Telegram but its delivery receipt could not be
+/// verified. Sending the same message again can duplicate it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DeliveryUnknown {
+    NoResponse,
+    TimedOut,
     Interrupted,
     InvalidJson,
     MissingStatus,
@@ -173,6 +182,8 @@ pub enum DeliveryUnknown {
 impl std::fmt::Display for DeliveryUnknown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let reason = match self {
+            Self::NoResponse => "no response after sending request",
+            Self::TimedOut => "send deadline exceeded",
             Self::Interrupted => "could not read response body",
             Self::InvalidJson => "invalid JSON receipt",
             Self::MissingStatus => "missing receipt status",

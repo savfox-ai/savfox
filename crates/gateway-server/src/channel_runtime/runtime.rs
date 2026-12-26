@@ -1134,7 +1134,7 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
                 }
                 continue;
             }
-            let _ = send_approval_with_retry(
+            if let Err(error) = send_approval_with_retry(
                 &approval_gw,
                 &approval_channel,
                 &msg,
@@ -1143,7 +1143,10 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
                 approval_reply_target.as_deref(),
                 approval_saved_channel_config_id.as_deref(),
             )
-            .await;
+            .await
+            {
+                warn!(channel = %approval_channel, %error, "approval delivery failed");
+            }
         }
     });
 
