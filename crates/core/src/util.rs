@@ -44,6 +44,21 @@ pub(crate) fn backoff(attempt: u64) -> Duration {
     Duration::from_millis((base as f64 * jitter) as u64)
 }
 
+/// Return the delay for the next retry, or stop if this request has no retry left.
+pub(crate) fn stream_retry_delay(
+    error: &crate::error::SavfoxError,
+    retries: u64,
+    limit: u64,
+) -> Option<Duration> {
+    if retries >= limit || !error.is_retryable() {
+        return None;
+    }
+    match error {
+        crate::error::SavfoxError::Stream(_, Some(delay)) => Some(*delay),
+        _ => Some(backoff(retries + 1)),
+    }
+}
+
 pub(crate) fn error_or_panic(message: impl std::string::ToString) {
     if cfg!(debug_assertions) {
         panic!("{}", message.to_string());
@@ -106,6 +121,19 @@ pub fn resume_command(session_name: Option<&str>, session_id: Option<SessionId>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_retry_delay_honors_hints_and_provider_limit() {
+        use crate::error::SavfoxError;
+        use pretty_assertions::assert_eq;
+        let delay = Duration::from_secs(12);
+        let stream = SavfoxError::Stream("retry".into(), Some(delay));
+        assert_eq!(stream_retry_delay(&stream, 0, 1), Some(delay));
+        assert_eq!(stream_retry_delay(&stream, 1, 1), None);
+        assert_eq!(stream_retry_delay(&stream, 0, 0), None);
+        assert_eq!(stream_retry_delay(&SavfoxError::QuotaExceeded, 0, 3), None);
+        assert!(stream_retry_delay(&SavfoxError::Timeout, 0, 1).is_some());
+    }
 
     #[test]
     fn test_try_parse_error_message() {

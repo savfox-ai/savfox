@@ -490,14 +490,8 @@ async fn run_sampling_request(
             retries = 0;
             continue;
         }
-        if retries < max_retries {
+        if let Some(delay) = stream_retry_delay(&err, retries, max_retries) {
             retries += 1;
-            let delay = match &err {
-                SavfoxError::Stream(_, requested_delay) => {
-                    requested_delay.unwrap_or_else(|| backoff(retries))
-                }
-                _ => backoff(retries),
-            };
             warn!(
                 "stream disconnected - retrying sampling request ({retries}/{max_retries} in {delay:?})...",
             );
