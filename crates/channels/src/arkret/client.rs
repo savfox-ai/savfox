@@ -2392,7 +2392,7 @@ fn agent_client_builder(base_url: Url) -> anyhow::Result<ClientBuilder> {
     let builder = match savfox_http_client::custom_ca::configured_root_certificates()
         .context("load Arkret Agent CA certificates")?
     {
-        Some(roots) => builder.tls_certs_merge(roots),
+        Some(roots) => builder.tls_certs_merge(roots.into_iter().map(Into::into).collect()),
         None => builder,
     };
     #[cfg(feature = "arkret-conformance")]
@@ -3195,7 +3195,7 @@ mod tests {
         .with_single_cert(vec![identity.cert.der().clone()], key.into())
         .unwrap();
         let tls = TlsAcceptor::from(Arc::new(config));
-        let root = reqwest::Certificate::from_der(identity.cert.der()).unwrap();
+        let root = identity.cert.der().clone();
         for state_kind in [
             "fresh",
             "strand_reply",
