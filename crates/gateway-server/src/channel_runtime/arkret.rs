@@ -4862,10 +4862,14 @@ fn apply_account_outbound_encryption(
             }
         }
     }
-    let mut metadata_plaintext = arkret::MessageMetadata::default();
+    let mut metadata_plaintext = sidecar_exchange
+        .map(build_user_facing_response_metadata)
+        .transpose()?
+        .unwrap_or_default();
     if let Some(delivery) = delivery {
-        metadata_plaintext.extra.insert(
-            "delivery".to_owned(),
+        let mut extensions = (*metadata_plaintext.extra).clone();
+        extensions.insert(
+            "x_savfox_delivery".to_owned(),
             json!({
                 "checkpoint_id": delivery.checkpoint_id,
                 "sequence": delivery.sequence,
@@ -4873,17 +4877,9 @@ fn apply_account_outbound_encryption(
                 "initiated_by": delivery.initiated_by.as_str(),
             }),
         );
+        metadata_plaintext.extra = extensions.try_into().map_err(anyhow::Error::msg)?;
     }
-    if let Some(context) = sidecar_exchange {
-        let sidecar = build_user_facing_response_metadata(context)?;
-        metadata_plaintext.sidecar_exchange_binding = sidecar.sidecar_exchange_binding;
-        metadata_plaintext.fields.extend(sidecar.fields);
-        metadata_plaintext.extra.extend(sidecar.extra);
-    }
-    if metadata_plaintext.sidecar_exchange_binding.is_none()
-        && metadata_plaintext.fields.is_empty()
-        && metadata_plaintext.extra.is_empty()
-    {
+    if sidecar_exchange.is_none() && delivery.is_none() {
         return Ok(());
     }
     // An MLS exchange always protects both carriers with the same native group.
