@@ -839,6 +839,7 @@ pub fn build_mls_key_packages_claim_request(
         last_resort_allowed: fields.last_resort_allowed,
         service_binding,
         requester_authorization,
+        sidecar_device_allocation: None,
         leaf_allocation: allocation,
     };
     validate_mls_claim_request(&request)?;
