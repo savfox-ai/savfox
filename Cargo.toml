@@ -91,7 +91,7 @@ async-channel = "2.5.0"
 async-session = "3"
 async-stream = "0.3.6"
 async-trait = "0.1"
-salvo = { version = "=2.0.0-rc.3", default-features = false, features = [
+salvo = { version = "=2.0.0-rc.4", default-features = false, features = [
     "server",
     "server-handle",
     "http1",
@@ -361,9 +361,9 @@ arkret-bridge-runtime = { version = "0.3.0", path = "../../arkret-org/bridges/cr
 arkret-test-kit = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/test-kit" }
 
 # Browser UI: use exact crates.io releases with checksums pinned in Cargo.lock.
-glory = { version = "=0.13.1", default-features = false, features = ["web", "ssr"] }
-kartis = "=0.13.0"
-sapid = { version = "=0.13.1", features = ["code", "json", "dates", "files"] }
+glory = { version = "=0.14.2", default-features = false, features = ["web", "ssr"] }
+kartis = "=0.14.1"
+sapid = { version = "=0.14.0", features = ["code", "json", "dates", "files"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = "0.3"
