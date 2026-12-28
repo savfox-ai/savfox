@@ -2383,7 +2383,7 @@ async fn recipient_page_with_content_session(
         .cached_content_realms()?
         .into_iter()
         .collect::<std::collections::BTreeSet<_>>();
-    for realm in crypto_store.presence_ready_realm_ids()? {
+    for realm in crypto_store.welcome_queue_realm_ids()? {
         cached.insert(RealmId::new(realm)?);
     }
     let mut last_error = None;

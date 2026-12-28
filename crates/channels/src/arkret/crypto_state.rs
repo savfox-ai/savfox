@@ -354,6 +354,26 @@ pub struct ArkretCryptoStateFile {
 }
 
 impl ArkretCryptoStateFile {
+    /// Only an acknowledgement verified by the SDK moves a single-use package
+    /// to Consumed. An installed group or a locally signed receipt is insufficient.
+    fn welcome_consumed(&self, binding: &ArkretMlsWelcomeConsumeBinding) -> bool {
+        self.mls_key_packages.values().any(|record| {
+            record.keypackage_ref.as_str() == binding.keypackage_ref
+                && record.claim_id.as_deref() == Some(binding.claim_id.as_str())
+                && record.state == MlsKeyPackageState::Consumed
+        })
+    }
+
+    /// Keep a recovered group out of presence and ordinary history discovery
+    /// until its own epoch's signed consume has been acknowledged.
+    pub fn has_pending_welcome(&self, group_id: &str, epoch: u64) -> bool {
+        self.mls_welcome_consume_bindings.values().any(|binding| {
+            binding.mls_group_id == group_id
+                && binding.epoch == epoch
+                && !self.welcome_consumed(binding)
+        })
+    }
+
     pub fn has_shared_realm_strategy(&self, realm: &RealmId) -> bool {
         self.realm_content_strategies.contains_key(realm)
             && !self.sidecar_content_strategies.contains_key(realm)
@@ -933,6 +953,16 @@ impl FileArkretCryptoStore {
     /// state accepted at a known group-state reference. Only these scopes can
     /// safely advertise encrypted v1 presence.
     pub fn presence_ready_realm_ids(&self) -> anyhow::Result<Vec<String>> {
+        self.installed_realm_ids(false)
+    }
+
+    /// Queue discovery must still find a Welcome after a lost consume response
+    /// or a restart between persisting the group and signing its receipt.
+    pub fn welcome_queue_realm_ids(&self) -> anyhow::Result<Vec<String>> {
+        self.installed_realm_ids(true)
+    }
+
+    fn installed_realm_ids(&self, include_pending: bool) -> anyhow::Result<Vec<String>> {
         let state = self.load()?;
         let mut realms = Vec::new();
         for policy in state
@@ -944,7 +974,9 @@ impl FileArkretCryptoStore {
             let Some(record) = state.mls_group_states.get(&group_id) else {
                 continue;
             };
-            if group_state_ref_for_epoch(&state, &group_id, record.epoch).is_some() {
+            if (include_pending || !state.has_pending_welcome(&group_id, record.epoch))
+                && group_state_ref_for_epoch(&state, &group_id, record.epoch).is_some()
+            {
                 realms.push(policy.realm_id.clone());
             }
         }
@@ -995,6 +1027,12 @@ impl FileArkretCryptoStore {
             .get(&group_id)
             .cloned()
             .with_context(|| format!("Realm '{realm_id}' has no accepted MLS group state"))?;
+        // Recheck after acquiring the mutation lock in case a new Welcome
+        // replaced the advertised epoch since presence discovery.
+        anyhow::ensure!(
+            !state.has_pending_welcome(&group_id, record.epoch),
+            "presence requires a confirmed Welcome"
+        );
         let group_state_ref = group_state_ref_for_epoch(&state, &group_id, record.epoch)
             .with_context(|| {
                 format!(
@@ -2465,13 +2503,7 @@ impl FileArkretCryptoStore {
         Ok(state
             .mls_welcome_consume_bindings
             .values()
-            .filter(|binding| {
-                !state.mls_key_packages.values().any(|record| {
-                    record.keypackage_ref.as_str() == binding.keypackage_ref
-                        && record.claim_id.as_deref() == Some(binding.claim_id.as_str())
-                        && record.state == MlsKeyPackageState::Consumed
-                })
-            })
+            .filter(|binding| !state.welcome_consumed(binding))
             .cloned()
             .collect())
     }
@@ -6854,6 +6886,49 @@ mod tests {
             stream_position: 1,
             commit_id: arkret::StreamCommitId::from_digest([27; 32]),
         };
+        let pending = ArkretMlsWelcomeConsumeBinding {
+            keypackage_ref: "pending-package".into(),
+            claim_id: "pending-claim".into(),
+            welcome_ref: Some("pending-welcome".into()),
+            realm_id: Some(FIXTURE_REALM.to_string()),
+            strand_id: None,
+            mls_group_id: group.group_id().to_string(),
+            epoch: group.epoch(),
+            group_state_ref: Some(FIXTURE_EVENT_1.to_string()),
+            recipient_durable_receipt: None,
+            verified_leaf_bindings: Vec::new(),
+        };
+        let binding_key = pending.cache_key();
+        state
+            .mls_welcome_consume_bindings
+            .insert(binding_key.clone(), pending);
+        store.save(&mut state).unwrap();
+        assert_eq!(
+            store.welcome_queue_realm_ids().unwrap(),
+            vec![FIXTURE_REALM.to_string()]
+        );
+        assert!(store.presence_ready_realm_ids().unwrap().is_empty());
+        assert!(
+            store
+                .seal_online_presence_signal(
+                    FIXTURE_REALM.as_str(),
+                    &account,
+                    method,
+                    &FIXTURE_EVENT_9,
+                    &key_ref,
+                    &head,
+                    arkret_canonical::Timestamp::now(),
+                )
+                .unwrap_err()
+                .to_string()
+                .contains("confirmed Welcome")
+        );
+        state.mls_welcome_consume_bindings.remove(&binding_key);
+        store.save(&mut state).unwrap();
+        assert_eq!(
+            store.presence_ready_realm_ids().unwrap(),
+            vec![FIXTURE_REALM.to_string()]
+        );
         let first = store
             .seal_online_presence_signal(
                 FIXTURE_REALM.as_str(),
@@ -7183,6 +7258,8 @@ mod tests {
             store.pending_mls_welcome_consume_bindings().unwrap().len(),
             1
         );
+        assert!(state.has_pending_welcome(&binding.mls_group_id, binding.epoch));
+        assert!(!state.has_pending_welcome(&binding.mls_group_id, binding.epoch + 1));
         let mut unrelated = binding.clone();
         unrelated
             .recipient_durable_receipt
@@ -7211,6 +7288,7 @@ mod tests {
                 .is_empty()
         );
         let state = reopened.load().unwrap();
+        assert!(!state.has_pending_welcome(&binding.mls_group_id, binding.epoch));
         assert!(
             state
                 .mls_welcome_consume_bindings

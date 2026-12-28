@@ -42,13 +42,17 @@ pub(super) async fn seed_welcome_checkpoint(
                 .any(|f| f.stream_ref == stream_ref && f.oldest_position == floor),
             "Welcome no longer matches the current Sidecar admission"
         );
-        Some(
-            cut.visible_stream_heads
-                .iter()
-                .find(|h| h.stream_ref == stream_ref)
-                .context("Welcome has no effective Sidecar head")?
-                .clone(),
-        )
+        let head = cut
+            .visible_stream_heads
+            .iter()
+            .find(|h| h.stream_ref == stream_ref)
+            .context("Welcome has no effective Sidecar head")?;
+        anyhow::ensure!(
+            head.stream_position > floor
+                || (head.stream_position == floor && head.commit_id == accepted.commit.commit_id),
+            "Sidecar head is below or conflicts with the Welcome Add"
+        );
+        Some(head.clone())
     } else {
         None
     };
@@ -57,11 +61,7 @@ pub(super) async fn seed_welcome_checkpoint(
             return Ok(true);
         };
         let previous: StreamCheckpoint = serde_json::from_str(&saved)?;
-        anyhow::ensure!(
-            previous.head.stream_ref == stream_ref && previous.baseline_through <= floor,
-            "Welcome checkpoint is foreign or newer than the Add"
-        );
-        if previous.baseline_through == floor {
+        if resume_welcome_checkpoint(&previous, &stream_ref, floor, &accepted.commit.commit_id)? {
             // The ordinary receive pass persists the tail and its inbox in
             // one write. A cursor advance alone cannot acknowledge decryption.
             return Ok(welcome_caught_up(
@@ -71,10 +71,6 @@ pub(super) async fn seed_welcome_checkpoint(
                 account_store.pending_cursor_scopes()?.contains(&scope),
             ));
         }
-        anyhow::ensure!(
-            previous.head.stream_position < floor,
-            "Welcome would rewind the stream"
-        );
     }
     let request = arkret::StreamScanRequestBody {
         stream_ref: stream_ref.clone(),
@@ -150,6 +146,29 @@ pub(super) async fn seed_welcome_checkpoint(
         floor,
         account_store.pending_cursor_scopes()?.contains(&scope),
     ))
+}
+
+/// Only a strictly older admission wholly below this Add can be replaced.
+fn resume_welcome_checkpoint(
+    previous: &StreamCheckpoint,
+    stream: &arkret::StreamRef,
+    floor: u64,
+    add_id: &arkret::StreamCommitId,
+) -> anyhow::Result<bool> {
+    anyhow::ensure!(
+        &previous.head.stream_ref == stream
+            && previous.baseline_through <= previous.head.stream_position,
+        "invalid Welcome checkpoint"
+    );
+    if previous.head.stream_position < floor {
+        return Ok(false);
+    }
+    anyhow::ensure!(
+        previous.baseline_through == floor
+            && (previous.head.stream_position > floor || &previous.head.commit_id == add_id),
+        "Welcome would rewind or fork the stream"
+    );
+    Ok(true)
 }
 
 fn welcome_caught_up(
@@ -1019,6 +1038,7 @@ fn installed_scan_scopes(
                 &group.actor_id == actor
                     && &group.endpoint == endpoint
                     && group.group_id == group_id
+                    && !state.has_pending_welcome(group_id.as_str(), group.epoch)
             })
         {
             scopes.insert(stream_ref);
@@ -1373,6 +1393,33 @@ mod installed_scope_tests {
     }
 
     #[test]
+    fn welcome_replay_cannot_fork_the_add_or_rewind_an_installed_head() {
+        let (scope, _) = maintenance_test_scopes();
+        let garth::CursorScope::CommitStream { stream_ref, .. } = scope else {
+            unreachable!()
+        };
+        let add_id = arkret::StreamCommitId::from_digest([5; 32]);
+        let resume = |baseline, position, id| {
+            let previous = StreamCheckpoint {
+                head: arkret::CommitStreamHead {
+                    stream_ref: stream_ref.clone(),
+                    stream_position: position,
+                    commit_id: arkret::StreamCommitId::from_digest([id; 32]),
+                },
+                baseline_through: baseline,
+            };
+            resume_welcome_checkpoint(&previous, &stream_ref, 5, &add_id)
+        };
+        assert!(!resume(2, 4, 4).unwrap());
+        assert!(resume(5, 5, 5).unwrap());
+        assert!(resume(5, 6, 6).unwrap());
+        assert!(resume(5, 5, 9).is_err());
+        assert!(resume(5, 4, 4).is_err());
+        assert!(resume(2, 5, 5).is_err());
+        assert!(resume(6, 6, 6).is_err());
+    }
+
+    #[test]
     fn welcome_ack_waits_for_the_exact_processed_tail_and_admission() {
         let (scope, _) = maintenance_test_scopes();
         let garth::CursorScope::CommitStream { stream_ref, .. } = scope else {
@@ -1713,6 +1760,32 @@ mod installed_scope_tests {
                 .unwrap()
                 .is_empty()
         );
+        // A re-admission may have installed a new group above an old cursor,
+        // but the consume retry (not an ordinary scan) must run first.
+        let scope = arkret::ScopeRef::Realm {
+            realm_id: realm.clone(),
+        };
+        let pending = savfox_channels::arkret::ArkretMlsWelcomeConsumeBinding {
+            keypackage_ref: "pending-package".into(),
+            claim_id: "pending-claim".into(),
+            welcome_ref: Some("pending-welcome".into()),
+            realm_id: Some(realm.to_string()),
+            strand_id: None,
+            mls_group_id: scope.canonical_mls_group_id().unwrap().to_string(),
+            epoch: 1,
+            group_state_ref: Some(id(3).to_string()),
+            recipient_durable_receipt: None,
+            verified_leaf_bindings: Vec::new(),
+        };
+        state
+            .mls_welcome_consume_bindings
+            .insert(pending.cache_key(), pending);
+        let ready =
+            installed_scan_scopes(&state, cursors.clone(), &actor, Some(&service), &endpoint)
+                .unwrap();
+        assert_eq!(ready.len(), 1);
+        assert!(!ready.contains(&arkret::StreamRef::Realm { realm_id: realm }));
+
         let other_actor = arkret::ActorId::account(arkret::AccountId::new(
             arkret::DidCoreId::new("ak:did_core:web:other-agent.example").unwrap(),
             service.clone(),
@@ -2424,6 +2497,25 @@ mod recovery_tests {
                 next_cursor: None,
             }
         })
+    }
+
+    #[test]
+    fn private_welcome_requires_the_controller_and_its_home_station() {
+        let (event, _) = target();
+        let owner = event.actor_id.as_account_id().unwrap();
+        let mut commit = fixture_commit(&event, 0, None);
+        governance::require_sidecar_controller(&event, &commit, owner).unwrap();
+        let other = arkret::AccountId::new(
+            arkret::DidCoreId::new("ak:did_core:web:other.example").unwrap(),
+            owner.station_id.clone(),
+        );
+        assert!(governance::require_sidecar_controller(&event, &commit, &other).is_err());
+        commit.governance_generation = 1;
+        assert!(governance::require_sidecar_controller(&event, &commit, owner).is_err());
+        commit.governance_generation = 0;
+        commit.signature.verification_method =
+            arkret::DidUrl::new("did:web:other.example#key").unwrap();
+        assert!(governance::require_sidecar_controller(&event, &commit, owner).is_err());
     }
 
     #[tokio::test]

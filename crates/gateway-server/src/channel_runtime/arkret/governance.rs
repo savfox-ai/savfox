@@ -202,6 +202,24 @@ pub(super) async fn admit_mls_prefix_page(
     Ok(replica.apply_bound_scan(own, response).await?)
 }
 
+/// The original signatures were checked by Garth. For a private Add also
+/// bind the producer and the committing Station to the complete controller.
+pub(super) fn require_sidecar_controller(
+    event: &arkret::Event,
+    commit: &arkret::StreamCommit,
+    owner: &arkret::AccountId,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        event.actor_id.as_account_id() == Some(owner)
+            && event.executed_by.is_none()
+            && event.applet_id.is_none()
+            && commit.governance_generation == 0
+            && arkret_wire::detached_signature_service_id(&commit.signature)? == owner.station_id,
+        "private Welcome Add differs from its controller or home Station"
+    );
+    Ok(())
+}
+
 /// Consume one Station-queued Agent Welcome. The governance Station verified
 /// the delivery's producer proof when it atomically accepted the Commit and
 /// enqueued the delivery; the recipient independently checks the exact claim and MLS recipient
@@ -244,6 +262,15 @@ pub(crate) async fn admit_owned_agent_welcome_delivery(
     )?;
     let accepted = accepted_commit_for_welcome(http, delivery).await?;
     http.own_station()?.check_session()?;
+    if let arkret::StreamRef::Realm { realm_id } = &accepted.commit.stream_ref
+        && realm_id != http.content_project()?
+    {
+        require_sidecar_controller(
+            &accepted.event,
+            &accepted.commit,
+            &account.controller_account_id,
+        )?;
+    }
     if signed_welcome_status(store, account, delivery, &accepted)?.is_some() {
         // A lost consume response may already have closed the pending grant.
         // Resume with the saved receipt, without a second install or claim read.
