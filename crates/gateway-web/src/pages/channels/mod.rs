@@ -2729,8 +2729,17 @@ fn apply_arkret_agent_target_defaults(patch: &mut Value) -> Result<(), String> {
         if !patch_value_empty(patch.get("authorizedEventRef")) {
             return Err("Existing Arkret authorization has no saved requestedScope; recover its exact scope or provision a new Agent instead of adding defaults.".to_owned());
         }
-        patch["requestedScope"] =
-            json!(savfox_gateway_shared::arkret::default_agent_runtime_scope()?);
+        let mut scope = savfox_gateway_shared::arkret::default_agent_runtime_scope()?;
+        // Only a new, explicit controller proposal may request private replies.
+        let private = arkret_wire::CapabilityActionId::SIDECAR_WRITE;
+        if patch
+            .pointer("/runtimeTarget/proposed_key_scope/actions")
+            .and_then(Value::as_array)
+            .is_some_and(|actions| actions.iter().any(|a| a.as_str() == Some(private)))
+        {
+            scope.push(private.to_owned());
+        }
+        patch["requestedScope"] = json!(scope);
     }
     if let Some(agent_id) = patch
         .get("agentId")

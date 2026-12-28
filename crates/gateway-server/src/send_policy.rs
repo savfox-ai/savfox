@@ -214,9 +214,21 @@ impl SendPolicyConfig {
 
     pub async fn load(savfox_home: &Path) -> Self {
         let path = savfox_home.join("send-policy.json");
-        crate::json_store::load_json(&path, "send policy")
+        crate::json_store::load_json_opt(&path, "send policy")
             .await
             .unwrap_or_default()
+            .unwrap_or_else(Self::builtin)
+    }
+
+    fn builtin() -> Self {
+        let mut config = Self::default();
+        // A personal Arkret delivery includes several independently timed
+        // operations before enqueue: session, authority, roster, key deposit.
+        // Reserve a transport budget for each when there is no operator policy.
+        let mut personal = config.default.clone();
+        personal.timeout_ms = personal.timeout_ms.saturating_mul(4);
+        config.channels.insert("arkret".into(), personal);
+        config
     }
 }
 
@@ -246,5 +258,23 @@ impl SendMetrics {
         } else {
             self.total_latency_ms as f64 / self.success as f64
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn personal_delivery_budget_preserves_explicit_operator_policy() {
+        let builtin = SendPolicyConfig::builtin();
+        assert_eq!(builtin.resolve("arkret:realm").timeout_ms, 60_000);
+        assert_eq!(
+            builtin.resolve("telegram:room").timeout_ms,
+            default_timeout_ms()
+        );
+        let configured: SendPolicyConfig =
+            serde_json::from_str(r#"{"default":{"timeout_ms":1200}}"#).unwrap();
+        assert_eq!(configured.resolve("arkret:realm").timeout_ms, 1200);
     }
 }

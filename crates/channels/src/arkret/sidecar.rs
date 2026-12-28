@@ -111,6 +111,10 @@ struct SidecarExchangeRecord {
     coordinator_agent_id: DidCoreId,
     coordinator_assignment_event_id: EventId,
     facts: BTreeMap<EventId, SidecarExchangeFact>,
+    /// Locally signed identities awaiting authenticated admission. These do
+    /// not enter the causal basis until the exact Commit is verified.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pending_responses: BTreeSet<EventId>,
     /// Conflicting accepted reuse never selects a new winner or executes twice.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     conflicting_request_event_ids: BTreeSet<EventId>,
@@ -357,6 +361,7 @@ impl SidecarExchangeStore {
                 request_context: request_context.clone(),
                 coordinator_agent_id: coordinator,
                 coordinator_assignment_event_id: accepted_ref.event_id.clone(),
+                pending_responses: BTreeSet::new(),
                 facts: BTreeMap::from([(
                     accepted_ref.event_id.clone(),
                     SidecarExchangeFact {
@@ -436,6 +441,80 @@ impl SidecarExchangeStore {
         Ok(found)
     }
 
+    /// Save the local binding before enqueue. The durable sender may finish
+    /// after its caller exits, and MLS cannot decrypt its own message again.
+    pub fn retain_signed_response(
+        &self,
+        controller: &AccountId,
+        context: &SidecarExchangeContext,
+        event: &arkret::Event,
+    ) -> anyhow::Result<()> {
+        let lock = sidecar_exchange_lock(&self.path);
+        let _guard = lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Sidecar exchange audit lock poisoned"))?;
+        let mut state = self.load()?;
+        let stream = arkret::canonical::canonical_json_string(&event.stream_ref()?)?;
+        let record = state
+            .controllers
+            .get_mut(&controller.canonical_key()?)
+            .and_then(|scopes| scopes.get_mut(&stream))
+            .and_then(|exchanges| exchanges.get_mut(&context.exchange_handle))
+            .context("unknown private response binding")?;
+        anyhow::ensure!(
+            record.request_ref.event_id.as_str() == context.request_event_id
+                && record.private_strand == event.as_message_create()?.strand_id
+                && record.terminal.is_none()
+                && record.conflicting_request_event_ids.is_empty()
+                && event
+                    .semantic_refs
+                    .iter()
+                    .any(|r| r.critical && r.role == "after" && r.id == context.request_event_id),
+            "private response does not extend the open request"
+        );
+        if !record.facts.contains_key(&event.event_id)
+            && record.pending_responses.insert(event.event_id.clone())
+        {
+            self.save(&state)?;
+        }
+        Ok(())
+    }
+
+    /// Reconcile a verified self echo only against the signed identity saved
+    /// with the original exchange. Never infer its binding from message text.
+    pub fn reconcile_response_echo(
+        &self,
+        controller: &AccountId,
+        event: &arkret::Event,
+        commit: &arkret::StreamCommit,
+    ) -> anyhow::Result<()> {
+        let state = self.load()?;
+        let stream = arkret::canonical::canonical_json_string(&event.stream_ref()?)?;
+        let Some(exchanges) = state
+            .controllers
+            .get(&controller.canonical_key()?)
+            .and_then(|scopes| scopes.get(&stream))
+        else {
+            return Ok(());
+        };
+        let mut matches = exchanges
+            .iter()
+            .filter(|(_, record)| record.pending_responses.contains(&event.event_id));
+        let Some((handle, record)) = matches.next() else {
+            return Ok(());
+        };
+        anyhow::ensure!(
+            matches.next().is_none(),
+            "ambiguous private response binding"
+        );
+        let context = SidecarExchangeContext {
+            exchange_handle: handle.clone(),
+            request_event_id: record.request_ref.event_id.to_string(),
+            coordinator_assignment_event_id: None,
+        };
+        self.record_response_commit(controller, &context, event, commit)
+    }
+
     /// Retain a response only after its verified Commit and authenticated binding.
     /// The host already bound its verified metadata to this exact context.
     pub fn record_response_commit(
@@ -502,6 +581,7 @@ impl SidecarExchangeStore {
             );
             return Ok(());
         }
+        record.pending_responses.remove(&reference.event_id);
         record.facts.insert(
             reference.event_id.clone(),
             SidecarExchangeFact {

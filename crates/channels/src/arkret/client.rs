@@ -322,6 +322,8 @@ struct PendingContentSession {
 
 #[derive(Default)]
 struct AgentContentSessions {
+    private_writers:
+        Mutex<std::collections::BTreeMap<RealmId, Arc<tokio::sync::Mutex<PendingContentSession>>>>,
     replies: Mutex<
         std::collections::BTreeMap<
             (RealmId, StrandId),
@@ -349,9 +351,8 @@ fn reply_selector<'a>(
     strand: &'a StrandId,
     realm_actions: &[String],
 ) -> Option<&'a StrandId> {
-    // A narrower resource may have an independent grant. Never widen or
-    // refresh the Realm reader into a writer, or reuse it for private replies.
-    (scope.realm_id() != Some(realm) || !content_actions_cover(realm_actions, Some(strand)))
+    // Strand selectors are only valid on the public project route.
+    (scope.realm_id() == Some(realm) && !content_actions_cover(realm_actions, Some(strand)))
         .then_some(strand)
 }
 
@@ -554,13 +555,38 @@ impl AgentAuthenticatedTransportFactory {
         realm: &RealmId,
         strand: Option<&StrandId>,
     ) -> anyhow::Result<ArkretAgentSessionProvider> {
+        self.issue_content(realm, strand, false).await
+    }
+
+    async fn issue_content(
+        &self,
+        realm: &RealmId,
+        strand: Option<&StrandId>,
+        private: bool,
+    ) -> anyhow::Result<ArkretAgentSessionProvider> {
         anyhow::ensure!((self.runtime_fence)(), "Agent runtime was replaced");
         self.require_runtime_resource(realm, strand)?;
+        if private {
+            anyhow::ensure!(
+                strand.is_none()
+                    && self
+                        .requested_scope
+                        .iter()
+                        .any(|a| a == arkret_wire::CapabilityActionId::SIDECAR_WRITE),
+                "private replies require explicit runtime approval"
+            );
+        }
         let sessions = self
             .content_sessions
             .as_ref()
             .context("Agent content issuer is unavailable")?;
-        let entry = if let Some(strand) = strand {
+        let entry = if private {
+            let mut writers = sessions
+                .private_writers
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Agent private session lock poisoned"))?;
+            Arc::clone(writers.entry(realm.clone()).or_default())
+        } else if let Some(strand) = strand {
             let mut replies = sessions
                 .replies
                 .lock()
@@ -589,6 +615,11 @@ impl AgentAuthenticatedTransportFactory {
                 (state.expires_at > arkret_canonical::Timestamp::now()
                     || state.pending_refresh.is_some())
                     && content_actions_cover(&state.granted_scope, strand)
+                    && (!private
+                        || state
+                            .granted_scope
+                            .iter()
+                            .any(|a| a == arkret_wire::CapabilityActionId::SIDECAR_WRITE))
             }) {
                 return Ok(SessionTransportProvider::new(
                     engine.clone(),
@@ -1112,6 +1143,7 @@ impl ArkretHttpClient {
         &self,
         realm: &RealmId,
         account: &ArkretAccountConfig,
+        private: bool,
     ) -> anyhow::Result<()> {
         self.own_station()?.check_session()?;
         let provider = self
@@ -1137,26 +1169,18 @@ impl ArkretHttpClient {
         )?;
         anyhow::ensure!(
             factory.content_realm.as_ref() == Some(realm)
-                && state
-                    .granted_scope
-                    .iter()
-                    .any(|action| action == "ak.message.create")
+                && (!private || factory.reply_strand.is_none())
+                && state.granted_scope.iter().any(|action| action
+                    == if private {
+                        arkret_wire::CapabilityActionId::SIDECAR_WRITE
+                    } else {
+                        "ak.message.create"
+                    })
                 && state
                     .granted_scope
                     .iter()
                     .any(|op| op == arkret::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1),
             "Agent content session does not cover message submission in this Realm"
-        );
-        Ok(())
-    }
-
-    /// Match the opaque issuer outcome to the Strand in our own signed intent.
-    pub fn require_reply_strand(&self, strand: &StrandId) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.session_provider
-                .as_ref()
-                .is_some_and(|provider| provider.factory().reply_strand.as_ref() == Some(strand)),
-            "Agent reply session has another Strand"
         );
         Ok(())
     }
@@ -1380,6 +1404,31 @@ impl ArkretHttpClient {
             .session()
             .current_state()
             .context("Agent Realm session is unavailable")?;
+        if scope.realm_id() != Some(realm) {
+            // Eligibility can first become true after Welcome consumption.
+            // A fresh Realm issue has its own ledger, never a reader refresh.
+            let provider = reader
+                .session_provider
+                .as_ref()
+                .context("missing Agent provider")?
+                .factory()
+                .issue_content(realm, None, true)
+                .await?;
+            let writer = self.with_content_provider(provider).await?;
+            let issued = writer
+                .session_provider
+                .as_ref()
+                .and_then(|p| p.session().current_state())
+                .context("private reply issue has no current grant")?;
+            anyhow::ensure!(
+                issued
+                    .granted_scope
+                    .iter()
+                    .any(|a| a == arkret_wire::CapabilityActionId::SIDECAR_WRITE),
+                "private reply is not currently authorized"
+            );
+            return Ok(writer);
+        }
         match reply_selector(scope, realm, strand, &state.granted_scope) {
             Some(target) => self.for_content(realm, Some(target)).await,
             None => Ok(reader),
@@ -1403,6 +1452,13 @@ impl ArkretHttpClient {
         } else {
             factory.content_provider(realm, strand).await?
         };
+        self.with_content_provider(provider).await
+    }
+
+    async fn with_content_provider(
+        &self,
+        provider: ArkretAgentSessionProvider,
+    ) -> anyhow::Result<Self> {
         let inner = garth::TransportProvider::provide(&provider).await?;
         let binding = self
             .station_binding

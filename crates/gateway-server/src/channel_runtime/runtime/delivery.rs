@@ -210,6 +210,14 @@ fn classify_attempt(
     match result {
         Ok(Ok(())) => Attempt::Delivered,
         Ok(Err(err)) if err.is::<DeliveryUnknown>() => Attempt::Unknown(err),
+        #[cfg(feature = "arkret")]
+        Ok(Err(err)) if err.is::<crate::channel_runtime::arkret::QueuedReply>() => {
+            Attempt::Unknown(err)
+        }
+        #[cfg(feature = "arkret")]
+        Err(_) if channel.starts_with("arkret:") => Attempt::Unknown(anyhow::anyhow!(
+            "Arkret delivery timed out with unknown admission; do not author a second Event"
+        )),
         Ok(Err(err)) => Attempt::Failed(err),
         Err(_) if channel.starts_with("telegram:") => {
             Attempt::Unknown(DeliveryUnknown::TimedOut.into())
@@ -418,8 +426,34 @@ pub(super) async fn send_with_retry(
 
 #[cfg(test)]
 mod tests {
-    use super::{Attempt, Duration, classify_attempt};
     use savfox_channels::telegram::client::DeliveryUnknown;
+
+    use super::{Attempt, Duration, classify_attempt};
+
+    #[cfg(feature = "arkret")]
+    #[tokio::test]
+    async fn personal_reply_never_reauthors_an_uncertain_or_queued_event() {
+        let timeout = Duration::from_millis(1);
+        let queued =
+            anyhow::anyhow!("pending").context(crate::channel_runtime::arkret::QueuedReply);
+        assert!(matches!(
+            classify_attempt("arkret:realm", timeout, Ok(Err(queued))),
+            Attempt::Unknown(_)
+        ));
+        let expired = tokio::time::timeout(timeout, std::future::pending()).await;
+        assert!(matches!(
+            classify_attempt("arkret:realm", timeout, expired),
+            Attempt::Unknown(_)
+        ));
+        assert!(matches!(
+            classify_attempt(
+                "arkret:realm",
+                timeout,
+                Ok(Err(anyhow::anyhow!("before signing")))
+            ),
+            Attempt::Failed(_)
+        ));
+    }
 
     #[tokio::test]
     async fn telegram_deadline_and_interrupted_receipts_bypass_retries_and_replay() {

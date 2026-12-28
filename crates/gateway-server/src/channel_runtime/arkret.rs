@@ -56,6 +56,11 @@ mod receive;
 
 pub(crate) use outbound::send_to_arkret_account;
 
+/// From the durable queue boundary on, only the stored signed Event may retry.
+#[derive(Debug, thiserror::Error)]
+#[error("Arkret delivery is owned by the durable outbound queue")]
+pub(crate) struct QueuedReply;
+
 /// Per-(channel, account) runtime handles. Indexed by `{channel_id}::{account_id}`.
 #[derive(Default)]
 struct ArkretRuntimeState {
@@ -1382,10 +1387,12 @@ async fn check_message_route(
     realm: &RealmId,
     strand: &arkret::StrandId,
 ) -> anyhow::Result<()> {
-    client.require_message_session(realm, account)?;
+    client.require_message_session(realm, account, scope.realm_id() != Some(realm))?;
     if scope.realm_id() != Some(realm) {
-        client.require_reply_strand(strand)?;
-        let (owner, creation) = client
+        // The Strand-bound write intent cannot authorize a private history
+        // read. Revalidate the owner using the independent project reader.
+        let reader = client.for_realm(realm).await?;
+        let (owner, creation) = reader
             .sidecar_creation(&arkret::StreamRef::from_scope(scope, None)?)
             .await?;
         anyhow::ensure!(
@@ -1424,7 +1431,6 @@ async fn check_message_route(
         // Fresh replies come from a verified, addressed exchange. Queued originals
         // retain the verified request's protection and signed carriers.
         // Coland checks current participation and effective membership on submit.
-        client.require_reply_strand(strand)?;
         return Ok(());
     }
     // Opaque grants carry no private participation overlay. Bind the target
@@ -3725,6 +3731,18 @@ async fn try_handle_protected_account_event(
     if account.is_own_actor(skipped.sender_actor_id.as_ref())
         && inbound_mode != AccountInboundMode::Hydrate
     {
+        if native_sidecar && let Some(view) = skipped.accepted_view.as_ref() {
+            SidecarExchangeStore::for_account(
+                &gateway_channel.config().savfox_home,
+                &channel.id,
+                &account.id,
+            )
+            .reconcile_response_echo(
+                &account.controller_account_id,
+                &view.event,
+                &view.commit,
+            )?;
+        }
         if inbound_mode == AccountInboundMode::Trigger
             && let Some(event_id) = skipped.event_id.as_deref()
         {
@@ -3744,8 +3762,10 @@ async fn try_handle_protected_account_event(
     if skipped.reason == ArkretInboundSkipReason::SidecarExchangeControl {
         // Controller-authored exchange control never reaches the agent; it only
         // folds durable terminal state (§8).
+        observe_inbound_boundary(channel, account, "private_control_received");
         fold_sidecar_exchange_control(skipped, crypto_store, channel, account, gateway_channel)
             .await?;
+        observe_inbound_boundary(channel, account, "private_control_folded");
         return Ok(true);
     }
     let Some(payload) = skipped.encrypted_payload.as_ref() else {

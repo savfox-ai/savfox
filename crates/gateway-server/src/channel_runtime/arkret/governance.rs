@@ -261,6 +261,19 @@ pub(crate) async fn admit_owned_agent_welcome_delivery(
             .clone(),
     )?;
     let accepted = accepted_commit_for_welcome(http, delivery).await?;
+    if let arkret::StreamRef::Realm { realm_id } = &accepted.commit.stream_ref
+        && realm_id != http.content_project()?
+    {
+        anyhow::ensure!(
+            accepted.event.actor_id.as_account_id() == Some(&account.controller_account_id)
+                && accepted.event.executed_by.is_none()
+                && accepted.event.account_device_producer()?.is_some()
+                && accepted.commit.governance_generation == 0
+                && arkret_wire::detached_signature_service_id(&accepted.commit.signature)?
+                    == account.controller_account_id.station_id,
+            "private Welcome Add does not belong to the controller and home Station"
+        );
+    }
     http.own_station()?.check_session()?;
     if let arkret::StreamRef::Realm { realm_id } = &accepted.commit.stream_ref
         && realm_id != http.content_project()?

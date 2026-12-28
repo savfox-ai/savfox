@@ -184,6 +184,14 @@ pub(crate) async fn send_to_arkret_account(
         )?,
         "frozen producer submission no longer matches the configured runtime or encryption policy"
     );
+    if let Some(context) = sidecar_exchange {
+        SidecarExchangeStore::for_account(savfox_home, &channel.id, &account.id)
+            .retain_signed_response(
+                &account.controller_account_id,
+                context,
+                &frozen.request().submission.event,
+            )?;
+    }
     let queued = frozen.into_queued_submission();
     let event_id = queued.event_id.clone();
     let outbound =
@@ -204,50 +212,54 @@ pub(crate) async fn send_to_arkret_account(
             }
         })
         .await?;
-    let options = arkret::http_client::ClientRequestOptions::default();
-    loop {
-        let client = service.current().await?;
-        refresh_queued_replies(&outbound, &account, &crypto_store, &client).await?;
-        let authority = garth::AuthorityClient::new(client.clone());
-        let outcome = outbound
-            .submit_next(&authority, &options, |request| {
-                check_queued_publication(request, &account, &crypto_store, &client)
-            })
-            .await?;
-        let record = |item: &garth::SendQueueItem| -> anyhow::Result<()> {
-            if let Some(context) = sidecar_exchange {
-                SidecarExchangeStore::for_account(savfox_home, &channel.id, &account.id)
-                    .record_response_commit(
-                        &account.controller_account_id,
-                        context,
-                        item.submission.primary_event(),
-                        item.commit().context("committed response has no Commit")?,
-                    )?;
+    async {
+        let options = arkret::http_client::ClientRequestOptions::default();
+        loop {
+            let client = service.current().await?;
+            refresh_queued_replies(&outbound, &account, &crypto_store, &client).await?;
+            let authority = garth::AuthorityClient::new(client.clone());
+            let outcome = outbound
+                .submit_next(&authority, &options, |request| {
+                    check_queued_publication(request, &account, &crypto_store, &client)
+                })
+                .await?;
+            let record = |item: &garth::SendQueueItem| -> anyhow::Result<()> {
+                if let Some(context) = sidecar_exchange {
+                    SidecarExchangeStore::for_account(savfox_home, &channel.id, &account.id)
+                        .record_response_commit(
+                            &account.controller_account_id,
+                            context,
+                            item.submission.primary_event(),
+                            item.commit().context("committed response has no Commit")?,
+                        )?;
+                }
+                Ok(())
+            };
+            if matches!(outcome, OutboundEngineOutcome::Idle) {
+                let snapshot = outbound.snapshot().await?;
+                let item = snapshot
+                    .items
+                    .iter()
+                    .find(|item| item.event_id() == &event_id)
+                    .context("durable queue lost the producer submission")?;
+                if item.status == garth::SendQueueStatus::Committed && item.commit().is_some() {
+                    record(item)?;
+                    return Ok(event_id.to_string());
+                }
+                anyhow::bail!(
+                    "producer submission is not committed; durable state is {:?}; attempts={}; transport_started={:?}",
+                    item.status,
+                    item.attempts,
+                    item.transport_started
+                );
             }
-            Ok(())
-        };
-        if matches!(outcome, OutboundEngineOutcome::Idle) {
-            let snapshot = outbound.snapshot().await?;
-            let item = snapshot
-                .items
-                .iter()
-                .find(|item| item.event_id() == &event_id)
-                .context("durable queue lost the producer submission")?;
-            if item.status == garth::SendQueueStatus::Committed && item.commit().is_some() {
-                record(item)?;
-                return Ok(event_id.to_string());
+            if let Some(id) = submission_result(&event_id, outcome, record)? {
+                return Ok(id);
             }
-            anyhow::bail!(
-                "producer submission is not committed; durable state is {:?}; attempts={}; transport_started={:?}",
-                item.status,
-                item.attempts,
-                item.transport_started
-            );
-        }
-        if let Some(id) = submission_result(&event_id, outcome, record)? {
-            return Ok(id);
         }
     }
+    .await
+    .context(QueuedReply)
 }
 
 /// Other queued events can finish first. Only settle the caller's own reply.
