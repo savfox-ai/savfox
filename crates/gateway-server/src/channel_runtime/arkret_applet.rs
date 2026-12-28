@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use anyhow::Context as _;
 use salvo::http::StatusCode;
 use salvo::prelude::*;
-use savfox_channels::arkret::applet::{ArkretAppletConfig, load_arkret_applet_configs};
+use savfox_channels::arkret::applet::ArkretAppletConfig;
 use serde_json::{Value, json};
 use tracing::{info, warn};
 
@@ -623,24 +623,6 @@ pub(crate) async fn start_arkret_applet_channel(
     });
     registered.lifetime.own(task.abort_handle());
     Ok(())
-}
-
-/// Loader used at gateway startup to count + log configured applet channels
-/// without booting them (booting is `start_arkret_applet_channel`).
-pub(crate) async fn log_arkret_applet_configs(savfox_home: &std::path::PathBuf) {
-    match load_arkret_applet_configs(savfox_home).await {
-        Ok(configs) => {
-            for cfg in configs {
-                info!(
-                    "arkret applet config '{}': applet_id={}, service_id={}, protocols={:?}",
-                    cfg.id, cfg.applet_id, cfg.service_id, cfg.protocols,
-                );
-            }
-        }
-        Err(err) => {
-            warn!("arkret applet: failed to load configs: {err}");
-        }
-    }
 }
 
 #[cfg(test)]

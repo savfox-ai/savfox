@@ -302,36 +302,6 @@ fn dispatch_skip_reason(
     None
 }
 
-/// Read only full, shape-valid accepted Events from a v1 account delta.
-#[must_use]
-pub fn parse_delta_frame_for_account(
-    realms_value: &Value,
-    account: &ArkretAccountConfig,
-) -> ArkretInboundParseResult {
-    let mut accepted_events = Vec::new();
-    if let Some(realms) = realms_value.as_object() {
-        for realm_body in realms.values() {
-            let Some(committed) = realm_body.get("committed_events").and_then(Value::as_array)
-            else {
-                continue;
-            };
-            for raw in committed {
-                let Ok(arkret::CommittedEventView::Full(full)) =
-                    serde_json::from_value::<arkret::CommittedEventView>(raw.clone())
-                else {
-                    continue;
-                };
-                if full.validate_shape().is_ok()
-                    && let Ok(value) = serde_json::to_value(&full.event)
-                {
-                    accepted_events.push(value);
-                }
-            }
-        }
-    }
-    parse_event_values_for_account(&accepted_events, account)
-}
-
 /// Classify Events returned by the authenticated account history read.
 #[must_use]
 pub fn parse_event_values_for_account(
@@ -560,30 +530,6 @@ mod tests {
 
     fn message_event(actor: &str, body: &str) -> Value {
         message_event_in_realm(REALM_1.as_str(), actor, STRAND_1.as_str(), body)
-    }
-
-    fn committed_event_value(raw_event: Value) -> Value {
-        let event: arkret::Event = serde_json::from_value(raw_event).unwrap();
-        let commit = arkret::StreamCommit {
-            commit_id: arkret::StreamCommitId::from_digest([0x41; 32]),
-
-            stream_ref: arkret::StreamRef::from_scope(&event.scope_ref, None).unwrap(),
-            stream_position: 0,
-            previous_commit_ref: None,
-            event_ref: event.event_id.clone(),
-            governance_generation: 0,
-            authority_ref: arkret::StreamCommitAuthorityRef::GenesisOrChangeEvent(
-                fixture_event_id(0x42),
-            ),
-            committed_at: arkret_canonical::Timestamp::now(),
-            producer_signer_fact_digest: None,
-            signature: arkret::DetachedObjectSignature {
-                verification_method: arkret::DidUrl::new("did:web:station.example#key-1").unwrap(),
-                created_at: arkret_canonical::Timestamp::now(),
-                signature: arkret::Base64UrlString::new("AQ").unwrap(),
-            },
-        };
-        serde_json::to_value(arkret::CommittedEventFullView { commit, event }).unwrap()
     }
 
     fn message_event_in_realm(realm: &str, actor: &str, strand: &str, body: &str) -> Value {
@@ -847,28 +793,6 @@ mod tests {
                 .iter()
                 .any(|event| event.reason == ArkretInboundSkipReason::EmptyBody)
         );
-    }
-
-    #[test]
-    fn account_delta_dispatches_only_shape_valid_full_committed_events() {
-        let account = make_account(Some(REALM_1.as_str()));
-        let accepted = committed_event_value(message_event(
-            "ak:did_core:webvh:z6mkfixturebob",
-            "accepted",
-        ));
-        let mut misbound = accepted.clone();
-        misbound["commit"]["event_id"] = serde_json::to_value(fixture_event_id(0x43)).unwrap();
-        let realms = json!({
-            REALM_1.as_str(): {
-                "committed_events": [accepted, misbound],
-                "timeline": {"events": [message_event(
-                    "ak:did_core:webvh:z6mkfixturecarol", "uncommitted"
-                )]}
-            }
-        });
-        let parsed = parse_delta_frame_for_account(&realms, &account);
-        assert_eq!(parsed.events.len(), 1);
-        assert_eq!(parsed.events[0].body, "accepted");
     }
 
     #[test]

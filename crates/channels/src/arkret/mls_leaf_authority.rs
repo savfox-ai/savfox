@@ -5,8 +5,6 @@ use arkret::{
     KeyPackagesClaimResponseBody, MlsEndpointIdentity, MlsWelcomeDelivery,
 };
 
-use super::crypto_state::mls_key_package_record_from_claim;
-
 #[derive(Clone, Debug)]
 pub struct VerifiedMlsLeafAuthority {
     pub actor_id: ActorId,
@@ -15,12 +13,6 @@ pub struct VerifiedMlsLeafAuthority {
 }
 
 impl VerifiedMlsLeafAuthority {
-    /// Call only after the claim outcome and its Station receipt are verified.
-    pub fn from_verified_claim(claim: &KeyPackageClaimRecord) -> anyhow::Result<Self> {
-        let record = mls_key_package_record_from_claim(claim)?;
-        Ok(Self::from_checked_endpoint(claim, record.endpoint))
-    }
-
     fn from_checked_endpoint(claim: &KeyPackageClaimRecord, endpoint: MlsEndpointIdentity) -> Self {
         Self {
             actor_id: claim.actor_id.clone(),

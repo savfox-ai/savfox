@@ -459,25 +459,6 @@ fn forget_arkret_account_runtime(channel_id: &str, account_id: &str) {
     state.diagnostics.remove(&key);
 }
 
-pub(crate) fn arkret_account_listener_count(channel_id: &str) -> usize {
-    let prefix = format!("{channel_id}::");
-    let Ok(state) = runtime_state().lock() else {
-        warn!("arkret: runtime state mutex poisoned; cannot inspect listeners for '{channel_id}'");
-        return 0;
-    };
-    state
-        .handles
-        .iter()
-        .filter(|(key, handle)| {
-            key.starts_with(&prefix)
-                && !handle.is_finished()
-                && state.diagnostics.get(*key).is_some_and(|diagnostic| {
-                    matches!(diagnostic.phase, "subscribing" | "dispatching")
-                })
-        })
-        .count()
-}
-
 pub(crate) fn arkret_account_listener_task_count(channel_id: &str) -> usize {
     let prefix = format!("{channel_id}::");
     let Ok(state) = runtime_state().lock() else {
@@ -4770,7 +4751,7 @@ async fn construct_native_account_provider_inner(
         verify_agent_target(savfox_home, channel, account, persist_runtime_binding).await?;
     let _device_id = DeviceId::new(account.device_id.clone())
         .map_err(|err| anyhow::anyhow!("invalid Arkret device_id: {err}"))?;
-    let (provider, session, credentials) =
+    let (provider, credentials) =
         match ArkretHttpClient::login_agent_provider_with_native_credentials(
             &accepted_binding.base_url,
             key_ref,
@@ -4869,7 +4850,7 @@ async fn construct_native_account_provider_inner(
     }
     info!(
         "arkret: agent '{}' obtained DPoP-bound session; audience='{}' expires_at='{}'",
-        account.id, audience, session.expires_at
+        account.id, audience, granted.expires_at
     );
     Ok((provider, credentials, view))
 }

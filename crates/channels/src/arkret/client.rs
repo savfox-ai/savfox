@@ -8,12 +8,11 @@
 //! `ak.session.grant`, then presents that grant with a fresh DPoP proof on
 //! every protected self-surface call.
 
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use arkret::http_client::{Auth, Client, ClientBuilder, DpopAuth};
-use arkret::sync::{AccountSubscribeFrame, AccountSubscribeParameters};
+use arkret::sync::AccountSubscribeParameters;
 use arkret::{
     AgentSessionGrantRefreshRequestBody, AgentSessionGrantSigningInput, AgentSessionGrantTarget,
     AgentSessionRefreshProof, AgentSessionRefreshProofContext, AuthoredEvent,
@@ -24,7 +23,6 @@ use arkret::{
     StrandId, UnsignedAgentSessionRefreshProof,
 };
 use ed25519_dalek::{Signer as _, SigningKey};
-use futures_util::Stream;
 use garth::session::BoxSessionFuture;
 use garth::{
     AuthenticatedTransportFactory, NoopSessionGrantStore, SessionEngine, SessionGrantState,
@@ -33,7 +31,6 @@ use garth::{
 use url::Url;
 
 use super::config::ArkretAccountConfig;
-use super::session::ArkretSession;
 use super::signer::{ArkretKeyRef, load_ed25519_signing_key};
 mod history;
 mod replacement;
@@ -53,11 +50,6 @@ pub struct ArkretHttpClient {
     session_provider: Option<ArkretAgentSessionProvider>,
     station_binding: Option<arkret::StationConnectionBinding>,
 }
-
-/// Stream of account-level subscribe frames yielded by
-/// [`ArkretHttpClient::account_subscribe_stream`].
-pub type ArkretAccountFrameStream =
-    Pin<Box<dyn Stream<Item = Result<AccountSubscribeFrame, anyhow::Error>> + Send>>;
 
 #[derive(Clone)]
 #[allow(missing_debug_implementations)]
@@ -1667,11 +1659,7 @@ impl ArkretHttpClient {
         requested_scope: Vec<String>,
         audience: &str,
         realm_id: Option<&str>,
-    ) -> anyhow::Result<(
-        ArkretAgentSessionProvider,
-        ArkretSession,
-        ArkretNativeCredentialSource,
-    )> {
+    ) -> anyhow::Result<(ArkretAgentSessionProvider, ArkretNativeCredentialSource)> {
         savfox_gateway_shared::arkret::validate_agent_runtime_scope(&requested_scope)
             .map_err(anyhow::Error::msg)?;
         let principal_did = account_id.principal_id.clone();
@@ -1825,7 +1813,6 @@ impl ArkretHttpClient {
             SessionTransportProvider::new(session_engine, factory.clone(), refresh_options);
         Ok((
             provider.clone(),
-            arkret_session_from_state(&state),
             ArkretNativeCredentialSource { provider, factory },
         ))
     }
@@ -1837,42 +1824,6 @@ impl ArkretHttpClient {
             .describe_for_role(arkret::ServiceKind::Station)
             .await
             .map_err(|err| anyhow::anyhow!(err.to_string()))
-    }
-
-    /// `GET /_arkret/self/account/subscribe` — returns a user-scoped account
-    /// stream. Agent runtimes consume this instead of binding the
-    /// listener to a configured Realm.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn account_subscribe_stream(
-        &self,
-        after: Option<&str>,
-    ) -> anyhow::Result<ArkretAccountFrameStream> {
-        let request = AccountSubscribeParameters {
-            include_authority_signatures: Some(true),
-            after: after.map(str::to_owned),
-            catchup: None,
-            filter: None,
-            realm_list_parameters: None,
-            replace_filter: None,
-        };
-        let stream = self
-            .inner
-            .account_subscribe_frames(&request)
-            .await
-            .map_err(|err| anyhow::anyhow!("arkret account_subscribe: {err}"))?;
-        Ok(Box::pin(futures_util::stream::unfold(
-            stream,
-            |mut stream| async move {
-                match stream.next_frame().await {
-                    Ok(Some(frame)) => Some((Ok(frame), stream)),
-                    Ok(None) => None,
-                    Err(err) => Some((
-                        Err(anyhow::anyhow!("arkret account_subscribe: {err}")),
-                        stream,
-                    )),
-                }
-            },
-        )))
     }
 
     /// Freeze an exact signed producer Event for current authority admission.
@@ -2227,16 +2178,6 @@ fn validate_agent_key_ref(key_ref: &ArkretKeyRef) -> anyhow::Result<()> {
         Ok(())
     } else {
         anyhow::bail!("Arkret Agent session keys must use key_ref kind=keyring")
-    }
-}
-
-fn arkret_session_from_state(state: &SessionGrantState) -> ArkretSession {
-    ArkretSession {
-        grant_ref: state.grant_ref.clone(),
-        session_grant: state.session_grant.clone(),
-        expires_at: state.expires_at,
-        principal_did: state.account_id.principal_id.clone(),
-        device_id: state.device_id.clone(),
     }
 }
 
@@ -2785,9 +2726,6 @@ mod tests {
             .await
             .unwrap();
         assert!(client.participation_observation().unwrap().is_none());
-        let public_session = arkret_session_from_state(&state);
-        assert_eq!(public_session.grant_ref, state.grant_ref);
-        assert_eq!(public_session.session_grant, state.session_grant);
         let mut changed = state.clone();
         changed.session_grant = arkret::SessionGrantSecret::from_bytes([18; 32]);
         assert!(provider.factory().build(&changed).is_err());

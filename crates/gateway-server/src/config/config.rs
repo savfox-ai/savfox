@@ -226,45 +226,6 @@ fn default_response_footer_channel_max_length() -> HashMap<String, usize> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DiscordChannelConfig {
-    pub enabled: bool,
-    pub bot_token: String,
-    #[serde(default)]
-    pub application_id: Option<String>,
-    #[serde(default)]
-    pub application_public_key: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DingtalkChannelConfig {
-    pub enabled: bool,
-    /// DingTalk custom robot webhook URL.
-    #[serde(default)]
-    pub webhook_url: Option<String>,
-    /// DingTalk custom robot access token (used when webhook_url is not provided).
-    #[serde(default)]
-    pub access_token: Option<String>,
-    /// DingTalk custom robot signing secret.
-    #[serde(default)]
-    pub secret: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TelegramChannelConfig {
-    pub enabled: bool,
-    pub bot_token: String,
-    #[serde(default)]
-    pub webhook_secret_token: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SlackChannelConfig {
-    pub enabled: bool,
-    pub bot_token: String,
-    pub signing_secret: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MsTeamsChannelConfig {
     pub enabled: bool,
     /// Microsoft App ID (Bot registration).
@@ -288,21 +249,6 @@ pub struct WebhookChannelConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WhatsAppChannelConfig {
-    pub enabled: bool,
-    /// WhatsApp Business Phone Number ID.
-    pub phone_number_id: String,
-    /// WhatsApp Business Access Token.
-    pub access_token: String,
-    /// Webhook verify token for initial setup.
-    #[serde(default)]
-    pub verify_token: Option<String>,
-    /// App secret for webhook signature verification.
-    #[serde(default)]
-    pub app_secret: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignalChannelConfig {
     pub enabled: bool,
     /// Signal phone number (account identifier).
@@ -311,18 +257,6 @@ pub struct SignalChannelConfig {
     /// signal-cli JSON-RPC URL.
     #[serde(default)]
     pub rpc_url: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct IMessageChannelConfig {
-    pub enabled: bool,
-    /// BlueBubbles server URL (e.g. "http://localhost:1234").
-    pub api_url: String,
-    /// BlueBubbles server password for API authentication.
-    pub password: String,
-    /// Polling interval in seconds. Defaults to 5 if not set.
-    #[serde(default)]
-    pub poll_interval_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

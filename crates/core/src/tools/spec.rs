@@ -1559,12 +1559,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
     fn test_parallel_support_flags() {
-        let config = test_config();
-        let model_info = ModelsManager::construct_model_info_offline("gpt-5-savfox", &config);
+        let mut model_info = model_with_capabilities(ConfigShellToolType::UnifiedExec, None);
+        model_info.experimental_supported_tools = ["grep_files", "list_dir", "read_file"]
+            .map(str::to_owned)
+            .to_vec();
         let mut features = Features::with_defaults();
-        features.enable(Feature::UnifiedExec);
+        features.enable(Feature::ShellTool);
+        features.disable(Feature::UnifiedExec);
         let tools_config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features: &features,

@@ -7,12 +7,10 @@
 
 use std::path::PathBuf;
 
-use anyhow::Context;
 use arkret::signatures::PublicKeyMaterial;
-use arkret::{ActorId, Did, DidCoreId, TrustDomainId};
+use arkret::{ActorId, AppletWireNamespaces, Did, DidCoreId, TrustDomainId};
 use serde_json::Value;
 
-use super::namespace::AppletNamespaces;
 use crate::arkret::signer::ArkretKeyRef;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +55,7 @@ pub struct ArkretAppletConfig {
     pub trusted_verification_methods: Vec<ArkretAppletTrustedVerificationMethod>,
     /// Namespaces declared in the registration. They constrain managed
     /// creation and discovery but do not establish an accepted mapping.
-    pub namespaces: AppletNamespaces,
+    pub namespaces: AppletWireNamespaces,
     /// External protocols this Applet bridges (`["slack"]`, `["discord"]`, ...).
     pub protocols: Vec<String>,
     /// `requested_scopes[]` — informational; reducer ignores this and only
@@ -368,10 +366,10 @@ impl ArkretAppletConfig {
     }
 }
 
-fn parse_namespaces(value: Option<&Value>) -> anyhow::Result<AppletNamespaces> {
+fn parse_namespaces(value: Option<&Value>) -> anyhow::Result<AppletWireNamespaces> {
     value
         .map(|value| serde_json::from_value(value.clone()).map_err(Into::into))
-        .unwrap_or_else(|| Ok(AppletNamespaces::default()))
+        .unwrap_or_else(|| Ok(AppletWireNamespaces::default()))
 }
 
 fn parse_trusted_verification_methods(
@@ -456,33 +454,6 @@ fn parse_string_list(value: Option<&Value>) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     }
-}
-
-/// Load all configured Arkret applet channels.
-pub async fn load_arkret_applet_configs(
-    savfox_home: &std::path::PathBuf,
-) -> anyhow::Result<Vec<ArkretAppletConfig>> {
-    let all_configs = savfox_config::channel_store::list_channel_configs(savfox_home)
-        .await
-        .context("failed to load channel configs for arkret applet")?;
-    let mut applets = Vec::new();
-    for config in &all_configs {
-        if !config.enabled
-            || !config.kind.eq_ignore_ascii_case("arkret")
-            || !config
-                .config
-                .get("mode")
-                .and_then(Value::as_str)
-                .is_some_and(|mode| mode.eq_ignore_ascii_case("applet"))
-        {
-            continue;
-        }
-        let parsed = ArkretAppletConfig::from_channel_config(config).ok_or_else(||
-            anyhow::anyhow!("Arkret Applet '{}' requires complete service_did, trust_domain and managed_actor_authoring configuration", config.id))?;
-        parsed.validate()?;
-        applets.push(parsed);
-    }
-    Ok(applets)
 }
 
 #[cfg(test)]

@@ -1190,27 +1190,6 @@ impl ArkretExecutionBindingStore {
         .await
     }
 
-    /// Error, cancellation, EOF and uncertain physical delivery are terminal
-    /// for model invocation, even if no response bytes were observed.
-    pub(crate) async fn native_mark_unknown(
-        &self,
-        handoff: NativeReplyHandoff,
-    ) -> anyhow::Result<()> {
-        self.native_transaction(true, move |state| {
-            let entry = native_handoff_entry(state, &handoff)?;
-            anyhow::ensure!(
-                matches!(
-                    entry.state,
-                    NativeReplyState::HandoffStarted | NativeReplyState::Unknown
-                ),
-                "native output was already retained"
-            );
-            entry.state = NativeReplyState::Unknown;
-            Ok(())
-        })
-        .await
-    }
-
     /// Called only with a completed, bounded, tools-free response while the
     /// original physical stream/current guard is still held. A late completed
     /// response may be retained for the SAME attempt; it never allows a resend.

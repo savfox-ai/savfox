@@ -35,26 +35,21 @@ mod endpoint_auth;
 pub use endpoint_auth::{
     advance_runtime_owner_pins, reconfirm_offline_runtime, runtime_owner_pins,
 };
-mod grant;
 mod inbound_adapter;
 mod key_store;
 mod mls_leaf_authority;
 mod outbound;
-mod session;
 mod sidecar;
 mod signer;
 
 pub use account_store::{delete_account_store, device_messages_scope, open_account_store};
-pub use applet::{
-    AppletNamespaces, AppletNamespacesExt, ArkretAppletConfig, NamespacePattern,
-    NamespacePatternExt, load_arkret_applet_configs, namespace_pattern_matches,
-};
+pub use applet::ArkretAppletConfig;
 pub use crypto_state::UnableToDecryptReason;
 
 pub(crate) const DIGEST_SUITE: arkret::canonical::DigestSuite =
     arkret::canonical::DigestSuite::Sha256;
 pub use client::{
-    ArkretAccountFrameStream, ArkretAgentSessionProvider, ArkretHttpClient, ArkretMlsClaimEvidence,
+    ArkretAgentSessionProvider, ArkretHttpClient, ArkretMlsClaimEvidence,
     ArkretNativeAgentCredentials, ArkretNativeCredentialSource, agent_session_exchange_reason,
     agent_session_reason_is_irreversibly_terminal, build_mls_key_packages_claim_request,
 };
@@ -77,19 +72,17 @@ pub use crypto_state::{
     extract_encrypted_payload_from_message_content, message_content_has_encrypted_carrier,
     mls_key_package_record_from_claim,
 };
-pub use grant::{ArkretGrant, load_and_verify_grant};
 pub use inbound_adapter::{
     ArkretInboundEvent, ArkretInboundEventOutcome, ArkretInboundParseResult,
     ArkretInboundSkipReason, ArkretInboundSkippedEvent, account_allows_event_read,
-    classify_message_event, extract_message_event, parse_delta_frame_for_account,
-    parse_event_values_for_account, should_dispatch_event, structured_mention_account_ids,
+    classify_message_event, extract_message_event, parse_event_values_for_account,
+    should_dispatch_event, structured_mention_account_ids,
 };
 pub use mls_leaf_authority::{VerifiedMlsLeafAuthority, verified_welcome_leaf_authority};
 pub use outbound::{
     MessageCreateRequest, build_message_create_event, finalize_outbound_event, sign_outbound_event,
     sign_outbound_event_with_key,
 };
-pub use session::ArkretSession;
 pub use sidecar::{
     SidecarExchangeAdmission, SidecarExchangeContext, SidecarExchangeStore, SidecarReplyRoute,
     SidecarRequestGate, SidecarTerminalAdmission, build_user_facing_response_metadata,
