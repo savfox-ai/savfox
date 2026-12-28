@@ -22,14 +22,59 @@ pub(super) async fn seed_welcome_checkpoint(
     account_store: &garth::FileStore,
     welcome: &arkret::MlsWelcomeDelivery,
     accepted: &arkret::CommittedEventFullView,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let stream_ref = arkret::StreamRef::from_scope(&welcome.effective_scope, None)?;
     let scope = garth::CursorScope::CommitStream {
         service_id: account_subscription_service_id(channel, account)?,
         stream_ref: stream_ref.clone(),
     };
-    if account_store.load(scope.clone()).await?.is_some() {
-        return Ok(());
+    let floor = accepted.commit.stream_position;
+    let private_head = if let arkret::StreamRef::Realm { realm_id } = &stream_ref
+        && realm_id != http.content_project()?
+    {
+        let snapshot = http.own_station()?.snapshot_head(&stream_ref).await?;
+        garth::own_station_results::consume_bound_snapshot(&snapshot, &stream_ref)?;
+        let cut = snapshot.value()?;
+        anyhow::ensure!(
+            cut.retention_and_history_floor
+                .stream_floors
+                .iter()
+                .any(|f| f.stream_ref == stream_ref && f.oldest_position == floor),
+            "Welcome no longer matches the current Sidecar admission"
+        );
+        Some(
+            cut.visible_stream_heads
+                .iter()
+                .find(|h| h.stream_ref == stream_ref)
+                .context("Welcome has no effective Sidecar head")?
+                .clone(),
+        )
+    } else {
+        None
+    };
+    if let Some(saved) = account_store.load(scope.clone()).await? {
+        let Some(head) = &private_head else {
+            return Ok(true);
+        };
+        let previous: StreamCheckpoint = serde_json::from_str(&saved)?;
+        anyhow::ensure!(
+            previous.head.stream_ref == stream_ref && previous.baseline_through <= floor,
+            "Welcome checkpoint is foreign or newer than the Add"
+        );
+        if previous.baseline_through == floor {
+            // The ordinary receive pass persists the tail and its inbox in
+            // one write. A cursor advance alone cannot acknowledge decryption.
+            return Ok(welcome_caught_up(
+                &previous,
+                head,
+                floor,
+                account_store.pending_cursor_scopes()?.contains(&scope),
+            ));
+        }
+        anyhow::ensure!(
+            previous.head.stream_position < floor,
+            "Welcome would rewind the stream"
+        );
     }
     let request = arkret::StreamScanRequestBody {
         stream_ref: stream_ref.clone(),
@@ -40,6 +85,15 @@ pub(super) async fn seed_welcome_checkpoint(
     };
     let response = http.own_station()?.scan_commit_stream(&request).await?;
     let page = response.value()?;
+    if private_head.is_some() {
+        anyhow::ensure!(
+            page.readable_floor
+                .as_ref()
+                .is_some_and(|f| f.oldest_position == floor
+                    && f.floor_commit_id == accepted.commit.commit_id),
+            "Welcome scan does not start at this admission's Add"
+        );
+    }
     let [arkret::CommittedEventView::Full(exact)] = page.committed_events.as_slice() else {
         anyhow::bail!("Welcome checkpoint requires its exact visible accepted Commit");
     };
@@ -85,9 +139,29 @@ pub(super) async fn seed_welcome_checkpoint(
     };
     http.own_station()?.check_session()?;
     account_store
-        .save(scope, serde_json::to_string(&checkpoint)?)
+        .save(scope.clone(), serde_json::to_string(&checkpoint)?)
         .await?;
-    Ok(())
+    let Some(head) = &private_head else {
+        return Ok(true);
+    };
+    Ok(welcome_caught_up(
+        &checkpoint,
+        head,
+        floor,
+        account_store.pending_cursor_scopes()?.contains(&scope),
+    ))
+}
+
+fn welcome_caught_up(
+    checkpoint: &StreamCheckpoint,
+    head: &arkret::CommitStreamHead,
+    floor: u64,
+    pending: bool,
+) -> bool {
+    checkpoint.baseline_through == floor
+        && checkpoint.head == *head
+        && head.stream_position >= floor
+        && !pending
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1296,6 +1370,30 @@ mod installed_scope_tests {
                 },
             },
         )
+    }
+
+    #[test]
+    fn welcome_ack_waits_for_the_exact_processed_tail_and_admission() {
+        let (scope, _) = maintenance_test_scopes();
+        let garth::CursorScope::CommitStream { stream_ref, .. } = scope else {
+            unreachable!()
+        };
+        let head = arkret::CommitStreamHead {
+            stream_ref,
+            stream_position: 6,
+            commit_id: arkret::StreamCommitId::from_digest([6; 32]),
+        };
+        let mut checkpoint = StreamCheckpoint {
+            head: head.clone(),
+            baseline_through: 5,
+        };
+        assert!(welcome_caught_up(&checkpoint, &head, 5, false));
+        assert!(!welcome_caught_up(&checkpoint, &head, 5, true));
+        assert!(!welcome_caught_up(&checkpoint, &head, 6, false));
+        checkpoint.head.commit_id = arkret::StreamCommitId::from_digest([5; 32]);
+        assert!(!welcome_caught_up(&checkpoint, &head, 5, false));
+        checkpoint.head.stream_position = 5;
+        assert!(!welcome_caught_up(&checkpoint, &head, 5, false));
     }
 
     #[tokio::test]

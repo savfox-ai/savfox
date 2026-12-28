@@ -2227,6 +2227,23 @@ impl FileArkretCryptoStore {
             .map_err(anyhow::Error::msg)?;
             retain_verified_sidecar_epoch(&mut state, &group, roster, accepted_commit)?;
             group.persist_state(&mut state)?;
+            if matches!(delivery.effective_scope, arkret::ScopeRef::Realm { .. }) {
+                let policy = ArkretRealmCryptoPolicy {
+                    realm_id: delivery.effective_scope.require_realm_id()?.to_string(),
+                    content_encryption_floor: ArkretContentEncryptionFloor::E2eeRequired,
+                    encryption_profile: Some("mls_rfc9420".to_owned()),
+                    mls_group_id: Some(
+                        delivery
+                            .effective_scope
+                            .canonical_mls_group_id()?
+                            .to_string(),
+                    ),
+                    source: "accepted_mls_welcome".to_owned(),
+                    updated_at: arkret_canonical::Timestamp::now(),
+                };
+                policy.group_id_for_realm()?;
+                state.realm_policies.insert(policy.realm_id.clone(), policy);
+            }
             let mut binding = ArkretMlsWelcomeConsumeBinding {
                 keypackage_ref: claim.keypackage_ref.clone(),
                 claim_id: delivery.keypackage_claim_ref.to_string(),

@@ -2492,7 +2492,21 @@ async fn drain_account_device_messages(
                             if !session_is_current() {
                                 return;
                             }
-                            if let Err(error) = receive::seed_welcome_checkpoint(
+                            match governance::signed_welcome_status(
+                                crypto_store,
+                                account,
+                                mls_welcome,
+                                &accepted,
+                            ) {
+                                Ok(Some(true)) => {}
+                                Ok(_) => continue,
+                                Err(error) => {
+                                    warn!(channel_id = %channel.id, account_id = %account.id,
+                                        "arkret: Welcome consume confirmation unavailable: {error:#}");
+                                    continue;
+                                }
+                            }
+                            match receive::seed_welcome_checkpoint(
                                 client,
                                 channel,
                                 account,
@@ -2502,11 +2516,14 @@ async fn drain_account_device_messages(
                             )
                             .await
                             {
-                                warn!(channel_id = %channel.id, account_id = %account.id,
-                                    "arkret: Welcome stream checkpoint pending; retaining queue: {error:#}");
-                                continue;
+                                Ok(true) => durable.push(index as u8),
+                                Ok(false) => continue,
+                                Err(error) => {
+                                    warn!(channel_id = %channel.id, account_id = %account.id,
+                                        "arkret: Welcome stream checkpoint pending; retaining queue: {error:#}");
+                                    continue;
+                                }
                             }
-                            durable.push(index as u8);
                             debug!(
                             channel_id = %channel.id,
                             account_id = %account.id,

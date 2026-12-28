@@ -244,6 +244,11 @@ pub(crate) async fn admit_owned_agent_welcome_delivery(
     )?;
     let accepted = accepted_commit_for_welcome(http, delivery).await?;
     http.own_station()?.check_session()?;
+    if signed_welcome_status(store, account, delivery, &accepted)?.is_some() {
+        // A lost consume response may already have closed the pending grant.
+        // Resume with the saved receipt, without a second install or claim read.
+        return Ok((false, accepted));
+    }
     store.reserve_welcome_key_package(
         delivery,
         &accepted,
@@ -273,6 +278,70 @@ pub(crate) async fn admit_owned_agent_welcome_delivery(
         &roster,
     )?;
     Ok((admitted, accepted))
+}
+
+/// None until signed locally, then whether H has confirmed this exact receipt.
+pub(super) fn signed_welcome_status(
+    store: &savfox_channels::arkret::FileArkretCryptoStore,
+    account: &savfox_channels::arkret::ArkretAccountConfig,
+    delivery: &arkret::MlsWelcomeDelivery,
+    accepted: &arkret::CommittedEventFullView,
+) -> anyhow::Result<Option<bool>> {
+    let state = store.load()?;
+    let Some(binding) = state.mls_welcome_consume_bindings.values().find(|b| {
+        b.welcome_ref.as_deref() == Some(delivery.welcome_id.as_str())
+            || b.claim_id == delivery.keypackage_claim_ref.as_str()
+    }) else {
+        return Ok(None);
+    };
+    let Some(receipt) = &binding.recipient_durable_receipt else {
+        return Ok(None);
+    };
+    let payload: arkret::MlsCommitPayload =
+        serde_json::from_value(serde_json::to_value(&accepted.event.payload)?)?;
+    payload.validate()?;
+    anyhow::ensure!(
+        super::current_agent_receipt(account, receipt)
+            && receipt.effective_scope == delivery.effective_scope
+            && receipt.welcome_digest == delivery.durable_receipt_digest()?
+            && receipt.welcome_ref == delivery.welcome_id
+            && receipt.claim_id == delivery.keypackage_claim_ref
+            && binding.claim_id == receipt.claim_id.as_str()
+            && binding.welcome_ref.as_deref() == Some(receipt.welcome_ref.as_str())
+            && binding.keypackage_ref == receipt.keypackage_ref.as_str()
+            && binding.group_state_ref.as_deref() == Some(accepted.event.event_id.as_str())
+            && binding.mls_group_id == payload.mls_group_id()?.as_str()
+            && binding.epoch == payload.next_epoch()
+            && receipt.mls_epoch == binding.epoch,
+        "Welcome differs from the original durable installation"
+    );
+    super::verify_keypackages_consume_request(
+        account
+            .key_ref
+            .as_ref()
+            .context("missing runtime signing key")?,
+        account
+            .verification_method
+            .as_deref()
+            .context("missing runtime method")?,
+        receipt,
+    )?;
+    let record = state
+        .mls_key_packages
+        .values()
+        .find(|record| {
+            record.keypackage_ref.as_str() == binding.keypackage_ref
+                && record.claim_id.as_deref() == Some(binding.claim_id.as_str())
+        })
+        .context("Welcome lost its local allocation")?;
+    anyhow::ensure!(
+        matches!(
+            record.state,
+            arkret::MlsKeyPackageState::Claimed | arkret::MlsKeyPackageState::Consumed
+        ),
+        "Welcome allocation is no longer valid"
+    );
+    Ok(Some(record.state == arkret::MlsKeyPackageState::Consumed))
 }
 
 /// Consume scope current from the authenticated own Account Station, retaining
@@ -313,29 +382,12 @@ async fn welcome_roster(
     accepted: &arkret::CommittedEventFullView,
     account: &savfox_channels::arkret::ArkretAccountConfig,
 ) -> anyhow::Result<savfox_channels::arkret::ArkretMlsRosterMaterial> {
-    if matches!(delivery.effective_scope, arkret::ScopeRef::Realm { .. }) {
-        store.upsert_realm_policy(savfox_channels::arkret::ArkretRealmCryptoPolicy {
-            realm_id: delivery.effective_scope.require_realm_id()?.to_string(),
-            content_encryption_floor:
-                savfox_channels::arkret::ArkretContentEncryptionFloor::E2eeRequired,
-            encryption_profile: Some("mls_rfc9420".to_owned()),
-            mls_group_id: Some(
-                delivery
-                    .effective_scope
-                    .canonical_mls_group_id()?
-                    .to_string(),
-            ),
-            source: "accepted_mls_welcome".to_owned(),
-            updated_at: arkret_canonical::Timestamp::now(),
-        })?;
-    }
-
     anyhow::ensure!(
         accepted.event.scope_ref == delivery.effective_scope
             && accepted.event.stream_ref()? == accepted.commit.stream_ref,
         "MLS roster target differs from accepted Realm"
     );
-    accepted_commit_roster(http, store, accepted, account).await
+    read_commit_roster(http, store, accepted, account, Some(delivery)).await
 }
 
 /// Obtain the exact accepted transition's complete Add provenance through the
@@ -345,6 +397,16 @@ pub(super) async fn accepted_commit_roster(
     store: &savfox_channels::arkret::FileArkretCryptoStore,
     accepted: &arkret::CommittedEventFullView,
     account: &savfox_channels::arkret::ArkretAccountConfig,
+) -> anyhow::Result<savfox_channels::arkret::ArkretMlsRosterMaterial> {
+    read_commit_roster(http, store, accepted, account, None).await
+}
+
+async fn read_commit_roster(
+    http: &savfox_channels::arkret::ArkretHttpClient,
+    store: &savfox_channels::arkret::FileArkretCryptoStore,
+    accepted: &arkret::CommittedEventFullView,
+    account: &savfox_channels::arkret::ArkretAccountConfig,
+    welcome: Option<&arkret::MlsWelcomeDelivery>,
 ) -> anyhow::Result<savfox_channels::arkret::ArkretMlsRosterMaterial> {
     accepted.validate_shape()?;
     anyhow::ensure!(
@@ -408,11 +470,27 @@ pub(super) async fn accepted_commit_roster(
         .await?
         .into_value()?;
     let stream = accepted.event.stream_ref()?;
-    let project = http.project_for_stream(&stream).await?;
-    let sidecar_origin = if stream.realm_id() != Some(&project) {
-        Some(http.sidecar_roster_origin(&stream, &project).await?)
+    // The receiving grant identifies the source project, not the private Realm.
+    // No private snapshot or history exists for this endpoint until consume.
+    let sidecar_origin = if let Some(delivery) = welcome
+        && let arkret::StreamRef::Realm { realm_id } = &stream
+        && realm_id != http.content_project()?
+    {
+        let origin = garth::own_station_results::read_sidecar_welcome_genesis(
+            http.own_station()?,
+            delivery,
+            &account.controller_account_id,
+            http.content_project()?,
+        )
+        .await?;
+        Some(origin.full()?.event.clone())
     } else {
-        None
+        let project = http.project_for_stream(&stream).await?;
+        if stream.realm_id() != Some(&project) {
+            Some(http.sidecar_roster_origin(&stream, &project).await?)
+        } else {
+            None
+        }
     };
     let mut recovery_material = std::collections::BTreeMap::new();
     for record in pages.iter().flat_map(|page| &page.roster.records) {
