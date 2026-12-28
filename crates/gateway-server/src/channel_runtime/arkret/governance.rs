@@ -11,7 +11,20 @@ pub(crate) async fn accepted_commit_for_welcome(
     delivery: &arkret::MlsWelcomeDelivery,
 ) -> anyhow::Result<arkret::CommittedEventFullView> {
     delivery.validate_shape()?;
-    accepted_commit_for_event(http, &delivery.effective_scope, &delivery.commit_event_ref).await
+    // The first Welcome authorizes this exact handshake original. Reading
+    // application history still requires a durable consume at this endpoint.
+    let own = http.own_station()?;
+    let response = own
+        .committed_event_get(&delivery.commit_event_ref)
+        .await
+        .context("read exact Welcome Commit")?;
+    let bound = garth::own_station_results::consume_welcome_original(own, delivery, response)
+        .await
+        .context("verify exact Welcome Commit")?;
+    let arkret::CommittedEventView::Full(full) = bound.into_value()? else {
+        anyhow::bail!("Welcome original is withheld");
+    };
+    Ok(full)
 }
 
 pub(crate) async fn accepted_commit_for_event(
@@ -246,7 +259,9 @@ pub(crate) async fn admit_owned_agent_welcome_delivery(
             &account.actor_account_id.station_id,
         )
         .await?;
-    let roster = welcome_roster(http, store, delivery, &accepted, account).await?;
+    let roster = welcome_roster(http, store, delivery, &accepted, account)
+        .await
+        .context("verify Welcome roster and genesis")?;
     http.own_station()?.check_session()?;
     let admitted = store.install_accepted_mls_welcome(
         delivery,
@@ -449,12 +464,7 @@ async fn exact_scanned_original(
 ) -> anyhow::Result<arkret::CommittedEventFullView> {
     let request = arkret::StreamScanRequestBody {
         stream_ref: commit.stream_ref.clone(),
-        direction: arkret::StreamScanDirection::Before(Some(
-            commit
-                .stream_position
-                .checked_add(1)
-                .context("MLS original position overflow")?,
-        )),
+        direction: garth::own_station_results::exact_row_direction(commit.stream_position)?,
         limit: 1,
     };
     let response = client.scan_commit_stream(&request).await?;

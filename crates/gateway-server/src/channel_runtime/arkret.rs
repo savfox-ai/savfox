@@ -2440,6 +2440,7 @@ async fn drain_account_device_messages(
     // The first authorized page pins one service or content session. Cursors
     // select subsequent pages. Never carry an index across page boundaries.
     let runtime_current = account_runtime_fence(&channel.id, &account.id);
+    let service = client;
     let (client, mut outcome) =
         match recipient_page_with_content_session(client, account, crypto_store).await {
             Ok(page) => page,
@@ -2484,6 +2485,13 @@ async fn drain_account_device_messages(
                     .await
                     {
                         Ok((admitted, accepted)) => {
+                            // The service receipt follows durable installation and
+                            // precedes any attempt to open the business stream.
+                            consume_pending_mls_welcomes(service, channel, account, crypto_store)
+                                .await;
+                            if !session_is_current() {
+                                return;
+                            }
                             if let Err(error) = receive::seed_welcome_checkpoint(
                                 client,
                                 channel,

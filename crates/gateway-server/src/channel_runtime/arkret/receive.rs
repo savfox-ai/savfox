@@ -60,13 +60,9 @@ pub(super) async fn seed_welcome_checkpoint(
         &reference,
         http.own_station()?
             .scan_commit_stream(&arkret::StreamScanRequestBody {
-                direction: arkret::StreamScanDirection::Before(Some(
-                    exact
-                        .commit
-                        .stream_position
-                        .checked_add(1)
-                        .context("Welcome checkpoint position overflow")?,
-                )),
+                direction: garth::own_station_results::exact_row_direction(
+                    exact.commit.stream_position,
+                )?,
                 ..request
             })
             .await?,
