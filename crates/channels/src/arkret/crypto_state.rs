@@ -974,7 +974,12 @@ impl FileArkretCryptoStore {
             let Some(record) = state.mls_group_states.get(&group_id) else {
                 continue;
             };
-            if (include_pending || !state.has_pending_welcome(&group_id, record.epoch))
+            // Private S is a Welcome queue locator, not a Realm presence selector.
+            if (include_pending
+                || (!state.has_pending_welcome(&group_id, record.epoch)
+                    && !state
+                        .sidecar_content_strategies
+                        .contains_key(&RealmId::new(policy.realm_id.clone())?)))
                 && group_state_ref_for_epoch(&state, &group_id, record.epoch).is_some()
             {
                 realms.push(policy.realm_id.clone());
@@ -1030,8 +1035,9 @@ impl FileArkretCryptoStore {
         // Recheck after acquiring the mutation lock in case a new Welcome
         // replaced the advertised epoch since presence discovery.
         anyhow::ensure!(
-            !state.has_pending_welcome(&group_id, record.epoch),
-            "presence requires a confirmed Welcome"
+            !state.has_pending_welcome(&group_id, record.epoch)
+                && !state.sidecar_content_strategies.contains_key(&realm_id),
+            "presence requires a confirmed Welcome in a non-private Realm"
         );
         let group_state_ref = group_state_ref_for_epoch(&state, &group_id, record.epoch)
             .with_context(|| {
@@ -6924,6 +6930,41 @@ mod tests {
                 .contains("confirmed Welcome")
         );
         state.mls_welcome_consume_bindings.remove(&binding_key);
+        let material = crate::arkret::crypto_fixture::local_material(
+            &group,
+            "ak.message.create",
+            &FIXTURE_EVENT_1,
+        )
+        .unwrap();
+        let context = &material.content_context.root_context;
+        state.sidecar_content_strategies.insert(
+            FIXTURE_REALM.clone(),
+            (
+                test_account("ak:did_core:web:alice.example"),
+                context.encryption_backup_strategy,
+                context.backup_strategy_ref.clone(),
+            ),
+        );
+        store.save(&mut state).unwrap();
+        assert_eq!(
+            store.welcome_queue_realm_ids().unwrap(),
+            vec![FIXTURE_REALM.to_string()]
+        );
+        assert!(store.presence_ready_realm_ids().unwrap().is_empty());
+        assert!(
+            store
+                .seal_online_presence_signal(
+                    FIXTURE_REALM.as_str(),
+                    &account,
+                    method,
+                    &FIXTURE_EVENT_9,
+                    &key_ref,
+                    &head,
+                    arkret_canonical::Timestamp::now(),
+                )
+                .is_err()
+        );
+        state.sidecar_content_strategies.remove(&*FIXTURE_REALM);
         store.save(&mut state).unwrap();
         assert_eq!(
             store.presence_ready_realm_ids().unwrap(),
