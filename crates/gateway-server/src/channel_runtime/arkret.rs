@@ -1398,16 +1398,12 @@ async fn check_message_route(
     scope: &arkret::ScopeRef,
     realm: &RealmId,
     strand: &arkret::StrandId,
-    queued: Option<&arkret::Event>,
+    queued: Option<(&arkret::AccountId, &SidecarReplyRoute)>,
 ) -> anyhow::Result<()> {
     client.require_message_session(realm, account, scope.realm_id() != Some(realm))?;
     if scope.realm_id() != Some(realm) {
-        if let Some(event) = queued {
-            anyhow::ensure!(&event.scope_ref == scope, "queued private scope changed");
-            // The request-bound read also checks the same creation and its
-            // project. Bind that single cut to the original queue selection.
-            let (owner, route) = client.verified_private_reply_authority(event).await?;
-            check_queued_private_binding(account, realm, strand, &owner, &route)?;
+        if let Some((owner, route)) = queued {
+            check_queued_private_binding(account, realm, strand, owner, route)?;
         } else {
             let reader = client.for_realm(realm).await?;
             let (owner, creation) = reader
@@ -1516,19 +1512,18 @@ async fn check_queued_publication(
             "queued message differs from current runtime or encryption policy"
         );
         let (realm, strand) = queued_message_target(service, event)?;
-        if event.scope_ref.realm_id() != Some(&realm) {
-            anyhow::ensure!(
-                event.payload.contains_key("encrypted_metadata")
-                    && event.payload.contains_key("encrypted_content")
-                    && !event.payload.contains_key("content")
-                    && !event.payload.contains_key("metadata"),
-                "signed Sidecar reply lacks private exchange metadata"
-            );
-        }
         stage = "route_session";
-        let client = service
-            .for_message_route(&event.scope_ref, &realm, &strand)
-            .await?;
+        let (client, private) = if event.scope_ref.realm_id() != Some(&realm) {
+            let (writer, owner, route) = service.for_private_submission(event).await?;
+            (writer, Some((owner, route)))
+        } else {
+            (
+                service
+                    .for_message_route(&event.scope_ref, &realm, &strand)
+                    .await?,
+                None,
+            )
+        };
         stage = "route_authority";
         check_message_route(
             &client,
@@ -1537,7 +1532,7 @@ async fn check_queued_publication(
             &event.scope_ref,
             &realm,
             &strand,
-            Some(event),
+            private.as_ref().map(|(owner, route)| (owner, route)),
         )
         .await?;
         anyhow::Ok(verified)

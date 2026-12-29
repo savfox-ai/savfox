@@ -337,6 +337,16 @@ fn content_actions_cover(actions: &[String], reply_strand: Option<&StrandId>) ->
     }
 }
 
+fn private_submission_actions_cover(actions: &[String]) -> bool {
+    content_actions_cover(actions, None)
+        && actions
+            .iter()
+            .any(|a| a == arkret_wire::CapabilityActionId::SIDECAR_WRITE)
+        && actions
+            .iter()
+            .any(|a| a == arkret::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1)
+}
+
 fn reply_selector<'a>(
     scope: &arkret::ScopeRef,
     realm: &RealmId,
@@ -1409,34 +1419,77 @@ impl ArkretHttpClient {
             .current_state()
             .context("Agent Realm session is unavailable")?;
         if scope.realm_id() != Some(realm) {
-            // Eligibility can first become true after Welcome consumption.
-            // A fresh Realm issue has its own ledger, never a reader refresh.
-            let provider = reader
-                .session_provider
-                .as_ref()
-                .context("missing Agent provider")?
-                .factory()
-                .issue_content(realm, None, true)
-                .await?;
-            let writer = self.with_content_provider(provider).await?;
-            let issued = writer
-                .session_provider
-                .as_ref()
-                .and_then(|p| p.session().current_state())
-                .context("private reply issue has no current grant")?;
-            anyhow::ensure!(
-                issued
-                    .granted_scope
-                    .iter()
-                    .any(|a| a == arkret_wire::CapabilityActionId::SIDECAR_WRITE),
-                "private reply is not currently authorized"
-            );
-            return Ok(writer);
+            return reader.private_writer(realm).await;
         }
         match reply_selector(scope, realm, strand, &state.granted_scope) {
             Some(target) => self.for_content(realm, Some(target)).await,
             None => Ok(reader),
         }
+    }
+
+    async fn private_writer(&self, project: &RealmId) -> anyhow::Result<Self> {
+        // Eligibility can first become true after Welcome consumption.
+        // The private writer has its own issue ledger, never a reader refresh.
+        let provider = self
+            .session_provider
+            .as_ref()
+            .context("missing Agent provider")?
+            .factory()
+            .issue_content(project, None, true)
+            .await?;
+        let writer = self.with_content_provider(provider).await?;
+        let issued = writer
+            .session_provider
+            .as_ref()
+            .and_then(|p| p.session().current_state())
+            .context("private reply issue has no current grant")?;
+        anyhow::ensure!(
+            private_submission_actions_cover(&issued.granted_scope),
+            "private reply is not currently authorized"
+        );
+        Ok(writer)
+    }
+
+    /// Revalidate the original independently at queue dispatch and transport.
+    /// The local request selects P only. One request-bound read on the current
+    /// writer checks both the creation and the visible history of S.
+    pub async fn for_private_submission(
+        &self,
+        event: &arkret::Event,
+    ) -> anyhow::Result<(Self, arkret::AccountId, super::sidecar::SidecarReplyRoute)> {
+        let exchanges = self
+            .private_exchanges
+            .as_ref()
+            .context("private exchange evidence unavailable")?;
+        let source = exchanges
+            .response_source(event)?
+            .context("private request is no longer open")?;
+        let (route, request, controller) = &source;
+        anyhow::ensure!(
+            event.kind == "ak.message.create"
+                && matches!(&event.scope_ref, arkret::ScopeRef::Realm { realm_id } if realm_id != &route.realm_id)
+                && event
+                    .semantic_refs
+                    .iter()
+                    .any(|r| r.critical && r.role == "after" && r.id == request.event_id.as_str())
+                && event.payload.contains_key("encrypted_content")
+                && event.payload.contains_key("encrypted_metadata")
+                && !event.payload.contains_key("content")
+                && !event.payload.contains_key("metadata"),
+            "private submission must be encrypted and extend the original request"
+        );
+        let writer = self.private_writer(&route.realm_id).await?;
+        let (owner, creation, _) = writer
+            .sidecar_protection(&event.stream_ref()?, Some(request))
+            .await?;
+        anyhow::ensure!(
+            &owner.canonical_key()? == controller
+                && creation.source_realm_id == route.realm_id
+                && exchanges.response_source(event)?.as_ref() == Some(&source),
+            "private reply authority or request changed"
+        );
+        writer.own_station()?.check_session()?;
+        Ok((writer, owner, source.0))
     }
 
     async fn for_content(
@@ -1536,18 +1589,7 @@ impl ArkretHttpClient {
 
     async fn for_event_submission(&self, event: &arkret::Event) -> anyhow::Result<Self> {
         if event.kind == "ak.message.create" && self.open_response_route(event)?.is_some() {
-            let route = self.private_response_route(event)?;
-            let scoped = self
-                .for_message_route(&event.scope_ref, &route.realm_id, &route.strand_id)
-                .await?;
-            scoped.require_private_reply_authority(event).await?;
-            anyhow::ensure!(
-                event.payload.contains_key("encrypted_content")
-                    && event.payload.contains_key("encrypted_metadata")
-                    && !event.payload.contains_key("content")
-                    && !event.payload.contains_key("metadata"),
-                "private submission requires encrypted content and metadata"
-            );
+            let (scoped, ..) = self.for_private_submission(event).await?;
             return Ok(scoped);
         }
         let scoped = self.for_stream(&event.stream_ref()?).await?;
@@ -2435,6 +2477,24 @@ mod tests {
             "station_identity_changed"
         ));
         assert!(verify_agent_service_audience(&current, &current).is_ok());
+    }
+
+    #[test]
+    fn private_submission_rejects_a_narrowed_writer_even_with_public_send() {
+        let mut actions = vec![
+            "ak.event.read".to_owned(),
+            arkret_wire::CapabilityActionId::SIDECAR_WRITE.to_owned(),
+            arkret::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1.to_owned(),
+            "ak.message.create".to_owned(),
+        ];
+        assert!(private_submission_actions_cover(&actions));
+        for index in 0..3 {
+            let removed = actions.remove(index);
+            assert!(!private_submission_actions_cover(&actions));
+            actions.insert(index, removed);
+        }
+        actions.pop();
+        assert!(private_submission_actions_cover(&actions));
     }
 
     fn signing_key() -> SigningKey {
