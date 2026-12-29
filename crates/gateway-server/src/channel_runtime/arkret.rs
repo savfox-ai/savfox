@@ -616,13 +616,7 @@ async fn run_account_listener(
     };
     // Only the account listener owns startup recovery. Opening another store
     // handle for publication must never reset a live forwarding claim.
-    if let Err(err) = account_store
-        .mutate_outbound(|queue| {
-            queue.recover_in_flight_after_restart();
-            Ok(())
-        })
-        .await
-    {
+    if let Err(err) = account_store.recover_abandoned_claims().await {
         record_listener_failure(&channel, &account, "store_error", &err);
         return;
     }
@@ -5060,6 +5054,16 @@ fn apply_account_outbound_encryption(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "arkret-conformance")]
+    #[tokio::test]
+    async fn process_restart_preserves_outbound_claim() {
+        let home = tempfile::tempdir().unwrap();
+        garth::outbound::contract::assert_restart_contract(home.path(), |path| {
+            garth::FileStore::open(path).unwrap()
+        })
+        .await;
+    }
+
     use base64::Engine as _;
     use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 
@@ -5596,6 +5600,55 @@ mod tests {
         observation.controller_account.station_id =
             DidCoreId::new("ak:did_core:web:other.example").unwrap();
         assert!(!observed_reply_allowed(&event, &account, &observation));
+    }
+
+    #[tokio::test]
+    async fn process_restart_preserves_inbox_and_cursor() {
+        const CHILD: &str = "SAVFOX_ACCOUNT_COMMIT_CHILD";
+        let (account, event) = queued_message_fixture();
+        let scope = garth::CursorScope::Account {
+            service_id: Some(account.actor_account_id.station_id.clone()),
+            actor_id: event.actor_id.clone(),
+            device_id: arkret::DeviceId::new("ak:device:01964139-0000-7000-8000-000000000001")
+                .unwrap(),
+        };
+        if let Some(path) = std::env::var_os(CHILD) {
+            let path = std::path::PathBuf::from(path);
+            let store = garth::FileStore::open(&path).unwrap();
+            let payload = vec![ClientEvent::Event(Box::new(event))];
+            // The authored Event includes a fresh timestamp. Compare against
+            // the child's actual input after restarting the process.
+            std::fs::write(
+                path.with_extension("expected"),
+                serde_json::to_vec(&payload).unwrap(),
+            )
+            .unwrap();
+            store
+                .commit(scope, Some("saved-cursor".into()), payload)
+                .await
+                .unwrap();
+            std::process::exit(74);
+        }
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("account.json");
+        let code = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(CHILD, &path)
+            .status()
+            .unwrap()
+            .code();
+        assert_eq!(code, Some(74));
+        let reopened = garth::FileStore::open(&path).unwrap();
+        assert_eq!(
+            reopened.load(scope).await.unwrap().as_deref(),
+            Some("saved-cursor")
+        );
+        let pending = reopened.pending(2).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        let expected: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path.with_extension("expected")).unwrap())
+                .unwrap();
+        assert_eq!(serde_json::to_value(&pending[0].payload).unwrap(), expected);
     }
 
     #[tokio::test]
