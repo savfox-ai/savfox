@@ -1358,37 +1358,86 @@ impl ArkretHttpClient {
         Ok((owner.clone(), payload, full.event.clone()))
     }
 
-    pub async fn require_private_reply_authority(
+    /// Resolve the original addressed exchange before constructing a new Event.
+    /// Check the source route and the actual private message Strand separately.
+    pub async fn for_private_reply(
         &self,
-        event: &arkret::Event,
-    ) -> anyhow::Result<()> {
-        self.verified_private_reply_authority(event)
-            .await
-            .map(|_| ())
-    }
-
-    /// Return the owner and route from this check only. Every retry and the
-    /// final submission must independently revalidate the open request.
-    pub async fn verified_private_reply_authority(
-        &self,
-        event: &arkret::Event,
-    ) -> anyhow::Result<(arkret::AccountId, super::sidecar::SidecarReplyRoute)> {
-        let (route, request, controller) = self
+        account: &ArkretAccountConfig,
+        context: &super::sidecar::SidecarExchangeContext,
+        route: &super::sidecar::SidecarReplyRoute,
+        private_strand: &StrandId,
+    ) -> anyhow::Result<(Self, arkret::AccountId, arkret::CommittedEventRef)> {
+        let exchanges = self
             .private_exchanges
             .as_ref()
-            .context("private exchange evidence unavailable")?
+            .context("private exchange evidence unavailable")?;
+        let current = || {
+            exchanges.open_reply_request(
+                &account.controller_account_id,
+                &account.principal_id,
+                context,
+                route,
+                private_strand,
+            )
+        };
+        let request = current()?;
+        let (writer, owner) = self
+            .private_reply_writer(
+                route,
+                &request,
+                &account.controller_account_id.canonical_key()?,
+            )
+            .await?;
+        anyhow::ensure!(current()? == request, "private reply request changed");
+        writer.own_station()?.check_session()?;
+        Ok((writer, owner, request))
+    }
+
+    /// Recheck the local exchange after a deposit or checkpoint wait. Neither a
+    /// newly authored Event nor a retained one may switch the verified request.
+    pub fn require_private_reply_binding(
+        &self,
+        account: &ArkretAccountConfig,
+        context: &super::sidecar::SidecarExchangeContext,
+        route: &super::sidecar::SidecarReplyRoute,
+        request: &arkret::CommittedEventRef,
+        event: &arkret::Event,
+    ) -> anyhow::Result<()> {
+        self.require_message_session(&route.realm_id, account, true)?;
+        let exchanges = self
+            .private_exchanges
+            .as_ref()
+            .context("private exchange evidence unavailable")?;
+        let (current_route, current_request, owner) = exchanges
             .response_source(event)?
             .context("private request is no longer open")?;
-        let reader = self.for_realm(&route.realm_id).await?;
-        let (owner, creation, _) = reader
-            .sidecar_protection(&event.stream_ref()?, Some(&request))
-            .await?;
         anyhow::ensure!(
-            owner.canonical_key()? == controller && creation.source_realm_id == route.realm_id,
-            "private reply authority or protection changed"
+            event.kind == "ak.message.create"
+                && event.actor_id == arkret::ActorId::account(account.actor_account_id.clone())
+                && current_route == *route
+                && current_request == *request
+                && owner == account.controller_account_id.canonical_key()?
+                && std::iter::once(&context.request_event_id)
+                    .chain(context.coordinator_assignment_event_id.iter())
+                    .all(|parent| event
+                        .semantic_refs
+                        .iter()
+                        .any(|r| r.critical && r.role == "after" && &r.id == parent)),
+            "private reply differs from the authorized source"
         );
-        reader.own_station()?.check_session()?;
-        Ok((owner, route))
+        use arkret::EventPayloadExt as _;
+        let message = event.as_message_create()?;
+        anyhow::ensure!(
+            exchanges.open_reply_request(
+                &account.controller_account_id,
+                &account.principal_id,
+                context,
+                route,
+                &message.strand_id,
+            )? == *request,
+            "private reply request changed"
+        );
+        Ok(())
     }
 
     pub async fn for_stream(&self, stream: &arkret::StreamRef) -> anyhow::Result<Self> {
@@ -1450,6 +1499,27 @@ impl ArkretHttpClient {
         Ok(writer)
     }
 
+    async fn private_reply_writer(
+        &self,
+        route: &super::sidecar::SidecarReplyRoute,
+        request: &arkret::CommittedEventRef,
+        controller: &str,
+    ) -> anyhow::Result<(Self, arkret::AccountId)> {
+        anyhow::ensure!(
+            matches!(&request.stream_ref, arkret::StreamRef::Realm { realm_id } if realm_id != &route.realm_id),
+            "private request requires a distinct Realm"
+        );
+        let writer = self.private_writer(&route.realm_id).await?;
+        let (owner, creation, _) = writer
+            .sidecar_protection(&request.stream_ref, Some(request))
+            .await?;
+        anyhow::ensure!(
+            owner.canonical_key()? == controller && creation.source_realm_id == route.realm_id,
+            "private reply authority or protection changed"
+        );
+        Ok((writer, owner))
+    }
+
     /// Revalidate the original independently at queue dispatch and transport.
     /// The local request selects P only. One request-bound read on the current
     /// writer checks both the creation and the visible history of S.
@@ -1478,14 +1548,12 @@ impl ArkretHttpClient {
                 && !event.payload.contains_key("metadata"),
             "private submission must be encrypted and extend the original request"
         );
-        let writer = self.private_writer(&route.realm_id).await?;
-        let (owner, creation, _) = writer
-            .sidecar_protection(&event.stream_ref()?, Some(request))
+        anyhow::ensure!(event.stream_ref()? == request.stream_ref);
+        let (writer, owner) = self
+            .private_reply_writer(route, request, controller)
             .await?;
         anyhow::ensure!(
-            &owner.canonical_key()? == controller
-                && creation.source_realm_id == route.realm_id
-                && exchanges.response_source(event)?.as_ref() == Some(&source),
+            exchanges.response_source(event)?.as_ref() == Some(&source),
             "private reply authority or request changed"
         );
         writer.own_station()?.check_session()?;

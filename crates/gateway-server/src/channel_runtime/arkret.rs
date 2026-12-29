@@ -1404,22 +1404,12 @@ async fn check_message_route(
     scope: &arkret::ScopeRef,
     realm: &RealmId,
     strand: &arkret::StrandId,
-    queued: Option<(&arkret::AccountId, &SidecarReplyRoute)>,
+    private: Option<(&arkret::AccountId, &SidecarReplyRoute)>,
 ) -> anyhow::Result<()> {
     client.require_message_session(realm, account, scope.realm_id() != Some(realm))?;
     if scope.realm_id() != Some(realm) {
-        if let Some((owner, route)) = queued {
-            check_queued_private_binding(account, realm, strand, owner, route)?;
-        } else {
-            let reader = client.for_realm(realm).await?;
-            let (owner, creation) = reader
-                .sidecar_creation(&arkret::StreamRef::from_scope(scope, None)?)
-                .await?;
-            anyhow::ensure!(
-                owner == account.controller_account_id && creation.source_realm_id == *realm,
-                "private route authority mismatch"
-            );
-        }
+        let (owner, route) = private.context("private route requires a verified request")?;
+        check_queued_private_binding(account, realm, strand, owner, route)?;
     }
     let direct = store.realm_is_direct_conversation(realm.as_str())?;
     if scope.realm_id() == Some(realm) && !direct {

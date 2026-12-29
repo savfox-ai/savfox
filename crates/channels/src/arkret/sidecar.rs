@@ -395,6 +395,35 @@ impl SidecarExchangeStore {
             arkret::StrandId,
         )>,
     > {
+        Ok(self
+            .response_context_with_request(
+                controller_account_id,
+                source_strand_id,
+                exchange_handle,
+                request_event_id,
+                principal_id,
+            )?
+            .map(|(request, route, assignment, strand)| {
+                (request.stream_ref.scope_ref(), route, assignment, strand)
+            }))
+    }
+
+    /// Keep the accepted request position for the writer's readable-floor check.
+    fn response_context_with_request(
+        &self,
+        controller_account_id: &AccountId,
+        source_strand_id: &str,
+        exchange_handle: &str,
+        request_event_id: &str,
+        principal_id: &str,
+    ) -> anyhow::Result<
+        Option<(
+            CommittedEventRef,
+            SidecarReplyRoute,
+            Option<String>,
+            arkret::StrandId,
+        )>,
+    > {
         controller_account_id.validate()?;
         let state = self.load()?;
         let Some(scopes) = state
@@ -431,14 +460,42 @@ impl SidecarExchangeStore {
             );
             let assignment = (record.coordinator_agent_id.as_str() == principal_id)
                 .then(|| record.coordinator_assignment_event_id.to_string());
+            native_scope(&record.request_ref)?;
             found = Some((
-                native_scope(&record.request_ref)?,
+                record.request_ref.clone(),
                 record.reply_route()?,
                 assignment,
                 record.private_strand.clone(),
             ));
         }
         Ok(found)
+    }
+
+    pub(super) fn open_reply_request(
+        &self,
+        controller: &AccountId,
+        agent: &str,
+        context: &SidecarExchangeContext,
+        route: &SidecarReplyRoute,
+        private_strand: &arkret::StrandId,
+    ) -> anyhow::Result<CommittedEventRef> {
+        anyhow::ensure!(!agent.is_empty(), "missing private reply principal");
+        let (request, current, assignment, strand) = self
+            .response_context_with_request(
+                controller,
+                route.strand_id.as_str(),
+                &context.exchange_handle,
+                &context.request_event_id,
+                agent,
+            )?
+            .context("private request is no longer open")?;
+        anyhow::ensure!(
+            current == *route
+                && strand == *private_strand
+                && assignment == context.coordinator_assignment_event_id,
+            "private reply route or coordinator changed"
+        );
+        Ok(request)
     }
 
     /// Save the local binding before enqueue. The durable sender may finish
@@ -1123,6 +1180,60 @@ mod tests {
     }
 
     #[test]
+    fn private_reply_preserves_the_accepted_position_and_rechecks_the_open_exchange() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SidecarExchangeStore::for_account(home.path(), "c1", "a1");
+        admit_request(&store, &REQUEST_EVENT_ID, 7).unwrap();
+        let controller = controller_account();
+        let (_, route, assignment, private_strand) = store
+            .response_context(
+                &controller,
+                STRAND_ID.as_str(),
+                EXCHANGE_ID,
+                REQUEST_EVENT_ID.as_str(),
+                AGENT_DID,
+            )
+            .unwrap()
+            .unwrap();
+        assert_ne!(private_strand, route.strand_id);
+        let context = SidecarExchangeContext {
+            exchange_handle: EXCHANGE_ID.to_owned(),
+            request_event_id: REQUEST_EVENT_ID.to_string(),
+            coordinator_assignment_event_id: assignment,
+        };
+        let bound =
+            || store.open_reply_request(&controller, AGENT_DID, &context, &route, &private_strand);
+        assert_eq!(bound().unwrap(), request_ref(&REQUEST_EVENT_ID, 7));
+        let mut changed = route.clone();
+        changed.realm_id = RealmId::from_event_id(&fixture_event_id(42));
+        let mut wrong_assignment = context.clone();
+        wrong_assignment.coordinator_assignment_event_id = None;
+        for (agent, target, exchange, strand) in [
+            (OTHER_DID, &route, &context, &private_strand),
+            (AGENT_DID, &changed, &context, &private_strand),
+            (AGENT_DID, &route, &wrong_assignment, &private_strand),
+            (AGENT_DID, &route, &context, &route.strand_id),
+        ] {
+            assert!(
+                store
+                    .open_reply_request(&controller, agent, exchange, target, strand)
+                    .is_err()
+            );
+        }
+        let control = terminal_control(REQUEST_EVENT_ID.as_str());
+        store
+            .record_terminal_control(
+                &controller,
+                private_strand.as_str(),
+                &control,
+                &request_ref(&CONTROL_EVENT_ID, 8),
+                &control.basis_event_ids,
+            )
+            .unwrap();
+        assert!(bound().is_err());
+    }
+
+    #[test]
     fn native_exchange_routes_to_exact_private_strand_without_source() {
         let home = tempfile::tempdir().unwrap();
         let store = SidecarExchangeStore::for_account(home.path(), "c1", "a1");
@@ -1170,6 +1281,23 @@ mod tests {
             )
             .unwrap()
             .unwrap();
+        let reply = SidecarExchangeContext {
+            exchange_handle: EXCHANGE_ID.to_owned(),
+            request_event_id: REQUEST_EVENT_ID.to_string(),
+            coordinator_assignment_event_id: route.2.clone(),
+        };
+        assert_eq!(
+            store
+                .open_reply_request(
+                    &controller_account(),
+                    AGENT_DID,
+                    &reply,
+                    &route.1,
+                    &private_strand,
+                )
+                .unwrap(),
+            reference
+        );
         assert_eq!(
             route.1,
             SidecarReplyRoute {

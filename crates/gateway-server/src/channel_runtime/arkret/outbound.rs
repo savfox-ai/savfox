@@ -68,6 +68,7 @@ pub(crate) async fn send_to_arkret_account(
             || scope_ref.realm_id() == Some(&realm_id_typed),
             |(_, track, ..)| track.realm_id == realm_id_typed
                 && track.strand_id.as_str() == strand_id
+                && scope_ref.realm_id() != Some(&realm_id_typed)
         ),
         "Sidecar reply was routed to another Realm"
     );
@@ -84,9 +85,25 @@ pub(crate) async fn send_to_arkret_account(
     let crypto_store = FileArkretCryptoStore::for_account(savfox_home, &channel.id, &account.id);
     let service = ArkretHttpClient::from_provider(&provider, &crypto_store).await?;
     let strand = arkret::StrandId::new(strand_id.clone())?;
-    let client = service
-        .for_message_route(&scope_ref, &realm_id_typed, &strand)
-        .await?;
+    let (client, private) = match (&private_route, sidecar_exchange) {
+        (Some((_, route, _, private_strand)), Some(context)) => {
+            let (writer, owner, request) = service
+                .for_private_reply(&account, context, route, private_strand)
+                .await?;
+            anyhow::ensure!(
+                request.stream_ref.scope_ref() == scope_ref,
+                "private reply scope changed"
+            );
+            (writer, Some((owner, route, request, context)))
+        }
+        (None, None) => (
+            service
+                .for_message_route(&scope_ref, &realm_id_typed, &strand)
+                .await?,
+            None,
+        ),
+        _ => anyhow::bail!("incomplete private exchange route"),
+    };
     check_message_route(
         &client,
         &crypto_store,
@@ -94,7 +111,7 @@ pub(crate) async fn send_to_arkret_account(
         &scope_ref,
         &realm_id_typed,
         &strand,
-        None,
+        private.as_ref().map(|(owner, route, ..)| (owner, *route)),
     )
     .await?;
     let outbound_store = open_account_store(
@@ -120,6 +137,12 @@ pub(crate) async fn send_to_arkret_account(
         }
         None => None,
     };
+    let verify_private = |event: &arkret::Event| -> anyhow::Result<()> {
+        if let Some((_, route, request, context)) = &private {
+            client.require_private_reply_binding(&account, context, route, request, event)?;
+        }
+        Ok(())
+    };
     let frozen = if let Some(retained) = retained {
         retained
     } else {
@@ -138,11 +161,12 @@ pub(crate) async fn send_to_arkret_account(
         };
         let mut event = build_message_create_event(&request)?;
         apply_direct_reply_authority(&crypto_store, realm_id, &mut event)?;
-        if private_route.is_some() {
-            client.require_private_reply_authority(&event).await?;
+        if private.is_some() {
+            verify_private(&event)?;
             crypto_store
                 .ensure_sidecar_content_root(&event, &account, client.own_station()?)
                 .await?;
+            verify_private(&event)?;
         }
         apply_account_outbound_encryption(&crypto_store, &mut event, sidecar_exchange, delivery)?;
         let authored = savfox_channels::arkret::finalize_outbound_event(event)?;
@@ -186,6 +210,8 @@ pub(crate) async fn send_to_arkret_account(
         "frozen producer submission no longer matches the configured runtime or encryption policy"
     );
     if let Some(context) = sidecar_exchange {
+        // A concurrent checkpoint author can win with a different frozen original.
+        verify_private(&frozen.request().submission.event)?;
         SidecarExchangeStore::for_account(savfox_home, &channel.id, &account.id)
             .retain_signed_response(
                 &account.controller_account_id,
