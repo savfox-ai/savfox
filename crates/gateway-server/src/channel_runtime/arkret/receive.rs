@@ -594,12 +594,12 @@ impl RecoveryProgress {
                 && full.commit.stream_position <= self.expected_head.stream_position
                 && targets.remove(&full.event.event_id)
             {
-                self.events.push(ClientEvent::Committed(
+                self.events.push(ClientEvent::Committed(Box::new(
                     garth::CommittedDelta::from_committed_event_view(
                         &self.expected_head.stream_ref,
                         item.clone(),
                     )?,
-                ));
+                )));
             }
         }
         if let Some(last) = rows.last() {
@@ -2148,6 +2148,7 @@ async fn scan_installed_scopes(
                                 &stream_ref,
                                 item.clone(),
                             )
+                            .map(Box::new)
                             .map(ClientEvent::Committed)
                         })
                         .collect::<Result<Vec<_>, _>>()?;

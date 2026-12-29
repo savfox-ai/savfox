@@ -614,6 +614,18 @@ async fn run_account_listener(
             return;
         }
     };
+    // Only the account listener owns startup recovery. Opening another store
+    // handle for publication must never reset a live forwarding claim.
+    if let Err(err) = account_store
+        .mutate_outbound(|queue| {
+            queue.recover_in_flight_after_restart();
+            Ok(())
+        })
+        .await
+    {
+        record_listener_failure(&channel, &account, "store_error", &err);
+        return;
+    }
     let crypto_store = FileArkretCryptoStore::for_account(&savfox_home, &channel.id, &account.id);
     if let Err(err) = crypto_store
         .expire_history_requests(arkret_canonical::Timestamp::now())
@@ -1584,16 +1596,8 @@ async fn refresh_queued_replies(
                 // Each other Chat can still advance independently.
                 let result = async {
                     let client = service.for_stream(&event.stream_ref()?).await?;
-                    let proof = garth::own_station_results::read_window_dependency_by_event_id(
-                        client.own_station()?,
-                        &event.event_id,
-                    )
-                    .await?;
                     outbound
-                        .store()
-                        .mutate_outbound(move |queue| {
-                            queue.confirm_existing_event(&proof, arkret_canonical::Timestamp::now())
-                        })
+                        .reconcile_existing(client.own_station()?, &item)
                         .await?;
                     anyhow::Ok(())
                 }
