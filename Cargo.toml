@@ -1,5 +1,4 @@
 [workspace]
-exclude = ["artifacts/savfox-review/verify/pinned"]
 # Old web builds can leave ignored dist/ and target/ directories after the rename.
 members = [
     "crates/*",
@@ -340,24 +339,24 @@ feishu-sdk = { version = "0.1.2", features = ["websocket"] }
 dingtalk-sdk = { version = "0.1.2", git = "https://github.com/palpo-im/dingtalk-sdk", rev = "14ba4f9d784e1dd2e8830108529a1c968be7f3b7" }
 
 # Use the same local Arkret SDK as Garth and the bridge runtime.
-arkret = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/sdk", default-features = false, features = [
+arkret = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/sdk", default-features = false, features = [
     "client",
     "tls-rustls",
     "mls",
     "signer",
 ] }
-arkret-canonical = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/canonical", default-features = false }
-arkret-schema = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/schema", default-features = false }
-arkret-crypto = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/crypto", default-features = false }
-arkret-models-collaboration = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/models-collaboration", default-features = false }
-arkret-models-kernel = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/models-kernel", default-features = false }
-arkret-models-crypto = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/models-crypto", default-features = false }
-arkret-signatures = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/signatures", default-features = false, features = ["collaboration"] }
-arkret-wire = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/wire", default-features = false }
-garth = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/garth", default-features = false, features = ["native", "public-mls-history"] }
-arkret-bridge-runtime = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/bridges/crates/runtime", default-features = false, features = ["edge", "managed-authoring", "web"] }
+arkret-canonical = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/canonical", default-features = false }
+arkret-schema = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/schema", default-features = false }
+arkret-crypto = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/crypto", default-features = false }
+arkret-models-collaboration = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/models-collaboration", default-features = false }
+arkret-models-kernel = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/models-kernel", default-features = false }
+arkret-models-crypto = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/models-crypto", default-features = false }
+arkret-signatures = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/signatures", default-features = false, features = ["collaboration"] }
+arkret-wire = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/wire", default-features = false }
+garth = { version = "0.3.0", path = "../../arkret-org/garth", default-features = false, features = ["native", "public-mls-history"] }
+arkret-bridge-runtime = { version = "0.3.0", path = "../../arkret-org/bridges/crates/runtime", default-features = false, features = ["edge", "managed-authoring", "web"] }
 
-arkret-test-kit = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/test-kit" }
+arkret-test-kit = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/test-kit" }
 
 # Browser UI: use exact crates.io releases with checksums pinned in Cargo.lock.
 glory = { version = "=0.14.2", default-features = false, features = ["web", "ssr"] }
