@@ -672,7 +672,7 @@ async fn run_account_listener(
     };
     record_listener_phase(&channel, &account, "subscribing");
     runtime::record_channel_probe("arkret", "ok").await;
-    run_account_key_lifecycle_maintenance(
+    let _ = run_account_key_lifecycle_maintenance(
         &client,
         &channel,
         &account,
@@ -1144,10 +1144,11 @@ async fn process_durable_account_work(
     gateway_channel: &Arc<GatewayChannel>,
     session_store: &Arc<SessionStore>,
     last_auth_warning: &mut Option<tokio::time::Instant>,
+    catchup: Option<&WelcomeCatchup>,
 ) {
     let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
-    let inbox_due = match account_store.ready_inbox_heads(now_ms, &BTreeSet::new(), 1) {
-        Ok(deliveries) => !deliveries.is_empty(),
+    let heads = match account_store.ready_inbox_heads(now_ms, &BTreeSet::new(), 2) {
+        Ok(heads) => heads,
         Err(error) => {
             warn!(
                 channel_id = %channel.id,
@@ -1168,6 +1169,7 @@ async fn process_durable_account_work(
             return;
         }
     };
+    let inbox_due = !heads.is_empty();
     if !inbox_due && !outbound_active {
         return;
     }
@@ -1194,17 +1196,30 @@ async fn process_durable_account_work(
             return;
         }
     };
-    // Welcome recovery remains independent of a blocked account inbox head.
-    // The retrying Commit must not prevent installing its missing local base.
-    run_account_key_lifecycle_maintenance(
-        &client,
-        channel,
-        account,
-        account_store,
-        crypto_store,
-        "durable_retry",
-    )
-    .await;
+    // A just-scanned first message blocks Welcome ACK until it is processed.
+    // Avoid a second queue probe only on the same live session. Retries, other
+    // ready work and unconfirmed receipts still get independent maintenance.
+    let already_maintained = catchup.is_some_and(|pending| {
+        client.own_station().is_ok_and(|own| {
+            pending.can_drain(own, &heads, outbound_active, || {
+                crypto_store
+                    .pending_mls_welcome_consume_bindings()
+                    .is_ok_and(|receipts| receipts.is_empty())
+            })
+        })
+    });
+    drop(heads);
+    if !already_maintained {
+        let _ = run_account_key_lifecycle_maintenance(
+            &client,
+            channel,
+            account,
+            account_store,
+            crypto_store,
+            "durable_retry",
+        )
+        .await;
+    }
     process_durable_account_inbox(
         provider,
         &client,
@@ -1952,16 +1967,16 @@ async fn run_account_key_lifecycle_maintenance(
     account_store: &garth::FileStore,
     crypto_store: &FileArkretCryptoStore,
     reason: &'static str,
-) {
+) -> Option<WelcomeCatchup> {
     if let Err(error) = crypto_store
         .expire_history_requests(arkret_canonical::Timestamp::now())
         .await
     {
         warn!(channel_id = %channel.id, account_id = %account.id, "arkret: history request expiry deferred: {error}");
-        return;
+        return None;
     }
     publish_account_mls_key_packages(client, channel, account, crypto_store).await;
-    drain_account_device_messages(
+    let catchup = drain_account_device_messages(
         client,
         channel,
         account,
@@ -1971,6 +1986,7 @@ async fn run_account_key_lifecycle_maintenance(
     )
     .await;
     consume_pending_mls_welcomes(client, channel, account, crypto_store).await;
+    catchup
 }
 
 async fn consume_pending_mls_welcomes(
@@ -2435,6 +2451,29 @@ async fn recipient_page_with_content_session(
     Err(last_error.unwrap_or_else(|| refusal.into()))
 }
 
+// A scheduling hint for this tick only. It carries no disclosure or ACK decision.
+struct WelcomeCatchup {
+    scope: garth::CursorScope,
+    service: arkret::http_client::own_station_results::OwnStationSessionSnapshot,
+    queue: arkret::http_client::own_station_results::OwnStationStateClient,
+}
+
+impl WelcomeCatchup {
+    fn can_drain(
+        &self,
+        own: &arkret::http_client::own_station_results::OwnStationStateClient,
+        heads: &[garth::PendingDelivery<Vec<ClientEvent>>],
+        outbound_active: bool,
+        receipts_settled: impl FnOnce() -> bool,
+    ) -> bool {
+        !outbound_active
+            && matches!(heads, [head] if head.attempts == 0 && head.scope == self.scope)
+            && own.session().is_ok_and(|current| current == &self.service)
+            && self.queue.check_session().is_ok()
+            && receipts_settled()
+    }
+}
+
 async fn drain_account_device_messages(
     client: &ArkretHttpClient,
     channel: &ArkretChannelConfig,
@@ -2442,7 +2481,7 @@ async fn drain_account_device_messages(
     account_store: &garth::FileStore,
     crypto_store: &FileArkretCryptoStore,
     reason: &'static str,
-) {
+) -> Option<WelcomeCatchup> {
     if !account.has_requested_scope(DEVICE_MESSAGES_LIST_SCOPE) {
         warn!(
             channel_id = %channel.id,
@@ -2451,7 +2490,7 @@ async fn drain_account_device_messages(
             reason,
             "arkret: cannot pull standard device messages without requested scope"
         );
-        return;
+        return None;
     }
     // The first authorized page pins one service or content session. Cursors
     // select subsequent pages. Never carry an index across page boundaries.
@@ -2463,7 +2502,7 @@ async fn drain_account_device_messages(
             Err(error) => {
                 warn!(channel_id = %channel.id, account_id = %account.id, reason,
                     "arkret: recipient queue read failed: {error:#}");
-                return;
+                return None;
             }
         };
     let client = &client;
@@ -2478,7 +2517,7 @@ async fn drain_account_device_messages(
         let mut durable = Vec::new();
         let after = window.next_cursor().map(str::to_owned);
         if !session_is_current() {
-            return;
+            return None;
         }
         if window.record(after.as_deref(), &outcome).is_err() {
             warn!(channel_id = %channel.id, account_id = %account.id, reason, page,
@@ -2506,7 +2545,7 @@ async fn drain_account_device_messages(
                             consume_pending_mls_welcomes(service, channel, account, crypto_store)
                                 .await;
                             if !session_is_current() {
-                                return;
+                                return None;
                             }
                             match governance::signed_welcome_status(
                                 crypto_store,
@@ -2533,6 +2572,31 @@ async fn drain_account_device_messages(
                             .await
                             {
                                 Ok(true) => durable.push(index as u8),
+                                Ok(false)
+                                    if page == 0
+                                        && window.complete()
+                                        && outcome.deliveries.len() == 1
+                                        && session_is_current() =>
+                                {
+                                    // This is the entire queue. It cannot be acknowledged
+                                    // until its own verified tail leaves the durable inbox.
+                                    return Some(WelcomeCatchup {
+                                        scope: garth::CursorScope::CommitStream {
+                                            service_id: account_subscription_service_id(
+                                                channel, account,
+                                            )
+                                            .ok()?,
+                                            stream_ref: accepted.commit.stream_ref.clone(),
+                                        },
+                                        service: service
+                                            .own_station()
+                                            .ok()?
+                                            .session()
+                                            .ok()?
+                                            .clone(),
+                                        queue: client.own_station().ok()?.clone(),
+                                    });
+                                }
                                 Ok(false) => continue,
                                 Err(error) => {
                                     warn!(channel_id = %channel.id, account_id = %account.id,
@@ -2592,6 +2656,7 @@ async fn drain_account_device_messages(
             }
         }
     }
+    None
 }
 
 async fn ack_account_device_messages(
@@ -2789,7 +2854,7 @@ async fn handle_sync_updates_for_account(
     // AccountUpdates is persisted before its Welcome events and can be
     // replayed by another session. It can wake the queue, never authorize an ACK.
     if should_pull_device_messages(&updates) {
-        drain_account_device_messages(
+        let _ = drain_account_device_messages(
             client,
             channel,
             account,

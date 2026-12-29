@@ -72,16 +72,54 @@ pub(super) async fn seed_welcome_checkpoint(
             ));
         }
     }
+    verify_checkpoint_row(
+        http.own_station()?,
+        &stream_ref,
+        accepted,
+        private_head.is_some(),
+    )
+    .await?;
+    let checkpoint = StreamCheckpoint {
+        head: arkret::CommitStreamHead {
+            stream_ref,
+            stream_position: accepted.commit.stream_position,
+            commit_id: accepted.commit.commit_id.clone(),
+        },
+        baseline_through: accepted.commit.stream_position,
+    };
+    http.own_station()?.check_session()?;
+    account_store
+        .save(scope.clone(), serde_json::to_string(&checkpoint)?)
+        .await?;
+    let Some(head) = &private_head else {
+        return Ok(true);
+    };
+    Ok(welcome_caught_up(
+        &checkpoint,
+        head,
+        floor,
+        account_store.pending_cursor_scopes()?.contains(&scope),
+    ))
+}
+
+// Use the same session-bound exact read for the admission floor, original
+// and historical signature. A second scan can observe a different cut.
+async fn verify_checkpoint_row(
+    own: &arkret::http_client::own_station_results::OwnStationStateClient,
+    stream_ref: &arkret::StreamRef,
+    accepted: &arkret::CommittedEventFullView,
+    private: bool,
+) -> anyhow::Result<()> {
+    let floor = accepted.commit.stream_position;
     let request = arkret::StreamScanRequestBody {
         stream_ref: stream_ref.clone(),
-        direction: arkret::StreamScanDirection::After(
-            accepted.commit.stream_position.checked_sub(1),
-        ),
+        direction: garth::own_station_results::exact_row_direction(floor)?,
         limit: 1,
     };
-    let response = http.own_station()?.scan_commit_stream(&request).await?;
+    let response = own.scan_commit_stream(&request).await?;
     let page = response.value()?;
-    if private_head.is_some() {
+    page.validate_for_request(&request)?;
+    if private {
         anyhow::ensure!(
             page.readable_floor
                 .as_ref()
@@ -104,48 +142,13 @@ pub(super) async fn seed_welcome_checkpoint(
         stream_ref: exact.commit.stream_ref.clone(),
         stream_position: exact.commit.stream_position,
     };
-    let exact = exact.clone();
-    let admitted = garth::own_station_results::consume_bound_scan_row(
-        http.own_station()?,
-        &reference,
-        http.own_station()?
-            .scan_commit_stream(&arkret::StreamScanRequestBody {
-                direction: garth::own_station_results::exact_row_direction(
-                    exact.commit.stream_position,
-                )?,
-                ..request
-            })
-            .await?,
-    )
-    .await?;
-    anyhow::ensure!(
-        admitted.value()?.committed_events == vec![arkret::CommittedEventView::Full(exact.clone())],
-        "Welcome checkpoint verified row changed its exact original"
-    );
-    exact.event.verify_producer_proof_self_consistency(
-        exact.event.event_id.digest_suite_code().digest_suite(),
+    let admitted =
+        garth::own_station_results::consume_bound_scan_row(own, &reference, response).await?;
+    admitted.value()?;
+    accepted.event.verify_producer_proof_self_consistency(
+        accepted.event.event_id.digest_suite_code().digest_suite(),
     )?;
-    let checkpoint = StreamCheckpoint {
-        head: arkret::CommitStreamHead {
-            stream_ref,
-            stream_position: exact.commit.stream_position,
-            commit_id: exact.commit.commit_id.clone(),
-        },
-        baseline_through: exact.commit.stream_position,
-    };
-    http.own_station()?.check_session()?;
-    account_store
-        .save(scope.clone(), serde_json::to_string(&checkpoint)?)
-        .await?;
-    let Some(head) = &private_head else {
-        return Ok(true);
-    };
-    Ok(welcome_caught_up(
-        &checkpoint,
-        head,
-        floor,
-        account_store.pending_cursor_scopes()?.contains(&scope),
-    ))
+    Ok(())
 }
 
 /// Only a strictly older admission wholly below this Add can be replaced.
@@ -207,12 +210,13 @@ pub(super) async fn drive(
     loop {
         tokio::select! {
             _ = receive_tick.tick() => {
+                let mut catchup = None;
                 let result = receive_after_durable(
                     process_durable_account_work(provider, channel, account, &account_store,
-                        &crypto_store, &gateway_channel, &session_store, &mut last_auth_warning),
+                        &crypto_store, &gateway_channel, &session_store, &mut last_auth_warning, None),
                     async {
                     let client = ArkretHttpClient::from_provider(provider, &crypto_store).await?;
-                    run_account_key_lifecycle_maintenance(&client, channel, account,
+                    catchup = run_account_key_lifecycle_maintenance(&client, channel, account,
                         &account_store, &crypto_store, "agent_receive").await;
                     if tokio::time::Instant::now() >= recovery_due {
                     inventory_discovery.poll(&client, account, &crypto_store).await;
@@ -226,7 +230,7 @@ pub(super) async fn drive(
                     return AccountEngineOutcome::Retry { error };
                 }
                 process_durable_account_work(provider, channel, account, &account_store,
-                    &crypto_store, &gateway_channel, &session_store, &mut last_auth_warning).await;
+                    &crypto_store, &gateway_channel, &session_store, &mut last_auth_warning, catchup.as_ref()).await;
                 match account_store.pending(1).await {
                     Ok(pending) if pending.first().and_then(|item| item.last_error.as_ref()).is_some() => {
                         record_listener_failure(channel, account, "retry_wait",
@@ -2799,16 +2803,7 @@ mod recovery_tests {
         }
     }
 
-    fn setup(
-        fork: bool,
-    ) -> (
-        OwnStationStateClient,
-        Arc<Source>,
-        std::thread::JoinHandle<()>,
-        RecoveryProgress,
-        arkret::EventId,
-        Vec<arkret::StreamCommit>,
-    ) {
+    fn signed_row() -> (arkret::Event, arkret::StreamCommit, Value) {
         let (event, key) = target();
         // Transport fixture inputs describe an independently located original
         // PCR authorization. They do not prove actual PG admission/archival or
@@ -2895,6 +2890,122 @@ mod recovery_tests {
         assert_ne!(resolved.authorization_ref.event_id, first.event_ref);
         assert_ne!(resolved.authorization_ref.stream_ref, first.stream_ref);
         assert_ne!(original_fact.accepted_at, first.committed_at);
+        (
+            event,
+            first,
+            json!({"__signer_key":resolved,"__accepted_at":original_fact.accepted_at}),
+        )
+    }
+
+    #[tokio::test]
+    async fn after_scan_only_drains_fresh_work_under_the_maintained_session() {
+        let home = tempfile::tempdir().unwrap();
+        let store = garth::FileStore::open(home.path().join("after-scan.json")).unwrap();
+        let (event, _) = target();
+        let scope = garth::CursorScope::CommitStream {
+            service_id: None,
+            stream_ref: event.stream_ref().unwrap(),
+        };
+        store
+            .commit(
+                scope.clone(),
+                Some("head".into()),
+                vec![ClientEvent::AccountUpdates(Default::default())],
+            )
+            .await
+            .unwrap();
+        let mut heads = store.ready_inbox_heads(0, &BTreeSet::new(), 2).unwrap();
+        let (own, _, server) = http(vec![]);
+        server.join().unwrap();
+        let (queue, source, server) = http(vec![]);
+        server.join().unwrap();
+        let mut pending = WelcomeCatchup {
+            scope,
+            service: own.session().unwrap().clone(),
+            queue,
+        };
+        assert!(pending.can_drain(&own, &heads, false, || true));
+        assert!(!pending.can_drain(&own, &heads, true, || true));
+        assert!(!pending.can_drain(&own, &heads, false, || false));
+        assert!(!pending.can_drain(&pending.queue, &heads, false, || true));
+        assert!(!pending.can_drain(&own, &[heads[0].clone(), heads[0].clone()], false, || true));
+        heads[0].attempts = 1;
+        assert!(!pending.can_drain(&own, &heads, false, || true));
+        heads[0].attempts = 0;
+        let old = source.snapshot().unwrap();
+        *source.0.lock().unwrap() = old.with_provider_identity(Default::default());
+        assert!(!pending.can_drain(&own, &heads, false, || true));
+        pending.queue = own.clone();
+        assert!(pending.can_drain(&own, &heads, false, || true));
+        pending.scope = garth::CursorScope::CommitStream {
+            service_id: Some(pending.service.account_id().station_id.clone()),
+            stream_ref: event.stream_ref().unwrap(),
+        };
+        assert!(!pending.can_drain(&own, &heads, false, || true));
+    }
+
+    #[tokio::test]
+    async fn welcome_checkpoint_uses_one_exact_read_and_historical_proof() {
+        let (event, mut commit, signer) = signed_row();
+        commit.stream_position = 7;
+        commit.previous_commit_ref = Some(arkret::StreamCommitId::from_digest([6; 32]));
+        seal_fixture_commit(&mut commit);
+        let accepted = arkret::CommittedEventFullView { event, commit };
+        let stream = &accepted.commit.stream_ref;
+        let request = arkret::StreamScanRequestBody {
+            stream_ref: stream.clone(),
+            direction: arkret::StreamScanDirection::Before(Some(8)),
+            limit: 1,
+        };
+        let page = json!({
+            "__expected_scan":request,
+            "response":{
+                "committed_events":[{"commit":accepted.commit,"event":accepted.event}],
+                "readable_floor":{"oldest_position":7,"floor_commit_id":accepted.commit.commit_id,"floor_reason_code":"membership_join"},
+                "truncated":false
+            }
+        });
+        let (own, _, server) = http(vec![page.clone(), signer]);
+        verify_checkpoint_row(&own, stream, &accepted, true)
+            .await
+            .unwrap();
+        server.join().unwrap();
+
+        let mut withheld = page.clone();
+        withheld["response"]["committed_events"] = json!([{
+            "commit":accepted.commit, "event_disclosure":{"status":"withheld"}
+        }]);
+        let (own, _, server) = http(vec![withheld]);
+        let error = verify_checkpoint_row(&own, stream, &accepted, true)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("exact visible accepted Commit"));
+        server.join().unwrap();
+
+        let mut stale = page;
+        stale["response"]["readable_floor"] = json!({
+            "oldest_position":6,"floor_commit_id":accepted.commit.previous_commit_ref,"floor_reason_code":"membership_join"
+        });
+        stale["response"]["truncated"] = json!(true);
+        let (own, _, server) = http(vec![stale]);
+        let error = verify_checkpoint_row(&own, stream, &accepted, true)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("this admission's Add"));
+        server.join().unwrap();
+    }
+
+    fn setup(
+        fork: bool,
+    ) -> (
+        OwnStationStateClient,
+        Arc<Source>,
+        std::thread::JoinHandle<()>,
+        RecoveryProgress,
+        arkret::EventId,
+        Vec<arkret::StreamCommit>,
+    ) {
+        let (event, first, signer) = signed_row();
         let second = fixture_commit(&event, 1, Some(first.commit_id.clone()));
         let third = fixture_commit(
             &event,
@@ -2910,7 +3021,7 @@ mod recovery_tests {
         });
         let bodies = vec![
             json!({"committed_events":[{"commit":first,"event":event}],"readable_floor":floor,"truncated":false}),
-            json!({"__signer_key":resolved,"__accepted_at":original_fact.accepted_at}),
+            signer,
             json!({"committed_events":[{"commit":second,"event_disclosure":{"status":"withheld"}}],"readable_floor":floor,"truncated":false}),
             json!({"committed_events":[{"commit":third,"event_disclosure":{"status":"withheld"}}],"readable_floor":floor,"truncated":false}),
         ];
@@ -3141,7 +3252,7 @@ pub(super) async fn drive_native(
                 // Frozen final submissions retry only original Event/MLS bytes.
                 drain_pending_account_outbound(provider,&account_store,channel,account,&crypto_store).await;
                 receiver.process_inbox(provider,credentials,&client,channel,account,&account_store,&crypto_store).await?;
-                run_account_key_lifecycle_maintenance(&client,channel,account,&account_store,&crypto_store,"native_receive").await;
+                let _ = run_account_key_lifecycle_maintenance(&client,channel,account,&account_store,&crypto_store,"native_receive").await;
                 if tokio::time::Instant::now() >= recovery_due {
                     inventory_discovery.poll(&client, account, &crypto_store).await;
                     recover_pending_content(&client,channel,account,&account_store,&crypto_store,&mut progress,&mut recovery_retries,&mut budget).await?;
