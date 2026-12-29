@@ -293,6 +293,102 @@ pub(super) async fn send_approval_with_retry(
     Err(anyhow::anyhow!("approval send exhausted without result"))
 }
 
+#[cfg(feature = "arkret")]
+fn sidecar_realm<'a>(channel: &'a str, target: Option<&str>) -> anyhow::Result<Option<&'a str>> {
+    let Some(realm) = channel.strip_prefix("arkret:") else {
+        return Ok(None);
+    };
+    let Some(target) = target.filter(|value| value.contains('|')) else {
+        return Ok(None);
+    };
+    let (strand, context) = savfox_channels::arkret::split_sidecar_reply_target(target);
+    anyhow::ensure!(
+        strand.starts_with("ak:strand:") && context.is_some(),
+        "invalid private reply target"
+    );
+    Ok(Some(realm))
+}
+
+#[cfg(feature = "arkret")]
+use crate::channel_runtime::arkret::SidecarReplyAttempt;
+
+#[cfg(feature = "arkret")]
+trait SidecarSender {
+    async fn send(&mut self, state: &mut SidecarReplyAttempt) -> anyhow::Result<()>;
+}
+
+#[cfg(feature = "arkret")]
+struct SidecarChunk<'a> {
+    gateway: &'a GatewayChannel,
+    realm: &'a str,
+    body: &'a str,
+    thread_id: Option<&'a str>,
+    reply_target: Option<&'a str>,
+    saved_channel_config_id: Option<&'a str>,
+}
+
+#[cfg(feature = "arkret")]
+impl SidecarSender for SidecarChunk<'_> {
+    async fn send(&mut self, state: &mut SidecarReplyAttempt) -> anyhow::Result<()> {
+        self.gateway
+            .send_arkret_reply(
+                self.realm,
+                self.body,
+                self.thread_id,
+                self.reply_target,
+                self.saved_channel_config_id,
+                Some(state),
+            )
+            .await
+    }
+}
+
+#[cfg(all(test, feature = "arkret"))]
+impl<F> SidecarSender for F
+where
+    F: AsyncFnMut(&mut SidecarReplyAttempt) -> anyhow::Result<()>,
+{
+    async fn send(&mut self, state: &mut SidecarReplyAttempt) -> anyhow::Result<()> {
+        self(state).await
+    }
+}
+
+#[cfg(feature = "arkret")]
+async fn send_sidecar_chunk(
+    channel: &str,
+    attempts: usize,
+    timeout: Duration,
+    base_backoff: u64,
+    mut sender: impl SidecarSender,
+) -> anyhow::Result<()> {
+    let mut state = SidecarReplyAttempt::default();
+    for attempt in 1..=attempts {
+        let started = Instant::now();
+        // The timeout drops the borrowed future before the phase is inspected.
+        // Only preparation can run again; the original model output stays in memory.
+        let result = tokio::time::timeout(timeout, sender.send(&mut state)).await;
+        let delivered = matches!(result, Ok(Ok(())));
+        record_send_metrics(channel, delivered, started.elapsed().as_millis() as u64).await;
+        if delivered {
+            return Ok(());
+        }
+        if !state.may_retry()
+            || matches!(&result, Ok(Err(error)) if error.is::<crate::channel_runtime::arkret::QueuedReply>())
+        {
+            anyhow::bail!("private reply authoring already started; delivery unconfirmed");
+        }
+        if attempt < attempts {
+            let multiplier = 1u64 << (attempt - 1).min(63);
+            tokio::time::sleep(Duration::from_millis(
+                base_backoff.saturating_mul(multiplier).min(5_000),
+            ))
+            .await;
+        }
+    }
+    // No raw errors, reply text, or private routing context in dead letters.
+    anyhow::bail!("private reply preparation exhausted")
+}
+
 pub(super) async fn send_with_retry(
     gateway_channel: &GatewayChannel,
     channel_id: &str,
@@ -321,6 +417,30 @@ pub(super) async fn send_with_retry(
     } else {
         vec![text.to_owned()]
     };
+
+    // A private target is an authorization binding for every chunk. Optional
+    // thread metadata policy must never strip it or turn it into a public send.
+    #[cfg(feature = "arkret")]
+    if let Some(realm) = sidecar_realm(channel_id, reply_target)? {
+        for chunk in &chunk_texts {
+            send_sidecar_chunk(
+                channel_id,
+                max_attempt_count,
+                timeout,
+                base_backoff,
+                SidecarChunk {
+                    gateway: gateway_channel,
+                    realm,
+                    body: chunk,
+                    thread_id,
+                    reply_target,
+                    saved_channel_config_id,
+                },
+            )
+            .await?;
+        }
+        return Ok(());
+    }
 
     let thread_key = thread_tracking_key(channel_id, thread_id, reply_target);
     let include_first_threading = match policy.threading {
@@ -429,6 +549,182 @@ mod tests {
     use savfox_channels::telegram::client::DeliveryUnknown;
 
     use super::{Attempt, Duration, classify_attempt};
+
+    #[cfg(feature = "arkret")]
+    #[test]
+    fn sidecar_reply_retry_requires_an_intact_private_route() {
+        let target = "ak:strand:source|sidecar_exchange=exchange|request_event=request";
+        assert_eq!(
+            super::sidecar_realm("arkret:realm", Some(target)).unwrap(),
+            Some("realm")
+        );
+        assert!(
+            super::sidecar_realm("arkret:realm", Some("ak:strand:x|sidecar_exchange=broken"))
+                .is_err()
+        );
+        assert_eq!(
+            super::sidecar_realm("arkret:realm", Some("ak:strand:x")).unwrap(),
+            None
+        );
+        assert_eq!(
+            super::sidecar_realm("telegram:room", Some(target)).unwrap(),
+            None
+        );
+    }
+
+    #[cfg(feature = "arkret")]
+    #[tokio::test]
+    async fn sidecar_reply_retry_only_repeats_preparation_after_timeout() {
+        let mut checks = 0;
+        let mut authored = 0;
+        super::send_sidecar_chunk(
+            "arkret:realm",
+            3,
+            Duration::from_millis(10),
+            1,
+            async |state: &mut super::SidecarReplyAttempt| {
+                checks += 1;
+                if checks == 1 {
+                    std::future::pending::<()>().await;
+                }
+                state.begin_authoring()?;
+                authored += 1;
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!((checks, authored), (2, 1));
+    }
+
+    #[cfg(feature = "arkret")]
+    #[tokio::test]
+    async fn sidecar_reply_retry_preserves_the_limit_and_redacts_exhausted_errors() {
+        let mut checks = 0;
+        let result = super::send_sidecar_chunk(
+            "arkret:realm",
+            3,
+            Duration::from_millis(10),
+            1,
+            async |_: &mut super::SidecarReplyAttempt| {
+                checks += 1;
+                if checks == 1 {
+                    std::future::pending::<()>().await;
+                }
+                anyhow::bail!("private binding unavailable")
+            },
+        )
+        .await;
+        assert_eq!(checks, 3);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "private reply preparation exhausted"
+        );
+    }
+
+    #[cfg(feature = "arkret")]
+    #[tokio::test]
+    async fn sidecar_reply_retry_exhaustion_never_writes_a_generic_dead_letter() {
+        use std::sync::Arc;
+
+        use savfox_core::config::ConfigBuilder;
+
+        use crate::session::{GatewaySessionManager, SessionStore};
+        use crate::session_bridge::{GatewayBridgeArgs, GatewayChannel};
+
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("registry/github.com/savhub-ai/registry"))
+            .unwrap();
+        let config = ConfigBuilder::default()
+            .savfox_home(home.path().to_path_buf())
+            .build()
+            .await
+            .unwrap();
+        let gateway = GatewayChannel::new(GatewayBridgeArgs {
+            config: Arc::new(config),
+            session_store: Arc::new(SessionStore::from_home(home.path())),
+            cli_overrides: vec![],
+            cloud_requirements: Default::default(),
+            websocket_manager: GatewaySessionManager::new(),
+            channel_registry: crate::channel_runtime::create_channel_registry(),
+            channel_recovery_registry:
+                crate::channel_runtime::recovery::create_channel_recovery_registry(),
+            channel_recovery_supervisors:
+                crate::channel_runtime::recovery::create_channel_recovery_supervisors(),
+        });
+        let mut policy = super::SendPolicyConfig::default();
+        policy.default.threading = super::ThreadingPolicy::Off;
+        std::fs::write(
+            home.path().join("send-policy.json"),
+            serde_json::to_vec(&policy).unwrap(),
+        )
+        .unwrap();
+        // No saved channel configuration. Fail locally before session setup.
+        let error = super::send_with_retry(
+            &gateway,
+            "arkret:realm",
+            "private output",
+            Some(1),
+            None,
+            Some("ak:strand:source|sidecar_exchange=exchange|request_event=request"),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(format!("{error:#}"), "private reply preparation exhausted");
+        assert!(!policy.dead_letter_path(home.path()).exists());
+    }
+
+    #[cfg(feature = "arkret")]
+    #[tokio::test]
+    async fn sidecar_reply_retry_does_not_replay_a_queued_reply() {
+        let mut checks = 0;
+        let result = super::send_sidecar_chunk(
+            "arkret:realm",
+            3,
+            Duration::from_secs(1),
+            1,
+            async |_: &mut super::SidecarReplyAttempt| {
+                checks += 1;
+                Err(anyhow::anyhow!("private cause")
+                    .context(crate::channel_runtime::arkret::QueuedReply))
+            },
+        )
+        .await;
+        assert_eq!(checks, 1);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "private reply authoring already started; delivery unconfirmed"
+        );
+    }
+
+    #[cfg(feature = "arkret")]
+    #[tokio::test]
+    async fn sidecar_reply_retry_stops_at_encryption_even_before_queue_admission() {
+        for cancel in [true, false] {
+            let mut checks = 0;
+            let result = super::send_sidecar_chunk(
+                "arkret:realm",
+                3,
+                Duration::from_millis(10),
+                1,
+                async |state: &mut super::SidecarReplyAttempt| {
+                    checks += 1;
+                    state.begin_authoring()?;
+                    if cancel {
+                        std::future::pending::<()>().await;
+                    }
+                    anyhow::bail!("private signing failure")
+                },
+            )
+            .await;
+            assert_eq!(checks, 1);
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "private reply authoring already started; delivery unconfirmed"
+            );
+        }
+    }
 
     #[cfg(feature = "arkret")]
     #[tokio::test]

@@ -54,7 +54,7 @@ pub mod native_reply;
 mod outbound;
 mod receive;
 
-pub(crate) use outbound::send_to_arkret_account;
+pub(crate) use outbound::{SidecarReplyAttempt, send_to_arkret_account};
 
 /// From the durable queue boundary on, only the stored signed Event may retry.
 #[derive(Debug, thiserror::Error)]

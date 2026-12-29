@@ -1477,38 +1477,12 @@ impl GatewayChannel {
             }
             #[cfg(feature = "arkret")]
             "arkret" => {
-                // `reply_target` is either a plain strand id or a strand id
-                // with an encoded Sidecar exchange context appended by the
-                // inbound dispatch (see `encode_sidecar_reply_target`).
-                let (strand_id, sidecar_exchange) = match non_empty_trimmed(reply_target)
-                    .filter(|value| value.starts_with("ak:strand:"))
-                {
-                    Some(value) => {
-                        let (strand, context) =
-                            savfox_channels::arkret::split_sidecar_reply_target(value);
-                        (Some(strand), context)
-                    }
-                    None => (None, None),
-                };
-                let strand_id = strand_id.as_deref();
-                // Personal Agent replies retain their exact Account and native
-                // delivery binding; an Applet namespace cannot substitute a Bot.
-                let bound_account_id = if let Some(session_id) = session_id {
-                    crate::arkret_delivery::ArkretExecutionBindingStore::new(savfox_home)
-                        .binding_for_session(session_id)
-                        .await?
-                        .map(|binding| binding.conversation.account_id)
-                } else {
-                    None
-                };
-                crate::channel_runtime::arkret::send_to_arkret_account(
-                    savfox_home,
+                self.send_arkret_reply(
                     channel_id,
-                    strand_id,
                     text,
-                    sidecar_exchange.as_ref(),
+                    session_id,
+                    reply_target,
                     saved_channel_config_id,
-                    bound_account_id.as_deref(),
                     None,
                 )
                 .await?;
@@ -1522,6 +1496,64 @@ impl GatewayChannel {
             }
         }
 
+        Ok(())
+    }
+
+    #[cfg(feature = "arkret")]
+    pub(crate) async fn send_arkret_reply(
+        &self,
+        channel_id: &str,
+        text: &str,
+        session_id: Option<&str>,
+        reply_target: Option<&str>,
+        saved_channel_config_id: Option<&str>,
+        attempt: Option<&mut crate::channel_runtime::arkret::SidecarReplyAttempt>,
+    ) -> anyhow::Result<()> {
+        let savfox_home = &self.config.savfox_home;
+        // `reply_target` is either a plain strand id or a strand id
+        // with an encoded Sidecar exchange context appended by the
+        // inbound dispatch (see `encode_sidecar_reply_target`).
+        let (strand_id, sidecar_exchange) = match non_empty_trimmed(reply_target)
+            .filter(|value| value.starts_with("ak:strand:"))
+        {
+            Some(value) => {
+                let (strand, context) = savfox_channels::arkret::split_sidecar_reply_target(value);
+                (Some(strand), context)
+            }
+            None => (None, None),
+        };
+        anyhow::ensure!(
+            attempt.is_none() || sidecar_exchange.is_some(),
+            "private reply requires an intact request binding"
+        );
+        let mut single = crate::channel_runtime::arkret::SidecarReplyAttempt::default();
+        let attempt = match attempt {
+            Some(attempt) => attempt,
+            None => &mut single,
+        };
+        let sidecar = sidecar_exchange.as_ref().map(|context| (context, attempt));
+        let strand_id = strand_id.as_deref();
+        // Personal Agent replies retain their exact Account and native
+        // delivery binding; an Applet namespace cannot substitute a Bot.
+        let bound_account_id = if let Some(session_id) = session_id {
+            crate::arkret_delivery::ArkretExecutionBindingStore::new(savfox_home)
+                .binding_for_session(session_id)
+                .await?
+                .map(|binding| binding.conversation.account_id)
+        } else {
+            None
+        };
+        crate::channel_runtime::arkret::send_to_arkret_account(
+            savfox_home,
+            channel_id,
+            strand_id,
+            text,
+            sidecar,
+            saved_channel_config_id,
+            bound_account_id.as_deref(),
+            None,
+        )
+        .await?;
         Ok(())
     }
 

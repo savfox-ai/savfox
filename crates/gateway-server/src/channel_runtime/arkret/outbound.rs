@@ -2,6 +2,51 @@
 
 use super::*;
 
+/// One model output chunk. Neither the body nor routing material belongs in
+/// the generic channel retry ledger. Pin the account across fresh lookups.
+#[derive(Default)]
+pub(crate) struct SidecarReplyAttempt {
+    binding: Option<ReplyBinding>,
+    authoring_started: bool,
+}
+
+#[derive(PartialEq)]
+struct ReplyBinding {
+    channel: String,
+    account: String,
+    actor: arkret::AccountId,
+    owner: arkret::AccountId,
+    authorization: Option<String>,
+    scope: arkret::ScopeRef,
+    strand: arkret::StrandId,
+    route: SidecarReplyRoute,
+    context: SidecarExchangeContext,
+    bound_account: Option<String>,
+    verification_method: Option<String>,
+}
+
+impl SidecarReplyAttempt {
+    fn bind(&mut self, binding: ReplyBinding) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.authoring_started, "private reply already started");
+        if let Some(original) = &self.binding {
+            anyhow::ensure!(original == &binding, "private reply binding changed");
+        } else {
+            self.binding = Some(binding);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn begin_authoring(&mut self) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.authoring_started, "private reply already started");
+        self.authoring_started = true;
+        Ok(())
+    }
+
+    pub(crate) fn may_retry(&self) -> bool {
+        !self.authoring_started
+    }
+}
+
 /// Send a `ak.message.create` event as one of the channel's configured
 /// outbound accounts.
 ///
@@ -13,11 +58,15 @@ pub(crate) async fn send_to_arkret_account(
     realm_id: &str,
     strand_id: Option<&str>,
     body: &str,
-    sidecar_exchange: Option<&SidecarExchangeContext>,
+    sidecar: Option<(&SidecarExchangeContext, &mut SidecarReplyAttempt)>,
     saved_channel_config_id: Option<&str>,
     expected_account_id: Option<&str>,
     delivery: Option<&crate::arkret_delivery::DeliveryCorrelation>,
 ) -> anyhow::Result<String> {
+    let (sidecar_exchange, mut attempt) = match sidecar {
+        Some((context, attempt)) => (Some(context), Some(attempt)),
+        None => (None, None),
+    };
     let Some((channel, account)) = resolve_arkret_outbound_account_for_binding(
         savfox_home,
         realm_id,
@@ -81,6 +130,23 @@ pub(crate) async fn send_to_arkret_account(
         account.authorized_event_ref.is_some(),
         "Arkret runtime has no locally verified active key authorization"
     );
+    if let (Some(attempt), Some(context), Some((_, route, _, private_strand))) =
+        (attempt.as_deref_mut(), sidecar_exchange, &private_route)
+    {
+        attempt.bind(ReplyBinding {
+            channel: channel.id.clone(),
+            account: account.id.clone(),
+            actor: account.actor_account_id.clone(),
+            owner: account.controller_account_id.clone(),
+            authorization: account.authorized_event_ref.clone(),
+            scope: scope_ref.clone(),
+            strand: private_strand.clone(),
+            route: route.clone(),
+            context: context.clone(),
+            bound_account: expected_account_id.map(str::to_owned),
+            verification_method: account.verification_method.clone(),
+        })?;
+    }
     let provider = construct_account_provider(savfox_home, &channel, &account).await?;
     let crypto_store = FileArkretCryptoStore::for_account(savfox_home, &channel.id, &account.id);
     let service = ArkretHttpClient::from_provider(&provider, &crypto_store).await?;
@@ -168,6 +234,11 @@ pub(crate) async fn send_to_arkret_account(
                 .await?;
             verify_private(&event)?;
         }
+        // Encryption can advance the ratchet even if signing or enqueue fails.
+        // Never start another authoring attempt past this point.
+        if let Some(attempt) = attempt {
+            attempt.begin_authoring()?;
+        }
         apply_account_outbound_encryption(&crypto_store, &mut event, sidecar_exchange, delivery)?;
         let authored = savfox_channels::arkret::finalize_outbound_event(event)?;
         let key_ref = account
@@ -223,22 +294,7 @@ pub(crate) async fn send_to_arkret_account(
     let event_id = queued.event_id.clone();
     let outbound =
         OutboundEngine::new(outbound_store, garth::SystemClock).with_readback_on_uncertainty();
-    outbound
-        .store()
-        .mutate_outbound(move |queue| {
-            if let Some(retained) = queue.get(&queued.event_id) {
-                if retained.request() != &queued.request {
-                    return Err(garth::Error::Protocol(
-                        "checkpoint differs from retained signed reply".into(),
-                    ));
-                }
-                // Preserve its original outcome, including withdrawn or read-only.
-                Ok(())
-            } else {
-                queue.enqueue(queued, arkret_canonical::Timestamp::now())
-            }
-        })
-        .await?;
+    persist_signed_reply(outbound.store().clone(), queued, sidecar_exchange.is_some()).await?;
     async {
         let options = arkret::http_client::ClientRequestOptions::default();
         loop {
@@ -287,6 +343,45 @@ pub(crate) async fn send_to_arkret_account(
     }
     .await
     .context(QueuedReply)
+}
+
+async fn persist_signed_reply(
+    queue_store: garth::FileStore,
+    queued: garth::QueuedSubmission,
+    private: bool,
+) -> anyhow::Result<()> {
+    let persist = async move {
+        queue_store
+            .mutate_outbound(move |queue| {
+                if let Some(retained) = queue.get(&queued.event_id) {
+                    if retained.request() != &queued.request {
+                        return Err(garth::Error::Protocol(
+                            "checkpoint differs from retained signed reply".into(),
+                        ));
+                    }
+                    // Preserve its original outcome, including withdrawn or read-only.
+                    Ok(())
+                } else {
+                    queue.enqueue(queued, arkret_canonical::Timestamp::now())
+                }
+            })
+            .await
+    };
+    if private {
+        // Dropping the deadline waiter must not cancel the local handoff of
+        // the already signed bytes. Only the existing queue owns transport.
+        tokio::spawn(async move {
+            let result = persist.await;
+            if result.is_err() {
+                warn!("failed to persist signed private reply");
+            }
+            result
+        })
+        .await??;
+    } else {
+        persist.await?;
+    }
+    Ok(())
 }
 
 /// Other queued events can finish first. Only settle the caller's own reply.
@@ -370,6 +465,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sidecar_reply_retry_pins_the_original_account_and_exchange() {
+        let (account, event) = queued_message_fixture();
+        let binding = || ReplyBinding {
+            channel: "configured".into(),
+            account: account.id.clone(),
+            actor: account.actor_account_id.clone(),
+            owner: account.controller_account_id.clone(),
+            authorization: account.authorized_event_ref.clone(),
+            scope: event.scope_ref.clone(),
+            strand: message_strand(&event).unwrap(),
+            route: SidecarReplyRoute {
+                realm_id: realm_id(),
+                strand_id: message_strand(&event).unwrap(),
+            },
+            context: SidecarExchangeContext {
+                exchange_handle: "exchange".into(),
+                request_event_id: event.event_id.to_string(),
+                coordinator_assignment_event_id: None,
+            },
+            bound_account: Some(account.id.clone()),
+            verification_method: account.verification_method.clone(),
+        };
+        let mut attempt = SidecarReplyAttempt::default();
+        attempt.bind(binding()).unwrap();
+        attempt.bind(binding()).unwrap();
+        let mut changed = binding();
+        changed.authorization = None;
+        assert!(attempt.bind(changed).is_err());
+        let mut changed = binding();
+        changed.account.push_str("-changed");
+        assert!(attempt.bind(changed).is_err());
+        let mut changed = binding();
+        changed.context.coordinator_assignment_event_id = Some(event.event_id.to_string());
+        assert!(attempt.bind(changed).is_err());
+        let mut changed = binding();
+        changed.context.request_event_id.push_str("-changed");
+        assert!(attempt.bind(changed).is_err());
+        let mut changed = binding();
+        changed.bound_account = None;
+        assert!(attempt.bind(changed).is_err());
+        attempt.begin_authoring().unwrap();
+        assert!(!attempt.may_retry());
+        assert!(attempt.bind(binding()).is_err());
+        assert!(attempt.begin_authoring().is_err());
+    }
+
+    #[tokio::test]
+    async fn sidecar_reply_retry_cancelling_the_waiter_keeps_the_signed_original() {
+        use crate::arkret_delivery::tests::{canonical_conversation, frozen_submission};
+
+        let home = tempfile::tempdir().unwrap();
+        let store = garth::FileStore::open(home.path().join("account.json")).unwrap();
+        let queued = frozen_submission(&canonical_conversation(), "reply", 1_790_000_000)
+            .into_queued_submission();
+        // Poll once on this current-thread runtime. The spawned file write
+        // cannot run until after the deadline waiter has been dropped.
+        let mut waiter = Box::pin(persist_signed_reply(store.clone(), queued.clone(), true));
+        tokio::select! {
+            biased;
+            _ = &mut waiter => panic!("the local handoff must run independently"),
+            () = std::future::ready(()) => {}
+        }
+        drop(waiter);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let snapshot = store.outbound_snapshot().await.unwrap();
+                if let Some(item) = snapshot.items.first() {
+                    assert_eq!(snapshot.items.len(), 1);
+                    assert_eq!(item.submission, queued);
+                    assert_eq!(item.attempts, 0);
+                    assert!(!item.transport_started);
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
     fn only_the_requested_submission_can_complete_the_send() {
         use crate::arkret_delivery::tests::{
             canonical_conversation, frozen_submission, native_test_signed_commit,
@@ -430,7 +606,7 @@ mod tests {
             realm_id().as_str(),
             Some("ak:strand:01904100-0000-8000-8000-000000000011"),
             "must not be sent",
-            Some(&context),
+            Some((&context, &mut SidecarReplyAttempt::default())),
             None,
             None,
             None,
