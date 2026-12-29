@@ -1360,6 +1360,22 @@ fn message_strand(event: &arkret::Event) -> anyhow::Result<arkret::StrandId> {
     Ok(arkret::StrandId::new(value)?)
 }
 
+fn check_queued_private_binding(
+    account: &ArkretAccountConfig,
+    realm: &RealmId,
+    strand: &arkret::StrandId,
+    owner: &arkret::AccountId,
+    route: &SidecarReplyRoute,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        owner == &account.controller_account_id
+            && &route.realm_id == realm
+            && &route.strand_id == strand,
+        "private route authority mismatch"
+    );
+    Ok(())
+}
+
 async fn check_message_route(
     client: &ArkretHttpClient,
     store: &FileArkretCryptoStore,
@@ -1367,19 +1383,26 @@ async fn check_message_route(
     scope: &arkret::ScopeRef,
     realm: &RealmId,
     strand: &arkret::StrandId,
+    queued: Option<&arkret::Event>,
 ) -> anyhow::Result<()> {
     client.require_message_session(realm, account, scope.realm_id() != Some(realm))?;
     if scope.realm_id() != Some(realm) {
-        // The Strand-bound write intent cannot authorize a private history
-        // read. Revalidate the owner using the independent project reader.
-        let reader = client.for_realm(realm).await?;
-        let (owner, creation) = reader
-            .sidecar_creation(&arkret::StreamRef::from_scope(scope, None)?)
-            .await?;
-        anyhow::ensure!(
-            owner == account.controller_account_id && creation.source_realm_id == *realm,
-            "private route authority mismatch"
-        );
+        if let Some(event) = queued {
+            anyhow::ensure!(&event.scope_ref == scope, "queued private scope changed");
+            // The request-bound read also checks the same creation and its
+            // project. Bind that single cut to the original queue selection.
+            let (owner, route) = client.verified_private_reply_authority(event).await?;
+            check_queued_private_binding(account, realm, strand, &owner, &route)?;
+        } else {
+            let reader = client.for_realm(realm).await?;
+            let (owner, creation) = reader
+                .sidecar_creation(&arkret::StreamRef::from_scope(scope, None)?)
+                .await?;
+            anyhow::ensure!(
+                owner == account.controller_account_id && creation.source_realm_id == *realm,
+                "private route authority mismatch"
+            );
+        }
     }
     let direct = store.realm_is_direct_conversation(realm.as_str())?;
     if scope.realm_id() == Some(realm) && !direct {
@@ -1492,10 +1515,16 @@ async fn check_queued_publication(
             .for_message_route(&event.scope_ref, &realm, &strand)
             .await?;
         stage = "route_authority";
-        check_message_route(&client, store, account, &event.scope_ref, &realm, &strand).await?;
-        if event.scope_ref.realm_id() != Some(&realm) {
-            client.require_private_reply_authority(event).await?;
-        }
+        check_message_route(
+            &client,
+            store,
+            account,
+            &event.scope_ref,
+            &realm,
+            &strand,
+            Some(event),
+        )
+        .await?;
         anyhow::Ok(verified)
     }
     .await;
@@ -3649,6 +3678,29 @@ async fn dispatch_authorized_agent_event(
     Ok(())
 }
 
+// A bound project is a locator only. A different Realm still requires a
+// verified Sidecar creation naming that exact project before any use.
+fn private_project_locator<'a>(
+    stream: &arkret::StreamRef,
+    project: Option<&'a RealmId>,
+) -> Option<&'a RealmId> {
+    let arkret::StreamRef::Realm { realm_id } = stream else {
+        return None;
+    };
+    project.filter(|candidate| *candidate != realm_id)
+}
+
+async fn project_for_genesis_read(
+    client: &ArkretHttpClient,
+    stream: &arkret::StreamRef,
+) -> anyhow::Result<RealmId> {
+    if let Some(project) = private_project_locator(stream, client.content_project().ok()) {
+        client.own_station()?.check_session()?;
+        return Ok(project.clone());
+    }
+    client.project_for_stream(stream).await
+}
+
 async fn try_handle_protected_account_event(
     provider: &ArkretAgentSessionProvider,
     client: &ArkretHttpClient,
@@ -3663,7 +3715,7 @@ async fn try_handle_protected_account_event(
 ) -> anyhow::Result<bool> {
     let native_sidecar = if let Some(view) = &skipped.accepted_view {
         let stream = view.event.stream_ref()?;
-        let project = client.project_for_stream(&stream).await?;
+        let project = project_for_genesis_read(client, &stream).await?;
         if stream.realm_id() == Some(&project) {
             false
         } else {
@@ -4948,6 +5000,47 @@ mod tests {
     use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 
     use super::*;
+
+    #[test]
+    fn private_project_locator_never_shortcuts_public_or_unbound_discovery() {
+        let project = realm_id();
+        let stream = arkret::StreamRef::Realm {
+            realm_id: project.clone(),
+        };
+        let other = RealmId::from_event_id(&EventId::from_digest(
+            arkret::canonical::DigestSuite::Sha256,
+            [87; 32],
+        ));
+        assert_eq!(private_project_locator(&stream, None), None);
+        assert_eq!(private_project_locator(&stream, Some(&project)), None);
+        assert_eq!(private_project_locator(&stream, Some(&other)), Some(&other));
+    }
+
+    #[test]
+    fn queued_private_binding_checks_full_owner_project_and_strand() {
+        let (account, event) = queued_message_fixture();
+        let owner = &account.controller_account_id;
+        let realm = realm_id();
+        let strand = message_strand(&event).unwrap();
+        let route = SidecarReplyRoute {
+            realm_id: realm.clone(),
+            strand_id: strand.clone(),
+        };
+        let check = |owner: &arkret::AccountId, route: &SidecarReplyRoute| {
+            check_queued_private_binding(&account, &realm, &strand, owner, route)
+        };
+        assert!(check(owner, &route).is_ok());
+        let mut foreign = owner.clone();
+        foreign.station_id = DidCoreId::new("ak:did_core:web:foreign.example").unwrap();
+        assert!(check(&foreign, &route).is_err());
+        let other = EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [87; 32]);
+        let mut changed = route.clone();
+        changed.realm_id = RealmId::from_event_id(&other);
+        assert!(check(owner, &changed).is_err());
+        changed = route;
+        changed.strand_id = arkret::StrandId::from_event_id(&other);
+        assert!(check(owner, &changed).is_err());
+    }
 
     #[test]
     fn granted_history_only_reaches_the_matching_public_trigger() {

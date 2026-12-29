@@ -1352,6 +1352,17 @@ impl ArkretHttpClient {
         &self,
         event: &arkret::Event,
     ) -> anyhow::Result<()> {
+        self.verified_private_reply_authority(event)
+            .await
+            .map(|_| ())
+    }
+
+    /// Return the owner and route from this check only. Every retry and the
+    /// final submission must independently revalidate the open request.
+    pub async fn verified_private_reply_authority(
+        &self,
+        event: &arkret::Event,
+    ) -> anyhow::Result<(arkret::AccountId, super::sidecar::SidecarReplyRoute)> {
         let (route, request, controller) = self
             .private_exchanges
             .as_ref()
@@ -1366,7 +1377,8 @@ impl ArkretHttpClient {
             owner.canonical_key()? == controller && creation.source_realm_id == route.realm_id,
             "private reply authority or protection changed"
         );
-        Ok(())
+        reader.own_station()?.check_session()?;
+        Ok((owner, route))
     }
 
     pub async fn for_stream(&self, stream: &arkret::StreamRef) -> anyhow::Result<Self> {

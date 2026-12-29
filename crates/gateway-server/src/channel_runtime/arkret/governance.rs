@@ -525,7 +525,7 @@ async fn read_commit_roster(
         .await?;
         Some(origin.full()?.event.clone())
     } else {
-        let project = http.project_for_stream(&stream).await?;
+        let project = super::project_for_genesis_read(http, &stream).await?;
         if stream.realm_id() != Some(&project) {
             Some(http.sidecar_roster_origin(&stream, &project).await?)
         } else {
