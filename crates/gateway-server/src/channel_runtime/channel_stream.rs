@@ -251,559 +251,567 @@ impl ChannelStreamWriter {
 // call the stateless helpers in `savfox_channels::{platform}::client`.
 // This decouples the streaming layer from `GatewayChannel`.
 
-/// Telegram streaming sink.
-pub(crate) struct TelegramSink {
-    client: reqwest::Client,
-    bot_token: String,
-    chat_id: String,
-    reply_to: Option<String>,
-}
-
-impl TelegramSink {
-    pub fn new(
+#[cfg(feature = "external-channels")]
+mod external {
+    use super::*;
+    /// Telegram streaming sink.
+    pub(crate) struct TelegramSink {
         client: reqwest::Client,
         bot_token: String,
         chat_id: String,
         reply_to: Option<String>,
-    ) -> Self {
-        Self {
-            client,
-            bot_token,
-            chat_id,
-            reply_to,
-        }
-    }
-}
-
-#[async_trait]
-impl StreamSink for TelegramSink {
-    async fn send_initial(&self, text: &str) -> Option<String> {
-        self.send_checked(text).await.unwrap_or_else(|err| {
-            warn!(%err, "Telegram status message delivery unknown");
-            None
-        })
     }
 
-    async fn send_checked(&self, text: &str) -> anyhow::Result<Option<String>> {
-        match savfox_channels::telegram::client::send_message(
-            &self.client,
-            &self.bot_token,
-            &self.chat_id,
-            text,
-            Some("HTML"),
-            self.reply_to.as_deref(),
-        )
-        .await
-        {
-            Ok(mid) => Ok(mid.map(|id| id.to_string())),
-            Err(err) if err.is::<savfox_channels::telegram::client::DeliveryUnknown>() => Err(err),
-            Err(err) => {
-                warn!("[telegram-stream] send failed: {err}");
-                Ok(None)
+    impl TelegramSink {
+        pub(super) fn new(
+            client: reqwest::Client,
+            bot_token: String,
+            chat_id: String,
+            reply_to: Option<String>,
+        ) -> Self {
+            Self {
+                client,
+                bot_token,
+                chat_id,
+                reply_to,
             }
         }
     }
 
-    async fn edit_message(&self, message_id: &str, text: &str) -> anyhow::Result<()> {
-        let mid = message_id.parse::<i64>()?;
-        savfox_channels::telegram::client::edit_message(
-            &self.client,
-            &self.bot_token,
-            &self.chat_id,
-            mid,
-            text,
-            Some("HTML"),
-        )
-        .await
-    }
+    #[async_trait]
+    impl StreamSink for TelegramSink {
+        async fn send_initial(&self, text: &str) -> Option<String> {
+            self.send_checked(text).await.unwrap_or_else(|err| {
+                warn!(%err, "Telegram status message delivery unknown");
+                None
+            })
+        }
 
-    async fn delete_message(&self, message_id: &str) {
-        if let Ok(mid) = message_id.parse::<i64>() {
-            let _ = savfox_channels::telegram::client::delete_message(
+        async fn send_checked(&self, text: &str) -> anyhow::Result<Option<String>> {
+            match savfox_channels::telegram::client::send_message(
+                &self.client,
+                &self.bot_token,
+                &self.chat_id,
+                text,
+                Some("HTML"),
+                self.reply_to.as_deref(),
+            )
+            .await
+            {
+                Ok(mid) => Ok(mid.map(|id| id.to_string())),
+                Err(err) if err.is::<savfox_channels::telegram::client::DeliveryUnknown>() => {
+                    Err(err)
+                }
+                Err(err) => {
+                    warn!("[telegram-stream] send failed: {err}");
+                    Ok(None)
+                }
+            }
+        }
+
+        async fn edit_message(&self, message_id: &str, text: &str) -> anyhow::Result<()> {
+            let mid = message_id.parse::<i64>()?;
+            savfox_channels::telegram::client::edit_message(
                 &self.client,
                 &self.bot_token,
                 &self.chat_id,
                 mid,
+                text,
+                Some("HTML"),
             )
-            .await;
+            .await
+        }
+
+        async fn delete_message(&self, message_id: &str) {
+            if let Ok(mid) = message_id.parse::<i64>() {
+                let _ = savfox_channels::telegram::client::delete_message(
+                    &self.client,
+                    &self.bot_token,
+                    &self.chat_id,
+                    mid,
+                )
+                .await;
+            }
+        }
+
+        fn max_length(&self) -> usize {
+            4000
+        }
+
+        fn throttle_interval(&self) -> Duration {
+            Duration::from_millis(1500)
+        }
+
+        fn platform_tag(&self) -> &'static str {
+            "telegram"
         }
     }
 
-    fn max_length(&self) -> usize {
-        4000
-    }
-
-    fn throttle_interval(&self) -> Duration {
-        Duration::from_millis(1500)
-    }
-
-    fn platform_tag(&self) -> &'static str {
-        "telegram"
-    }
-}
-
-/// Discord streaming sink.
-pub(crate) struct DiscordSink {
-    client: reqwest::Client,
-    bot_token: String,
-    channel_id: String,
-    reply_to: Option<String>,
-}
-
-impl DiscordSink {
-    pub fn new(
+    /// Discord streaming sink.
+    pub(crate) struct DiscordSink {
         client: reqwest::Client,
         bot_token: String,
         channel_id: String,
         reply_to: Option<String>,
-    ) -> Self {
-        Self {
-            client,
-            bot_token,
-            channel_id,
-            reply_to,
-        }
     }
-}
 
-#[async_trait]
-impl StreamSink for DiscordSink {
-    async fn send_initial(&self, text: &str) -> Option<String> {
-        match savfox_channels::discord::client::send_message_returning_id(
-            &self.client,
-            &self.bot_token,
-            &self.channel_id,
-            text,
-            self.reply_to.as_deref(),
-        )
-        .await
-        {
-            Ok(mid) => mid,
-            Err(err) => {
-                warn!("[discord-stream] send failed: {err}");
-                None
+    impl DiscordSink {
+        pub(super) fn new(
+            client: reqwest::Client,
+            bot_token: String,
+            channel_id: String,
+            reply_to: Option<String>,
+        ) -> Self {
+            Self {
+                client,
+                bot_token,
+                channel_id,
+                reply_to,
             }
         }
     }
 
-    async fn edit_message(&self, message_id: &str, text: &str) -> anyhow::Result<()> {
-        savfox_channels::discord::client::edit_message(
-            &self.client,
-            &self.bot_token,
-            &self.channel_id,
-            message_id,
-            text,
-        )
-        .await
+    #[async_trait]
+    impl StreamSink for DiscordSink {
+        async fn send_initial(&self, text: &str) -> Option<String> {
+            match savfox_channels::discord::client::send_message_returning_id(
+                &self.client,
+                &self.bot_token,
+                &self.channel_id,
+                text,
+                self.reply_to.as_deref(),
+            )
+            .await
+            {
+                Ok(mid) => mid,
+                Err(err) => {
+                    warn!("[discord-stream] send failed: {err}");
+                    None
+                }
+            }
+        }
+
+        async fn edit_message(&self, message_id: &str, text: &str) -> anyhow::Result<()> {
+            savfox_channels::discord::client::edit_message(
+                &self.client,
+                &self.bot_token,
+                &self.channel_id,
+                message_id,
+                text,
+            )
+            .await
+        }
+
+        async fn delete_message(&self, message_id: &str) {
+            let _ = savfox_channels::discord::client::delete_message(
+                &self.client,
+                &self.bot_token,
+                &self.channel_id,
+                message_id,
+            )
+            .await;
+        }
+
+        fn max_length(&self) -> usize {
+            2000
+        }
+
+        fn throttle_interval(&self) -> Duration {
+            Duration::from_millis(1000)
+        }
+
+        fn platform_tag(&self) -> &'static str {
+            "discord"
+        }
     }
 
-    async fn delete_message(&self, message_id: &str) {
-        let _ = savfox_channels::discord::client::delete_message(
-            &self.client,
-            &self.bot_token,
-            &self.channel_id,
-            message_id,
-        )
-        .await;
-    }
-
-    fn max_length(&self) -> usize {
-        2000
-    }
-
-    fn throttle_interval(&self) -> Duration {
-        Duration::from_millis(1000)
-    }
-
-    fn platform_tag(&self) -> &'static str {
-        "discord"
-    }
-}
-
-/// Slack streaming sink.
-pub(crate) struct SlackSink {
-    client: reqwest::Client,
-    bot_token: String,
-    channel_id: String,
-    thread_ts: Option<String>,
-}
-
-impl SlackSink {
-    pub fn new(
+    /// Slack streaming sink.
+    pub(crate) struct SlackSink {
         client: reqwest::Client,
         bot_token: String,
         channel_id: String,
         thread_ts: Option<String>,
-    ) -> Self {
-        Self {
-            client,
-            bot_token,
-            channel_id,
-            thread_ts,
-        }
     }
-}
 
-#[async_trait]
-impl StreamSink for SlackSink {
-    async fn send_initial(&self, text: &str) -> Option<String> {
-        match savfox_channels::slack::client::send_message_returning_id(
-            &self.client,
-            &self.bot_token,
-            &self.channel_id,
-            text,
-            self.thread_ts.as_deref(),
-        )
-        .await
-        {
-            Ok(ts) => ts,
-            Err(err) => {
-                warn!("[slack-stream] send failed: {err}");
-                None
+    impl SlackSink {
+        pub(super) fn new(
+            client: reqwest::Client,
+            bot_token: String,
+            channel_id: String,
+            thread_ts: Option<String>,
+        ) -> Self {
+            Self {
+                client,
+                bot_token,
+                channel_id,
+                thread_ts,
             }
         }
     }
 
-    async fn edit_message(&self, ts: &str, text: &str) -> anyhow::Result<()> {
-        savfox_channels::slack::client::edit_message(
-            &self.client,
-            &self.bot_token,
-            &self.channel_id,
-            ts,
-            text,
-        )
-        .await
+    #[async_trait]
+    impl StreamSink for SlackSink {
+        async fn send_initial(&self, text: &str) -> Option<String> {
+            match savfox_channels::slack::client::send_message_returning_id(
+                &self.client,
+                &self.bot_token,
+                &self.channel_id,
+                text,
+                self.thread_ts.as_deref(),
+            )
+            .await
+            {
+                Ok(ts) => ts,
+                Err(err) => {
+                    warn!("[slack-stream] send failed: {err}");
+                    None
+                }
+            }
+        }
+
+        async fn edit_message(&self, ts: &str, text: &str) -> anyhow::Result<()> {
+            savfox_channels::slack::client::edit_message(
+                &self.client,
+                &self.bot_token,
+                &self.channel_id,
+                ts,
+                text,
+            )
+            .await
+        }
+
+        async fn delete_message(&self, ts: &str) {
+            let _ = savfox_channels::slack::client::delete_message(
+                &self.client,
+                &self.bot_token,
+                &self.channel_id,
+                ts,
+            )
+            .await;
+        }
+
+        fn max_length(&self) -> usize {
+            40000
+        }
+
+        fn throttle_interval(&self) -> Duration {
+            Duration::from_millis(1000)
+        }
+
+        fn platform_tag(&self) -> &'static str {
+            "slack"
+        }
     }
 
-    async fn delete_message(&self, ts: &str) {
-        let _ = savfox_channels::slack::client::delete_message(
-            &self.client,
-            &self.bot_token,
-            &self.channel_id,
-            ts,
-        )
-        .await;
-    }
-
-    fn max_length(&self) -> usize {
-        40000
-    }
-
-    fn throttle_interval(&self) -> Duration {
-        Duration::from_millis(1000)
-    }
-
-    fn platform_tag(&self) -> &'static str {
-        "slack"
-    }
-}
-
-/// Mattermost streaming sink.
-pub(crate) struct MattermostSink {
-    client: reqwest::Client,
-    server_url: String,
-    access_token: String,
-    channel_id: String,
-    root_id: Option<String>,
-}
-
-impl MattermostSink {
-    pub fn new(
+    /// Mattermost streaming sink.
+    pub(crate) struct MattermostSink {
         client: reqwest::Client,
         server_url: String,
         access_token: String,
         channel_id: String,
         root_id: Option<String>,
-    ) -> Self {
-        Self {
-            client,
-            server_url,
-            access_token,
-            channel_id,
-            root_id,
-        }
     }
-}
 
-#[async_trait]
-impl StreamSink for MattermostSink {
-    async fn send_initial(&self, text: &str) -> Option<String> {
-        match savfox_channels::mattermost::client::send_message_returning_id(
-            &self.client,
-            &self.server_url,
-            &self.access_token,
-            &self.channel_id,
-            text,
-            self.root_id.as_deref(),
-        )
-        .await
-        {
-            Ok(pid) => pid,
-            Err(err) => {
-                warn!("[mattermost-stream] send failed: {err}");
-                None
+    impl MattermostSink {
+        pub(super) fn new(
+            client: reqwest::Client,
+            server_url: String,
+            access_token: String,
+            channel_id: String,
+            root_id: Option<String>,
+        ) -> Self {
+            Self {
+                client,
+                server_url,
+                access_token,
+                channel_id,
+                root_id,
             }
         }
     }
 
-    async fn edit_message(&self, post_id: &str, text: &str) -> anyhow::Result<()> {
-        savfox_channels::mattermost::client::edit_message(
-            &self.client,
-            &self.server_url,
-            &self.access_token,
-            post_id,
-            text,
-        )
-        .await
+    #[async_trait]
+    impl StreamSink for MattermostSink {
+        async fn send_initial(&self, text: &str) -> Option<String> {
+            match savfox_channels::mattermost::client::send_message_returning_id(
+                &self.client,
+                &self.server_url,
+                &self.access_token,
+                &self.channel_id,
+                text,
+                self.root_id.as_deref(),
+            )
+            .await
+            {
+                Ok(pid) => pid,
+                Err(err) => {
+                    warn!("[mattermost-stream] send failed: {err}");
+                    None
+                }
+            }
+        }
+
+        async fn edit_message(&self, post_id: &str, text: &str) -> anyhow::Result<()> {
+            savfox_channels::mattermost::client::edit_message(
+                &self.client,
+                &self.server_url,
+                &self.access_token,
+                post_id,
+                text,
+            )
+            .await
+        }
+
+        async fn delete_message(&self, post_id: &str) {
+            let _ = savfox_channels::mattermost::client::delete_message(
+                &self.client,
+                &self.server_url,
+                &self.access_token,
+                post_id,
+            )
+            .await;
+        }
+
+        fn max_length(&self) -> usize {
+            16383
+        }
+
+        fn throttle_interval(&self) -> Duration {
+            Duration::from_millis(1000)
+        }
+
+        fn platform_tag(&self) -> &'static str {
+            "mattermost"
+        }
     }
 
-    async fn delete_message(&self, post_id: &str) {
-        let _ = savfox_channels::mattermost::client::delete_message(
-            &self.client,
-            &self.server_url,
-            &self.access_token,
-            post_id,
-        )
-        .await;
-    }
-
-    fn max_length(&self) -> usize {
-        16383
-    }
-
-    fn throttle_interval(&self) -> Duration {
-        Duration::from_millis(1000)
-    }
-
-    fn platform_tag(&self) -> &'static str {
-        "mattermost"
-    }
-}
-
-/// Feishu/Lark streaming sink.
-pub(crate) struct FeishuSink {
-    client: reqwest::Client,
-    base_url: String,
-    tenant_token: String,
-    receive_id: String,
-    receive_id_type: String,
-}
-
-impl FeishuSink {
-    pub fn new(
+    /// Feishu/Lark streaming sink.
+    pub(crate) struct FeishuSink {
         client: reqwest::Client,
         base_url: String,
         tenant_token: String,
         receive_id: String,
         receive_id_type: String,
-    ) -> Self {
-        Self {
-            client,
-            base_url,
-            tenant_token,
-            receive_id,
-            receive_id_type,
-        }
     }
-}
 
-#[async_trait]
-impl StreamSink for FeishuSink {
-    async fn send_initial(&self, text: &str) -> Option<String> {
-        match savfox_channels::feishu::client::send_message_returning_id(
-            &self.client,
-            &self.base_url,
-            &self.tenant_token,
-            &self.receive_id,
-            &self.receive_id_type,
-            text,
-        )
-        .await
-        {
-            Ok(mid) => mid,
-            Err(err) => {
-                warn!("[feishu-stream] send failed: {err}");
-                None
+    impl FeishuSink {
+        pub(super) fn new(
+            client: reqwest::Client,
+            base_url: String,
+            tenant_token: String,
+            receive_id: String,
+            receive_id_type: String,
+        ) -> Self {
+            Self {
+                client,
+                base_url,
+                tenant_token,
+                receive_id,
+                receive_id_type,
             }
         }
     }
 
-    async fn edit_message(&self, message_id: &str, text: &str) -> anyhow::Result<()> {
-        savfox_channels::feishu::client::edit_message(
-            &self.client,
-            &self.base_url,
-            &self.tenant_token,
-            message_id,
-            text,
-        )
-        .await
+    #[async_trait]
+    impl StreamSink for FeishuSink {
+        async fn send_initial(&self, text: &str) -> Option<String> {
+            match savfox_channels::feishu::client::send_message_returning_id(
+                &self.client,
+                &self.base_url,
+                &self.tenant_token,
+                &self.receive_id,
+                &self.receive_id_type,
+                text,
+            )
+            .await
+            {
+                Ok(mid) => mid,
+                Err(err) => {
+                    warn!("[feishu-stream] send failed: {err}");
+                    None
+                }
+            }
+        }
+
+        async fn edit_message(&self, message_id: &str, text: &str) -> anyhow::Result<()> {
+            savfox_channels::feishu::client::edit_message(
+                &self.client,
+                &self.base_url,
+                &self.tenant_token,
+                message_id,
+                text,
+            )
+            .await
+        }
+
+        async fn delete_message(&self, message_id: &str) {
+            let _ = savfox_channels::feishu::client::delete_message(
+                &self.client,
+                &self.base_url,
+                &self.tenant_token,
+                message_id,
+            )
+            .await;
+        }
+
+        fn max_length(&self) -> usize {
+            // Feishu text messages have no strict limit, but keep a reasonable cap.
+            30000
+        }
+
+        fn throttle_interval(&self) -> Duration {
+            Duration::from_millis(1000)
+        }
+
+        fn platform_tag(&self) -> &'static str {
+            "feishu"
+        }
     }
 
-    async fn delete_message(&self, message_id: &str) {
-        let _ = savfox_channels::feishu::client::delete_message(
-            &self.client,
-            &self.base_url,
-            &self.tenant_token,
-            message_id,
-        )
-        .await;
-    }
-
-    fn max_length(&self) -> usize {
-        // Feishu text messages have no strict limit, but keep a reasonable cap.
-        30000
-    }
-
-    fn throttle_interval(&self) -> Duration {
-        Duration::from_millis(1000)
-    }
-
-    fn platform_tag(&self) -> &'static str {
-        "feishu"
-    }
-}
-
-/// DingTalk streaming sink.
-///
-/// DingTalk does not support editing text messages after sending, so
-/// `edit_message` is implemented as "recall old message + send new message".
-pub(crate) struct DingtalkSink {
-    client: reqwest::Client,
-    openapi_host: String,
-    access_token: String,
-    robot_code: String,
-    target: DingtalkTarget,
-    /// Track the current processQueryKey so we can recall-and-resend.
-    current_key: tokio::sync::Mutex<Option<String>>,
-}
-
-pub(crate) enum DingtalkTarget {
-    Dm { user_id: String },
-    Group { conversation_id: String },
-}
-
-impl DingtalkSink {
-    pub fn new(
+    /// DingTalk streaming sink.
+    ///
+    /// DingTalk does not support editing text messages after sending, so
+    /// `edit_message` is implemented as "recall old message + send new message".
+    pub(crate) struct DingtalkSink {
         client: reqwest::Client,
         openapi_host: String,
         access_token: String,
         robot_code: String,
         target: DingtalkTarget,
-    ) -> Self {
-        Self {
-            client,
-            openapi_host,
-            access_token,
-            robot_code,
-            target,
-            current_key: tokio::sync::Mutex::new(None),
+        /// Track the current processQueryKey so we can recall-and-resend.
+        current_key: tokio::sync::Mutex<Option<String>>,
+    }
+
+    pub(crate) enum DingtalkTarget {
+        Dm { user_id: String },
+        Group { conversation_id: String },
+    }
+
+    impl DingtalkSink {
+        pub(super) fn new(
+            client: reqwest::Client,
+            openapi_host: String,
+            access_token: String,
+            robot_code: String,
+            target: DingtalkTarget,
+        ) -> Self {
+            Self {
+                client,
+                openapi_host,
+                access_token,
+                robot_code,
+                target,
+                current_key: tokio::sync::Mutex::new(None),
+            }
+        }
+
+        async fn send_text(&self, text: &str) -> Option<String> {
+            let result = match &self.target {
+                DingtalkTarget::Dm { user_id } => {
+                    savfox_channels::dingtalk::client::send_dm_message_returning_id(
+                        &self.client,
+                        &self.openapi_host,
+                        &self.access_token,
+                        &self.robot_code,
+                        user_id,
+                        text,
+                    )
+                    .await
+                }
+                DingtalkTarget::Group { conversation_id } => {
+                    savfox_channels::dingtalk::client::send_group_message_returning_id(
+                        &self.client,
+                        &self.openapi_host,
+                        &self.access_token,
+                        &self.robot_code,
+                        conversation_id,
+                        text,
+                    )
+                    .await
+                }
+            };
+            match result {
+                Ok(key) => key,
+                Err(err) => {
+                    warn!("[dingtalk-stream] send failed: {err}");
+                    None
+                }
+            }
+        }
+
+        async fn recall(&self, process_query_key: &str) {
+            let result = match &self.target {
+                DingtalkTarget::Dm { .. } => {
+                    savfox_channels::dingtalk::client::recall_dm_message(
+                        &self.client,
+                        &self.openapi_host,
+                        &self.access_token,
+                        &self.robot_code,
+                        process_query_key,
+                    )
+                    .await
+                }
+                DingtalkTarget::Group { conversation_id } => {
+                    savfox_channels::dingtalk::client::recall_group_message(
+                        &self.client,
+                        &self.openapi_host,
+                        &self.access_token,
+                        &self.robot_code,
+                        conversation_id,
+                        process_query_key,
+                    )
+                    .await
+                }
+            };
+            if let Err(err) = result {
+                warn!("[dingtalk-stream] recall failed: {err}");
+            }
         }
     }
 
-    async fn send_text(&self, text: &str) -> Option<String> {
-        let result = match &self.target {
-            DingtalkTarget::Dm { user_id } => {
-                savfox_channels::dingtalk::client::send_dm_message_returning_id(
-                    &self.client,
-                    &self.openapi_host,
-                    &self.access_token,
-                    &self.robot_code,
-                    user_id,
-                    text,
-                )
-                .await
-            }
-            DingtalkTarget::Group { conversation_id } => {
-                savfox_channels::dingtalk::client::send_group_message_returning_id(
-                    &self.client,
-                    &self.openapi_host,
-                    &self.access_token,
-                    &self.robot_code,
-                    conversation_id,
-                    text,
-                )
-                .await
-            }
-        };
-        match result {
-            Ok(key) => key,
-            Err(err) => {
-                warn!("[dingtalk-stream] send failed: {err}");
-                None
-            }
+    #[async_trait]
+    impl StreamSink for DingtalkSink {
+        async fn send_initial(&self, text: &str) -> Option<String> {
+            let key = self.send_text(text).await?;
+            *self.current_key.lock().await = Some(key.clone());
+            Some(key)
         }
-    }
 
-    async fn recall(&self, process_query_key: &str) {
-        let result = match &self.target {
-            DingtalkTarget::Dm { .. } => {
-                savfox_channels::dingtalk::client::recall_dm_message(
-                    &self.client,
-                    &self.openapi_host,
-                    &self.access_token,
-                    &self.robot_code,
-                    process_query_key,
-                )
+        async fn edit_message(&self, _message_id: &str, text: &str) -> anyhow::Result<()> {
+            let old_key = self.current_key.lock().await.clone();
+            let new_key = self
+                .send_text(text)
                 .await
+                .ok_or_else(|| anyhow::anyhow!("DingTalk replacement send failed"))?;
+            *self.current_key.lock().await = Some(new_key);
+            // Keep the old content visible until its replacement was accepted.
+            if let Some(old_key) = old_key {
+                self.recall(&old_key).await;
             }
-            DingtalkTarget::Group { conversation_id } => {
-                savfox_channels::dingtalk::client::recall_group_message(
-                    &self.client,
-                    &self.openapi_host,
-                    &self.access_token,
-                    &self.robot_code,
-                    conversation_id,
-                    process_query_key,
-                )
-                .await
-            }
-        };
-        if let Err(err) = result {
-            warn!("[dingtalk-stream] recall failed: {err}");
+            Ok(())
+        }
+
+        async fn delete_message(&self, message_id: &str) {
+            let current = self.current_key.lock().await.take();
+            self.recall(current.as_deref().unwrap_or(message_id)).await;
+        }
+
+        fn max_length(&self) -> usize {
+            20000
+        }
+
+        fn throttle_interval(&self) -> Duration {
+            // Longer throttle to avoid rate limits: each "edit" = recall + send = 2 API calls.
+            Duration::from_millis(5000)
+        }
+
+        fn platform_tag(&self) -> &'static str {
+            "dingtalk"
         }
     }
 }
-
-#[async_trait]
-impl StreamSink for DingtalkSink {
-    async fn send_initial(&self, text: &str) -> Option<String> {
-        let key = self.send_text(text).await?;
-        *self.current_key.lock().await = Some(key.clone());
-        Some(key)
-    }
-
-    async fn edit_message(&self, _message_id: &str, text: &str) -> anyhow::Result<()> {
-        let old_key = self.current_key.lock().await.clone();
-        let new_key = self
-            .send_text(text)
-            .await
-            .ok_or_else(|| anyhow::anyhow!("DingTalk replacement send failed"))?;
-        *self.current_key.lock().await = Some(new_key);
-        // Keep the old content visible until its replacement was accepted.
-        if let Some(old_key) = old_key {
-            self.recall(&old_key).await;
-        }
-        Ok(())
-    }
-
-    async fn delete_message(&self, message_id: &str) {
-        let current = self.current_key.lock().await.take();
-        self.recall(current.as_deref().unwrap_or(message_id)).await;
-    }
-
-    fn max_length(&self) -> usize {
-        20000
-    }
-
-    fn throttle_interval(&self) -> Duration {
-        // Longer throttle to avoid rate limits: each "edit" = recall + send = 2 API calls.
-        Duration::from_millis(5000)
-    }
-
-    fn platform_tag(&self) -> &'static str {
-        "dingtalk"
-    }
-}
+#[cfg(feature = "external-channels")]
+use external::*;
 
 // ── Sink factory ─────────────────────────────────────────────────────
 
@@ -825,12 +833,20 @@ pub(crate) async fn create_stream_sink(
     gw: &Arc<GatewayChannel>,
     ctx: Option<&StreamSinkContext<'_>>,
 ) -> Option<Box<dyn StreamSink>> {
-    let client = gw.http_client().clone();
+    #[cfg(not(feature = "external-channels"))]
+    {
+        let _ = (platform, channel_id, reply_target, gw, ctx);
+        None
+    }
+    #[cfg(feature = "external-channels")]
+    {
+        let client = gw.http_client().clone();
 
-    match platform {
-        "telegram" => {
-            let token =
-                if let Some(config_id) = ctx.and_then(|context| context.saved_channel_config_id) {
+        match platform {
+            "telegram" => {
+                let token = if let Some(config_id) =
+                    ctx.and_then(|context| context.saved_channel_config_id)
+                {
                     let saved = savfox_core::config::channel_store::get_channel_config(
                         &gw.config().savfox_home,
                         config_id,
@@ -842,16 +858,17 @@ pub(crate) async fn create_stream_sink(
                 } else {
                     gw.resolve_telegram_bot_token().await?
                 };
-            Some(Box::new(TelegramSink::new(
-                client,
-                token,
-                channel_id.to_owned(),
-                reply_target.map(ToOwned::to_owned),
-            )))
-        }
-        "discord" => {
-            let token =
-                if let Some(config_id) = ctx.and_then(|context| context.saved_channel_config_id) {
+                Some(Box::new(TelegramSink::new(
+                    client,
+                    token,
+                    channel_id.to_owned(),
+                    reply_target.map(ToOwned::to_owned),
+                )))
+            }
+            "discord" => {
+                let token = if let Some(config_id) =
+                    ctx.and_then(|context| context.saved_channel_config_id)
+                {
                     let saved = savfox_core::config::channel_store::get_channel_config(
                         &gw.config().savfox_home,
                         config_id,
@@ -863,37 +880,38 @@ pub(crate) async fn create_stream_sink(
                 } else {
                     gw.resolve_discord_bot_token().await?
                 };
-            Some(Box::new(DiscordSink::new(
-                client,
-                token,
-                channel_id.to_owned(),
-                reply_target.map(ToOwned::to_owned),
-            )))
-        }
-        "slack" => {
-            let token = gw.resolve_slack_bot_token().await?;
-            Some(Box::new(SlackSink::new(
-                client,
-                token,
-                channel_id.to_owned(),
-                reply_target.map(ToOwned::to_owned),
-            )))
-        }
-        "mattermost" => {
-            let (server, token) = gw.resolve_mattermost_config().await?;
-            Some(Box::new(MattermostSink::new(
-                client,
-                server,
-                token,
-                channel_id.to_owned(),
-                reply_target.map(ToOwned::to_owned),
-            )))
-        }
-        "feishu" | "lark" => {
-            // Feishu requires tenant token which may need runtime fetching.
-            // Instance-backed events must resolve the exact saved config ID.
-            let cfg =
-                if let Some(config_id) = ctx.and_then(|context| context.saved_channel_config_id) {
+                Some(Box::new(DiscordSink::new(
+                    client,
+                    token,
+                    channel_id.to_owned(),
+                    reply_target.map(ToOwned::to_owned),
+                )))
+            }
+            "slack" => {
+                let token = gw.resolve_slack_bot_token().await?;
+                Some(Box::new(SlackSink::new(
+                    client,
+                    token,
+                    channel_id.to_owned(),
+                    reply_target.map(ToOwned::to_owned),
+                )))
+            }
+            "mattermost" => {
+                let (server, token) = gw.resolve_mattermost_config().await?;
+                Some(Box::new(MattermostSink::new(
+                    client,
+                    server,
+                    token,
+                    channel_id.to_owned(),
+                    reply_target.map(ToOwned::to_owned),
+                )))
+            }
+            "feishu" | "lark" => {
+                // Feishu requires tenant token which may need runtime fetching.
+                // Instance-backed events must resolve the exact saved config ID.
+                let cfg = if let Some(config_id) =
+                    ctx.and_then(|context| context.saved_channel_config_id)
+                {
                     let saved = savfox_core::config::channel_store::get_channel_config(
                         &gw.config().savfox_home,
                         config_id,
@@ -917,116 +935,119 @@ pub(crate) async fn create_stream_sink(
                     .ok()??
                 };
 
-            // Try direct tenant token first, then fetch via app_id/app_secret.
-            let tenant_token = if let Some(t) = cfg
-                .app_access_token
-                .as_deref()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-            {
-                t.to_owned()
-            } else if let (Some(app_id), Some(app_secret)) = (
-                cfg.app_id
+                // Try direct tenant token first, then fetch via app_id/app_secret.
+                let tenant_token = if let Some(t) = cfg
+                    .app_access_token
                     .as_deref()
                     .map(str::trim)
-                    .filter(|v| !v.is_empty()),
-                cfg.app_secret
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty()),
-            ) {
-                crate::channel_runtime::feishu::fetch_feishu_tenant_access_token(
-                    &client,
-                    &cfg.base_url,
-                    app_id,
-                    app_secret,
-                )
-                .await
-                .ok()?
-            } else {
-                std::env::var("FEISHU_TENANT_ACCESS_TOKEN")
-                    .or_else(|_| std::env::var("FEISHU_APP_ACCESS_TOKEN"))
+                    .filter(|v| !v.is_empty())
+                {
+                    t.to_owned()
+                } else if let (Some(app_id), Some(app_secret)) = (
+                    cfg.app_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty()),
+                    cfg.app_secret
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty()),
+                ) {
+                    crate::channel_runtime::feishu::fetch_feishu_tenant_access_token(
+                        &client,
+                        &cfg.base_url,
+                        app_id,
+                        app_secret,
+                    )
+                    .await
                     .ok()?
-            };
+                } else {
+                    std::env::var("FEISHU_TENANT_ACCESS_TOKEN")
+                        .or_else(|_| std::env::var("FEISHU_APP_ACCESS_TOKEN"))
+                        .ok()?
+                };
 
-            let receive_id_type = savfox_channels::feishu::client::infer_receive_id_type(
-                channel_id,
-                &cfg.receive_id_type,
-            );
-            Some(Box::new(FeishuSink::new(
-                client,
-                cfg.base_url.clone(),
-                tenant_token,
-                channel_id.to_owned(),
-                receive_id_type,
-            )))
-        }
-        "dingtalk" => {
-            // DingTalk uses the Open API for send/recall. Requires client_id/client_secret
-            // from the channel config to obtain an access token.
-            let cfg = if let Some(config_id) =
-                ctx.and_then(|context| context.saved_channel_config_id)
-            {
-                let saved = savfox_core::config::channel_store::get_channel_config(
-                    &gw.config().savfox_home,
-                    config_id,
-                )
-                .await
-                .ok()??;
-                savfox_channels::dingtalk::DingtalkChannelConfig::from_channel_config(&saved)?
-            } else {
-                savfox_channels::dingtalk::load_dingtalk_channel_config(&gw.config().savfox_home)
+                let receive_id_type = savfox_channels::feishu::client::infer_receive_id_type(
+                    channel_id,
+                    &cfg.receive_id_type,
+                );
+                Some(Box::new(FeishuSink::new(
+                    client,
+                    cfg.base_url.clone(),
+                    tenant_token,
+                    channel_id.to_owned(),
+                    receive_id_type,
+                )))
+            }
+            "dingtalk" => {
+                // DingTalk uses the Open API for send/recall. Requires client_id/client_secret
+                // from the channel config to obtain an access token.
+                let cfg = if let Some(config_id) =
+                    ctx.and_then(|context| context.saved_channel_config_id)
+                {
+                    let saved = savfox_core::config::channel_store::get_channel_config(
+                        &gw.config().savfox_home,
+                        config_id,
+                    )
+                    .await
+                    .ok()??;
+                    savfox_channels::dingtalk::DingtalkChannelConfig::from_channel_config(&saved)?
+                } else {
+                    savfox_channels::dingtalk::load_dingtalk_channel_config(
+                        &gw.config().savfox_home,
+                    )
                     .await
                     .ok()??
-            };
-            let client_id = cfg
-                .client_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())?;
-            let client_secret = cfg
-                .client_secret
-                .as_deref()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())?;
+                };
+                let client_id = cfg
+                    .client_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())?;
+                let client_secret = cfg
+                    .client_secret
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())?;
 
-            let access_token = savfox_channels::dingtalk::client::fetch_access_token(
-                &client,
-                &cfg.openapi_host,
-                client_id,
-                client_secret,
-            )
-            .await
-            .ok()?;
+                let access_token = savfox_channels::dingtalk::client::fetch_access_token(
+                    &client,
+                    &cfg.openapi_host,
+                    client_id,
+                    client_secret,
+                )
+                .await
+                .ok()?;
 
-            // Determine target: DM (need user_id) or group (need conversation_id).
-            let chat_type = ctx.and_then(|c| c.chat_type);
-            let target = if let Some("dm" | "private" | "direct" | "single") = chat_type {
-                let user_id = ctx
-                    .and_then(|c| c.peer_id)
-                    .filter(|v| !v.trim().is_empty())?;
-                DingtalkTarget::Dm {
-                    user_id: user_id.to_owned(),
-                }
-            } else {
-                // Group chat or unknown — use conversation_id from thread_id.
-                let conversation_id = ctx
-                    .and_then(|c| c.thread_id)
-                    .filter(|v| !v.trim().is_empty())?;
-                DingtalkTarget::Group {
-                    conversation_id: conversation_id.to_owned(),
-                }
-            };
+                // Determine target: DM (need user_id) or group (need conversation_id).
+                let chat_type = ctx.and_then(|c| c.chat_type);
+                let target = if let Some("dm" | "private" | "direct" | "single") = chat_type {
+                    let user_id = ctx
+                        .and_then(|c| c.peer_id)
+                        .filter(|v| !v.trim().is_empty())?;
+                    DingtalkTarget::Dm {
+                        user_id: user_id.to_owned(),
+                    }
+                } else {
+                    // Group chat or unknown — use conversation_id from thread_id.
+                    let conversation_id = ctx
+                        .and_then(|c| c.thread_id)
+                        .filter(|v| !v.trim().is_empty())?;
+                    DingtalkTarget::Group {
+                        conversation_id: conversation_id.to_owned(),
+                    }
+                };
 
-            Some(Box::new(DingtalkSink::new(
-                client,
-                cfg.openapi_host.clone(),
-                access_token,
-                client_id.to_owned(),
-                target,
-            )))
+                Some(Box::new(DingtalkSink::new(
+                    client,
+                    cfg.openapi_host.clone(),
+                    access_token,
+                    client_id.to_owned(),
+                    target,
+                )))
+            }
+            _ => None,
         }
-        _ => None,
     }
 }
 
@@ -1040,6 +1061,7 @@ pub(crate) async fn send_status_message(sink: &dyn StreamSink) -> Option<String>
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[cfg(feature = "external-channels")]
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::{Mutex, Notify};
 
@@ -1303,6 +1325,7 @@ mod tests {
         assert_eq!(state.attempts.load(Ordering::SeqCst), 1);
     }
 
+    #[cfg(feature = "external-channels")]
     async fn response_server(status: &str, body: &str) -> (String, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
@@ -1342,6 +1365,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "external-channels")]
     async fn feishu_stream_edits_surface_http_and_business_rejections() {
         for (status, body) in [
             ("429 Too Many Requests", "{}"),
@@ -1378,6 +1402,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "external-channels")]
     async fn mattermost_stream_edit_surfaces_server_failure() {
         let (base_url, task) = response_server("503 Service Unavailable", "{}").await;
         let sink = MattermostSink::new(

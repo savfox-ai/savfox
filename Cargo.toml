@@ -1,4 +1,5 @@
 [workspace]
+exclude = ["artifacts/savfox-review/verify/pinned"]
 # Old web builds can leave ignored dist/ and target/ directories after the rename.
 members = [
     "crates/*",
@@ -67,7 +68,7 @@ savfox-skill-registry = { version = "0.3.1", path = "crates/skill-registry", def
 savfox-browser-automation = { version = "0.3.1", path = "crates/browser-automation", default-features = true }
 savfox-memory = { version = "0.3.1", path = "crates/memory", default-features = true }
 savfox-channel-contract = { version = "0.3.1", path = "crates/channel-contract" }
-savfox-channels = { version = "0.3.1", path = "crates/channels", default-features = true }
+savfox-channels = { version = "0.3.1", path = "crates/channels", default-features = false }
 app_test_support = { package = "savfox-app-server-test-support", version = "0.3.1", path = "crates/app-server/tests/common" }
 core_test_support = { package = "savfox-core-test-support", version = "0.3.1", path = "crates/core/tests/common" }
 exec_server_test_support = { package = "savfox-shell-exec-server-test-support", version = "0.3.1", path = "crates/shell-exec-server/tests/common" }
@@ -277,7 +278,6 @@ smallvec = "1"
 socket2 = "0.6"
 sqlx = { version = "0.9.0", default-features = false, features = [
     "runtime-tokio",
-    "tls-rustls-ring",
     "sqlite",
 ] }
 starlark = "0.14.3"
@@ -340,24 +340,24 @@ feishu-sdk = { version = "0.1.2", features = ["websocket"] }
 dingtalk-sdk = { version = "0.1.2", git = "https://github.com/palpo-im/dingtalk-sdk", rev = "14ba4f9d784e1dd2e8830108529a1c968be7f3b7" }
 
 # Use the same local Arkret SDK as Garth and the bridge runtime.
-arkret = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/sdk", default-features = false, features = [
+arkret = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/sdk", default-features = false, features = [
     "client",
     "tls-rustls",
     "mls",
     "signer",
 ] }
-arkret-canonical = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/canonical", default-features = false }
-arkret-schema = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/schema", default-features = false }
-arkret-crypto = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/crypto", default-features = false }
-arkret-models-collaboration = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/models-collaboration", default-features = false }
-arkret-models-kernel = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/models-kernel", default-features = false }
-arkret-models-crypto = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/models-crypto", default-features = false }
-arkret-signatures = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/signatures", default-features = false, features = ["collaboration"] }
-arkret-wire = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/wire", default-features = false }
-garth = { version = "0.3.0", path = "../../arkret-org/garth", default-features = false, features = ["native", "public-mls-history"] }
-arkret-bridge-runtime = { version = "0.3.0", path = "../../arkret-org/bridges/crates/runtime", default-features = false, features = ["edge", "managed-authoring", "web"] }
+arkret-canonical = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/canonical", default-features = false }
+arkret-schema = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/schema", default-features = false }
+arkret-crypto = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/crypto", default-features = false }
+arkret-models-collaboration = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/models-collaboration", default-features = false }
+arkret-models-kernel = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/models-kernel", default-features = false }
+arkret-models-crypto = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/models-crypto", default-features = false }
+arkret-signatures = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/signatures", default-features = false, features = ["collaboration"] }
+arkret-wire = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/wire", default-features = false }
+garth = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/garth", default-features = false, features = ["native", "public-mls-history"] }
+arkret-bridge-runtime = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/bridges/crates/runtime", default-features = false, features = ["edge", "managed-authoring", "web"] }
 
-arkret-test-kit = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/test-kit" }
+arkret-test-kit = { version = "0.3.0", path = "artifacts/savfox-review/verify/pinned/arkret-rust-sdk/crates/test-kit" }
 
 # Browser UI: use exact crates.io releases with checksums pinned in Cargo.lock.
 glory = { version = "=0.14.2", default-features = false, features = ["web", "ssr"] }

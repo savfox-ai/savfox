@@ -232,6 +232,49 @@ impl GatewayChannel {
         prompt: &str,
         model: &str,
         session_id: Option<&str>,
+        on_delta: F,
+        on_approval: Option<Box<dyn FnMut(ApprovalNotification) + Send>>,
+        concurrent_fork: bool,
+        security: Option<ResolvedExecutionSecurity>,
+        approval_scope: Option<ChannelApprovalScope>,
+        trusted_developer_context: Option<String>,
+        cancellation: Option<StreamCancellation>,
+    ) -> anyhow::Result<AgentInvocationResult>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.metrics.inc_agent_invocations();
+        let result = self
+            .run_agent_turn(
+                prompt,
+                model,
+                session_id,
+                on_delta,
+                on_approval,
+                concurrent_fork,
+                security,
+                approval_scope,
+                trusted_developer_context,
+                cancellation,
+            )
+            .await;
+        match &result {
+            Err(_) => self.metrics.inc_agent_invocations_failed(),
+            Ok(turn) => {
+                if let Some(usage) = &turn.last_token_usage {
+                    self.metrics
+                        .add_agent_tokens(usage.total_tokens.max(0) as u64);
+                }
+            }
+        }
+        result
+    }
+
+    async fn run_agent_turn<F>(
+        &self,
+        prompt: &str,
+        model: &str,
+        session_id: Option<&str>,
         mut on_delta: F,
         mut on_approval: Option<Box<dyn FnMut(ApprovalNotification) + Send>>,
         concurrent_fork: bool,
@@ -685,7 +728,8 @@ impl GatewayChannel {
                     Err(_) => {
                         // Timeout.
                         if waiting_for_approval {
-                            // The common error path interrupts this turn and revokes all its requests.
+                            // The common error path interrupts this turn and revokes all its
+                            // requests.
                             return Err(anyhow::anyhow!(
                                 "agent invocation timed out while waiting for approval"
                             ));

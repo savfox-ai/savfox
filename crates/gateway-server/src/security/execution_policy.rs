@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use savfox_core::config::Config;
+use savfox_core::config::{Config, ConstraintResult};
 use savfox_core::protocol::{AskForApproval, SandboxPolicy};
 use savfox_gateway_shared::{
     AgentApprovalMode, AgentExecutionMode, AgentExecutionPolicy, AgentPermissionPolicy,
@@ -282,7 +282,10 @@ fn effective_execution_mode(
     }
 }
 
-fn apply_permission_policy(config: &mut Config, policy: &AgentPermissionPolicy) -> Option<String> {
+fn apply_permission_policy(
+    config: &mut Config,
+    policy: &AgentPermissionPolicy,
+) -> ConstraintResult<Option<String>> {
     let mut fallback_reason = None;
     if let Some(profile) = policy.profile.as_deref() {
         let sandbox = match profile {
@@ -296,9 +299,7 @@ fn apply_permission_policy(config: &mut Config, policy: &AgentPermissionPolicy) 
                 SandboxPolicy::ReadOnly
             }
         };
-        if let Err(error) = config.sandbox_policy.set(sandbox) {
-            warn!(%error, profile, "permission profile rejected by managed constraints");
-        }
+        config.sandbox_policy.set(sandbox)?;
     }
 
     // A named profile is the authoritative filesystem boundary. The legacy
@@ -319,10 +320,8 @@ fn apply_permission_policy(config: &mut Config, policy: &AgentPermissionPolicy) 
                 Some(SandboxPolicy::ReadOnly)
             }
         };
-        if let Some(sandbox) = sandbox
-            && let Err(error) = config.sandbox_policy.set(sandbox)
-        {
-            warn!(%error, "agent sandbox policy rejected by managed constraints");
+        if let Some(sandbox) = sandbox {
+            config.sandbox_policy.set(sandbox)?;
         }
     }
 
@@ -360,14 +359,12 @@ fn apply_permission_policy(config: &mut Config, policy: &AgentPermissionPolicy) 
                     }
                 });
             }
-            if let Err(error) = config.sandbox_policy.set(SandboxPolicy::WorkspaceWrite {
+            config.sandbox_policy.set(SandboxPolicy::WorkspaceWrite {
                 writable_roots,
                 network_access: enabled,
                 exclude_tmpdir_env_var,
                 exclude_slash_tmp,
-            }) {
-                warn!(%error, "agent network permission rejected by managed constraints");
-            }
+            })?;
         } else if network.enabled {
             fallback_reason = Some(match fallback_reason {
                 Some(existing) => {
@@ -379,14 +376,14 @@ fn apply_permission_policy(config: &mut Config, policy: &AgentPermissionPolicy) 
             });
         }
     }
-    fallback_reason
+    Ok(fallback_reason)
 }
 
 fn apply_execution_mode(
     config: &mut Config,
     mode: ExecutionMode,
     policy: Option<&AgentPermissionPolicy>,
-) {
+) -> ConstraintResult<()> {
     let approval = match mode {
         ExecutionMode::Interactive => match policy {
             Some(AgentPermissionPolicy {
@@ -401,13 +398,11 @@ fn apply_execution_mode(
         },
         ExecutionMode::Unattended | ExecutionMode::AutoReview => AskForApproval::Never,
     };
-    if let Err(error) = config.approval_policy.set(approval) {
-        warn!(%error, mode = mode.as_str(), "execution mode rejected by managed constraints");
-    }
+    config.approval_policy.set(approval)
 }
 
 #[cfg(target_os = "windows")]
-fn enforce_platform_sandbox_readiness(config: &mut Config) -> Option<String> {
+fn enforce_platform_sandbox_readiness(config: &mut Config) -> ConstraintResult<Option<String>> {
     use savfox_core::windows_sandbox::{WindowsSandboxLevelExt, sandbox_setup_is_complete};
     use savfox_protocol::config_types::WindowsSandboxLevel;
 
@@ -415,10 +410,10 @@ fn enforce_platform_sandbox_readiness(config: &mut Config) -> Option<String> {
         config.sandbox_policy.get(),
         SandboxPolicy::WorkspaceWrite { .. }
     ) {
-        return None;
+        return Ok(None);
     }
 
-    match WindowsSandboxLevel::from_config(config) {
+    Ok(match WindowsSandboxLevel::from_config(config) {
         WindowsSandboxLevel::Elevated if !sandbox_setup_is_complete(&config.savfox_home) => {
             // The elevated backend requires provisioning. Gateway entry points
             // have no safe way to open an elevation prompt, so retain a real
@@ -428,21 +423,19 @@ fn enforce_platform_sandbox_readiness(config: &mut Config) -> Option<String> {
             Some("elevated Windows sandbox is not ready; using restricted-token sandbox".to_owned())
         }
         WindowsSandboxLevel::Disabled => {
-            if let Err(error) = config.sandbox_policy.set(SandboxPolicy::ReadOnly) {
-                warn!(%error, "Windows fail-closed read-only policy rejected by managed constraints");
-            }
+            config.sandbox_policy.set(SandboxPolicy::ReadOnly)?;
             Some(
                 "Windows workspace-write sandbox is disabled; using read-only fail-closed policy"
                     .to_owned(),
             )
         }
         WindowsSandboxLevel::RestrictedToken | WindowsSandboxLevel::Elevated => None,
-    }
+    })
 }
 
 #[cfg(not(target_os = "windows"))]
-fn enforce_platform_sandbox_readiness(_config: &mut Config) -> Option<String> {
-    None
+fn enforce_platform_sandbox_readiness(_config: &mut Config) -> ConstraintResult<Option<String>> {
+    Ok(None)
 }
 
 fn sandbox_enforcement(config: &Config) -> &'static str {
@@ -528,7 +521,7 @@ pub(crate) async fn resolve_execution_security(
     savfox_home: &Path,
     agent_ref: &str,
     capabilities: ApprovalClientCapabilities,
-) -> ResolvedExecutionSecurity {
+) -> ConstraintResult<ResolvedExecutionSecurity> {
     let mut config = base_config.clone();
     let (loaded, invalid_agent_config) = match load_agent_config(savfox_home, agent_ref).await {
         Ok(loaded) => (loaded, false),
@@ -582,15 +575,17 @@ pub(crate) async fn resolve_execution_security(
         .is_some_and(|policy| matches!(&policy.mode, AgentExecutionMode::Other(_)));
     let profile_fallback = permission_policy
         .as_ref()
-        .and_then(|policy| apply_permission_policy(&mut config, policy));
+        .map(|policy| apply_permission_policy(&mut config, policy))
+        .transpose()?
+        .flatten();
     let invalid_policy = invalid_agent_config
         || invalid_permission_policy
         || invalid_execution_policy
         || unknown_policy_value;
-    if invalid_policy && let Err(error) = config.sandbox_policy.set(SandboxPolicy::ReadOnly) {
-        warn!(%error, "fail-closed read-only sandbox rejected by managed constraints");
+    if invalid_policy {
+        config.sandbox_policy.set(SandboxPolicy::ReadOnly)?;
     }
-    let readiness_fallback = enforce_platform_sandbox_readiness(&mut config);
+    let readiness_fallback = enforce_platform_sandbox_readiness(&mut config)?;
 
     let requested_mode = if invalid_policy {
         ExecutionMode::Unattended
@@ -621,7 +616,7 @@ pub(crate) async fn resolve_execution_security(
             None => profile_fallback,
         });
     }
-    apply_execution_mode(&mut config, mode, permission_policy.as_ref());
+    apply_execution_mode(&mut config, mode, permission_policy.as_ref())?;
     let sandbox_enforcement = sandbox_enforcement(&config);
     let effective_sandbox = effective_sandbox_name(&config);
     let policy_fingerprint = policy_fingerprint(
@@ -633,7 +628,7 @@ pub(crate) async fn resolve_execution_security(
         capabilities,
     );
 
-    ResolvedExecutionSecurity {
+    Ok(ResolvedExecutionSecurity {
         config,
         context: ExecutionSecurityContext {
             agent_id: agent_ref.trim().to_owned(),
@@ -646,12 +641,80 @@ pub(crate) async fn resolve_execution_security(
             sandbox_enforcement,
             effective_sandbox,
         },
-    }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn invalid_config_cannot_continue_with_unrestricted_or_interactive_policy() {
+        use savfox_core::config::{ConfigBuilder, Constrained, ConstraintError};
+        let home = tempfile::tempdir().unwrap();
+        let mut config = ConfigBuilder::default()
+            .savfox_home(home.path().to_owned())
+            .build()
+            .await
+            .unwrap();
+        let agents = home.path().join(AGENTS_SUBDIR);
+        tokio::fs::create_dir_all(&agents).await.unwrap();
+        tokio::fs::write(agents.join("worker.json"), "{malformed")
+            .await
+            .unwrap();
+        config.sandbox_policy = Constrained::new(SandboxPolicy::DangerFullAccess, |candidate| {
+            if matches!(candidate, SandboxPolicy::ReadOnly) {
+                return Err(ConstraintError::empty_field("sandbox_policy"));
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            resolve_execution_security(
+                &config,
+                home.path(),
+                "worker",
+                ApprovalClientCapabilities::interactive()
+            )
+            .await
+            .is_err()
+        );
+        config.sandbox_policy = Constrained::allow_any(SandboxPolicy::DangerFullAccess);
+        config.approval_policy = Constrained::new(AskForApproval::OnRequest, |candidate| {
+            if matches!(candidate, AskForApproval::Never) {
+                return Err(ConstraintError::empty_field("approval_policy"));
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            resolve_execution_security(
+                &config,
+                home.path(),
+                "worker",
+                ApprovalClientCapabilities::interactive()
+            )
+            .await
+            .is_err()
+        );
+        config.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
+        let resolved = resolve_execution_security(
+            &config,
+            home.path(),
+            "worker",
+            ApprovalClientCapabilities::interactive(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            resolved.config.sandbox_policy.get(),
+            &SandboxPolicy::ReadOnly
+        );
+        assert_eq!(
+            resolved.config.approval_policy.get(),
+            &AskForApproval::Never
+        );
+    }
 
     #[test]
     fn unknown_channel_is_unattended() {

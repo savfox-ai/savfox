@@ -783,7 +783,8 @@ pub(crate) async fn handle_chat_send(
         agent,
         ApprovalClientCapabilities::interactive(),
     )
-    .await;
+    .await
+    .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
     config = execution_security.config.clone();
 
     if let Some(logical_session_id) = requested_session_id.as_deref()

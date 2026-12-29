@@ -217,6 +217,9 @@ pub(crate) async fn metrics_handler(depot: &mut Depot, res: &mut Response) {
         return;
     };
 
+    if let Ok(store) = depot.get_typed::<Arc<crate::session::SessionStore>>() {
+        metrics.set_session_count(store.session_count().await);
+    }
     res.render(Text::Json(metrics.to_json().to_string()));
 }
 

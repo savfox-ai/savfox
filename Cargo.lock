@@ -462,6 +462,7 @@ dependencies = [
  "serde-saphyr 1.3.0",
  "serde_json",
  "sha2 0.11.3",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -10209,6 +10210,7 @@ dependencies = [
  "rustls",
  "salvo 2.0.0-rc.4",
  "savfox-app-server-protocol",
+ "savfox-bootstrap",
  "savfox-browser-automation",
  "savfox-channels",
  "savfox-common",
@@ -11634,7 +11636,6 @@ dependencies = [
  "log",
  "memchr",
  "percent-encoding",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -11644,7 +11645,6 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "url",
- "webpki-roots 1.0.11",
 ]
 
 [[package]]

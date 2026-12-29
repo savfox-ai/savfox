@@ -581,7 +581,8 @@ pub(crate) async fn handle_security_policy_simulate(
         agent,
         ApprovalClientCapabilities::interactive(),
     )
-    .await;
+    .await
+    .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
     let simulation = savfox_core::simulate_exec_policy(&resolved.config, &argv)
         .await
         .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;

@@ -171,6 +171,16 @@ pub(crate) fn generate_chunk_id() -> String {
         .collect()
 }
 
+#[test]
+fn requests_with_large_timeout_are_capped() {
+    assert_eq!(
+        clamp_yield_time(MAX_YIELD_TIME_MS - 1),
+        MAX_YIELD_TIME_MS - 1
+    );
+    assert_eq!(clamp_yield_time(120_000), MAX_YIELD_TIME_MS);
+    assert_eq!(clamp_yield_time(u64::MAX), MAX_YIELD_TIME_MS);
+}
+
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
@@ -405,28 +415,16 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    #[ignore] // Ignored while we have a better way to test this.
-    async fn requests_with_large_timeout_are_capped() -> anyhow::Result<()> {
-        let (session, turn) = test_session_and_turn().await;
-
-        let result = exec_command(&session, &turn, "echo savfox", 120_000).await?;
-
-        assert!(result.process_id.is_some());
-        assert!(result.output.contains("savfox"));
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    #[ignore] // Ignored while we have a better way to test this.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn completed_commands_do_not_persist_sessions() -> anyhow::Result<()> {
+        skip_if_sandbox!(Ok(()));
         let (session, turn) = test_session_and_turn().await;
         let result = exec_command(&session, &turn, "echo savfox", 2_500).await?;
 
+        assert_eq!(result.exit_code, Some(0));
         assert!(
-            result.process_id.is_some(),
-            "completed command should report a process id"
+            result.process_id.is_none(),
+            "completed commands cannot accept stdin"
         );
         assert!(result.output.contains("savfox"));
 

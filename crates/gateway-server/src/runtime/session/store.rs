@@ -894,6 +894,15 @@ impl SessionStore {
         });
     }
 
+    pub(crate) async fn session_count(&self) -> u64 {
+        self.refresh_cache().await;
+        self.cache
+            .read()
+            .await
+            .as_ref()
+            .map_or(0, |cache| cache.entries.len() as u64)
+    }
+
     /// Get all sessions.
     pub async fn list(&self) -> Vec<SessionEntry> {
         self.refresh_cache().await;

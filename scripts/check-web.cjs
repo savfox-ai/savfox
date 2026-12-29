@@ -85,6 +85,7 @@ function fixture(method, params) {
       terminalAppend(params.kind === 'interrupt' ? 'Interrupted\n' : `Executed: ${params.text}\n`);
       return { written: true, metadata: terminalMetadata() };
     case 'agent.terminal.pty.close': terminalRunning = false; return { closed: true, metadata: terminalMetadata() };
+    case 'channels.list': return { channels: ['discord', 'arkret', 'matrix', 'whatsapp'].map(platform => ({ platform, configurable: true })) };
     case 'channels.config.list': return [channel];
     case 'channels.config.get': return { config: params.channel === channel.id ? channel : null };
     case 'channels.status': {
@@ -112,12 +113,6 @@ function fixture(method, params) {
     case 'channels.test': return { ok: true, message: 'Channel connection verified' };
     case 'channels.config.delete': return { deleted: true };
     case 'channels.matrix.invites': return { invites: [] };
-    case 'channels.nostr.profile.get': return { profile: { name: 'Fixture profile', public_key: 'npub-fixture' } };
-    case 'channels.nostr.relays.get': return { relays: ['wss://relay.example.org'] };
-    case 'channels.nostr.profile.set': return { status: 'saved' };
-    case 'channels.nostr.profile.import': return { status: 'imported' };
-    case 'channels.nostr.profile.export': return { profile: { name: 'Fixture profile', public_key: 'npub-fixture' } };
-    case 'channels.nostr.relays.set': return { status: 'saved', relays: params.relays };
     case 'config.get': return { config: structuredClone(fixtureConfig), revision: String(configVersion), removed_fields: [] };
     case 'config.set': { assert.equal(params.revision,String(configVersion)); fixtureConfig=structuredClone(params.config); configVersion++; return {status:'saved',config:structuredClone(fixtureConfig),revision:String(configVersion),restart_required:true}; }
     case 'config.export': return {content:JSON.stringify(fixtureConfig),redacted:true};
@@ -424,7 +419,7 @@ const server = http.createServer((request, response) => {
       assert.deepEqual(await refreshAll.boundingBox(), before, 'Hover must not move or resize the primary button');
     }
     report.checks.push('primary button hover retains identical geometry in both themes');
-    for (const route of ['/agents', '/agents/new', '/agents/browser-agent', '/agents/browser-agent/files', '/agents/browser-agent/tools', '/agents/browser-agent/skills', '/models', '/models/connect-provider', '/channels', '/channels/add', '/channels/edit/discord-test', '/channels/health/discord-test', '/channels/arkret', '/channels/whatsapp', '/channels/matrix', '/channels/nostr', '/cron', '/cron/new', '/config', '/config/gateway', '/config/execution', '/config/context', '/config/advanced', '/devices/connections', '/logs', '/usage', '/approvals', '/devices', '/devices/nodes/browser-node', '/config/diagnostics', '/skills', '/speech', '/speech/wake', '/devices/pair', '/config/interface', '/sessions?session_id=browser-session']) {
+    for (const route of ['/agents', '/agents/new', '/agents/browser-agent', '/agents/browser-agent/files', '/agents/browser-agent/tools', '/agents/browser-agent/skills', '/models', '/models/connect-provider', '/channels', '/channels/add', '/channels/edit/discord-test', '/channels/health/discord-test', '/channels/arkret', '/channels/whatsapp', '/channels/matrix', '/cron', '/cron/new', '/config', '/config/gateway', '/config/execution', '/config/context', '/config/advanced', '/devices/connections', '/logs', '/usage', '/approvals', '/devices', '/devices/nodes/browser-node', '/config/diagnostics', '/skills', '/speech', '/speech/wake', '/devices/pair', '/config/interface', '/sessions?session_id=browser-session']) {
       await page.goto(base + route);
       await page.locator('.top-header__health--ok').waitFor();
       await page.locator('.page-title').first().waitFor();

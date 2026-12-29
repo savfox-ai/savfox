@@ -1,266 +1,218 @@
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 
 use savfox_utils::home_dir::LOGS_SUBDIR;
 use tokio::fs::OpenOptions;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{RwLock, mpsc};
-use tracing::{debug, error, info};
+use tokio::sync::{mpsc, oneshot};
+use tracing::error;
 
 use super::audit_log::AuditEvent;
 
-pub struct AuditStore {
-    log_path: PathBuf,
-    enabled: Arc<RwLock<bool>>,
-    tx: mpsc::Sender<AuditEvent>,
+const CHANNEL_SIZE: usize = 1024;
+const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_BATCH: usize = 64;
+
+type Ack = oneshot::Sender<std::io::Result<()>>;
+
+enum Command {
+    Record(AuditEvent, Ack),
+    Shutdown(Ack),
 }
 
-const CHANNEL_SIZE: usize = 1024;
-const MAX_FILE_SIZE_MB: u64 = 100;
-
-impl AuditStore {
-    #[must_use]
-    pub fn new(savfox_home: &std::path::Path) -> Self {
-        let log_path = savfox_home.join(LOGS_SUBDIR).join("audit.log");
-        let (tx, rx) = mpsc::channel::<AuditEvent>(CHANNEL_SIZE);
-        let enabled = Arc::new(RwLock::new(true));
-
-        let store = Self {
-            log_path,
-            enabled: Arc::clone(&enabled),
-            tx,
-        };
-
-        tokio::spawn(Self::writer_task(
-            rx,
-            store.log_path.clone(),
-            Arc::clone(&enabled),
-        ));
-
-        store
-    }
-
-    #[must_use]
-    pub fn from_home(savfox_home: &std::path::Path) -> Self {
-        Self::new(savfox_home)
-    }
-
-    async fn writer_task(
-        mut rx: mpsc::Receiver<AuditEvent>,
-        log_path: PathBuf,
-        enabled: Arc<RwLock<bool>>,
-    ) {
-        let Some(parent) = log_path.parent() else {
-            error!(
-                "Audit log path has no parent directory: {}",
-                log_path.display()
-            );
-            return;
-        };
-        if let Err(e) = tokio::fs::create_dir_all(parent).await {
-            error!("Failed to create audit log directory: {}", e);
-            return;
-        }
-
-        info!("Audit store initialized: {}", log_path.display());
-
-        while let Some(event) = rx.recv().await {
-            let is_enabled = *enabled.read().await;
-            if !is_enabled {
-                continue;
-            }
-
-            let json = event.to_json();
-            if let Err(e) = Self::append_to_file(&log_path, &json).await {
-                error!("Failed to write audit event: {}", e);
-            }
-        }
-
-        debug!("Audit writer task stopped");
-    }
-
-    async fn append_to_file(path: &PathBuf, line: &str) -> std::io::Result<()> {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .await?;
-
-        file.write_all(line.as_bytes()).await?;
-        file.write_all(b"\n").await?;
-        file.flush().await?;
-        file.sync_data().await?;
-
-        Ok(())
-    }
-
-    pub async fn log(&self, event: AuditEvent) {
-        if self.tx.send(event).await.is_err() {
-            error!("Failed to send audit event to writer");
-        }
-    }
-
-    pub async fn set_enabled(&self, enabled: bool) {
-        let mut current = self.enabled.write().await;
-        *current = enabled;
-        info!(
-            "Audit logging {}",
-            if enabled { "enabled" } else { "disabled" }
-        );
-    }
-
-    pub async fn is_enabled(&self) -> bool {
-        *self.enabled.read().await
-    }
-
-    pub async fn rotate(&self) -> std::io::Result<()> {
-        if !self.log_path.exists() {
-            return Ok(());
-        }
-
-        let timestamp = arkret_canonical::Timestamp::now()
-            .utc_datetime()
-            .strftime("%Y%m%d_%H%M%S");
-        let rotated_path = self
-            .log_path
-            .with_file_name(format!("audit_{timestamp}.log"));
-
-        tokio::fs::rename(&self.log_path, &rotated_path).await?;
-        info!("Rotated audit log to {}", rotated_path.display());
-
-        Ok(())
-    }
-
-    pub async fn get_recent_events(&self, limit: usize) -> Vec<AuditEvent> {
-        if !self.log_path.exists() {
-            return Vec::new();
-        }
-
-        let content = match tokio::fs::read_to_string(&self.log_path).await {
-            Ok(c) => c,
-            Err(_) => return Vec::new(),
-        };
-
-        content
-            .lines()
-            .filter_map(|line| serde_json::from_str::<AuditEvent>(line).ok())
-            .rev()
-            .take(limit)
-            .collect()
-    }
-
-    pub async fn prune_old_logs(&self, days_to_keep: u32) -> std::io::Result<usize> {
-        let logs_dir = self
-            .log_path
-            .parent()
-            .ok_or_else(|| std::io::Error::other("audit log path has no parent directory"))?;
-        let mut entries = tokio::fs::read_dir(logs_dir).await?;
-        let mut pruned = 0;
-        let cutoff = arkret_canonical::Timestamp::now()
-            - jiff::SignedDuration::from_hours((days_to_keep as i64) * 24);
-
-        while let Some(entry) = entries.next_entry().await? {
-            let path = entry.path();
-            if path.extension().map(|e| e == "log").unwrap_or(false)
-                && let Ok(metadata) = entry.metadata().await
-                && let Ok(modified) = metadata.modified()
-            {
-                let Ok(modified) = jiff::Timestamp::try_from(modified) else {
-                    continue;
-                };
-                let modified = arkret_canonical::Timestamp::from_jiff(modified);
-                if modified < cutoff && path != self.log_path {
-                    tokio::fs::remove_file(&path).await?;
-                    pruned += 1;
-                }
-            }
-        }
-
-        if pruned > 0 {
-            info!("Pruned {} old audit log files", pruned);
-        }
-
-        Ok(pruned)
-    }
+fn unavailable() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::BrokenPipe,
+        "gateway audit writer unavailable",
+    )
 }
 
 #[derive(Clone)]
-pub struct AuditLogger {
-    store: Arc<AuditStore>,
+pub struct AuditStore {
+    tx: mpsc::Sender<Command>,
 }
 
-impl AuditLogger {
+impl AuditStore {
     #[must_use]
-    pub fn new(store: Arc<AuditStore>) -> Self {
-        Self { store }
+    pub fn new(home: &Path) -> Self {
+        let (tx, rx) = mpsc::channel(CHANNEL_SIZE);
+        tokio::spawn(Self::write_events(
+            rx,
+            home.join(LOGS_SUBDIR).join("audit.log"),
+            MAX_FILE_BYTES,
+        ));
+        Self { tx }
     }
 
-    pub async fn log(&self, event: AuditEvent) {
-        self.store.log(event).await;
+    async fn submit(&self, command: impl FnOnce(Ack) -> Command) -> std::io::Result<()> {
+        let (ack, done) = oneshot::channel();
+        self.tx
+            .send(command(ack))
+            .await
+            .map_err(|_| unavailable())?;
+        done.await.map_err(|_| unavailable())?
     }
 
-    pub async fn log_auth_success(&self, user_id: &str, method: &str) {
-        self.store
-            .log(AuditEvent::auth_success(user_id, method))
-            .await;
+    pub async fn log(&self, event: AuditEvent) -> std::io::Result<()> {
+        self.submit(|ack| Command::Record(event, ack)).await
     }
 
-    pub async fn log_auth_failure(&self, user_id: Option<&str>, method: &str, reason: &str) {
-        self.store
-            .log(AuditEvent::auth_failure(
-                user_id.map(|s| s.to_owned()),
-                method,
-                reason,
-            ))
-            .await;
+    pub async fn shutdown(&self) -> std::io::Result<()> {
+        self.submit(Command::Shutdown).await
     }
 
-    pub async fn log_command(
-        &self,
-        sender_id: &str,
-        channel: &str,
-        command: &str,
-        args: Option<&str>,
-    ) {
-        self.store
-            .log(AuditEvent::command_executed(
-                sender_id,
-                channel,
-                command,
-                args.map(|s| s.to_owned()),
-            ))
-            .await;
+    async fn write_events(mut rx: mpsc::Receiver<Command>, path: PathBuf, limit: u64) {
+        let mut batch = Vec::with_capacity(MAX_BATCH);
+        let mut events = Vec::with_capacity(MAX_BATCH);
+        let mut receipts = Vec::with_capacity(MAX_BATCH);
+        let mut shutdown = Vec::new();
+        let mut failed = false;
+        while rx.recv_many(&mut batch, MAX_BATCH).await > 0 {
+            for command in batch.drain(..) {
+                match command {
+                    Command::Record(event, ack) => {
+                        events.push(event);
+                        receipts.push(ack);
+                    }
+                    Command::Shutdown(ack) => {
+                        // Drain even messages admitted concurrently with shutdown.
+                        rx.close();
+                        shutdown.push(ack);
+                    }
+                }
+            }
+            if events.is_empty() {
+                continue;
+            }
+            let result = Self::append_batch(&path, &events, limit).await;
+            if let Err(error) = &result {
+                failed = true;
+                error!(%error, events = events.len(), "failed to persist gateway audit batch");
+            }
+            for ack in receipts.drain(..) {
+                let _ = ack.send(
+                    result
+                        .as_ref()
+                        .map(|_| ())
+                        .map_err(|e| std::io::Error::new(e.kind(), e.to_string())),
+                );
+            }
+            events.clear();
+        }
+        for ack in shutdown {
+            let _ = ack.send(if failed {
+                Err(std::io::Error::other("gateway audit persistence failed"))
+            } else {
+                Ok(())
+            });
+        }
     }
 
-    pub async fn log_tool_invocation(
-        &self,
-        tool_name: &str,
-        user_id: Option<&str>,
-        session_id: Option<&str>,
-        success: bool,
-    ) {
-        self.store
-            .log(AuditEvent::tool_invoked(
-                tool_name,
-                user_id.map(|s| s.to_owned()),
-                session_id.map(|s| s.to_owned()),
-                success,
-            ))
-            .await;
+    async fn append_batch(path: &Path, batch: &[AuditEvent], limit: u64) -> std::io::Result<()> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("missing audit directory"))?;
+        tokio::fs::create_dir_all(parent).await?;
+        let mut bytes = Vec::new();
+        for event in batch {
+            serde_json::to_writer(&mut bytes, event)?;
+            bytes.push(b'\n');
+        }
+        match tokio::fs::metadata(path).await {
+            Ok(meta) if meta.len() > 0 && meta.len().saturating_add(bytes.len() as u64) > limit => {
+                let rotated = parent.join(format!("audit_{}.log", uuid::Uuid::now_v7()));
+                tokio::fs::rename(path, rotated).await?;
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(path).await?;
+        file.write_all(&bytes).await?;
+        file.flush().await?;
+        file.sync_data().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shutdown_drains_admitted_records_across_batches_and_closes_all_senders() {
+        let home = tempfile::tempdir().unwrap();
+        let store = AuditStore::new(home.path());
+        let mut receipts = Vec::new();
+        for _ in 0..=MAX_BATCH {
+            let (ack, done) = oneshot::channel();
+            store
+                .tx
+                .try_send(Command::Record(
+                    AuditEvent::auth_success("operator", "bearer"),
+                    ack,
+                ))
+                .unwrap();
+            receipts.push(done);
+        }
+        store.clone().shutdown().await.unwrap();
+        let log = tokio::fs::read_to_string(home.path().join(LOGS_SUBDIR).join("audit.log"))
+            .await
+            .unwrap();
+        assert_eq!(log.lines().count(), receipts.len());
+        for receipt in receipts {
+            receipt.await.unwrap().unwrap();
+        }
+        assert!(
+            store
+                .log(AuditEvent::auth_success("operator", "bearer"))
+                .await
+                .is_err()
+        );
     }
 
-    pub async fn log_security_alert(
-        &self,
-        severity: super::audit_log::AuditSeverity,
-        message: &str,
-        details: std::collections::HashMap<String, String>,
-    ) {
-        self.store
-            .log(AuditEvent::security_alert(severity, message, details))
-            .await;
+    #[tokio::test]
+    async fn persistence_failure_reaches_request_and_shutdown() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = AuditStore::new(file.path());
+        assert!(
+            store
+                .log(AuditEvent::auth_success("operator", "bearer"))
+                .await
+                .is_err()
+        );
+        assert!(store.shutdown().await.is_err());
     }
 
-    pub async fn is_enabled(&self) -> bool {
-        self.store.is_enabled().await
+    #[tokio::test]
+    async fn rotation_preserves_every_record_and_unrelated_logs() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("audit.log");
+        let other = home.path().join("server.log");
+        tokio::fs::write(&other, "other").await.unwrap();
+        for count in [2, 1, 1] {
+            let events = (0..count)
+                .map(|_| AuditEvent::auth_success("operator", "bearer"))
+                .collect::<Vec<_>>();
+            AuditStore::append_batch(&path, &events, 1).await.unwrap();
+        }
+        let mut ids = std::collections::HashSet::new();
+        let mut files = tokio::fs::read_dir(home.path()).await.unwrap();
+        while let Some(entry) = files.next_entry().await.unwrap() {
+            if entry.path() == other {
+                continue;
+            }
+            for line in tokio::fs::read_to_string(entry.path())
+                .await
+                .unwrap()
+                .lines()
+            {
+                assert!(ids.insert(serde_json::from_str::<AuditEvent>(line).unwrap().id));
+            }
+        }
+        assert_eq!(ids.len(), 4);
+        assert_eq!(tokio::fs::read_to_string(other).await.unwrap(), "other");
     }
 }

@@ -31,6 +31,7 @@ mod invocation;
 ///
 /// Never acquire a higher-numbered lock while holding a lower-numbered one.
 pub(crate) struct GatewayChannel {
+    pub(crate) metrics: Arc<crate::otel::GatewayMetrics>,
     auth_manager: Arc<AuthManager>,
     session_manager: Arc<SessionManager>,
     session_store: Arc<SessionStore>,
@@ -66,6 +67,7 @@ pub(crate) struct RuntimeBridgeSecrets {
     pub(crate) webhook_secret: Option<String>,
 }
 
+#[cfg(feature = "external-channels")]
 pub(crate) struct ResolvedMatrixClient {
     pub(crate) client: matrix_bot_sdk::client::MatrixClient,
     pub(crate) access_token: String,
@@ -133,6 +135,7 @@ impl GatewayChannel {
         );
 
         Self {
+            metrics: Arc::new(crate::otel::GatewayMetrics::new()),
             auth_manager,
             session_manager,
             session_store: args.session_store,
@@ -235,7 +238,7 @@ impl GatewayChannel {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "external-channels"))]
 mod tests {
     use super::GatewayChannel;
     use crate::security::webhook::{

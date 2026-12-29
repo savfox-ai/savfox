@@ -168,7 +168,8 @@ async fn write_dead_letter(
     delivery_operation_id: &str,
 ) {
     let dir = policy_cfg.dead_letter_path(&gateway_channel.config().savfox_home);
-    if tokio::fs::create_dir_all(&dir).await.is_err() {
+    if let Err(error) = tokio::fs::create_dir_all(&dir).await {
+        tracing::warn!(%error, delivery_operation_id, "failed to create dead-letter directory");
         return;
     }
     let file_name = format!(
@@ -187,8 +188,8 @@ async fn write_dead_letter(
         "error": error,
         "text": text,
     });
-    if let Ok(serialized) = serde_json::to_vec_pretty(&payload) {
-        let _ = tokio::fs::write(dir.join(file_name), serialized).await;
+    if let Err(error) = tokio::fs::write(dir.join(file_name), payload.to_string()).await {
+        tracing::warn!(%error, delivery_operation_id, "failed to persist dead letter");
     }
 }
 
@@ -206,9 +207,11 @@ fn classify_attempt(
     timeout: Duration,
     result: Result<anyhow::Result<()>, tokio::time::error::Elapsed>,
 ) -> Attempt {
+    #[cfg(feature = "external-channels")]
     use savfox_channels::telegram::client::DeliveryUnknown;
     match result {
         Ok(Ok(())) => Attempt::Delivered,
+        #[cfg(feature = "external-channels")]
         Ok(Err(err)) if err.is::<DeliveryUnknown>() => Attempt::Unknown(err),
         #[cfg(feature = "arkret")]
         Ok(Err(err)) if err.is::<crate::channel_runtime::arkret::QueuedReply>() => {
@@ -219,6 +222,7 @@ fn classify_attempt(
             "Arkret delivery timed out with unknown admission; do not author a second Event"
         )),
         Ok(Err(err)) => Attempt::Failed(err),
+        #[cfg(feature = "external-channels")]
         Err(_) if channel.starts_with("telegram:") => {
             Attempt::Unknown(DeliveryUnknown::TimedOut.into())
         }
@@ -439,6 +443,7 @@ pub(super) async fn send_with_retry(
             )
             .await?;
         }
+        gateway_channel.metrics.inc_channel_messages_out();
         return Ok(());
     }
 
@@ -541,11 +546,13 @@ pub(super) async fn send_with_retry(
         }
     }
 
+    gateway_channel.metrics.inc_channel_messages_out();
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "external-channels")]
     use savfox_channels::telegram::client::DeliveryUnknown;
 
     use super::{Attempt, Duration, classify_attempt};
@@ -752,6 +759,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "external-channels")]
     async fn telegram_deadline_and_interrupted_receipts_bypass_retries_and_replay() {
         let timeout = Duration::from_millis(1);
         let expired = || tokio::time::timeout(timeout, std::future::pending());

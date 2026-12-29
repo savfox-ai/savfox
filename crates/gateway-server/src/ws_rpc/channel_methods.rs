@@ -14,11 +14,11 @@ use crate::session_bridge::GatewayChannel;
 
 macro_rules! channel_methods {
     (($params:ident, $channel:ident, $store:ident)
-     $( $name:literal $scope:ident $handler:ident($($arg:ident),*) $request:tt => $result:tt; )+) => {
+     $( $(#[$attr:meta])* $name:literal $scope:ident $handler:ident($($arg:ident),*) $request:tt => $result:tt; )+) => {
         #[deny(unreachable_patterns)]
         pub(crate) fn scope(name: &str) -> Option<Scope> {
             match name.strip_prefix("channels.")? {
-                $($name => Some(Scope::$scope),)+
+                $($(#[$attr])* $name => Some(Scope::$scope),)+
                 _ => None,
             }
         }
@@ -30,7 +30,7 @@ macro_rules! channel_methods {
             $store: &'a Arc<SessionStore>,
         ) -> Option<BoxFuture<'a, RpcResult>> {
             match name.strip_prefix("channels.")? {
-                $($name => Some(Box::pin($handler($($arg),*))),)+
+                $($(#[$attr])* $name => Some(Box::pin($handler($($arg),*))),)+
                 _ => None,
             }
         }
@@ -38,7 +38,7 @@ macro_rules! channel_methods {
         #[cfg(test)]
         fn examples() -> Vec<(Value, Scope, Value)> {
             use serde_json::json;
-            vec![$((
+            vec![$($(#[$attr])* (
                 json!({"jsonrpc":"2.0","id":1,"method":concat!("channels.",$name),"params":$request}),
                 Scope::$scope,
                 json!({"jsonrpc":"2.0","id":1,"result":$result}),
@@ -59,38 +59,35 @@ channel_methods! {
         {"platform":"matrix","id":"matrix-main"} => {"platform":"matrix","status":"stopped"};
     "test" Write handle_channels_test(params, channel)
         {"platform":"matrix","id":"matrix-main"} => {"platform":"matrix","ok":true};
+#[cfg(feature = "arkret")]
     "arkret.inspect" Write handle_channels_arkret_inspect(params, channel)
         {"id":"arkret-main"} => {"platform":"arkret","instance_id":"arkret-main"};
+#[cfg(feature = "arkret")]
     "arkret.runtime_enrollment" Write handle_channels_arkret_runtime_enrollment(params, channel)
         {"config":{},"account_id":"main"} => {"ok":true,"agent_runtime_key_claim":{}};
+#[cfg(feature = "arkret")]
     "arkret.verify_runtime_self" Write handle_channels_arkret_verify_runtime_self(params, channel)
         {"config":{},"account_id":"main"} => {"ok":true,"ready":false};
+#[cfg(feature = "arkret")]
     "arkret.generate_runtime_key_ref" Write handle_channels_arkret_generate_runtime_key_ref(params, channel)
         {"account_id":"main"} => {"ok":true,"key_ref":{}};
+#[cfg(feature = "arkret")]
     "arkret.unbind" Write handle_channels_arkret_unbind(params, channel)
         {"channel":"arkret-main"} => {"ok":true,"unbound":false};
+#[cfg(feature = "external-channels")]
     "matrix.invites" Write handle_channels_matrix_invites(params, channel)
         {"config_id":"matrix-main"} => {"invites":[]};
+#[cfg(feature = "external-channels")]
     "matrix.invite.accept" Write handle_channels_matrix_invite_accept(params, channel)
         {"config_id":"matrix-main","room_id":"!a:example.org"} => {"status":"accepted"};
+#[cfg(feature = "external-channels")]
     "matrix.invite.reject" Write handle_channels_matrix_invite_reject(params, channel)
         {"config_id":"matrix-main","room_id":"!a:example.org"} => {"status":"rejected"};
+#[cfg(feature = "external-channels")]
     "matrix.invite.dismiss" Write handle_channels_matrix_invite_dismiss(params, channel)
         {"config_id":"matrix-main","room_id":"!a:example.org"} => {"status":"dismissed"};
     "account.update" Write handle_channels_account_update(params, channel)
         {"platform":"matrix","account":"main","enabled":true} => {"status":"updated"};
-    "nostr.profile.get" Admin handle_channels_nostr_profile_get(channel)
-        {} => {"profile":{}};
-    "nostr.profile.set" Admin handle_channels_nostr_profile_set(params, channel)
-        {"profile":{}} => {"status":"saved","profile":{}};
-    "nostr.profile.import" Admin handle_channels_nostr_profile_import(params, channel)
-        {"public_key":"example"} => {"status":"imported","profile":{}};
-    "nostr.profile.export" Admin handle_channels_nostr_profile_export(channel)
-        {} => {"status":"exported","profile":{}};
-    "nostr.relays.get" Write handle_channels_nostr_relays_get(channel)
-        {} => {"relays":[]};
-    "nostr.relays.set" Write handle_channels_nostr_relays_set(params, channel)
-        {"relays":[]} => {"status":"saved","relays":[]};
     "config.list" Admin handle_channels_config_list(channel)
         {} => [];
     "config.get" Admin handle_channels_config_get(params, channel)
@@ -124,6 +121,14 @@ mod tests {
                 .unwrap();
             }
         }
+        assert_eq!(
+            scope("channels.matrix.invites").is_some(),
+            cfg!(feature = "external-channels")
+        );
+        assert_eq!(
+            scope("channels.arkret.inspect").is_some(),
+            cfg!(feature = "arkret")
+        );
         assert!(scope("channels.unknown").is_none());
     }
 }

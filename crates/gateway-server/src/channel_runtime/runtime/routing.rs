@@ -48,7 +48,7 @@ pub(crate) struct StartThreadMeta {
     #[cfg(feature = "arkret")]
     pub remote_stream_ref: Option<arkret::StreamRef>,
     #[cfg(feature = "arkret")]
-    pub arkret_history: Option<crate::channel_runtime::arkret::GrantedHistory>,
+    pub arkret_history: Option<std::sync::Arc<crate::channel_runtime::arkret::HistoryRequest>>,
     pub remote_event_id: Option<String>,
     pub remote_agent_did: Option<String>,
     pub delivery_mode: Option<String>,
@@ -616,6 +616,7 @@ async fn load_saved_channel_config(
         };
     }
 
+    #[cfg(feature = "external-channels")]
     if platform.eq_ignore_ascii_case("matrix")
         && let Ok(Some(matrix_config)) =
             savfox_channels::matrix::resolve_matrix_outbound_config(&savfox_home, channel_id).await

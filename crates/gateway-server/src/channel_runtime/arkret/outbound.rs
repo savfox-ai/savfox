@@ -295,7 +295,7 @@ pub(crate) async fn send_to_arkret_account(
     let outbound =
         OutboundEngine::new(outbound_store, garth::SystemClock).with_readback_on_uncertainty();
     persist_signed_reply(outbound.store().clone(), queued, sidecar_exchange.is_some()).await?;
-    async {
+    let committed = async {
         let options = arkret::http_client::ClientRequestOptions::default();
         loop {
             let client = service.current().await?;
@@ -342,7 +342,30 @@ pub(crate) async fn send_to_arkret_account(
         }
     }
     .await
-    .context(QueuedReply)
+    .context(QueuedReply)?;
+    // Never turn a post-commit cache failure into a second submission.
+    if !conversation.private_exchange {
+        let remember = async {
+            if crypto_store.may_share_conversation_history(realm_id)? {
+                delivery_store
+                    .hydrate_event(
+                        conversation,
+                        crate::arkret_delivery::RemoteContextEvent {
+                            event_id: committed.clone(),
+                            sender_did: account.principal_id.clone(),
+                            sender_kind: "agent".to_owned(),
+                            received_at: arkret_canonical::Timestamp::now(),
+                        },
+                    )
+                    .await?;
+            }
+            anyhow::Ok(())
+        };
+        if let Err(error) = remember.await {
+            warn!(%error, "failed to record committed Arkret reply in shared history");
+        }
+    }
+    Ok(committed)
 }
 
 async fn persist_signed_reply(

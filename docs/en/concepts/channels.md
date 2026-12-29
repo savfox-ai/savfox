@@ -95,8 +95,6 @@ When a webhook arrives, the channel parses it into one of these actions:
 | Zalo        | `/webhooks/zalo`         | Signature verification   |
 | WhatsApp    | `/webhooks/whatsapp`     | Signature verification   |
 | Signal      | `/webhooks/signal`       | Local channel             |
-| Nostr       | `/webhooks/nostr`        | NIP-based                |
-| Twitch      | `/webhooks/twitch`       | Signature verification   |
 
 ## Rich messages
 

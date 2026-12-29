@@ -17,7 +17,6 @@ use crate::chat_session::{
 };
 use crate::config::GatewayConfig;
 use crate::cron_service::CronService;
-use crate::otel::{self, GatewayMetrics};
 use crate::plugin::{self, PluginState};
 use crate::routing::{openai, openresponses};
 use crate::session::{GatewaySessionManager, SessionStore, build_history_payload};
@@ -25,7 +24,7 @@ use crate::session_bridge::GatewayChannel;
 use crate::skills_api::{self, SkillsApiState};
 use crate::ws::ws_handler;
 use crate::{
-    channels, exec_approval, hooks, log_store, pairing_store, routing, static_assets, webchat,
+    channels, exec_approval, hooks, log_store, otel, pairing_store, routing, static_assets, webchat,
 };
 
 #[derive(Debug, Clone)]
@@ -364,7 +363,27 @@ async fn bearer_auth_hoop(
     }
     // Unix-socket clients (or anything we cannot classify by IP) skip only
     // rate limiting. They still pass through authentication below.
-    match authenticate_with_info(req, depot, res).await {
+    let authenticated = authenticate_with_info(req, depot, res).await;
+    if let Ok(audit) = depot.get_typed::<crate::audit::AuditStore>() {
+        let event = match &authenticated {
+            Some(info) => crate::audit::AuditEvent::auth_success(&info.label, "bearer"),
+            None => {
+                crate::audit::AuditEvent::auth_failure(None, "bearer", "missing or invalid token")
+            }
+        };
+        if let Err(error) = audit.log(event).await {
+            tracing::error!(%error, "could not record gateway authentication");
+            if authenticated.is_some() {
+                res.status_code(StatusCode::SERVICE_UNAVAILABLE);
+                res.render(Text::Json(
+                    json!({"error": "audit unavailable"}).to_string(),
+                ));
+                ctrl.skip_rest();
+                return;
+            }
+        }
+    }
+    match authenticated {
         Some(info) => {
             let required = required_http_authorization(req.method().as_str(), path);
             if !has_http_authorization(&info, required) {
@@ -507,6 +526,7 @@ async fn get_agent_run(run_id: &str) -> Option<AgentRunRecord> {
 }
 
 /// Build the Salvo router with all gateway endpoints.
+#[cfg(test)]
 pub(crate) fn build_router(
     auth: Arc<GatewayAuth>,
     session_mgr: Arc<GatewaySessionManager>,
@@ -516,9 +536,31 @@ pub(crate) fn build_router(
     cron_service: Arc<CronService>,
     savfox_home: PathBuf,
 ) -> Router {
+    build_router_with_audit(
+        auth,
+        session_mgr,
+        channel,
+        config,
+        session_store,
+        cron_service,
+        savfox_home,
+    )
+    .0
+}
+
+fn build_router_with_audit(
+    auth: Arc<GatewayAuth>,
+    session_mgr: Arc<GatewaySessionManager>,
+    channel: Arc<GatewayChannel>,
+    config: &GatewayConfig,
+    session_store: Arc<SessionStore>,
+    cron_service: Arc<CronService>,
+    savfox_home: PathBuf,
+) -> (Router, crate::audit::AuditStore) {
+    let audit = crate::audit::AuditStore::new(&savfox_home);
     let gateway_config = Arc::new(config.clone());
     let skills_state = Arc::new(SkillsApiState::new(&savfox_home));
-    let metrics = Arc::new(GatewayMetrics::new());
+    let metrics = Arc::clone(&channel.metrics);
 
     let state_router = Router::new()
         .hoop(affix_state::inject(auth))
@@ -529,6 +571,7 @@ pub(crate) fn build_router(
         .hoop(affix_state::inject(cron_service))
         .hoop(affix_state::inject(skills_state))
         .hoop(affix_state::inject(metrics))
+        .hoop(affix_state::inject(audit.clone()))
         // Global Bearer-auth hoop. The hoop itself decides per-path whether
         // to require the Authorization header (see `is_protected_api_path`)
         // or pass through (see `is_public_anonymous_path`). This protects
@@ -542,38 +585,42 @@ pub(crate) fn build_router(
             .push(Router::with_path("ws").goal(ws_handler)),
     );
 
-    // Webhook endpoints for chat platform channels.
-    let webhook_router = Router::with_path("webhooks")
-        .hoop(channels::webhook_ingress_guard)
-        .push(Router::with_path("discord").post(channels::discord::webhook_handler))
-        .push(Router::with_path("dingtalk").post(channels::dingtalk::webhook_handler))
-        .push(Router::with_path("telegram").post(channels::telegram::webhook_handler))
-        .push(Router::with_path("slack").post(channels::slack::webhook_handler))
-        .push(Router::with_path("matrix").post(channels::matrix::webhook_handler))
-        .push(Router::with_path("msteams").post(channels::msteams::webhook_handler))
-        .push(Router::with_path("mattermost").post(channels::mattermost::webhook_handler))
-        .push(Router::with_path("googlechat").post(channels::googlechat::webhook_handler))
-        .push(Router::with_path("line").post(channels::line::webhook_handler))
-        .push(Router::with_path("feishu").post(channels::feishu::webhook_handler))
-        .push(Router::with_path("irc").post(channels::irc::webhook_handler))
-        .push(Router::with_path("webhook").post(channels::webhook::webhook_handler))
-        .push(Router::with_path("whatsapp").get(channels::whatsapp::webhook_verification_handler))
-        .push(Router::with_path("whatsapp").post(channels::whatsapp::webhook_handler))
-        .push(Router::with_path("qq").post(channels::qq::webhook_handler))
-        .push(Router::with_path("wechat").post(channels::wechat::webhook_handler))
-        .push(Router::with_path("signal").post(channels::signal::webhook_handler))
-        .push(Router::with_path("zalo").post(channels::zalo::webhook_handler));
+    #[cfg(feature = "external-channels")]
+    {
+        // Webhook endpoints for chat platform channels.
+        let webhook_router = Router::with_path("webhooks")
+            .hoop(channels::webhook_ingress_guard)
+            .push(Router::with_path("discord").post(channels::discord::webhook_handler))
+            .push(Router::with_path("dingtalk").post(channels::dingtalk::webhook_handler))
+            .push(Router::with_path("telegram").post(channels::telegram::webhook_handler))
+            .push(Router::with_path("slack").post(channels::slack::webhook_handler))
+            .push(Router::with_path("matrix").post(channels::matrix::webhook_handler))
+            .push(Router::with_path("msteams").post(channels::msteams::webhook_handler))
+            .push(Router::with_path("mattermost").post(channels::mattermost::webhook_handler))
+            .push(Router::with_path("googlechat").post(channels::googlechat::webhook_handler))
+            .push(Router::with_path("line").post(channels::line::webhook_handler))
+            .push(Router::with_path("feishu").post(channels::feishu::webhook_handler))
+            .push(Router::with_path("irc").post(channels::irc::webhook_handler))
+            .push(Router::with_path("webhook").post(channels::webhook::webhook_handler))
+            .push(
+                Router::with_path("whatsapp").get(channels::whatsapp::webhook_verification_handler),
+            )
+            .push(Router::with_path("whatsapp").post(channels::whatsapp::webhook_handler))
+            .push(Router::with_path("qq").post(channels::qq::webhook_handler))
+            .push(Router::with_path("wechat").post(channels::wechat::webhook_handler))
+            .push(Router::with_path("signal").post(channels::signal::webhook_handler))
+            .push(Router::with_path("zalo").post(channels::zalo::webhook_handler));
 
-    router = router.push(webhook_router);
+        router = router.push(webhook_router);
 
-    // Discord OAuth2 callback endpoint.
-    router = router.push(
-        Router::with_path("_discord/callback").get(channels::discord::oauth_callback_handler),
-    );
+        // Discord OAuth2 callback endpoint.
+        router = router.push(
+            Router::with_path("_discord/callback").get(channels::discord::oauth_callback_handler),
+        );
 
-    router = router.push(channels::matrix::matrix_appservice_router());
-    router = router.push(channels::matrix::appservice_router());
-
+        router = router.push(channels::matrix::matrix_appservice_router());
+        router = router.push(channels::matrix::appservice_router());
+    }
     #[cfg(feature = "arkret")]
     {
         router = router.push(channels::arkret_applet::arkret_service_router());
@@ -588,7 +635,7 @@ pub(crate) fn build_router(
     router = router.push(Router::with_path("{**rest}").get(static_assets::spa_handler));
     router = router.push(Router::with_path("").get(static_assets::spa_handler));
 
-    router
+    (router, audit)
 }
 
 /// Start the Salvo server.
@@ -614,7 +661,7 @@ pub(crate) async fn start_server(
     salvo::http::request::set_global_secure_max_size(MAX_HTTP_BODY_SIZE);
 
     let claude_runtime = channel.claude_runtime.clone();
-    let router = build_router(
+    let (router, audit) = build_router_with_audit(
         auth,
         session_mgr,
         channel,
@@ -659,8 +706,7 @@ pub(crate) async fn start_server(
     });
     server.serve(router).await;
     claude_runtime.shutdown().await;
-
-    Ok(())
+    audit.shutdown().await
 }
 
 /// `GET /health`  - Simple health check.
@@ -876,30 +922,31 @@ async fn channels_handler(depot: &mut Depot, res: &mut Response) {
     };
 
     let runtime = channel.runtime_channel_secrets().await;
-    let body = json!({
-        "channels": [
-            {
-                "id": "discord",
-                "status": if runtime.discord_bot_token.is_some() || std::env::var("DISCORD_BOT_TOKEN").is_ok() { "configured" } else { "missing_credentials" }
-            },
-            { "id": "dingtalk", "status": "available" },
-            {
-                "id": "telegram",
-                "status": if runtime.telegram_bot_token.is_some() || std::env::var("TELEGRAM_BOT_TOKEN").is_ok() { "configured" } else { "missing_credentials" }
-            },
-            {
-                "id": "slack",
-                "status": if runtime.slack_bot_token.is_some() || std::env::var("SLACK_BOT_TOKEN").is_ok() { "configured" } else { "missing_credentials" }
-            },
-            { "id": "matrix", "status": "available" },
-            { "id": "mattermost", "status": "available" },
-            { "id": "googlechat", "status": "available" },
-            { "id": "line", "status": "available" },
-            { "id": "feishu", "status": "available" },
-            { "id": "irc", "status": "available" },
-            { "id": "webhook", "status": "available" }
-        ]
-    });
+    let channels = channels::catalog()
+        .map(|spec| {
+            let credentials = match spec.platform {
+                "discord" => Some(
+                    runtime.discord_bot_token.is_some()
+                        || std::env::var("DISCORD_BOT_TOKEN").is_ok(),
+                ),
+                "telegram" => Some(
+                    runtime.telegram_bot_token.is_some()
+                        || std::env::var("TELEGRAM_BOT_TOKEN").is_ok(),
+                ),
+                "slack" => Some(
+                    runtime.slack_bot_token.is_some() || std::env::var("SLACK_BOT_TOKEN").is_ok(),
+                ),
+                _ => None,
+            };
+            let status = match credentials {
+                Some(true) => "configured",
+                Some(false) => "missing_credentials",
+                None => "available",
+            };
+            json!({"id":spec.platform, "status":status})
+        })
+        .collect::<Vec<_>>();
+    let body = json!({"channels":channels});
     res.render(Text::Json(body.to_string()));
 }
 

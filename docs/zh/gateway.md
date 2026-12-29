@@ -1,5 +1,20 @@
 # 网关服务器
 
+默认网关和 CLI 包含 Arkret。无头部署可以执行
+`cargo build --locked -p savfox-gateway-server --bin savfox-gateway`，随后用
+`savfox-gateway gateway --host 127.0.0.1 --port 18881` 启动。参数、启动流程和沙箱初始化与
+`savfox gateway` 一致。网关在本地审计日志中记录 Bearer 鉴权结果，成功时只记录令牌标签，不写入凭据。
+轮转的日志保留在本地。受管策略冲突会阻止执行。
+
+仅启用 Arkret 渠道时执行
+`cargo build --locked -p savfox-gateway-server --bin savfox-gateway --no-default-features --features arkret`。
+默认构建包含 `external-channels`。关闭此特性会移除 Discord、Telegram、钉钉、飞书和 Matrix 的 SDK，
+停用外部渠道监听、Webhook 和发送入口，已有配置保留在磁盘上。
+
+受保护的 HTTP 请求会等待审计批次同步到磁盘。写入失败时，已通过鉴权的请求返回 HTTP 503。
+正常关闭会等待已入队记录落盘。共享 Arkret 对话按请求隔离执行记录，引用历史前重新核对可见流和已接纳原件。
+流不完整或读取时发生变化，本轮省略历史引用。
+
 网关服务器提供 HTTP/WebSocket 远程访问能力，支持 Web 客户端、聊天平台集成和多设备使用。
 
 模型发现凭据、provider 管理权限、WebChat 认证引导与账户文件名校验，见

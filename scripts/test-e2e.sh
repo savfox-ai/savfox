@@ -1,100 +1,40 @@
-﻿#!/bin/bash
-# End-to-end test runner for the Savfox Gateway Server.
-#
-# This script:
-#   1. Builds and starts a gateway instance in the background with a test token.
-#   2. Waits for the /health endpoint to become available.
-#   3. Runs the E2E integration tests.
-#   4. Kills the gateway on exit (via trap).
-#
-# Usage:
-#   ./scripts/test-e2e.sh
-#   ./scripts/test-e2e.sh --port 18800
-#
+#!/bin/bash
+# Run against an isolated, loopback-only gateway and its own credential store.
 set -euo pipefail
-
-TEST_TOKEN="e2e-test-token-$(date +%s)"
-TEST_PORT="${1:-18799}"
-TEST_HOME="${SAVFOX_HOME:-.e2e-savfox-home}"
-
-# Allow overriding via environment
-TEST_PORT="${E2E_PORT:-$TEST_PORT}"
-
-echo "============================================"
-echo " Savfox Gateway E2E Test Runner"
-echo "============================================"
-echo "  Port:  $TEST_PORT"
-echo "  Token: $TEST_TOKEN"
-echo "  Home:  $TEST_HOME"
-echo ""
-
-mkdir -p "$TEST_HOME"
-export SAVFOX_HOME="$TEST_HOME"
-
-echo "Building gateway..."
-cargo build --bin savfox 2>&1
-
-echo "Starting gateway on port $TEST_PORT..."
-cargo run --bin savfox -- gateway --port "$TEST_PORT" --token "$TEST_TOKEN" &
-GATEWAY_PID=$!
-
-# Ensure the gateway is killed when this script exits (success or failure).
+cd "$(dirname "$0")/.."
+if [[ "${1:-}" == --port ]]; then shift; fi
+port="${E2E_PORT:-${1:-}}"
+if [[ -z "$port" ]]; then
+    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+fi
+export E2E_GATEWAY_URL="http://127.0.0.1:$port"
+E2E_GATEWAY_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+export E2E_GATEWAY_TOKEN
+cargo build --locked -p savfox-gateway-server --bin savfox-gateway
+target=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+home=$(mktemp -d "$target/gateway-e2e.XXXXXXXX")
 cleanup() {
-    echo ""
-    echo "Stopping gateway (PID $GATEWAY_PID)..."
-    kill "$GATEWAY_PID" 2>/dev/null || true
-    wait "$GATEWAY_PID" 2>/dev/null || true
-    echo "Gateway stopped."
+    if [[ -n "${pid:-}" ]]; then
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    fi
+    rm -rf -- "$home"
 }
 trap cleanup EXIT
-
-# Wait for the gateway health endpoint to become available.
-echo "Waiting for gateway to be ready..."
-READY=0
-for i in $(seq 1 60); do
-    if curl -sf "http://localhost:$TEST_PORT/health" >/dev/null 2>&1; then
-        READY=1
-        break
-    fi
-    # Check that the gateway process is still alive.
-    if ! kill -0 "$GATEWAY_PID" 2>/dev/null; then
-        echo "ERROR: Gateway process exited unexpectedly."
-        exit 1
+export SAVFOX_HOME="$home"
+SAVFOX_GATEWAY_TOKEN="$E2E_GATEWAY_TOKEN" "$target/debug/savfox-gateway" gateway --host 127.0.0.1 --port "$port" &
+pid=$!
+for ((attempt=0; attempt<60; attempt++)); do
+    kill -0 "$pid"
+    if curl -fsS --max-time 2 "$E2E_GATEWAY_URL/health" >/dev/null 2>&1; then
+        kill -0 "$pid"
+        cargo test --locked -p savfox-gateway-server --test e2e_gateway -- --ignored --test-threads=1
+        export SAVFOX_HOME="$home/lifecycle"
+        mkdir -p "$SAVFOX_HOME"
+        cargo test --locked -p savfox-gateway-server --test gateway_lifecycle_test -- --ignored
+        exit 0
     fi
     sleep 1
 done
-
-if [ "$READY" -ne 1 ]; then
-    echo "ERROR: Gateway did not become ready within 60 seconds."
-    exit 1
-fi
-
-echo "Gateway is ready."
-echo ""
-
-# Run the E2E tests.
-export E2E_GATEWAY_URL="http://localhost:$TEST_PORT"
-export E2E_GATEWAY_TOKEN="$TEST_TOKEN"
-
-echo "Running E2E tests..."
-echo "--------------------------------------------"
-set +e
-cargo test -p savfox-gateway-server --test gateway_lifecycle_test gateway_startup_shutdown_lifecycle -- --ignored --nocapture
-LIFECYCLE_EXIT=$?
-cargo test -p savfox-gateway-server --test e2e_gateway -- --ignored --nocapture
-E2E_EXIT=$?
-set -e
-if [ "$LIFECYCLE_EXIT" -ne 0 ] || [ "$E2E_EXIT" -ne 0 ]; then
-    TEST_EXIT=1
-else
-    TEST_EXIT=0
-fi
-echo "--------------------------------------------"
-
-if [ "$TEST_EXIT" -eq 0 ]; then
-    echo "All E2E tests passed."
-else
-    echo "Some E2E tests failed (exit code $TEST_EXIT)."
-fi
-
-exit "$TEST_EXIT"
+echo 'Gateway failed to become ready' >&2
+exit 1

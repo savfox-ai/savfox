@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, Weak};
 
 use anyhow::Context;
 use arkret_canonical::Timestamp;
@@ -18,9 +18,21 @@ const STORE_VERSION: u32 = 1;
 const MAX_PUBLIC_SUMMARY_CHARS: usize = 6_000;
 const MAX_REMOTE_CONTEXT_EVENTS: usize = 128;
 
-fn store_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+// Separate homes can progress independently. The file lock still protects
+// aliases, cross-process access and cancellation of a blocking operation.
+fn store_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<std::sync::Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if let Some(lock) = locks.get(path).and_then(Weak::upgrade) {
+        return lock;
+    }
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(path.to_owned(), Arc::downgrade(&lock));
+    lock
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -222,7 +234,6 @@ pub(crate) struct RemoteContextEvent {
     pub event_id: String,
     pub sender_did: String,
     pub sender_kind: String,
-    pub body: String,
     pub received_at: Timestamp,
 }
 
@@ -239,7 +250,27 @@ pub(crate) struct RemoteContextSnapshot {
     pub history_unavailable: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl RemoteContextSnapshot {
+    fn insert(&mut self, event: RemoteContextEvent) -> bool {
+        if self
+            .events
+            .iter()
+            .any(|item| item.event_id == event.event_id)
+        {
+            return false;
+        }
+        self.events.push(event);
+        self.events.sort_by_key(|event| event.received_at);
+        if self.events.len() > MAX_REMOTE_CONTEXT_EVENTS {
+            let overflow = self.events.len() - MAX_REMOTE_CONTEXT_EVENTS;
+            self.events.drain(0..overflow);
+            self.truncated = true;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DeliveryOutboxState {
     Pending,
@@ -802,8 +833,8 @@ impl ArkretExecutionBindingStore {
 
     /// Lock a separate inode so atomic replacement of bindings.json cannot
     /// let another gateway process choose a different first submission.
-    async fn lock(&self) -> anyhow::Result<(tokio::sync::MutexGuard<'static, ()>, std::fs::File)> {
-        let process_guard = store_lock().lock().await;
+    async fn lock(&self) -> anyhow::Result<(tokio::sync::OwnedMutexGuard<()>, std::fs::File)> {
+        let process_guard = store_lock(&self.path).lock_owned().await;
         let path = self.path.with_extension("lock");
         let file = tokio::task::spawn_blocking(move || -> anyhow::Result<std::fs::File> {
             if let Some(parent) = path.parent() {
@@ -845,7 +876,7 @@ impl ArkretExecutionBindingStore {
     }
 
     async fn save_unlocked(&self, state: &DeliveryStoreFile) -> anyhow::Result<()> {
-        let bytes = serde_json::to_vec_pretty(state)?;
+        let bytes = serde_json::to_vec(state)?;
         // No await between replacement and directory fsync: the caller's
         // existing separate-inode FileLock cannot be dropped by cancellation
         // while an orphan async writer later overwrites the native ledger.
@@ -1312,7 +1343,7 @@ impl ArkretExecutionBindingStore {
         require_existing: bool,
         mutate: impl FnOnce(&mut DeliveryStoreFile) -> anyhow::Result<R> + Send + 'static,
     ) -> anyhow::Result<R> {
-        let _process_guard = store_lock().lock().await;
+        let _process_guard = store_lock(&self.path).lock_owned().await;
         let path = self.path.clone();
         let home = self.home.clone();
         // This closure owns the separate-inode FileLock through read, CAS,
@@ -1352,7 +1383,7 @@ impl ArkretExecutionBindingStore {
             if let Some(ledger) = &state.native_reply_ledger {
                 ledger.validate()?;
             }
-            let bytes = serde_json::to_vec_pretty(&state)
+            let bytes = serde_json::to_vec(&state)
                 .map_err(|_| anyhow::anyhow!("native delivery serialization failed"))?;
             savfox_utils::fs::write_atomically(&path, &bytes, Some(0o600))?;
             for directory in directories {
@@ -1509,23 +1540,13 @@ impl ArkretExecutionBindingStore {
         let (_guard, _file_lock) = self.lock().await?;
         let mut state = self.load_unlocked().await?;
         let snapshot = state.remote_context.entry(conversation).or_default();
-        if snapshot
-            .events
-            .iter()
-            .any(|item| item.event_id == event.event_id)
-        {
+        if !snapshot.insert(event) {
             return Ok(());
-        }
-        snapshot.events.push(event);
-        snapshot.events.sort_by_key(|event| event.received_at);
-        if snapshot.events.len() > MAX_REMOTE_CONTEXT_EVENTS {
-            let overflow = snapshot.events.len() - MAX_REMOTE_CONTEXT_EVENTS;
-            snapshot.events.drain(0..overflow);
-            snapshot.truncated = true;
         }
         self.save_unlocked(&state).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn remote_snapshot(
         &self,
         conversation: &RemoteConversationKey,
@@ -1537,19 +1558,6 @@ impl ArkretExecutionBindingStore {
             .remote_context
             .remove(conversation)
             .unwrap_or_default())
-    }
-
-    pub(crate) async fn mark_history_unavailable(
-        &self,
-        conversation: RemoteConversationKey,
-        reason: &str,
-    ) -> anyhow::Result<()> {
-        conversation.validate()?;
-        let (_guard, _file_lock) = self.lock().await?;
-        let mut state = self.load_unlocked().await?;
-        let snapshot = state.remote_context.entry(conversation).or_default();
-        snapshot.history_unavailable = Some(reason.chars().take(256).collect());
-        self.save_unlocked(&state).await
     }
 
     pub(crate) async fn enqueue_checkpoint(
@@ -1578,6 +1586,7 @@ impl ArkretExecutionBindingStore {
             .bindings
             .get_mut(&binding_id)
             .context("Arkret execution binding not found")?;
+        binding.require_public_checkpoint()?;
         anyhow::ensure!(
             !matches!(
                 binding.state,
@@ -1713,6 +1722,7 @@ impl ArkretExecutionBindingStore {
             .bindings
             .get(&item.checkpoint.binding_id)
             .ok_or_else(|| anyhow::anyhow!("checkpoint has no durable execution binding"))?;
+        binding.require_public_checkpoint()?;
         anyhow::ensure!(
             &binding.conversation == conversation && item.rendered_body == rendered_body,
             "checkpoint replay differs from its bound account, conversation, or public body"
@@ -1809,10 +1819,31 @@ impl ArkretExecutionBindingStore {
         }) else {
             return Ok(false);
         };
-        if let Some(item) = state.outbox.get_mut(&checkpoint_id) {
-            item.state = DeliveryOutboxState::Published;
-            item.updated_at = arkret_canonical::Timestamp::now();
+        let item = state
+            .outbox
+            .get_mut(&checkpoint_id)
+            .context("missing checkpoint")?;
+        let binding = state
+            .bindings
+            .get(&item.checkpoint.binding_id)
+            .context("missing checkpoint binding")?;
+        binding.require_public_checkpoint()?;
+        let event = RemoteContextEvent {
+            event_id: remote_event_id.to_owned(),
+            sender_did: binding.agent_sender_did.clone(),
+            sender_kind: "agent".to_owned(),
+            received_at: arkret_canonical::Timestamp::now(),
+        };
+        let inserted = state
+            .remote_context
+            .entry(binding.conversation.clone())
+            .or_default()
+            .insert(event);
+        if !inserted && item.state == DeliveryOutboxState::Published {
+            return Ok(true);
         }
+        item.state = DeliveryOutboxState::Published;
+        item.updated_at = arkret_canonical::Timestamp::now();
         self.save_unlocked(&state).await?;
         Ok(true)
     }
@@ -1904,22 +1935,31 @@ pub(crate) struct PublishCheckpointRequest {
     pub initiated_by: &'static str,
 }
 
+impl ArkretExecutionBinding {
+    fn require_public_checkpoint(&self) -> anyhow::Result<()> {
+        self.conversation.validate()?;
+        anyhow::ensure!(
+            self.mode == ArkretDeliveryMode::TaskDelivery,
+            "Arkret checkpoint publishing requires task_delivery mode"
+        );
+        anyhow::ensure!(
+            !self.conversation.private_exchange
+                && matches!(
+                    self.conversation.stream_ref,
+                    arkret::StreamRef::Realm { .. }
+                ),
+            "automatic task checkpoints require an ordinary Realm delivery target"
+        );
+        Ok(())
+    }
+}
+
 pub(crate) async fn publish_checkpoint(
     savfox_home: &Path,
     binding: &ArkretExecutionBinding,
     request: PublishCheckpointRequest,
 ) -> anyhow::Result<(DeliveryCheckpoint, String, String)> {
-    anyhow::ensure!(
-        binding.mode == ArkretDeliveryMode::TaskDelivery,
-        "Arkret checkpoint publishing requires task_delivery mode"
-    );
-    anyhow::ensure!(
-        matches!(
-            binding.conversation.stream_ref,
-            arkret::StreamRef::Realm { .. }
-        ),
-        "automatic task checkpoints require an ordinary Realm delivery target"
-    );
+    binding.require_public_checkpoint()?;
     let store = ArkretExecutionBindingStore::new(savfox_home);
     let (checkpoint, rendered) = store
         .enqueue_checkpoint(
@@ -1981,10 +2021,7 @@ pub(crate) async fn resume_pending_checkpoints(
         .await?;
     let mut published = 0;
     for item in pending {
-        if !matches!(
-            item.binding.conversation.stream_ref,
-            arkret::StreamRef::Realm { .. }
-        ) {
+        if item.binding.require_public_checkpoint().is_err() {
             store
                 .mark_retryable(
                     item.checkpoint.checkpoint_id,
@@ -3273,7 +3310,6 @@ pub(crate) mod tests {
                         event_id: body.to_owned(),
                         sender_did: "controller".to_owned(),
                         sender_kind: "human".to_owned(),
-                        body: body.to_owned(),
                         received_at: arkret_canonical::Timestamp::now(),
                     },
                 )
@@ -3293,11 +3329,11 @@ pub(crate) mod tests {
         }
         let reopened = ArkretExecutionBindingStore::new(home.path());
         assert_eq!(
-            reopened.remote_snapshot(&shared).await.unwrap().events[0].body,
+            reopened.remote_snapshot(&shared).await.unwrap().events[0].event_id,
             "shared history"
         );
         assert_eq!(
-            reopened.remote_snapshot(&private).await.unwrap().events[0].body,
+            reopened.remote_snapshot(&private).await.unwrap().events[0].event_id,
             "private history"
         );
         assert_eq!(
@@ -3660,6 +3696,93 @@ pub(crate) mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn confirmed_public_echo_survives_mode_change_without_private_rollout() {
+        let home = tempfile::tempdir().unwrap();
+        let store = ArkretExecutionBindingStore::new(home.path());
+        let conversation = canonical_conversation();
+        let (checkpoint, rendered) = canonical_checkpoint(&store, &conversation).await;
+        store
+            .mark_published(checkpoint.checkpoint_id, "echo")
+            .await
+            .unwrap();
+        assert!(!store.acknowledge_echo("other").await.unwrap());
+        for _ in 0..2 {
+            assert!(store.acknowledge_echo("echo").await.unwrap());
+        }
+        let reopened = ArkretExecutionBindingStore::new(home.path());
+        reopened
+            .ensure_binding(
+                "chat",
+                conversation.clone(),
+                "next",
+                "owner",
+                "agent",
+                ArkretDeliveryMode::InteractiveChat,
+            )
+            .await
+            .unwrap();
+        let snapshot = reopened.remote_snapshot(&conversation).await.unwrap();
+        assert_eq!(snapshot.events.len(), 1);
+        assert_eq!(snapshot.events[0].event_id, "echo");
+        let serialized = serde_json::to_value(&snapshot).unwrap();
+        assert!(serialized["events"][0].get("body").is_none());
+        assert!(!serialized.to_string().contains(&rendered));
+    }
+
+    #[test]
+    fn delivery_locks_are_shared_only_by_the_same_path() {
+        let first = store_lock(Path::new("first"));
+        assert!(Arc::ptr_eq(&first, &store_lock(Path::new("first"))));
+        assert!(!Arc::ptr_eq(&first, &store_lock(Path::new("second"))));
+    }
+
+    #[tokio::test]
+    async fn private_realm_cannot_enqueue_a_public_task_checkpoint() {
+        let home = tempfile::tempdir().unwrap();
+        let store = ArkretExecutionBindingStore::new(home.path());
+        let mut private = canonical_conversation();
+        private.private_exchange = true;
+        private.stream_ref = arkret::StreamRef::Realm {
+            realm_id: arkret::RealmId::from_event_id(&arkret::EventId::from_digest(
+                arkret::canonical::DigestSuite::Sha256,
+                [58; 32],
+            )),
+        };
+        let (binding, _) = store
+            .ensure_binding(
+                "private",
+                private,
+                "request",
+                "owner",
+                "agent",
+                ArkretDeliveryMode::TaskDelivery,
+            )
+            .await
+            .unwrap();
+        assert!(binding.require_public_checkpoint().is_err());
+        let result = store
+            .enqueue_checkpoint(
+                binding.binding_id,
+                DeliveryCheckpointKind::Milestone,
+                "status".into(),
+                "summary".into(),
+                vec![],
+                vec![],
+                vec![],
+                "policy",
+            )
+            .await;
+        assert!(result.is_err());
+        assert!(
+            store
+                .pending_for_account("support", "agent-account")
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

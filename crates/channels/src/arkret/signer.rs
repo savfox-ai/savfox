@@ -1,7 +1,7 @@
 //! Load an Ed25519 signer for an Arkret runtime or applet bot.
 //!
-//! The 32-byte ed25519 seed is loaded from a [`ArkretKeyRef`] location (env
-//! var, file, or — debug only — inline base64). The resulting
+//! The 32-byte ed25519 seed comes from a credential vault or an Applet
+//! environment variable or file. The resulting
 //! [`arkret::Ed25519PayloadSigner`] is the savfox-owned runtime key in
 //! Agent mode, and also supports Applet signer flows:
 //!
@@ -33,7 +33,6 @@ use super::key_store::ArkretKeyringStore;
 /// { "kind": "env", "var": "SAVFOX_ARKRET_BOT_KEY" }
 /// { "kind": "file", "path": "/var/secrets/savfox/arkret.seed" }
 /// { "kind": "keyring", "service": "savfox-arkret", "account": "agent-1" }
-/// { "kind": "inline_seed_base64", "value": "..." }   // debug only
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -47,8 +46,7 @@ pub enum ArkretKeyRef {
     /// Read the seed from the platform credential vault (Keychain, DPAPI or
     /// Secret Service). Agent session providers require this form.
     Keyring { service: String, account: String },
-    /// **TEST ONLY** — inline base64-no-pad seed in the config JSON. Refused
-    /// at runtime in release builds.
+    #[cfg(test)]
     InlineSeedBase64 { value: String },
 }
 
@@ -66,24 +64,21 @@ impl ArkretKeyRef {
 /// * missing env var
 /// * unreadable file
 /// * decoded seed length != 32
-/// * invalid base64 in env / inline value
+/// * invalid base64 in environment value
 /// * invalid DID URI or verification-method DID URL
-/// * release build + `InlineSeedBase64` (refused regardless of value)
 pub fn load_ed25519_signer(
     key_ref: &ArkretKeyRef,
     did: &str,
     verification_method: &str,
 ) -> anyhow::Result<Ed25519PayloadSigner> {
-    let mut seed_arr = load_seed_array(key_ref)?;
+    let seed_arr = zeroize::Zeroizing::new(load_seed_array(key_ref)?);
 
     let did =
         Did::new(did.to_owned()).with_context(|| format!("arkret signer: invalid DID '{did}'"))?;
     let verification_method = DidUrl::new(verification_method.to_owned()).map_err(|err| {
         anyhow::anyhow!("arkret signer: invalid verification method '{verification_method}': {err}")
     })?;
-    let signer = Ed25519PayloadSigner::from_did_key_seed(seed_arr, did, verification_method);
-    // `from_did_key_seed` copies the seed into a SigningKey; wipe ours.
-    seed_arr.zeroize();
+    let signer = Ed25519PayloadSigner::from_did_key_seed(*seed_arr, did, verification_method);
     Ok(signer)
 }
 
@@ -320,17 +315,8 @@ fn load_seed_bytes(key_ref: &ArkretKeyRef) -> anyhow::Result<Vec<u8>> {
                 })?;
             decode_base64_no_pad(&value, "platform keyring value")
         }
-        ArkretKeyRef::InlineSeedBase64 { value } => {
-            #[cfg(not(debug_assertions))]
-            {
-                let _ = value;
-                anyhow::bail!(
-                    "arkret signer: inline_seed_base64 is not permitted in release builds"
-                );
-            }
-            #[cfg(debug_assertions)]
-            decode_base64_no_pad(value, "inline_seed_base64")
-        }
+        #[cfg(test)]
+        ArkretKeyRef::InlineSeedBase64 { value } => decode_base64_no_pad(value, "test seed"),
     }
 }
 
@@ -525,9 +511,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    #[cfg(debug_assertions)]
     #[test]
-    fn inline_seed_works_in_debug() {
+    fn test_seed_loads_signer() {
         let key_ref = ArkretKeyRef::InlineSeedBase64 { value: seed_b64() };
         let signer = load_ed25519_signer(&key_ref, TEST_DID, TEST_VM).expect("load");
         assert_eq!(signer.verification_method_id(), TEST_VM);

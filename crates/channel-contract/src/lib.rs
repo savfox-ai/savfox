@@ -98,20 +98,15 @@ pub const CHANNEL_NAMES: &[&str] = &[
     "dingtalk",
     "feishu",
     "googlechat",
-    "imessage",
     "irc",
     "line",
     "arkret",
     "matrix",
     "mattermost",
     "msteams",
-    "nextcloud",
-    "nostr",
     "signal",
     "slack",
     "telegram",
-    "tlon",
-    "twitch",
     "webhook",
     "whatsapp",
     "zalo",
@@ -119,9 +114,10 @@ pub const CHANNEL_NAMES: &[&str] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::sync::Mutex;
     use std::task::{Context, Poll, Waker};
+
+    use super::*;
 
     #[derive(Default)]
     struct Recorder(Mutex<Vec<String>>);

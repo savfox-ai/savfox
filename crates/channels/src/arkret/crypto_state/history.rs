@@ -246,6 +246,38 @@ impl FileArkretCryptoStore {
         Ok(())
     }
 
+    /// Only reuse an authenticated decryption of this exact accepted original.
+    /// Do not mutate the live group or depend on the delivery ledger for text.
+    pub(crate) fn open_verified_history(
+        &self,
+        reference: &CommittedEventRef,
+        input: &super::super::ArkretEventContent,
+    ) -> anyhow::Result<Option<Value>> {
+        use sha2::Digest as _;
+        anyhow::ensure!(
+            reference.event_id == input.original.event_id
+                && reference.stream_ref == input.original.stream_ref()?,
+            "history reference mismatch"
+        );
+        let state = self.load()?;
+        for (digest, cached) in &state.accepted_decryptions {
+            if &cached.accepted_ref != reference {
+                continue;
+            }
+            let Some(material) = &cached.authenticated_material else {
+                continue;
+            };
+            let payload = input.resolve(material.clone())?;
+            let key = hex::encode(sha2::Sha256::digest(serde_json::to_vec(&(
+                reference, &payload,
+            ))?));
+            if &key == digest {
+                return Ok(Some(cached.content.clone()));
+            }
+        }
+        self.decrypt_retained_history(reference, input)
+    }
+
     pub(crate) fn decrypt_retained_history(
         &self,
         reference: &CommittedEventRef,

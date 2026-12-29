@@ -70,12 +70,30 @@ function missingGatewayChecks(workflow) {
   return missing;
 }
 
+function missingArkretChecks(workflow, release) {
+  const missing = [];
+  const cross = workflow.match(/^  test-cross-platform:[\s\S]*?(?=^  [a-z][\w-]*:|(?![\s\S]))/m)?.[0] ?? '';
+  const commands = cross.match(/^\s*(?:- )?run: cargo nextest run [^\r\n]+/gm) ?? [];
+  if (!commands.some(command => command.includes('--workspace') &&
+      command.includes('--features savfox-gateway-server/arkret,savfox-channels/arkret'))) {
+    missing.push('cross-platform Arkret tests');
+  }
+  for (const [name, contents] of [['ci', workflow], ['release', release]]) {
+    const builds = contents.match(/^\s*(?:- )?run: cargo build [^\r\n]+/gm) ?? [];
+    if (!builds.some(line => ['--locked', '--release', '--bin savfox', '--features savfox-cli/arkret'].every(flag => line.includes(flag)))) {
+      missing.push(name + ' Arkret binary');
+    }
+  }
+  return missing;
+}
+
 if (require.main === module) {
   const root = path.resolve(__dirname, '..');
   const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1'], { cwd: root, encoding: 'utf8' }));
   const workflow = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
-  const missing = [...missingTargetedPackages(workflow, metadata.packages, root), ...missingFeatureChecks(workflow, metadata.packages), ...missingAuditCheck(workflow), ...missingGatewayChecks(workflow)];
+  const release = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+  const missing = [...missingArkretChecks(workflow, release), ...missingTargetedPackages(workflow, metadata.packages, root), ...missingFeatureChecks(workflow, metadata.packages), ...missingAuditCheck(workflow), ...missingGatewayChecks(workflow)];
   if (missing.length) throw new Error(`CI regression coverage missing: ${missing.join(', ')}`);
   console.log('Targeted package tests, Gateway/Web path triggers, optional Gateway features, all-feature Clippy, and strict advisory audit are covered');
 }
-module.exports = { missingTargetedPackages, missingFeatureChecks, missingAuditCheck, missingGatewayChecks };
+module.exports = { missingArkretChecks, missingTargetedPackages, missingFeatureChecks, missingAuditCheck, missingGatewayChecks };

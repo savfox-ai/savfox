@@ -5,7 +5,7 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
-const { resolvedUiSources } = require('./ui-sources.cjs');
+const { resolvedUiSources, webDependencyGraph } = require('./ui-sources.cjs');
 const { publishBundle } = require('./publish-bundle.cjs');
 const { cargoTargetDirectory } = require('./cargo-target.cjs');
 const root = path.resolve(__dirname, '..');
@@ -48,7 +48,8 @@ try {
   fs.mkdirSync(buildRoot, { recursive: true });
   console.log(`==> Cargo target verified: ${target}`);
   const dependencies = JSON.parse(run('cargo', ['metadata', '--locked', '--format-version', '1', '--filter-platform', 'wasm32-unknown-unknown'], true));
-  const sources = resolvedUiSources(dependencies, fs.readFileSync(path.join(root, 'Cargo.lock'), 'utf8'));
+  const lockfile = fs.readFileSync(path.join(root, 'Cargo.lock'), 'utf8');
+  const sources = resolvedUiSources(dependencies, lockfile);
   const glory = sources.glory;
   const sapid = sources.sapid;
   for (const [name, value] of Object.entries(sources.locked)) console.log(`==> ${name} crates.io: ${value.version}`);
@@ -56,13 +57,13 @@ try {
   const localTool = path.join(env.CARGO_HOME || path.join(os.homedir(), '.cargo'), 'bin', process.platform === 'win32' ? 'wasm-bindgen.exe' : 'wasm-bindgen');
   const bindgen = (bindgenIndex >= 0 ? args[bindgenIndex + 1] : undefined) || env.WASM_BINDGEN || (fs.existsSync(localTool) ? localTool : 'wasm-bindgen');
   const version = run(bindgen, ['--version'], true).trim();
-  const inputs = [__filename, path.join(__dirname, 'publish-bundle.cjs'), path.join(__dirname, 'cargo-target.cjs'), path.join(__dirname, 'ui-sources.cjs'), path.join(__dirname, 'build-web.ps1'), path.join(root, 'Cargo.toml'), path.join(root, 'Cargo.lock'), path.join(root, '.cargo/config.toml'),
+  const inputs = [__filename, path.join(__dirname, 'publish-bundle.cjs'), path.join(__dirname, 'cargo-target.cjs'), path.join(__dirname, 'ui-sources.cjs'), path.join(__dirname, 'build-web.ps1'), path.join(root, 'Cargo.toml'), path.join(root, '.cargo/config.toml'),
     path.join(web, 'Cargo.toml'), path.join(web, 'src'), path.join(web, 'assets'), path.join(web, 'locales'), path.join(web, 'index.html'),
     path.join(root, 'crates/gateway-shared'), path.join(root, 'crates/utils/src'), path.join(root, 'crates/utils/Cargo.toml'),
     path.join(glory, 'Cargo.toml'), path.join(glory, 'src'), path.join(sapid, 'Cargo.toml'), path.join(sapid, 'README.md'), path.join(sapid, 'src'), path.join(sapid, 'styles')];
   const output = path.join(buildRoot, 'web', profile);
   const stamp = path.join(buildRoot, `${profile}-frontend.stamp`);
-  const before = fingerprint(inputs, version);
+  const before = fingerprint(inputs, version + webDependencyGraph(dependencies, lockfile));
   if (force || !ready(output) || !matches(stamp, before)) {
     run('cargo', ['build', '--locked', '-p', 'savfox-gateway-web', '--lib', '--target', 'wasm32-unknown-unknown', ...(release ? ['--release'] : [])]);
     const expected = fs.readFileSync(path.join(root, 'Cargo.lock'), 'utf8').match(/^name = "wasm-bindgen"\r?\nversion = "([^"]+)"/m)?.[1];

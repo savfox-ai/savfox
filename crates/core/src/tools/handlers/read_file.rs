@@ -734,7 +734,6 @@ class Bar:
     }
 
     #[tokio::test]
-    #[ignore]
     async fn indentation_mode_handles_javascript_sample() -> anyhow::Result<()> {
         let mut temp = NamedTempFile::new()?;
         use std::io::Write as _;
@@ -769,7 +768,8 @@ export function other() {{
 
         let options = IndentationArgs {
             anchor_line: Some(15),
-            max_levels: 1,
+            max_levels: 2,
+            include_siblings: true,
             ..Default::default()
         };
 

@@ -338,11 +338,12 @@ async fn chat_completions_bad_request() {
 #[tokio::test]
 #[ignore]
 async fn api_status() {
-    let (url, _token) = require_gateway!();
+    let (url, token) = require_gateway!();
     let client = http_client_with_timeout(std::time::Duration::from_secs(30));
 
     let resp = client
         .get(format!("{url}/api/status"))
+        .bearer_auth(&token)
         .send()
         .await
         .expect("status request failed");
@@ -389,7 +390,7 @@ async fn token_validate_valid() {
 }
 
 /// `POST /api/token/validate` with an invalid token should return 401
-/// and `{"valid": false}`.
+/// with the authentication middleware error.
 #[tokio::test]
 #[ignore]
 async fn token_validate_invalid() {
@@ -413,14 +414,10 @@ async fn token_validate_invalid() {
         .json()
         .await
         .expect("invalid JSON from /api/token/validate");
-    assert_eq!(
-        body.get("valid").and_then(|v| v.as_bool()),
-        Some(false),
-        "valid field should be false"
-    );
+    assert_eq!(body["error"], "invalid token");
 }
 
-/// `POST /api/token/validate` with no token at all should return 400.
+/// Missing credentials are rejected before reaching the endpoint.
 #[tokio::test]
 #[ignore]
 async fn token_validate_missing() {
@@ -435,9 +432,11 @@ async fn token_validate_missing() {
 
     assert_eq!(
         resp.status().as_u16(),
-        400,
-        "no token provided should return 400"
+        401,
+        "missing bearer credentials must be rejected"
     );
+    let body: Value = resp.json().await.expect("authentication error");
+    assert_eq!(body["error"], "missing Authorization header");
 }
 
 /// `GET /api/config` should return 200 with JSON containing version and
@@ -445,11 +444,12 @@ async fn token_validate_missing() {
 #[tokio::test]
 #[ignore]
 async fn api_config() {
-    let (url, _token) = require_gateway!();
+    let (url, token) = require_gateway!();
     let client = http_client_with_timeout(std::time::Duration::from_secs(30));
 
     let resp = client
         .get(format!("{url}/api/config"))
+        .bearer_auth(&token)
         .send()
         .await
         .expect("config request failed");
@@ -471,11 +471,12 @@ async fn api_config() {
 #[tokio::test]
 #[ignore]
 async fn api_sessions() {
-    let (url, _token) = require_gateway!();
+    let (url, token) = require_gateway!();
     let client = http_client_with_timeout(std::time::Duration::from_secs(30));
 
     let resp = client
         .get(format!("{url}/api/sessions"))
+        .bearer_auth(&token)
         .send()
         .await
         .expect("sessions request failed");
@@ -498,11 +499,12 @@ async fn api_sessions() {
 #[tokio::test]
 #[ignore]
 async fn api_channels() {
-    let (url, _token) = require_gateway!();
+    let (url, token) = require_gateway!();
     let client = http_client_with_timeout(std::time::Duration::from_secs(30));
 
     let resp = client
         .get(format!("{url}/api/channels"))
+        .bearer_auth(&token)
         .send()
         .await
         .expect("channels request failed");
@@ -795,41 +797,35 @@ async fn cron_job_scheduling_e2e() {
 async fn config_reload_e2e() {
     let (url, token) = require_gateway!();
     let mut ws = ws_connect_with_query_token(&url, &token).await;
-    let marker = format!("e2e-{}", uuid::Uuid::now_v7());
-
+    let initial = ws_rpc_call(&mut ws, 1400, "config.get", json!({})).await;
+    let original = &initial["config"]["hide_agent_reasoning"];
+    let changed = !original.as_bool().unwrap_or(false);
     let patched = ws_rpc_call(
         &mut ws,
         1401,
         "config.patch",
         json!({
-            "patch": {
-                "e2e_marker": marker
-            }
+            "revision": initial["revision"],
+            "patch": { "hide_agent_reasoning": changed }
         }),
     )
     .await;
-    assert_eq!(
-        patched.get("status").and_then(|v| v.as_str()),
-        Some("patched")
-    );
-
+    assert_eq!(patched["status"], "saved");
     let got = ws_rpc_call(&mut ws, 1402, "config.get", json!({})).await;
-    assert!(
-        got.get("config").and_then(|v| v.as_object()).is_some(),
-        "config.get should include config object"
-    );
-
-    let _ = ws_rpc_call(
+    assert_eq!(got["config"]["hide_agent_reasoning"], changed);
+    let restored = ws_rpc_call(
         &mut ws,
         1403,
         "config.patch",
         json!({
-            "patch": {
-                "e2e_marker": Value::Null
-            }
+            "revision": got["revision"],
+            "patch": { "hide_agent_reasoning": original }
         }),
     )
     .await;
+    assert_eq!(restored["status"], "saved");
+    let after = ws_rpc_call(&mut ws, 1404, "config.get", json!({})).await;
+    assert_eq!(&after["config"]["hide_agent_reasoning"], original);
 
     ws.close(None).await.ok();
 }

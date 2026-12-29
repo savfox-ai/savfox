@@ -371,9 +371,16 @@ fn dashboard(ctx: &AppContext) -> Box<dyn Widget> {
         .map(|platform| {
             let navigation = ctx.clone();
             let target = format!("/channels/{}", platform.id);
-            channel_button(platform.name.clone(), "channels-btn", move || {
-                navigation.navigate(&target)
-            })
+            let id = platform.id.clone();
+            let name = platform.name.clone();
+            let available = status.map(move |snapshot| snapshot.channels.contains_key(&id));
+            Box::new(when(available, move || {
+                let target = target.clone();
+                let navigation = navigation.clone();
+                channel_button(name.clone(), "channels-btn", move || {
+                    navigation.navigate(&target)
+                })
+            })) as Box<dyn Widget>
         })
         .collect::<Vec<_>>();
     Box::new(
@@ -899,9 +906,6 @@ fn status_page(ctx: &AppContext, selector: &str) -> Box<dyn Widget> {
     if selector == "matrix" || selector.starts_with("matrix-") {
         children.push(matrix_tools(ctx, value, error));
     }
-    if selector == "nostr" || selector.starts_with("nostr-") {
-        children.push(nostr_tools(ctx, error));
-    }
     ui::page(
         format!("{} channel health", capitalize_first(&selector)),
         "Live runtime and connectivity information",
@@ -1109,139 +1113,57 @@ fn registration_to_yaml(reg: &Value) -> String {
     yaml
 }
 
-fn load_nostr(ctx: &AppContext, values: FormValues, error: Cage<String>) {
-    let ctx = ctx.clone();
-    ctx.clone().spawn(async move {
-        ctx.rpc.wait_connected().await;
-        match ctx
-            .rpc
-            .call::<Value>("channels.nostr.profile.get", None)
-            .await
-        {
-            Ok(payload) => {
-                let profile = payload.get("profile").unwrap_or(&payload);
-                update(values, |values| {
-                    for key in [
-                        "name",
-                        "about",
-                        "picture",
-                        "nip05",
-                        "public_key",
-                        "private_key",
-                    ] {
-                        values.insert(
-                            key.to_owned(),
-                            profile[key].as_str().unwrap_or_default().to_owned(),
-                        );
-                    }
-                });
-            }
-            Err(message) => ui::set(error, message),
-        }
-        match ctx
-            .rpc
-            .call::<Value>("channels.nostr.relays.get", None)
-            .await
-        {
-            Ok(payload) => {
-                let relays = payload
-                    .get("relays")
-                    .unwrap_or(&payload)
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                update(values, |values| {
-                    values.insert(
-                        "relays".to_owned(),
-                        relays
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                    );
-                });
-            }
-            Err(message) => ui::set(error, message),
-        }
-    });
-}
-
-fn nostr_tools(ctx: &AppContext, error: Cage<String>) -> Box<dyn Widget> {
-    let values = ctx.scope.cage(HashMap::<String, String>::new());
-    let exported = ctx.scope.cage(Value::Null);
-    load_nostr(ctx, values, error);
-    let mut children = Vec::new();
-    for (key, label, multiline, secret) in [
-        ("name", "Display name", false, false),
-        ("about", "About", true, false),
-        ("picture", "Picture URL", false, false),
-        ("nip05", "NIP-05 address", false, false),
-        ("public_key", "Public key (npub or hex)", false, false),
-        ("private_key", "Private key (nsec or hex)", false, true),
-        ("relays", "Relay URLs (one per line)", true, false),
-    ] {
-        children.push(form_text(
-            &ctx.scope,
-            values,
-            key.to_owned(),
-            label.to_owned(),
-            secret,
-            multiline,
-        ));
-    }
-    for (label, method) in [
-        ("Save profile", "channels.nostr.profile.set"),
-        ("Import keypair", "channels.nostr.profile.import"),
-        ("Save relays", "channels.nostr.relays.set"),
-        ("Export profile", "channels.nostr.profile.export"),
-    ] {
-        let ctx = ctx.clone();
-        children.push(ui::action(label,move || {
-            let ctx=ctx.clone();let snapshot=values.get();
-            let params=match method {
-                "channels.nostr.profile.set"=>Some(json!({"profile":snapshot.iter().filter(|(key,_)|key.as_str()!="relays").map(|(key,value)|(key.clone(),json!(value))).collect::<serde_json::Map<_,_>>()})),
-                "channels.nostr.profile.import"=>Some(json!({"private_key":snapshot.get("private_key"),"public_key":snapshot.get("public_key")})),
-                "channels.nostr.relays.set"=>Some(json!({"relays":snapshot.get("relays").map(|relays|relays.lines().map(str::trim).filter(|line|!line.is_empty()).map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default()})),
-                _=>None,
-            };
-            ctx.clone().spawn(async move {
-                match ctx.rpc.call::<Value>(method,params).await {
-                    Ok(payload)=>{
-                        if method=="channels.nostr.profile.export" {ui::set(exported,payload.get("profile").unwrap_or(&payload).clone());}
-                        else {load_nostr(&ctx,values,error);}
-                        ui::set(error,"Nostr operation completed".to_owned());
-                    },Err(message)=>ui::set(error,message)
-                }
-            });
-        }));
-    }
-    let refresh_ctx = ctx.clone();
-    children.push(ui::action("Reload profile", move || {
-        load_nostr(&refresh_ctx, values, error)
-    }));
-    children.push(ui::json_text(ctx, exported));
-    Box::new(
-        col()
-            .class("card")
-            .fill(
-                text()
-                    .class("card-title")
-                    .content("Nostr profile and relays"),
-            )
-            .fill(children),
-    )
+fn available_forms(response: &Value) -> Vec<&'static ChannelTypeInfo> {
+    get_channel_types()
+        .iter()
+        .filter(|form| {
+            response["channels"].as_array().is_some_and(|channels| {
+                channels.iter().any(|channel| {
+                    channel["platform"].as_str() == Some(form.id.as_str())
+                        && channel["configurable"].as_bool() == Some(true)
+                })
+            })
+        })
+        .collect()
 }
 
 fn editor(ctx: &AppContext, selector: Option<String>) -> Box<dyn Widget> {
+    let catalog = ctx.scope.cage(Value::Null);
+    let error = ctx.scope.cage(String::new());
+    let rpc = ctx.rpc.clone();
+    ctx.spawn(async move {
+        rpc.wait_connected().await;
+        match rpc.call::<Value>("channels.list", None).await {
+            Ok(value) if !available_forms(&value).is_empty() => ui::set(catalog, value),
+            Ok(_) => ui::set(error, "No configurable channels are available.".to_owned()),
+            Err(err) => ui::set(error, err.to_string()),
+        }
+    });
+    let ready = catalog.map(|value| !value.is_null());
+    let editor_ctx = ctx.clone();
+    Box::new(col().fill((
+        ui::error_text(ctx, error),
+        when(ready, move || {
+            let forms = available_forms(&catalog.get_untracked());
+            channel_form(&editor_ctx, selector.clone(), &forms)
+        }),
+    )))
+}
+
+fn channel_form(
+    ctx: &AppContext,
+    selector: Option<String>,
+    forms: &[&'static ChannelTypeInfo],
+) -> Box<dyn Widget> {
     let initial_kind = selector
         .as_ref()
         .and_then(|id| {
-            get_channel_types()
+            forms
                 .iter()
                 .find(|platform| id == &platform.id || id.starts_with(&format!("{}-", platform.id)))
         })
         .map(|platform| platform.id.clone())
-        .unwrap_or_else(|| "discord".to_owned());
+        .unwrap_or_else(|| forms[0].id.clone());
     let kind = ctx.scope.cage(initial_kind.clone());
     let initial = get_channel_types()
         .iter()
@@ -1451,7 +1373,7 @@ fn editor(ctx: &AppContext, selector: Option<String>) -> Box<dyn Widget> {
             .label("Messaging platform")
             .value(kind.map(|kind| Some(kind.clone())))
             .enabled(selector.is_none())
-            .options(get_channel_types().iter().map(|platform| {
+            .options(forms.iter().map(|platform| {
                 sapid::select_option(platform.id.clone(), platform.name.clone())
                     .value(platform.id.clone())
             }))
@@ -2113,9 +2035,31 @@ mod tests {
     }
 
     #[test]
+    fn arkret_only_catalog_does_not_offer_unavailable_channel_forms() {
+        let response = json!({"channels":[
+            {"platform":"arkret","configurable":true},
+            {"platform":"discord","configurable":false}
+        ]});
+        let forms = available_forms(&response);
+        assert_eq!(forms.len(), 1);
+        assert_eq!(forms[0].id, "arkret");
+        let html =
+            glory::ssr::render_with(|scope| channel_form(&context(scope), None, &forms)).unwrap();
+        assert!(html.contains("Arkret"));
+        assert!(!html.contains("Discord"));
+        assert!(available_forms(&Value::Null).is_empty());
+    }
+
+    #[test]
     fn editor_renders_password_controls_and_all_channel_types() {
-        let html = glory::ssr::render_with(|scope| render(&context(scope), "/channels/add"))
-            .expect("channel editor SSR");
+        let html = glory::ssr::render_with(|scope| {
+            channel_form(
+                &context(scope),
+                None,
+                &get_channel_types().iter().collect::<Vec<_>>(),
+            )
+        })
+        .expect("channel editor SSR");
         assert!(
             html.contains("type=\"password\""),
             "credentials must use masked controls"
@@ -2146,16 +2090,6 @@ mod tests {
         let matrix = glory::ssr::render_with(|scope| render(&context(scope), "/channels/matrix"))
             .expect("Matrix SSR");
         assert!(matrix.contains("Refresh room invites"));
-        let nostr = glory::ssr::render_with(|scope| render(&context(scope), "/channels/nostr"))
-            .expect("Nostr SSR");
-        for action in [
-            "Save profile",
-            "Import keypair",
-            "Save relays",
-            "Export profile",
-        ] {
-            assert!(nostr.contains(action));
-        }
     }
 
     #[test]

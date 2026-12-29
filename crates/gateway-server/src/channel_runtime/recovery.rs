@@ -95,6 +95,7 @@ pub(crate) fn canonical_platform(kind: &str) -> String {
 
 pub(crate) fn runtime_capability(config: &ChannelConfig) -> ChannelRuntimeCapability {
     match canonical_platform(&config.kind).as_str() {
+        #[cfg(feature = "external-channels")]
         "matrix" => ChannelRuntimeCapability::Persistent,
         "arkret" => {
             #[cfg(feature = "arkret")]
@@ -106,6 +107,7 @@ pub(crate) fn runtime_capability(config: &ChannelConfig) -> ChannelRuntimeCapabi
                 ChannelRuntimeCapability::UnsupportedRuntime
             }
         }
+        #[cfg(feature = "external-channels")]
         "discord" => {
             if savfox_channels::discord::DiscordChannelConfig::from_channel_config(config)
                 .is_some_and(|parsed| parsed.stream_enabled())
@@ -115,6 +117,7 @@ pub(crate) fn runtime_capability(config: &ChannelConfig) -> ChannelRuntimeCapabi
                 ChannelRuntimeCapability::Webhook
             }
         }
+        #[cfg(feature = "external-channels")]
         "telegram" => {
             if savfox_channels::telegram::TelegramChannelConfig::from_channel_config(config)
                 .is_some_and(|parsed| parsed.polling)
@@ -124,6 +127,7 @@ pub(crate) fn runtime_capability(config: &ChannelConfig) -> ChannelRuntimeCapabi
                 ChannelRuntimeCapability::Webhook
             }
         }
+        #[cfg(feature = "external-channels")]
         "dingtalk" => {
             if savfox_channels::dingtalk::DingtalkChannelConfig::from_channel_config(config)
                 .is_some_and(|parsed| parsed.stream_enabled())
@@ -133,6 +137,7 @@ pub(crate) fn runtime_capability(config: &ChannelConfig) -> ChannelRuntimeCapabi
                 ChannelRuntimeCapability::Webhook
             }
         }
+        #[cfg(feature = "external-channels")]
         "feishu" => {
             if savfox_channels::feishu::FeishuChannelConfig::from_channel_config(config)
                 .is_some_and(|parsed| parsed.stream_enabled())
@@ -142,6 +147,7 @@ pub(crate) fn runtime_capability(config: &ChannelConfig) -> ChannelRuntimeCapabi
                 ChannelRuntimeCapability::Webhook
             }
         }
+        #[cfg(feature = "external-channels")]
         kind if savfox_gateway_shared::channel_capabilities(kind)
             .is_some_and(|spec| spec.endpoint.is_some()) =>
         {
@@ -289,7 +295,7 @@ fn now_rfc3339() -> String {
     arkret_canonical::Timestamp::now().format_rfc3339(false)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "external-channels"))]
 mod tests {
     use std::collections::HashSet;
     use std::sync::{Arc, Mutex};
@@ -384,7 +390,12 @@ mod tests {
     async fn recovery_reports_disabled_and_unsupported_without_starting_them() {
         let configs = vec![
             config("disabled", "telegram", false, json!({"bot_token": "a"})),
-            config("unsupported", "nextcloud", true, json!({"token": "b"})),
+            config(
+                "unsupported",
+                "unsupported-fixture",
+                true,
+                json!({"token": "b"}),
+            ),
         ];
         let attempted = Arc::new(Mutex::new(Vec::new()));
         let attempted_for_start = Arc::clone(&attempted);

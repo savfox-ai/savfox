@@ -582,9 +582,12 @@ mod tests {
         let host: arkret_bridge_runtime::ManagedActorAuthoringConfig =
             serde_json::from_value(serde_json::to_value(&parsed.managed_actor_authoring).unwrap())
                 .unwrap();
-        let device = host.device.unwrap();
+        let device = host.device.as_ref().unwrap();
         device.validate().unwrap();
-        assert_eq!(device, parsed.managed_actor_authoring.device.unwrap());
+        assert_eq!(
+            device,
+            parsed.managed_actor_authoring.device.as_ref().unwrap()
+        );
         for invalid in [
             json!({"actions":[],"lifetime_seconds":3600}),
             json!({"actions":["ak.event.read"],"lifetime_seconds":0}),

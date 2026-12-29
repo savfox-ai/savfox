@@ -322,8 +322,7 @@ impl std::fmt::Display for Scope {
 ///   create/update/delete/patch/set/compact/reset/promote/run
 /// - approval reads -> `ApprovalsRead`; resolution -> `ApprovalsResolve`
 /// - `chat.*`, `send` -> `Chat`
-/// - credential-bearing `channels.config.*` and `channels.nostr.profile.*` -> `Admin`; other
-///   `channels.*` -> `Write`
+/// - credential-bearing `channels.config.*` -> `Admin`; other `channels.*` -> `Write`
 /// - `directory.*` -> `Read`
 /// - `node.pair.*`, `device.*` -> `Pairing`
 /// - `security.audit`, `security.analyze` -> `Read`; `security.rotate` -> `Write`
@@ -463,9 +462,7 @@ pub fn required_scope(method: &str) -> Scope {
         // Unregistered methods cannot be dispatched. Keep unknown credential
         // namespaces restricted even for callers that only inspect permissions.
         return crate::ws_rpc::channel_methods::scope(method).unwrap_or_else(|| {
-            if method.starts_with("channels.config.")
-                || method.starts_with("channels.nostr.profile.")
-            {
+            if method.starts_with("channels.config.") {
                 Scope::Admin
             } else {
                 Scope::Write
@@ -919,10 +916,6 @@ mod tests {
             "channels.config.get",
             "channels.config.save",
             "channels.config.delete",
-            "channels.nostr.profile.get",
-            "channels.nostr.profile.set",
-            "channels.nostr.profile.import",
-            "channels.nostr.profile.export",
         ] {
             assert_eq!(required_scope(method), Scope::Admin, "{method}");
         }

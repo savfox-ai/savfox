@@ -25,6 +25,7 @@ pub(crate) fn is_slack_timestamp_fresh(
 }
 
 /// Verify a Discord interaction signature using Ed25519.
+#[cfg(feature = "external-channels")]
 pub(crate) fn verify_discord_signature(
     public_key: &str,
     signature: &str,
@@ -53,11 +54,13 @@ pub(crate) fn verify_webhook_hmac(secret: &str, signature: &str, body: &[u8]) ->
 }
 
 /// Verify Telegram webhook secret token equality.
+#[cfg(feature = "external-channels")]
 pub(crate) fn verify_telegram_webhook_secret(expected_secret: &str, received_secret: &str) -> bool {
     savfox_channels::telegram::verify_webhook_secret(expected_secret, received_secret)
 }
 
 #[cfg(test)]
+#[cfg(feature = "external-channels")]
 pub(crate) fn escape_telegram_html_text(text: &str) -> String {
     savfox_channels::telegram::escape_html(text)
 }

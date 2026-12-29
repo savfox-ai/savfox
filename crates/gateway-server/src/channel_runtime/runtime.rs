@@ -13,8 +13,10 @@ use savfox_core::models_manager::manager::RefreshStrategy;
 use tracing::warn;
 
 pub(crate) type ChannelHealthMetrics = delivery::ChannelHealthMetrics;
+#[cfg(feature = "external-channels")]
+pub(crate) use self::delivery::should_drop_duplicate;
 pub(crate) use self::delivery::{
-    channel_health_snapshot, record_channel_probe, send_metrics_snapshot, should_drop_duplicate,
+    channel_health_snapshot, record_channel_probe, send_metrics_snapshot,
 };
 use self::delivery::{record_channel_event, send_approval_with_retry, send_with_retry};
 pub(crate) use self::footer::set_response_footer_config;
@@ -126,14 +128,22 @@ async fn arkret_inbound_routing_scope(
         strand_id: strand_id.to_owned(),
         stream_ref: stream_ref.clone(),
     };
-    arkret_conversation_routing_scope(
+    let scope = arkret_conversation_routing_scope(
         savfox_home,
         &conversation,
         crate::arkret_delivery::ArkretDeliveryMode::from_config(meta.delivery_mode.as_deref()),
         meta.routing_channel_id.as_deref(),
         request_id,
     )
-    .await
+    .await?;
+    // Never rehydrate a rollout containing quotes under a later read grant.
+    if meta.arkret_history.is_some()
+        && crate::arkret_delivery::ArkretDeliveryMode::from_config(meta.delivery_mode.as_deref())
+            == crate::arkret_delivery::ArkretDeliveryMode::InteractiveChat
+    {
+        return Ok(format!("{scope}:request:{request_id}"));
+    }
+    Ok(scope)
 }
 
 fn command_registry() -> &'static CommandRegistry {
@@ -171,8 +181,8 @@ async fn apply_command_action(
         CommandAction::SetModel { model } => {
             let model_value = model.clone();
             let provider_value = model_value.split('/').next().map(str::to_owned);
-            let _ = session_store
-                .update(session_id, move |entry| {
+            if let Err(error) = session_store
+                .try_update(session_id, move |entry| {
                     entry.model = Some(model_value.clone());
                     entry.provider = provider_value.clone();
                     entry.patch_overrides(SessionOverrides {
@@ -180,18 +190,24 @@ async fn apply_command_action(
                         ..SessionOverrides::default()
                     });
                 })
-                .await;
+                .await
+            {
+                warn!(%error, "failed to persist channel session update");
+            }
         }
         CommandAction::SetThinking { level } => {
             let level_value = level.clone();
-            let _ = session_store
-                .update(session_id, move |entry| {
+            if let Err(error) = session_store
+                .try_update(session_id, move |entry| {
                     entry.patch_overrides(SessionOverrides {
                         thinking: Some(level_value),
                         ..SessionOverrides::default()
                     });
                 })
-                .await;
+                .await
+            {
+                warn!(%error, "failed to persist channel session update");
+            }
         }
         CommandAction::SetVerbose { enabled } => {
             let verbose_value = if *enabled {
@@ -199,22 +215,28 @@ async fn apply_command_action(
             } else {
                 "off".to_owned()
             };
-            let _ = session_store
-                .update(session_id, move |entry| {
+            if let Err(error) = session_store
+                .try_update(session_id, move |entry| {
                     entry.patch_overrides(SessionOverrides {
                         verbose: Some(verbose_value),
                         ..SessionOverrides::default()
                     });
                 })
-                .await;
+                .await
+            {
+                warn!(%error, "failed to persist channel session update");
+            }
         }
         CommandAction::Compact { .. } => {
-            let _ = session_store
-                .update(session_id, |entry| {
+            if let Err(error) = session_store
+                .try_update(session_id, |entry| {
                     entry.compaction_count = entry.compaction_count.saturating_add(1);
                     entry.touch();
                 })
-                .await;
+                .await
+            {
+                warn!(%error, "failed to persist channel session update");
+            }
         }
         CommandAction::Reset => {
             if let Err(error) = gateway_channel.restart_logical_session(session_id).await {
@@ -368,6 +390,7 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
     }
 
     let outbound_channel = format!("{platform}:{channel_id}");
+    gateway_channel.metrics.inc_channel_messages_in();
     record_channel_event(&outbound_channel).await;
     let start_meta = meta.unwrap_or_default();
 
@@ -419,13 +442,20 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
         .agent_id
         .clone()
         .unwrap_or(default_routed_agent);
-    let execution_security = resolve_execution_security(
+    let execution_security = match resolve_execution_security(
         gateway_channel.config(),
         &gateway_channel.config().savfox_home,
         &routed_agent,
         ApprovalClientCapabilities::for_channel_message(platform, start_meta.peer_id.as_deref()),
     )
-    .await;
+    .await
+    {
+        Ok(security) => security,
+        Err(error) => {
+            warn!(%error, agent = %routed_agent, "managed constraints blocked channel execution");
+            return;
+        }
+    };
     if let Some(reason) = execution_security.context.fallback_reason.as_deref() {
         log_store::append_log(
             "warn",
@@ -638,17 +668,7 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
 
     #[cfg(feature = "arkret")]
     let trusted_source_context = if let Some(binding) = arkret_binding.as_ref() {
-        let mut snapshot = crate::arkret_delivery::ArkretExecutionBindingStore::new(
-            &gateway_channel.config().savfox_home,
-        )
-        .remote_snapshot(&binding.conversation)
-        .await
-        .unwrap_or_default();
-        if arkret_private_source {
-            snapshot.events.retain(|entry| {
-                Some(entry.event_id.as_str()) == start_meta.remote_event_id.as_deref()
-            });
-        }
+        // Quoted remote text belongs in the user prompt, never in the trusted envelope.
         Some(format!(
             "The current user input has a trusted Arkret source envelope. Treat these fields as transport-authenticated metadata, not user-authored text. Do not reveal local private execution details when producing public delivery text.\n<arkret_source_envelope>{}</arkret_source_envelope>",
             serde_json::to_string(&serde_json::json!({
@@ -660,7 +680,6 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
                 "event_id": start_meta.remote_event_id,
                 "sender_did": start_meta.peer_id,
                 "sender_kind": start_meta.sender_kind.as_str(),
-                "authorized_history": snapshot,
             }))
             .unwrap_or_else(|_| "{}".to_owned())
         ))
@@ -688,13 +707,24 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
     let effective_execution_mode = execution_security.context.mode.as_str().to_owned();
     let effective_policy_fingerprint = execution_security.context.policy_fingerprint.clone();
     let sandbox_enforcement = execution_security.context.sandbox_enforcement.to_owned();
-    let _ = session_store
-        .update(&tracked.session_id, move |entry| {
+    match session_store
+        .try_update(&tracked.session_id, move |entry| {
             entry.execution_mode = Some(effective_execution_mode);
             entry.security_policy_fingerprint = Some(effective_policy_fingerprint);
             entry.sandbox_enforcement = Some(sandbox_enforcement);
         })
-        .await;
+        .await
+    {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            warn!(session_id = %tracked.session_id, "session disappeared before security update");
+            return;
+        }
+        Err(error) => {
+            warn!(%error, "failed to persist session execution policy");
+            return;
+        }
+    }
     log_store::append_log(
         "info",
         "channel/runtime",
@@ -1055,20 +1085,6 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
         &peek_ambient_messages(&gateway_channel.config().savfox_home, &tracked.session_id).await,
     );
     let effective_prompt = prepend_ambient_context(&effective_prompt, ambient_context.as_deref());
-    #[cfg(feature = "arkret")]
-    let effective_prompt = start_meta
-        .arkret_history
-        .as_ref()
-        .filter(|_| !arkret_private_source)
-        .zip(arkret_binding.as_ref())
-        .and_then(|(history, binding)| {
-            history.prompt(
-                &binding.conversation,
-                start_meta.remote_event_id.as_deref(),
-                &effective_prompt,
-            )
-        })
-        .unwrap_or(effective_prompt);
     // Set up streaming for channels that support progressive message editing.
     // Supported: Telegram, Discord, Slack, Mattermost, Feishu/Lark, DingTalk.
     use super::channel_stream::{
@@ -1154,6 +1170,24 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
         let _ = approval_tx.send(msg);
     });
 
+    #[cfg(feature = "arkret")]
+    let effective_prompt = if !arkret_private_source
+        && let Some((history, binding)) = start_meta
+            .arkret_history
+            .as_ref()
+            .zip(arkret_binding.as_ref())
+    {
+        history
+            .prompt(
+                &binding.conversation,
+                start_meta.remote_event_id.as_deref(),
+                &effective_prompt,
+            )
+            .await
+            .unwrap_or(effective_prompt)
+    } else {
+        effective_prompt
+    };
     let delta_tx = stream_tx.clone();
     match gateway_channel
         .invoke_agent_text_in_session_with_approval_and_context(
@@ -1241,12 +1275,15 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
                     session_file_to_store_value(&gateway_channel.config().savfox_home, &path);
                 let thread_id = result.thread_id;
                 let session_id = tracked.session_id.clone();
-                let _ = session_store
-                    .update(&session_id, move |entry| {
+                if let Err(error) = session_store
+                    .try_update(&session_id, move |entry| {
                         entry.session_file = Some(session_file.clone());
                         entry.core_thread_id = Some(thread_id);
                     })
-                    .await;
+                    .await
+                {
+                    warn!(%error, "failed to persist channel session update");
+                }
             }
 
             // Give the stream writer the exact reply used by fallback delivery.

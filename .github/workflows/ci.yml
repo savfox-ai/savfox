@@ -148,6 +148,7 @@ jobs:
           toolchain: 1.99.0
       - run: node --test scripts/channel-docs.test.cjs scripts/check-crate-boundaries.test.cjs scripts/ui-sources.test.cjs scripts/install.test.cjs scripts/npm-wrapper.test.cjs scripts/verify-web-bundle.test.cjs scripts/check-ci-test-matrix.test.cjs scripts/gateway-browser-response.test.cjs scripts/cargo-target.test.cjs scripts/release-packaging.test.cjs
       - run: node scripts/check-ci-test-matrix.cjs
+      - run: node scripts/sync-arkret-sources.cjs --check
 
   fmt:
     runs-on: ubuntu-latest
@@ -211,8 +212,14 @@ jobs:
         with:
           name: gateway-web
           path: crates/gateway-server/static
+      - name: Install isolated Secret Service dependencies
+        run: sudo apt-get update && sudo apt-get install -y dbus-x11 gnome-keyring libsecret-tools
       - name: Run tests (nextest)
-        run: cargo nextest run --no-fail-fast --workspace --profile ci
+        run: bash .ci/with-test-secret-service.sh cargo nextest run --locked --no-fail-fast --workspace --profile ci --features savfox-gateway-server/arkret,savfox-channels/arkret
+      - name: Exercise HTTP, WebSocket and lifecycle against a local gateway
+        run: bash scripts/test-e2e.sh
+      - name: Verify embedded gateway assets
+        run: cargo nextest run --locked --run-ignored only -p savfox-gateway-server built_frontend_assets_are_served_with_spa_fallback
       - name: Run doctests
         run: cargo test --workspace --doc
       - name: Upload failed snapshots
@@ -262,7 +269,7 @@ jobs:
           name: gateway-web
           path: crates/gateway-server/static
       - name: Run tests (nextest)
-        run: cargo nextest run --no-fail-fast --workspace --profile ci
+        run: cargo nextest run --locked --no-fail-fast --workspace --profile ci --features savfox-gateway-server/arkret,savfox-channels/arkret
       - name: Run doctests
         run: cargo test --workspace --doc
 
@@ -300,6 +307,13 @@ jobs:
         run: |
           cargo check --locked -p savfox-common --features service
           cargo check --locked -p savfox-channels --no-default-features
+          cargo check --locked -p savfox-gateway-server --no-default-features
+          cargo check --locked -p savfox-gateway-server --no-default-features --features arkret --tests
+          tree=$(cargo tree --locked -p savfox-gateway-server --no-default-features --features arkret -e normal,build --prefix none)
+          if grep -E '^(matrix-bot-sdk|serenity|teloxide|dingtalk-sdk|feishu-sdk) ' <<< "$tree"; then
+            echo "External channel SDK present in Arkret-only gateway"
+            exit 1
+          fi
           cargo check --locked -p savfox-gateway-server -p savfox-channels --all-features --all-targets
           cargo check --locked -p savfox-local-models --no-default-features --features lmstudio
           cargo check --locked -p savfox-local-models --no-default-features --features ollama
@@ -341,12 +355,15 @@ jobs:
       - name: TUI matrix
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.tui == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         run: cargo nextest run --no-fail-fast --profile ci -p savfox-tui
+      - name: Install isolated Secret Service dependencies
+        if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.gateway == 'true' || needs.changes.outputs.channels == 'true' || needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+        run: sudo apt-get update && sudo apt-get install -y dbus-x11 gnome-keyring libsecret-tools
       - name: Gateway and channel matrix
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.gateway == 'true' || needs.changes.outputs.channels == 'true' || needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-        run: cargo nextest run --no-fail-fast --profile ci -p savfox-gateway-server -p savfox-gateway-shared -p savfox-channels
+        run: bash .ci/with-test-secret-service.sh cargo nextest run --no-fail-fast --profile ci -p savfox-gateway-server -p savfox-gateway-shared -p savfox-channels
       - name: Gateway and channel optional feature tests
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.gateway == 'true' || needs.changes.outputs.channels == 'true' || needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-        run: cargo nextest run --locked --no-fail-fast --profile ci -p savfox-gateway-server -p savfox-gateway-shared -p savfox-channels --all-features
+        run: bash .ci/with-test-secret-service.sh cargo nextest run --locked --no-fail-fast --profile ci -p savfox-gateway-server -p savfox-gateway-shared -p savfox-channels --all-features
       - name: Web native unit tests
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         run: cargo nextest run --no-fail-fast --profile ci -p savfox-gateway-web
@@ -368,13 +385,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+      - name: Install isolated Secret Service dependencies
+        run: sudo apt-get update && sudo apt-get install -y dbus-x11 gnome-keyring libsecret-tools
       - name: Install cargo-llvm-cov
         run: cargo install cargo-llvm-cov
       - name: Generate coverage report
-        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+        run: bash .ci/with-test-secret-service.sh cargo llvm-cov --workspace --lcov --output-path lcov.info
       - name: Check gateway-server coverage threshold
         run: |
-          SUMMARY=$(cargo llvm-cov -p savfox-gateway-server --summary-only 2>/dev/null || true)
+          SUMMARY=$(bash .ci/with-test-secret-service.sh cargo llvm-cov -p savfox-gateway-server --summary-only 2>/dev/null || true)
           echo "$SUMMARY"
           COVERAGE=$(echo "$SUMMARY" | awk '/TOTAL/ {gsub("%","",$NF); print $NF}' | tail -n1)
           if [ -z "$COVERAGE" ]; then
@@ -476,7 +495,7 @@ jobs:
         with:
           cache-on-failure: true
           key: release-x86_64-unknown-linux-gnu
-      - run: cargo build --release --bin savfox --target x86_64-unknown-linux-gnu
+      - run: cargo build --locked --release --bin savfox --features savfox-cli/arkret --target x86_64-unknown-linux-gnu
       - uses: actions/upload-artifact@v7
         with:
           name: savfox-x86_64-unknown-linux-gnu

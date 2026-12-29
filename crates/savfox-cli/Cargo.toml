@@ -16,6 +16,9 @@ path = "src/lib.rs"
 [lints]
 workspace = true
 
+[features]
+arkret = ["savfox-gateway-server/arkret"]
+
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true, features = ["derive"] }

@@ -550,7 +550,9 @@ async fn rollout_writer(
 
         // Write the SessionMeta as the first item in the file, wrapped in a rollout line
         let rollout_item = RolloutItem::SessionMeta(session_meta_line);
-        writer.write_rollout_item(&rollout_item).await?;
+        writer
+            .write_rollout_items(std::slice::from_ref(&rollout_item))
+            .await?;
         state_db::reconcile_rollout(
             state_db_ctx.as_deref(),
             rollout_path.as_path(),
@@ -564,17 +566,10 @@ async fn rollout_writer(
     // Process rollout commands
     while let Some(cmd) = rx.recv().await {
         match cmd {
-            RolloutCmd::AddItems(items) => {
-                let mut persisted_items = Vec::new();
-                for item in items {
-                    if is_persisted_response_item(&item) {
-                        writer.write_rollout_item(&item).await?;
-                        persisted_items.push(item);
-                    }
-                }
-                if persisted_items.is_empty() {
-                    continue;
-                }
+            RolloutCmd::AddItems(persisted_items) => {
+                // record_items filters before enqueueing. Flush this command before
+                // advancing SQLite so the index never points past visible JSONL.
+                writer.write_rollout_items(&persisted_items).await?;
                 if let Some(builder) = state_builder.as_mut() {
                     builder.rollout_path = rollout_path.clone();
                 }
@@ -614,24 +609,63 @@ struct RolloutLineRef<'a> {
 }
 
 impl JsonlWriter {
-    async fn write_rollout_item(&mut self, rollout_item: &RolloutItem) -> std::io::Result<()> {
-        let timestamp = RolloutTimestamp::now()
-            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
-            .to_string();
+    async fn write_rollout_items(&mut self, items: &[RolloutItem]) -> std::io::Result<()> {
+        const BATCH_BYTES: usize = 64 * 1024;
+        let mut buffer = Vec::new();
+        for item in items {
+            let line = RolloutLineRef {
+                timestamp: RolloutTimestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+                    .to_string(),
+                item,
+            };
+            serde_json::to_writer(&mut buffer, &line)?;
+            buffer.push(b'\n');
+            if buffer.len() >= BATCH_BYTES {
+                self.file.write_all(&buffer).await?;
+                buffer.clear();
+            }
+        }
+        if !buffer.is_empty() {
+            self.file.write_all(&buffer).await?;
+        }
+        self.file.flush().await
+    }
+}
 
-        let line = RolloutLineRef {
-            timestamp,
-            item: rollout_item,
+#[tokio::test]
+async fn rollout_batches_preserve_jsonl_and_visibility_before_indexing() -> std::io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let path = home.path().join("rollout.jsonl");
+    let file = tokio::fs::File::create(&path).await?;
+    let mut writer = JsonlWriter { file };
+    let messages = [
+        "first\nline".to_owned(),
+        "x".repeat(65536),
+        "last".to_owned(),
+    ];
+    let items: Vec<_> = messages
+        .iter()
+        .map(|message| {
+            RolloutItem::Compacted(savfox_protocol::protocol::CompactedItem {
+                message: message.clone(),
+                replacement_history: None,
+            })
+        })
+        .collect();
+    writer.write_rollout_items(&items).await?;
+    let text = tokio::fs::read_to_string(path).await?;
+    assert!(text.ends_with('\n'));
+    assert_eq!(text.lines().count(), messages.len());
+    for (line, message) in text.lines().zip(messages) {
+        let line: RolloutLine = serde_json::from_str(line)?;
+        assert!(!line.timestamp.is_empty());
+        let RolloutItem::Compacted(item) = line.item else {
+            panic!("wrong rollout item")
         };
-        self.write_line(&line).await
+        assert_eq!(item.message, message);
     }
-    async fn write_line(&mut self, item: &impl serde::Serialize) -> std::io::Result<()> {
-        let mut json = serde_json::to_string(item)?;
-        json.push('\n');
-        self.file.write_all(json.as_bytes()).await?;
-        self.file.flush().await?;
-        Ok(())
-    }
+    Ok(())
 }
 
 fn select_resume_path(page: &SessionsPage, filter_cwd: Option<&Path>) -> Option<PathBuf> {

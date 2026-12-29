@@ -8,6 +8,10 @@ use super::*;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StreamCheckpoint {
+    // Freeze the post-consume cut. A busy conversation must not move the
+    // Welcome ACK boundary on every retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    welcome_target: Option<arkret::CommitStreamHead>,
     head: arkret::CommitStreamHead,
     baseline_through: u64,
 }
@@ -80,6 +84,7 @@ pub(super) async fn seed_welcome_checkpoint(
     )
     .await?;
     let checkpoint = StreamCheckpoint {
+        welcome_target: private_head.clone(),
         head: arkret::CommitStreamHead {
             stream_ref,
             stream_position: accepted.commit.stream_position,
@@ -180,9 +185,13 @@ fn welcome_caught_up(
     floor: u64,
     pending: bool,
 ) -> bool {
+    let target = checkpoint.welcome_target.as_ref().unwrap_or(head);
     checkpoint.baseline_through == floor
-        && checkpoint.head == *head
-        && head.stream_position >= floor
+        && target.stream_ref == head.stream_ref
+        && checkpoint.head.stream_ref == head.stream_ref
+        && target.stream_position >= floor
+        && (checkpoint.head == *target || checkpoint.head.stream_position > target.stream_position)
+        && (checkpoint.head == *head || checkpoint.head.stream_position < head.stream_position)
         && !pending
 }
 
@@ -322,14 +331,8 @@ impl InventoryDiscovery {
                     }
                 };
                 let stage = error
-                    .chain()
+                    .downcast_ref::<savfox_channels::arkret::InventoryStage>()
                     .map(ToString::to_string)
-                    .find(|s| {
-                        matches!(
-                            s.as_str(),
-                            "read preparation" | "read inventory" | "save recovery state"
-                        )
-                    })
                     .unwrap_or_else(|| "verify recovery material".into());
                 let status = match error.downcast_ref::<arkret::http_client::Error>() {
                     Some(arkret::http_client::Error::Api { status, .. }) => Some(*status),
@@ -1405,6 +1408,7 @@ mod installed_scope_tests {
         let add_id = arkret::StreamCommitId::from_digest([5; 32]);
         let resume = |baseline, position, id| {
             let previous = StreamCheckpoint {
+                welcome_target: None,
                 head: arkret::CommitStreamHead {
                     stream_ref: stream_ref.clone(),
                     stream_position: position,
@@ -1435,13 +1439,26 @@ mod installed_scope_tests {
             commit_id: arkret::StreamCommitId::from_digest([6; 32]),
         };
         let mut checkpoint = StreamCheckpoint {
+            welcome_target: None,
             head: head.clone(),
             baseline_through: 5,
         };
         assert!(welcome_caught_up(&checkpoint, &head, 5, false));
         assert!(!welcome_caught_up(&checkpoint, &head, 5, true));
         assert!(!welcome_caught_up(&checkpoint, &head, 6, false));
+        let mut live = head.clone();
+        live.stream_position += 1;
+        live.commit_id = arkret::StreamCommitId::from_digest([7; 32]);
+        assert!(!welcome_caught_up(&checkpoint, &live, 5, false));
+        checkpoint.welcome_target = Some(head.clone());
+        assert!(welcome_caught_up(&checkpoint, &live, 5, false));
+        assert!(!welcome_caught_up(&checkpoint, &live, 5, true));
+        checkpoint.head = live.clone();
+        assert!(!welcome_caught_up(&checkpoint, &head, 5, false));
+        assert!(welcome_caught_up(&checkpoint, &live, 5, false));
+        checkpoint.head = head.clone();
         checkpoint.head.commit_id = arkret::StreamCommitId::from_digest([5; 32]);
+        assert!(!welcome_caught_up(&checkpoint, &live, 5, false));
         assert!(!welcome_caught_up(&checkpoint, &head, 5, false));
         checkpoint.head.stream_position = 5;
         assert!(!welcome_caught_up(&checkpoint, &head, 5, false));
@@ -2065,9 +2082,15 @@ async fn scan_installed_scopes(
                 own.check_session()?;
                 if let ReceiveCut::Realm(snapshot) = &cut {
                     let realm_id = stream_ref.require_realm_id()?.clone();
-                    crypto_store
-                        .record_verified_realm_snapshot(&realm_id, &actor, snapshot.value()?)
-                        .map_err(receive_crypto_error)?;
+                    let store = crypto_store.clone();
+                    let actor = actor.clone();
+                    let snapshot = snapshot.value()?.clone();
+                    tokio::task::spawn_blocking(move || {
+                        store.record_verified_realm_snapshot(&realm_id, &actor, &snapshot)
+                    })
+                    .await?
+                    .map_err(receive_crypto_error)?;
+                    own.check_session()?;
                 }
                 let baseline_through = checkpoint
                     .as_ref()
@@ -2129,6 +2152,23 @@ async fn scan_installed_scopes(
                     require_own_station_scan_cut(item, first_heads, first_generation)?;
                     require_own_station_scan_cut(item, heads, generation)?;
                 }
+                if let Some(target) = &previous.welcome_target
+                    && previous.head.stream_position < target.stream_position
+                    && page
+                        .committed_events
+                        .last()
+                        .is_some_and(|row| row.commit().stream_position >= target.stream_position)
+                {
+                    anyhow::ensure!(
+                        target.stream_ref == stream_ref
+                            && page.committed_events.iter().any(|row| {
+                                let commit = row.commit();
+                                commit.stream_position == target.stream_position
+                                    && commit.commit_id == target.commit_id
+                            }),
+                        "Agent scan would cross a conflicting Welcome target"
+                    );
+                }
                 // Validate the whole page before its first write. Split the baseline
                 // prefix from live work; each unit and exact head persist atomically.
                 let split = page
@@ -2164,6 +2204,7 @@ async fn scan_installed_scopes(
                         );
                     }
                     let new_checkpoint = StreamCheckpoint {
+                        welcome_target: previous.welcome_target.clone(),
                         head: arkret::CommitStreamHead {
                             stream_ref: stream_ref.clone(),
                             stream_position: last.stream_position,
@@ -3078,6 +3119,7 @@ mod recovery_tests {
         let home = tempfile::tempdir().unwrap();
         let store = garth::FileStore::open(home.path().join("inbox.json")).unwrap();
         let checkpoint = StreamCheckpoint {
+            welcome_target: None,
             head: recovery.expected_head.clone(),
             baseline_through: 0,
         };
@@ -3109,6 +3151,7 @@ mod recovery_tests {
             .unwrap();
         assert!(recovery.complete());
         let mut forked = StreamCheckpoint {
+            welcome_target: None,
             head: checkpoint.head.clone(),
             baseline_through: 0,
         };
@@ -3161,6 +3204,7 @@ mod recovery_tests {
         let home = tempfile::tempdir().unwrap();
         let store = garth::FileStore::open(home.path().join("inbox.json")).unwrap();
         let checkpoint = StreamCheckpoint {
+            welcome_target: None,
             head: recovery.expected_head.clone(),
             baseline_through: 0,
         };
@@ -3208,6 +3252,7 @@ mod recovery_tests {
         let home = tempfile::tempdir().unwrap();
         let store = garth::FileStore::open(home.path().join("inbox.json")).unwrap();
         let checkpoint = StreamCheckpoint {
+            welcome_target: None,
             head: recovery.expected_head.clone(),
             baseline_through: 0,
         };

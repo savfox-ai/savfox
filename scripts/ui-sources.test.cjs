@@ -69,3 +69,22 @@ test('missing or malformed registry checksums are rejected', () => {
 });
 
 
+
+test('web build tracks transitive build features and checksums independently of backend and dev packages', () => {
+  const { webDependencyGraph } = require('./ui-sources.cjs');
+  const edge = (pkg, kind) => ({ pkg, dep_kinds: [{ kind }] });
+  const packages = ['savfox-gateway-web', 'tool', 'library', 'server', 'test'].map(name => ({ name, id: name, version: '1', source: name === 'library' ? 'registry+example' : null }));
+  const nodes = packages.map(({ id }) => ({ id, deps: [], features: [] }));
+  nodes[0].deps = [edge('tool', 'build'), edge('test', 'dev')];
+  nodes[1].deps = [edge('library', null)];
+  const graph = { packages, resolve: { nodes } };
+  const lock = '[[package]]\nname = "library"\nversion = "1"\nsource = "registry+example"\nchecksum = "original"\n';
+  const before = webDependencyGraph(graph, lock);
+  nodes[3].features.push('api');
+  nodes[4].features.push('test');
+  assert.equal(webDependencyGraph(graph, lock.replaceAll('\n', '\r\n')), before);
+  assert.notEqual(webDependencyGraph(graph, lock.replace('original', 'changed')), before);
+  nodes[2].features.push('render');
+  assert.notEqual(webDependencyGraph(graph, lock), before);
+  assert.throws(() => webDependencyGraph(graph, ''), /checksum/);
+});

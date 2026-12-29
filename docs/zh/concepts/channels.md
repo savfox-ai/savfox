@@ -17,7 +17,7 @@
 - 原生接入与自定义集成可参考 [Arkret](../channels/arkret.md) 和 [Webhook](../channels/webhook.md)。
 - 团队协作平台包括 [飞书（英文）](../../en/channels/feishu.md)、[Google Chat（英文）](../../en/channels/googlechat.md)、[Mattermost（英文）](../../en/channels/mattermost.md) 和 [Microsoft Teams（英文）](../../en/channels/msteams.md)。
 - 即时通信平台包括 [LINE（英文）](../../en/channels/line.md)、[Signal（英文）](../../en/channels/signal.md) 和 [WhatsApp（英文）](../../en/channels/whatsapp.md)。
-- 社区与开放协议包括 [IRC（英文）](../../en/channels/irc.md)、[Matrix（英文）](../../en/channels/matrix.md)、[Nostr（英文）](../../en/channels/nostr.md) 和 [Twitch（英文）](../../en/channels/twitch.md)。
+- 社区与开放协议包括 [IRC（英文）](../../en/channels/irc.md)、[Matrix（英文）](../../en/channels/matrix.md)。
 
 ### 开发者指南
 

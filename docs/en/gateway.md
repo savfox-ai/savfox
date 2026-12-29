@@ -1,5 +1,25 @@
 # Gateway Server
 
+The default gateway and CLI include Arkret. For a headless deployment, build with
+`cargo build --locked -p savfox-gateway-server --bin savfox-gateway` and run
+`savfox-gateway gateway --host 127.0.0.1 --port 18881`. This uses the same
+arguments, startup and sandbox bootstrap as `savfox gateway`. The gateway writes
+bearer authentication outcomes to the local audit log. It records the token
+label on success and omits the credential. Rotated logs are retained locally.
+Managed policy conflicts block execution.
+
+To build a gateway with only Arkret channels, run
+`cargo build --locked -p savfox-gateway-server --bin savfox-gateway --no-default-features --features arkret`.
+The default build includes `external-channels`. Disabling this feature excludes the
+Discord, Telegram, DingTalk, Feishu and Matrix SDKs and disables external channel
+listeners, webhooks and outbound delivery. Saved configurations remain on disk.
+
+Protected HTTP requests wait for the audit batch to sync. If persistence fails,
+authenticated requests receive HTTP 503. Graceful shutdown drains queued records.
+Shared Arkret turns use separate execution rollouts. Prior messages are quoted
+only after a fresh read of the visible stream and the accepted originals.
+An incomplete or changing stream omits the quotes.
+
 The gateway server provides remote HTTP/WebSocket access to Savfox, enabling web clients, chat platform integrations, and multi-device usage.
 
 See [credential boundaries](gateway/credential-boundaries.md) for model discovery

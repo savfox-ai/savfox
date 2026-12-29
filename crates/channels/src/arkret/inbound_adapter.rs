@@ -96,7 +96,7 @@ pub enum ArkretInboundSkipReason {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum ArkretInboundEventOutcome {
+enum ArkretInboundEventOutcome {
     Dispatchable(Box<ArkretInboundEvent>),
     Skip(Box<ArkretInboundSkippedEvent>),
 }
@@ -115,7 +115,8 @@ fn sender_routing_id(actor: &arkret::ActorId) -> String {
 /// Returns `None` for non-message events, redacted/missing content, or
 /// unsupported content kinds (anything other than `ak.content.text`).
 #[must_use]
-pub fn extract_message_event(event: &Value, account_id: &str) -> Option<ArkretInboundEvent> {
+#[cfg(test)]
+fn extract_message_event(event: &Value, account_id: &str) -> Option<ArkretInboundEvent> {
     match classify_message_event(event, account_id) {
         ArkretInboundEventOutcome::Dispatchable(event) => Some(*event),
         ArkretInboundEventOutcome::Skip(_) => None,
@@ -128,7 +129,7 @@ pub fn extract_message_event(event: &Value, account_id: &str) -> Option<ArkretIn
 /// [`ArkretInboundSkipReason::EncryptedContent`]. The gateway must decrypt them
 /// with its authenticated MLS state before extracting content triggers.
 #[must_use]
-pub fn classify_message_event(event: &Value, account_id: &str) -> ArkretInboundEventOutcome {
+fn classify_message_event(event: &Value, account_id: &str) -> ArkretInboundEventOutcome {
     let Ok(event_envelope) = sdk_event_from_value(event) else {
         return classify_malformed_event(event, account_id);
     };
@@ -274,7 +275,8 @@ fn classify_malformed_event(event: &Value, account_id: &str) -> ArkretInboundEve
 /// Rules:
 /// * Drop messages sent by the listening account itself (loop guard).
 #[must_use]
-pub fn should_dispatch_event(event: &ArkretInboundEvent, account: &ArkretAccountConfig) -> bool {
+#[cfg(test)]
+fn should_dispatch_event(event: &ArkretInboundEvent, account: &ArkretAccountConfig) -> bool {
     dispatch_skip_reason(event, account).is_none()
 }
 

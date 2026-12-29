@@ -126,7 +126,7 @@ jobs:
         run: node scripts/verify-web-bundle.cjs
 
       - name: Build binary with Web assets
-        run: cargo build --locked --release --target ${{ matrix.target }} --bin savfox
+        run: cargo build --locked --release --target ${{ matrix.target }} --bin savfox --features savfox-cli/arkret
 
       # ── Package: tar.gz for Linux/macOS ──
       - name: Package (tar.gz)

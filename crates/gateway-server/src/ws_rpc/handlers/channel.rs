@@ -4,7 +4,6 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::super::types::{INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, RpcResult};
-use super::channel_management::load_nostr_profile;
 use crate::session::{SessionEntry, SessionStore};
 use crate::session_bridge::GatewayChannel;
 
@@ -89,11 +88,7 @@ pub(crate) async fn handle_wake(parameters: &Value, channel: &Arc<GatewayChannel
     }
 }
 
-fn catalog() -> impl Iterator<Item = savfox_gateway_shared::ChannelCapabilities> {
-    savfox_gateway_shared::CHANNEL_CATALOG
-        .iter()
-        .map(|spec| spec.in_build(cfg!(feature = "arkret")))
-}
+use crate::channel_runtime::catalog;
 
 pub(crate) async fn handle_channels_list(_channel: &Arc<GatewayChannel>) -> RpcResult {
     Ok(json!({"channels": catalog().collect::<Vec<_>>()}))
@@ -360,9 +355,11 @@ pub(crate) fn saved_channel_config_ready(
                 )
                 .is_some()
         }
+        #[cfg(feature = "external-channels")]
         "dingtalk" => {
             savfox_channels::dingtalk::DingtalkChannelConfig::from_channel_config(config).is_some()
         }
+        #[cfg(feature = "external-channels")]
         "feishu" => savfox_channels::feishu::FeishuChannelConfig::from_channel_config(config)
             .is_some_and(|parsed| {
                 parsed
@@ -442,25 +439,6 @@ pub(crate) fn saved_channel_config_ready(
                 && first_non_empty_channel_config_string(raw, &["access_token", "accessToken"])
                     .is_some()
         }
-        "nextcloud" => {
-            first_non_empty_channel_config_string(raw, &["server_url", "serverUrl"]).is_some()
-                && first_non_empty_channel_config_string(raw, &["username", "user"]).is_some()
-                && first_non_empty_channel_config_string(raw, &["password", "app_password"])
-                    .is_some()
-                && channel_config_collection_len(raw, &["rooms", "room_tokens"]).unwrap_or(0) > 0
-        }
-        "twitch" => {
-            first_non_empty_channel_config_string(raw, &["bot_username", "botUsername"]).is_some()
-                && first_non_empty_channel_config_string(raw, &["oauth_token", "oauthToken"])
-                    .is_some()
-                && channel_config_collection_len(raw, &["channels"]).unwrap_or(0) > 0
-        }
-        "tlon" => {
-            first_non_empty_channel_config_string(raw, &["ship_url", "shipUrl"]).is_some()
-                && first_non_empty_channel_config_string(raw, &["access_code", "accessCode"])
-                    .is_some()
-                && first_non_empty_channel_config_string(raw, &["ship_name", "shipName"]).is_some()
-        }
         _ => !raw.is_empty(),
     }
 }
@@ -511,6 +489,9 @@ pub(crate) async fn load_saved_channel_configs(
     savfox_core::config::channel_store::list_channel_configs(&channel.config().savfox_home)
         .await
         .unwrap_or_default()
+        .into_iter()
+        .filter(|config| crate::channel_runtime::platform_enabled(&config.kind))
+        .collect()
 }
 
 pub(crate) fn started_saved_channel_count(
@@ -579,10 +560,6 @@ fn runtime_channel_configured(
         }
         "qq" => std::env::var("QQ_WEBHOOK_URL").is_ok(),
         "wechat" => std::env::var("WECHAT_WEBHOOK_URL").is_ok(),
-        "twitch" => {
-            std::env::var("TWITCH_OAUTH_TOKEN").is_ok()
-                && std::env::var("TWITCH_BOT_USERNAME").is_ok()
-        }
         "zalo" => std::env::var("ZALO_OA_ACCESS_TOKEN").is_ok(),
         _ => false,
     }
@@ -592,12 +569,8 @@ pub(crate) fn channel_is_configured(
     platform: &str,
     runtime: &crate::session_bridge::RuntimeBridgeSecrets,
     saved_configs: &[savfox_core::config::channel_store::ChannelConfig],
-    nostr_configured: bool,
 ) -> bool {
     let platform = canonical_channel_platform(platform);
-    if platform == "nostr" {
-        return nostr_configured;
-    }
 
     runtime_channel_configured(&platform, runtime)
         || saved_channel_state(saved_configs, &platform).ready
@@ -844,43 +817,6 @@ fn insert_saved_channel_metadata(
                 info.insert("app_id".to_owned(), json!(app_id));
             }
         }
-        "nextcloud" => {
-            if let Some(server_url) =
-                first_non_empty_channel_config_string(config_obj, &["server_url", "serverUrl"])
-            {
-                info.insert("server_url".to_owned(), json!(server_url));
-            }
-            if let Some(room_count) =
-                channel_config_collection_len(config_obj, &["rooms", "room_tokens"])
-            {
-                info.insert("room_count".to_owned(), json!(room_count));
-            }
-        }
-        "twitch" => {
-            if let Some(bot_username) =
-                first_non_empty_channel_config_string(config_obj, &["bot_username", "botUsername"])
-            {
-                info.insert("bot_username".to_owned(), json!(bot_username));
-            }
-            if let Some(channel_count) = channel_config_collection_len(config_obj, &["channels"]) {
-                info.insert("channel_count".to_owned(), json!(channel_count));
-            }
-        }
-        "tlon" => {
-            if let Some(ship_url) =
-                first_non_empty_channel_config_string(config_obj, &["ship_url", "shipUrl"])
-            {
-                info.insert("ship_url".to_owned(), json!(ship_url));
-            }
-            if let Some(ship_name) =
-                first_non_empty_channel_config_string(config_obj, &["ship_name", "shipName"])
-            {
-                info.insert("ship_name".to_owned(), json!(ship_name));
-            }
-            if let Some(channel_count) = channel_config_collection_len(config_obj, &["channels"]) {
-                info.insert("channel_count".to_owned(), json!(channel_count));
-            }
-        }
         _ => {}
     }
 }
@@ -919,32 +855,23 @@ pub(crate) async fn handle_channels_status(
         .unwrap_or(false);
     let health_metrics = crate::channel_runtime::runtime::channel_health_snapshot().await;
     let send_metrics = crate::channel_runtime::runtime::send_metrics_snapshot().await;
-    let nostr_profile = load_nostr_profile(channel).await;
-    let nostr_configured = nostr_profile
-        .get("private_key")
-        .and_then(|v| v.as_str())
-        .is_some_and(|v| !v.trim().is_empty());
-    let nostr_public_key = nostr_profile
-        .get("public_key")
-        .cloned()
-        .unwrap_or(Value::Null);
-    let nostr_relay_count = nostr_profile
-        .get("relays")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.len() as u32)
-        .unwrap_or(0);
+    #[cfg(feature = "external-channels")]
     let discord_runtime_states = savfox_channels::discord::discord_stream_state_snapshot();
+    #[cfg(feature = "external-channels")]
     let discord_runtime = saved_configs
         .iter()
         .filter(|config| channel_platform_matches_kind(&config.kind, "discord"))
         .find_map(|config| discord_runtime_states.get(&config.id).cloned())
         .or_else(|| discord_runtime_states.values().next().cloned());
+    #[cfg(feature = "external-channels")]
     let matrix_runtime_states = crate::channel_runtime::matrix::matrix_runtime_state_snapshot();
+    #[cfg(feature = "external-channels")]
     let matrix_runtime = saved_configs
         .iter()
         .filter(|config| channel_platform_matches_kind(&config.kind, "matrix"))
         .find_map(|config| matrix_runtime_states.get(&config.id).cloned())
         .or_else(|| matrix_runtime_states.values().next().cloned());
+    #[cfg(feature = "external-channels")]
     let matrix_pending_invites =
         crate::channel_runtime::matrix::MatrixInviteStore::for_savfox_home(
             &channel.config().savfox_home,
@@ -956,22 +883,17 @@ pub(crate) async fn handle_channels_status(
     let mut channels = Value::Object(
         catalog()
             .map(|spec| {
-                let configured = channel_is_configured(
-                    spec.platform,
-                    &runtime,
-                    &saved_configs,
-                    nostr_configured,
-                );
+                let configured = channel_is_configured(spec.platform, &runtime, &saved_configs);
                 (spec.platform.to_owned(), platform_status(spec, configured))
             })
             .collect(),
     );
-    channels["matrix"]["pending_invites"] = json!(matrix_pending_invites);
-    channels["nostr"]["public_key"] = nostr_public_key;
-    channels["nostr"]["relay_count"] = json!(nostr_relay_count);
-    channels["whatsapp"]["linked"] = json!(false);
-    channels["whatsapp"]["qr_data_url"] = Value::Null;
-
+    #[cfg(feature = "external-channels")]
+    {
+        channels["matrix"]["pending_invites"] = json!(matrix_pending_invites);
+        channels["whatsapp"]["linked"] = json!(false);
+        channels["whatsapp"]["qr_data_url"] = Value::Null;
+    }
     // Overlay persisted channel configs so UI can restore configured channels on page load.
     if let Some(channels_map) = channels.as_object_mut() {
         let mut processed_platforms = HashSet::new();
@@ -1000,6 +922,7 @@ pub(crate) async fn handle_channels_status(
             }
         }
 
+        #[cfg(feature = "external-channels")]
         if let Some(discord_runtime) = discord_runtime.as_ref()
             && let Some(discord_entry) = channels_map
                 .get_mut("discord")
@@ -1019,6 +942,7 @@ pub(crate) async fn handle_channels_status(
             discord_entry.insert("last_error".to_owned(), json!(discord_runtime.last_error));
         }
 
+        #[cfg(feature = "external-channels")]
         if let Some(matrix_runtime) = matrix_runtime.as_ref()
             && let Some(matrix_entry) = channels_map
                 .get_mut("matrix")
@@ -1157,27 +1081,32 @@ pub(crate) async fn handle_channels_status(
         }
     }
 
-    let registry_started_channel_ids = {
-        let registry = channel.channel_registry();
-        registry
-            .read()
-            .await
-            .keys()
-            .cloned()
-            .collect::<HashSet<_>>()
-    };
-    channels["matrix"]["started_count"] = json!(started_saved_channel_count(
-        "matrix",
-        &saved_configs,
-        &registry_started_channel_ids
-    ));
+    #[cfg(feature = "external-channels")]
+    {
+        let registry_started_channel_ids = {
+            let registry = channel.channel_registry();
+            registry
+                .read()
+                .await
+                .keys()
+                .cloned()
+                .collect::<HashSet<_>>()
+        };
+        channels["matrix"]["started_count"] = json!(started_saved_channel_count(
+            "matrix",
+            &saved_configs,
+            &registry_started_channel_ids
+        ));
+    }
     let recovery_reports = channel.channel_recovery_registry().read().await.clone();
+    #[cfg(feature = "external-channels")]
     let dingtalk_runtime_states = savfox_channels::dingtalk::dingtalk_stream_state_snapshot();
     let mut instances = serde_json::Map::new();
     for saved in &saved_configs {
         let platform = canonical_channel_platform(&saved.kind);
         let ready = saved_channel_config_ready(saved);
         let (running, connected) = match platform.as_str() {
+            #[cfg(feature = "external-channels")]
             "discord" => {
                 let running = savfox_channels::discord::is_discord_stream_running(&saved.id).await;
                 let connected = discord_runtime_states
@@ -1186,11 +1115,13 @@ pub(crate) async fn handle_channels_status(
                     .unwrap_or(false);
                 (running, connected)
             }
+            #[cfg(feature = "external-channels")]
             "telegram" => {
                 let running =
                     savfox_channels::telegram::is_telegram_polling_running(&saved.id).await;
                 (running, running)
             }
+            #[cfg(feature = "external-channels")]
             "matrix" => {
                 let runtime = matrix_runtime_states.get(&saved.id);
                 let running = runtime.is_some()
@@ -1202,10 +1133,12 @@ pub(crate) async fn handle_channels_status(
                 let running = arkret_saved_config_running(saved);
                 (running, arkret_saved_config_connected(saved))
             }
+            #[cfg(feature = "external-channels")]
             "feishu" => {
                 let running = savfox_channels::feishu::is_feishu_stream_running(&saved.id).await;
                 (running, running)
             }
+            #[cfg(feature = "external-channels")]
             "dingtalk" => (
                 savfox_channels::dingtalk::is_dingtalk_stream_running(&saved.id).await,
                 false,
@@ -1220,9 +1153,11 @@ pub(crate) async fn handle_channels_status(
             channels[&platform]["connected"] = json!(true);
         }
         let last_error = match platform.as_str() {
+            #[cfg(feature = "external-channels")]
             "discord" => discord_runtime_states
                 .get(&saved.id)
                 .and_then(|state| state.last_error.as_deref()),
+            #[cfg(feature = "external-channels")]
             "matrix" => matrix_runtime_states
                 .get(&saved.id)
                 .and_then(|state| state.last_error.as_deref()),
@@ -1245,6 +1180,7 @@ pub(crate) async fn handle_channels_status(
         }
         info.entry("runtime_capability")
             .or_insert_with(|| json!(crate::channel_runtime::recovery::runtime_capability(saved)));
+        #[cfg(feature = "external-channels")]
         if let Some(state) = dingtalk_runtime_states.get(&saved.id) {
             info.insert("runtime_phase".to_owned(), json!(state.phase));
             info.insert("runtime_attempts".to_owned(), json!(state.attempt_count));
@@ -1583,13 +1519,14 @@ pub(crate) async fn handle_channels_test(
         return Err((INVALID_REQUEST, "missing 'platform' parameter".to_owned()));
     }
 
+    if !crate::channel_runtime::platform_enabled(&platform) {
+        return Err((
+            INVALID_REQUEST,
+            "channel platform unavailable in this build".into(),
+        ));
+    }
     let runtime = channel.runtime_channel_secrets().await;
     let saved_configs = load_saved_channel_configs(channel).await;
-    let nostr_profile = load_nostr_profile(channel).await;
-    let nostr_configured = nostr_profile
-        .get("private_key")
-        .and_then(|v| v.as_str())
-        .is_some_and(|v| !v.trim().is_empty());
     let requested_id = parameters
         .get("id")
         .and_then(Value::as_str)
@@ -1603,9 +1540,10 @@ pub(crate) async fn handle_channels_test(
             })
             .is_some_and(saved_channel_config_ready)
     } else {
-        channel_is_configured(&platform, &runtime, &saved_configs, nostr_configured)
+        channel_is_configured(&platform, &runtime, &saved_configs)
     };
 
+    #[cfg(feature = "external-channels")]
     if platform == "matrix" {
         return handle_matrix_channel_test(parameters, channel, &saved_configs).await;
     }
@@ -2055,26 +1993,30 @@ pub(crate) async fn handle_channels_arkret_generate_runtime_key_ref(
 ) -> RpcResult {
     let keyring_account = arkret_runtime_key_account(parameters, &channel.config().savfox_home)
         .map_err(|message| (INVALID_REQUEST, message.to_owned()))?;
-    let source_key_ref = parameters
+    let key_ref = match parameters
         .get("key_ref")
         .or_else(|| parameters.get("keyRef"))
         .filter(|value| !value.is_null())
-        .map(|value| {
-            serde_json::from_value::<savfox_channels::arkret::ArkretKeyRef>(value.clone())
-                .map_err(|err| anyhow::anyhow!("invalid legacy Arkret keyRef: {err}"))
-        })
-        .transpose()
-        .map_err(|err| (INVALID_REQUEST, err.to_string()))?;
-    let key_ref = match source_key_ref {
-        Some(savfox_channels::arkret::ArkretKeyRef::Keyring { service, account }) => {
+    {
+        Some(value) => {
+            let Some(savfox_channels::arkret::ArkretKeyRef::Keyring { service, account }) =
+                savfox_channels::arkret::ArkretKeyRef::from_value(value)
+            else {
+                return Err((
+                    INVALID_REQUEST,
+                    "Arkret runtime keys require a keyring reference".to_owned(),
+                ));
+            };
+            if service.trim().is_empty()
+                || account.trim().is_empty()
+                || value.as_object().is_none_or(|fields| fields.len() != 3)
+            {
+                return Err((
+                    INVALID_REQUEST,
+                    "invalid Arkret keyring reference".to_owned(),
+                ));
+            }
             savfox_channels::arkret::ArkretKeyRef::Keyring { service, account }
-        }
-        Some(_) => {
-            return Err((
-                INVALID_REQUEST,
-                "Arkret agent runtime keys must already use kind='keyring'; legacy key sources are not migrated"
-                    .to_owned(),
-            ));
         }
         None => savfox_channels::arkret::get_or_generate_ed25519_key_ref_in_keyring(
             "savfox-arkret",
@@ -2123,6 +2065,7 @@ fn arkret_runtime_key_account(
     Ok(format!("runtime-{namespace}-ak-did_core-key-{key}"))
 }
 
+#[cfg(feature = "external-channels")]
 fn matrix_test_channel_config(
     parameters: &Value,
     saved_configs: &[savfox_core::config::channel_store::ChannelConfig],
@@ -2184,6 +2127,7 @@ fn matrix_test_channel_config(
         .cloned()
 }
 
+#[cfg(feature = "external-channels")]
 async fn handle_matrix_channel_test(
     parameters: &Value,
     channel: &Arc<GatewayChannel>,
@@ -2265,6 +2209,7 @@ async fn handle_matrix_channel_test(
     }
 }
 
+#[cfg(feature = "external-channels")]
 pub(crate) async fn handle_channels_matrix_invites(
     parameters: &Value,
     channel: &Arc<GatewayChannel>,
@@ -2300,6 +2245,7 @@ pub(crate) async fn handle_channels_matrix_invites(
     }))
 }
 
+#[cfg(feature = "external-channels")]
 pub(crate) async fn handle_channels_matrix_invite_accept(
     parameters: &Value,
     channel: &Arc<GatewayChannel>,
@@ -2333,6 +2279,7 @@ pub(crate) async fn handle_channels_matrix_invite_accept(
     }))
 }
 
+#[cfg(feature = "external-channels")]
 pub(crate) async fn handle_channels_matrix_invite_reject(
     parameters: &Value,
     channel: &Arc<GatewayChannel>,
@@ -2366,6 +2313,7 @@ pub(crate) async fn handle_channels_matrix_invite_reject(
     }))
 }
 
+#[cfg(feature = "external-channels")]
 pub(crate) async fn handle_channels_matrix_invite_dismiss(
     parameters: &Value,
     channel: &Arc<GatewayChannel>,
@@ -2417,6 +2365,12 @@ pub(crate) async fn handle_channels_account_update(
         .get("enabled")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
+    if !crate::channel_runtime::platform_enabled(&platform) {
+        return Err((
+            INVALID_REQUEST,
+            "channel platform unavailable in this build".into(),
+        ));
+    }
     if platform.is_empty() {
         return Err((INVALID_REQUEST, "missing 'platform' parameter".to_owned()));
     }
@@ -3061,7 +3015,7 @@ mod tests {
 
     use super::{
         SavedChannelState, arkret_test_channel_config, insert_saved_channel_metadata,
-        matrix_test_channel_config, saved_channel_config_ready,
+        saved_channel_config_ready,
     };
     #[cfg(feature = "arkret")]
     use super::{arkret_runtime_key_account, insert_arkret_listener_summary};
@@ -3128,8 +3082,9 @@ mod tests {
                 .map(|config| config.id),
             Some("arkret-two".to_owned())
         );
+        #[cfg(feature = "external-channels")]
         assert_eq!(
-            matrix_test_channel_config(&json!({"id": "matrix-one"}), &saved)
+            super::matrix_test_channel_config(&json!({"id": "matrix-one"}), &saved)
                 .map(|config| config.id),
             Some("matrix-one".to_owned())
         );
@@ -3137,6 +3092,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "external-channels")]
     async fn runtime_actions_require_an_exact_persistent_instance() {
         use savfox_core::config::channel_store::merge_channel_config;
         let dir = tempfile::tempdir().unwrap();
@@ -3220,10 +3176,32 @@ mod tests {
     }
 
     #[cfg(feature = "arkret")]
-    fn approved_agent_channel_config() -> savfox_core::config::channel_store::ChannelConfig {
-        use base64::Engine as _;
+    struct RuntimeKeyFixture(savfox_channels::arkret::ArkretKeyRef);
 
-        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[37; 32]);
+    #[cfg(feature = "arkret")]
+    impl Drop for RuntimeKeyFixture {
+        fn drop(&mut self) {
+            savfox_channels::arkret::delete_ed25519_key_ref_from_keyring(&self.0)
+                .expect("remove ephemeral test runtime key");
+        }
+    }
+
+    #[cfg(feature = "arkret")]
+    fn approved_agent_channel_config() -> (
+        savfox_core::config::channel_store::ChannelConfig,
+        RuntimeKeyFixture,
+    ) {
+        let key = RuntimeKeyFixture(
+            savfox_channels::arkret::generate_ed25519_key_ref_in_keyring(
+                "savfox-arkret-gateway-test",
+                format!("runtime-{}", uuid::Uuid::now_v7()),
+            )
+            .expect("create ephemeral test runtime key"),
+        );
+        let public_key = ed25519_dalek::VerifyingKey::from_bytes(
+            &savfox_channels::arkret::runtime_verifying_key_bytes(&key.0).unwrap(),
+        )
+        .unwrap();
         let mut config = channel_config(
             "arkret",
             json!({
@@ -3237,10 +3215,7 @@ mod tests {
                         [0x11; 32]
                     )
                 ),
-                "keyRef": {
-                    "kind": "inline_seed_base64",
-                    "value": base64::engine::general_purpose::STANDARD_NO_PAD.encode(signing_key.to_bytes())
-                },
+                "keyRef": key.0,
                 "verificationMethod": sdk_agent_verification_method(),
                 "authorizedEventRef": arkret::EventId::from_digest(
                     arkret::canonical::DigestSuite::Sha256,
@@ -3253,9 +3228,7 @@ mod tests {
                 "requestedScope": savfox_channels::arkret::default_agent_runtime_scope().unwrap()
             }),
         );
-        let jwk = arkret::signatures::JsonWebKey::from_ed25519_verifying_key(
-            &signing_key.verifying_key(),
-        );
+        let jwk = arkret::signatures::JsonWebKey::from_ed25519_verifying_key(&public_key);
         let evidence = arkret::build_agent_signer_evidence(
             arkret::DidCoreId::new(
                 "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
@@ -3285,7 +3258,7 @@ mod tests {
         config.config["currentSignerEvidence"] = json!(arkret::KeyStateCurrentSignerEvidence {
             authenticated_signer_evidence: evidence,
         });
-        config
+        (config, key)
     }
 
     #[test]
@@ -3372,24 +3345,13 @@ mod tests {
     #[cfg(feature = "arkret")]
     #[test]
     fn arkret_agent_ready_requires_completed_runtime_pairing() {
-        let ready = approved_agent_channel_config();
-        let missing_authorization = channel_config(
-            "arkret",
-            json!({
-                "mode": "agent",
-                "baseUrl": "https://arkret.example.org",
-                "serviceId": "ak:did_core:web:arkret.example.org",
-                "agentId": "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
-                "principalControlRealmId": arkret::RealmId::from_event_id(
-                    &arkret::EventId::from_digest(
-                        arkret::canonical::DigestSuite::Sha256,
-                        [0x11; 32]
-                    )
-                ),
-                "keyRef": { "kind": "env", "var": "SAVFOX_ARKRET_AGENT_KEY" },
-                "verificationMethod": "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1"
-            }),
-        );
+        let (ready, _key) = approved_agent_channel_config();
+        let mut missing_authorization = ready.clone();
+        missing_authorization
+            .config
+            .as_object_mut()
+            .unwrap()
+            .remove("authorizedEventRef");
 
         let parsed_ready =
             savfox_channels::arkret::ArkretChannelConfig::from_channel_config(&ready)
@@ -3404,35 +3366,18 @@ mod tests {
     #[cfg(feature = "arkret")]
     #[test]
     fn arkret_agent_ready_rejects_content_scope_without_service_scope() {
-        let content_only = channel_config(
-            "arkret",
-            json!({
-                "mode": "agent",
-                "baseUrl": "https://arkret.example.org",
-                "serviceId": "ak:did_core:web:arkret.example.org",
-                "agentId": "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
-                "principalControlRealmId": arkret::RealmId::from_event_id(
-                    &arkret::EventId::from_digest(
-                        arkret::canonical::DigestSuite::Sha256,
-                        [0x11; 32]
-                    )
-                ),
-                "keyRef": { "kind": "env", "var": "SAVFOX_ARKRET_AGENT_KEY" },
-                "verificationMethod": "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
-                "authorizedEventRef": "ak:event:AQABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f",
-                "requestedScope": ["ak.event.read", "ak.message.create"],
-                "listen": true,
-                "send": false
-            }),
-        );
-
+        let (mut content_only, _key) = approved_agent_channel_config();
+        assert!(saved_channel_config_ready(&content_only));
+        let scope = json!(["ak.event.read", "ak.message.create"]);
+        content_only.config["requestedScope"] = scope.clone();
+        content_only.config["runtimeTarget"]["proposed_key_scope"]["actions"] = scope;
         assert!(!saved_channel_config_ready(&content_only));
     }
 
     #[cfg(feature = "arkret")]
     #[test]
     fn arkret_metadata_separates_pairing_from_runtime_readiness() {
-        let config = approved_agent_channel_config();
+        let (config, _key) = approved_agent_channel_config();
         let authorized_event_ref = config.config["authorizedEventRef"].clone();
         let state = SavedChannelState {
             exists: true,

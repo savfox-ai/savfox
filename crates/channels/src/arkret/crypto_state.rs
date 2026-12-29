@@ -103,6 +103,20 @@ pub struct ArkretRealmCryptoPolicy {
 }
 
 impl ArkretRealmCryptoPolicy {
+    /// Observation time changes only when the effective policy changes.
+    fn apply(self, state: &mut ArkretCryptoStateFile) -> bool {
+        if let Some(previous) = state.realm_policies.get(&self.realm_id)
+            && previous.content_encryption_floor == self.content_encryption_floor
+            && previous.encryption_profile == self.encryption_profile
+            && previous.mls_group_id == self.mls_group_id
+            && previous.source == self.source
+        {
+            return false;
+        }
+        state.realm_policies.insert(self.realm_id.clone(), self);
+        true
+    }
+
     #[must_use]
     pub fn requires_e2ee(&self) -> bool {
         self.content_encryption_floor == ArkretContentEncryptionFloor::E2eeRequired
@@ -309,6 +323,7 @@ pub struct ArkretCryptoStateFile {
             arkret::AccountId,
             arkret_wire::EncryptionBackupStrategy,
             EventId,
+            RealmId,
         ),
     >,
     /// Latest owner coverage confirmed by the Station for this exact private root.
@@ -638,6 +653,21 @@ impl FileArkretCryptoStore {
         Ok(candidate.clone())
     }
 
+    pub(super) fn station_and_sidecar_sources(
+        &self,
+    ) -> anyhow::Result<(arkret::StationConnectionBinding, BTreeMap<RealmId, RealmId>)> {
+        let state = self.load()?;
+        let binding = state
+            .accepted_station
+            .context("Agent Station connection has not been accepted")?;
+        let sources = state
+            .sidecar_content_strategies
+            .into_iter()
+            .map(|(realm, (.., source))| (realm, source))
+            .collect();
+        Ok((binding, sources))
+    }
+
     pub fn accepted_station_binding(&self) -> anyhow::Result<arkret::StationConnectionBinding> {
         self.load()?
             .accepted_station
@@ -651,6 +681,13 @@ impl FileArkretCryptoStore {
     }
 
     fn load_unlocked(&self) -> anyhow::Result<ArkretCryptoStateFile> {
+        self.read_state(None)
+    }
+
+    fn read_state(
+        &self,
+        cipher: Option<&XChaCha20Poly1305>,
+    ) -> anyhow::Result<ArkretCryptoStateFile> {
         match std::fs::read(&self.path) {
             Ok(bytes) if bytes.is_empty() => {
                 anyhow::bail!("refusing to replace an empty existing Arkret crypto state")
@@ -658,7 +695,15 @@ impl FileArkretCryptoStore {
             Ok(bytes) => {
                 let wrapped: WrappedCryptoStateFile = serde_json::from_slice(&bytes)
                     .with_context(|| format!("parse {}", self.path.display()))?;
-                let mut plaintext = self.decrypt_wrapped_state(&wrapped)?;
+                let owned;
+                let cipher = match cipher {
+                    Some(cipher) => cipher,
+                    None => {
+                        owned = self.wrapping_cipher(false)?;
+                        &owned
+                    }
+                };
+                let mut plaintext = self.decrypt_wrapped_state(&wrapped, cipher)?;
                 let decoded = serde_json::from_slice(&plaintext)
                     .with_context(|| format!("decrypt {}", self.path.display()));
                 use zeroize::Zeroize as _;
@@ -743,7 +788,8 @@ impl FileArkretCryptoStore {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create {}", parent.display()))?;
         }
-        let current_generation = self.load_unlocked()?.generation;
+        let cipher = self.wrapping_cipher(!self.path.try_exists()?)?;
+        let current_generation = self.read_state(Some(&cipher))?.generation;
         anyhow::ensure!(
             current_generation == state.generation,
             "Arkret crypto state generation conflict for scope '{}': disk={}, caller={}",
@@ -751,14 +797,16 @@ impl FileArkretCryptoStore {
             current_generation,
             state.generation
         );
-        let next_generation = state.generation.saturating_add(1);
-        let mut next_state = state.clone();
-        next_state.generation = next_generation;
-        let mut plaintext = serde_json::to_vec(&next_state)?;
-        let wrapped = self.encrypt_wrapped_state(&plaintext)?;
-        use zeroize::Zeroize as _;
-        plaintext.zeroize();
-        let bytes = serde_json::to_vec_pretty(&wrapped)?;
+        let previous = state.generation;
+        let next_generation = previous
+            .checked_add(1)
+            .context("crypto state generation exhausted")?;
+        state.generation = next_generation;
+        let serialized = serde_json::to_vec(&state);
+        state.generation = previous;
+        let plaintext = zeroize::Zeroizing::new(serialized?);
+        let wrapped = self.encrypt_wrapped_state(&plaintext, &cipher)?;
+        let bytes = serde_json::to_vec(&wrapped)?;
         savfox_utils::fs::write_atomically(&self.path, &bytes, Some(0o600))
             .with_context(|| format!("persist {}", self.path.display()))?;
         #[cfg(unix)]
@@ -829,14 +877,22 @@ impl FileArkretCryptoStore {
         Ok(())
     }
 
-    fn wrapping_key(&self) -> anyhow::Result<[u8; 32]> {
+    fn wrapping_cipher(&self, create: bool) -> anyhow::Result<XChaCha20Poly1305> {
+        let key = self.wrapping_key(create)?;
+        XChaCha20Poly1305::new_from_slice(key.as_ref())
+            .map_err(|_| anyhow::anyhow!("initialize Arkret crypto-state wrapper"))
+    }
+
+    fn wrapping_key(&self, create: bool) -> anyhow::Result<zeroize::Zeroizing<[u8; 32]>> {
+        use zeroize::Zeroizing;
         #[cfg(test)]
         {
+            let _ = create;
             use sha2::Digest as _;
             let mut digest = sha2::Sha256::new();
             digest.update(b"savfox-arkret-unit-test-wrapping-key");
             digest.update(self.scope_id.as_bytes());
-            Ok(digest.finalize().into())
+            Ok(Zeroizing::new(digest.finalize().into()))
         }
         #[cfg(not(test))]
         {
@@ -846,19 +902,28 @@ impl FileArkretCryptoStore {
                 .load(WRAPPING_KEY_SERVICE, &account)
                 .context("load Arkret crypto-state wrapping key from platform credential vault")?
             {
-                let decoded = URL_SAFE_NO_PAD
-                    .decode(encoded)
-                    .context("decode Arkret crypto-state wrapping key")?;
-                return decoded.try_into().map_err(|value: Vec<u8>| {
-                    anyhow::anyhow!(
-                        "Arkret crypto-state wrapping key has invalid length {}",
-                        value.len()
-                    )
-                });
+                let encoded = Zeroizing::new(encoded);
+                let decoded = Zeroizing::new(
+                    URL_SAFE_NO_PAD
+                        .decode(encoded.as_bytes())
+                        .context("decode Arkret crypto-state wrapping key")?,
+                );
+                let mut key = Zeroizing::new([0u8; 32]);
+                anyhow::ensure!(
+                    decoded.len() == key.len(),
+                    "invalid Arkret crypto-state wrapping key length"
+                );
+                key.copy_from_slice(&decoded);
+                return Ok(key);
             }
-            let key = rand::random::<[u8; 32]>();
+            anyhow::ensure!(
+                create,
+                "missing wrapping key for existing Arkret crypto state"
+            );
+            let key = Zeroizing::new(rand::random::<[u8; 32]>());
+            let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(key.as_slice()));
             store
-                .save(WRAPPING_KEY_SERVICE, &account, &URL_SAFE_NO_PAD.encode(key))
+                .save(WRAPPING_KEY_SERVICE, &account, &encoded)
                 .context("save Arkret crypto-state wrapping key in platform credential vault")?;
             Ok(key)
         }
@@ -868,12 +933,13 @@ impl FileArkretCryptoStore {
         format!("{WRAPPED_STATE_VERSION}\0{}", self.scope_id).into_bytes()
     }
 
-    fn encrypt_wrapped_state(&self, plaintext: &[u8]) -> anyhow::Result<WrappedCryptoStateFile> {
-        let mut key = self.wrapping_key()?;
+    fn encrypt_wrapped_state(
+        &self,
+        plaintext: &[u8],
+        cipher: &XChaCha20Poly1305,
+    ) -> anyhow::Result<WrappedCryptoStateFile> {
         let nonce_bytes = rand::random::<[u8; 24]>();
         let nonce = XNonce::from(nonce_bytes);
-        let cipher = XChaCha20Poly1305::new_from_slice(&key)
-            .map_err(|_| anyhow::anyhow!("initialize Arkret crypto-state wrapper"))?;
         let ciphertext = cipher
             .encrypt(
                 &nonce,
@@ -883,8 +949,6 @@ impl FileArkretCryptoStore {
                 },
             )
             .map_err(|_| anyhow::anyhow!("wrap Arkret crypto state"))?;
-        use zeroize::Zeroize as _;
-        key.zeroize();
         Ok(WrappedCryptoStateFile {
             version: WRAPPED_STATE_VERSION.to_owned(),
             nonce: URL_SAFE_NO_PAD.encode(nonce_bytes),
@@ -892,7 +956,11 @@ impl FileArkretCryptoStore {
         })
     }
 
-    fn decrypt_wrapped_state(&self, wrapped: &WrappedCryptoStateFile) -> anyhow::Result<Vec<u8>> {
+    fn decrypt_wrapped_state(
+        &self,
+        wrapped: &WrappedCryptoStateFile,
+        cipher: &XChaCha20Poly1305,
+    ) -> anyhow::Result<Vec<u8>> {
         anyhow::ensure!(
             wrapped.version == WRAPPED_STATE_VERSION,
             "unsupported wrapped Arkret crypto state version '{}'",
@@ -906,10 +974,7 @@ impl FileArkretCryptoStore {
         let ciphertext = URL_SAFE_NO_PAD
             .decode(&wrapped.ciphertext)
             .context("decode Arkret crypto-state ciphertext")?;
-        let mut key = self.wrapping_key()?;
-        let cipher = XChaCha20Poly1305::new_from_slice(&key)
-            .map_err(|_| anyhow::anyhow!("initialize Arkret crypto-state wrapper"))?;
-        let plaintext = cipher
+        cipher
             .decrypt(
                 &nonce,
                 Payload {
@@ -917,15 +982,15 @@ impl FileArkretCryptoStore {
                     aad: &self.wrapping_aad(),
                 },
             )
-            .map_err(|_| anyhow::anyhow!("unwrap Arkret crypto state"));
-        use zeroize::Zeroize as _;
-        key.zeroize();
-        plaintext
+            .map_err(|_| anyhow::anyhow!("unwrap Arkret crypto state"))
     }
 
     pub fn ensure_created(&self) -> anyhow::Result<()> {
         let _guard = self.acquire_mutation()?;
         let mut state = self.load()?;
+        if state.generation != 0 {
+            return Ok(());
+        }
         self.save(&mut state)
     }
 
@@ -933,8 +998,10 @@ impl FileArkretCryptoStore {
         policy.group_id_for_realm()?;
         let _guard = self.acquire_mutation()?;
         let mut state = self.load()?;
-        state.realm_policies.insert(policy.realm_id.clone(), policy);
-        self.save(&mut state)
+        if policy.apply(&mut state) {
+            self.save(&mut state)?;
+        }
+        Ok(())
     }
 
     pub fn realm_requires_e2ee(&self, realm_id: &str) -> anyhow::Result<bool> {
@@ -974,14 +1041,16 @@ impl FileArkretCryptoStore {
             let Some(record) = state.mls_group_states.get(&group_id) else {
                 continue;
             };
-            // Private S is a Welcome queue locator, not a Realm presence selector.
-            if (include_pending
-                || (!state.has_pending_welcome(&group_id, record.epoch)
-                    && !state
-                        .sidecar_content_strategies
-                        .contains_key(&RealmId::new(policy.realm_id.clone())?)))
-                && group_state_ref_for_epoch(&state, &group_id, record.epoch).is_some()
-            {
+            if group_state_ref_for_epoch(&state, &group_id, record.epoch).is_none() {
+                continue;
+            }
+            let realm = RealmId::new(policy.realm_id.clone())?;
+            if let Some((.., source)) = state.sidecar_content_strategies.get(&realm) {
+                // The queue requires a grant for P. Never advertise S or request a grant for it.
+                if include_pending {
+                    realms.push(source.to_string());
+                }
+            } else if include_pending || !state.has_pending_welcome(&group_id, record.epoch) {
                 realms.push(policy.realm_id.clone());
             }
         }
@@ -1172,8 +1241,7 @@ impl FileArkretCryptoStore {
         for (realm_id, realm_value) in realms {
             if let Some(policy) = extract_realm_crypto_policy(realm_id, realm_value) {
                 policy.group_id_for_realm()?;
-                state.realm_policies.insert(policy.realm_id.clone(), policy);
-                updated += 1;
+                updated += usize::from(policy.apply(&mut state));
             }
         }
         if updated > 0 {
@@ -1609,10 +1677,14 @@ impl FileArkretCryptoStore {
         let accepted_refs = garth::mls::key_package::accepted_key_package_refs(records, outcome)?;
         let _guard = self.acquire_mutation()?;
         let mut state = self.load()?;
+        let before = state.pending_key_package_uploads.len();
         for reference in &accepted_refs {
             state.pending_key_package_uploads.remove(reference);
         }
-        self.save(&mut state)
+        if state.pending_key_package_uploads.len() != before {
+            self.save(&mut state)?;
+        }
+        Ok(())
     }
 
     /// Purge this account's local MLS identity and private KeyPackage material
@@ -1649,8 +1721,8 @@ impl FileArkretCryptoStore {
         snapshot: &arkret::RealmStateSnapshot,
     ) -> anyhow::Result<()> {
         let entries = &snapshot.current_state_entries;
-        self.record_verified_mls_current_entries(realm_id, Some(&snapshot.realm_id), entries)?;
-        self.record_verified_direct_conversation_current_entries(realm_id, actor, entries)?;
+        let bindings = Self::verified_direct_bindings(actor, entries)?;
+        self.record_current_cut(realm_id, Some(&snapshot.realm_id), entries, &bindings)?;
         Ok(())
     }
 
@@ -1659,6 +1731,18 @@ impl FileArkretCryptoStore {
         realm_id: &RealmId,
         parent_realm: Option<&RealmId>,
         entries: &[CurrentState],
+    ) -> anyhow::Result<usize> {
+        self.record_current_cut(realm_id, parent_realm, entries, &[])
+    }
+
+    // Apply MLS, policy and Direct binding changes in one generation. An
+    // invalid binding must not leave a partially installed snapshot.
+    fn record_current_cut(
+        &self,
+        realm_id: &RealmId,
+        parent_realm: Option<&RealmId>,
+        entries: &[CurrentState],
+        bindings: &[DirectConversationBindingFacts],
     ) -> anyhow::Result<usize> {
         anyhow::ensure!(
             parent_realm == Some(realm_id),
@@ -1701,32 +1785,37 @@ impl FileArkretCryptoStore {
             let group_id = scope_ref.canonical_mls_group_id()?;
             accepted.push((group_id.as_str().to_owned(), group));
         }
-        if accepted.is_empty() && !direct {
+        if accepted.is_empty() && !direct && bindings.is_empty() {
             return Ok(0);
         }
         let _guard = self.acquire_mutation()?;
         let mut state = self.load()?;
+        let mut changed = false;
         if direct {
-            state.realm_policies.insert(
-                realm_id.to_string(),
-                ArkretRealmCryptoPolicy {
-                    realm_id: realm_id.to_string(),
-                    content_encryption_floor: ArkretContentEncryptionFloor::E2eeRequired,
-                    encryption_profile: Some("mls_rfc9420".to_owned()),
-                    mls_group_id: None,
-                    source: "accepted_realm_create_direct_conversation".to_owned(),
-                    updated_at: arkret_canonical::Timestamp::now(),
-                },
-            );
+            changed |= ArkretRealmCryptoPolicy {
+                realm_id: realm_id.to_string(),
+                content_encryption_floor: ArkretContentEncryptionFloor::E2eeRequired,
+                encryption_profile: Some("mls_rfc9420".to_owned()),
+                mls_group_id: None,
+                source: "accepted_realm_create_direct_conversation".to_owned(),
+                updated_at: arkret_canonical::Timestamp::now(),
+            }
+            .apply(&mut state);
         }
         for (group_id, group) in &accepted {
-            state
+            let epochs = state
                 .mls_station_currents
                 .entry(group_id.clone())
-                .or_default()
-                .insert(group.epoch, group.clone());
+                .or_default();
+            if epochs.get(&group.epoch) != Some(group) {
+                epochs.insert(group.epoch, group.clone());
+                changed = true;
+            }
         }
-        self.save(&mut state)?;
+        changed |= Self::apply_direct_bindings(&mut state, realm_id, bindings)?;
+        if changed {
+            self.save(&mut state)?;
+        }
         Ok(accepted.len())
     }
 
@@ -2154,7 +2243,7 @@ impl FileArkretCryptoStore {
                     .is_none_or(|method| method == verification_method),
             "MLS Welcome durable signer differs from the claimed local endpoint"
         );
-        super::mls_leaf_authority::verified_welcome_leaf_authority(
+        super::mls_leaf_authority::verify_welcome_leaf_authority(
             delivery,
             accepted_commit,
             &claimed_record.endpoint,
@@ -2398,12 +2487,10 @@ impl FileArkretCryptoStore {
     /// Restore participant authority from an independently verified Snapshot
     /// cut. A replacement runtime starts scanning after its Welcome Add, so
     /// the first exact-pair MLS Commit can precede its receive checkpoint.
-    fn record_verified_direct_conversation_current_entries(
-        &self,
-        realm_id: &RealmId,
+    fn verified_direct_bindings(
         actor: &ActorId,
         entries: &[CurrentState],
-    ) -> anyhow::Result<usize> {
+    ) -> anyhow::Result<Vec<DirectConversationBindingFacts>> {
         let mut payloads = Vec::new();
         for entry in entries {
             let CurrentState::Value {
@@ -2422,19 +2509,35 @@ impl FileArkretCryptoStore {
             );
             payloads.push(binding);
         }
+        Ok(payloads)
+    }
+
+    #[cfg(test)]
+    fn record_verified_direct_conversation_current_entries(
+        &self,
+        realm_id: &RealmId,
+        actor: &ActorId,
+        entries: &[CurrentState],
+    ) -> anyhow::Result<usize> {
+        let payloads = Self::verified_direct_bindings(actor, entries)?;
         self.record_direct_conversation_bindings(realm_id, &payloads)
     }
 
+    #[cfg(test)]
     fn record_direct_conversation_bindings(
         &self,
         realm_id: &RealmId,
         payloads: &[DirectConversationBindingFacts],
     ) -> anyhow::Result<usize> {
-        if payloads.is_empty() {
-            return Ok(0);
-        }
-        let _guard = self.acquire_mutation()?;
-        let mut state = self.load()?;
+        self.record_current_cut(realm_id, Some(realm_id), &[], payloads)?;
+        Ok(payloads.len())
+    }
+
+    fn apply_direct_bindings(
+        state: &mut ArkretCryptoStateFile,
+        realm_id: &RealmId,
+        payloads: &[DirectConversationBindingFacts],
+    ) -> anyhow::Result<bool> {
         let mut changed = false;
         for payload in payloads {
             let binding = ArkretDirectConversationWelcomeBinding {
@@ -2465,7 +2568,7 @@ impl FileArkretCryptoStore {
                 .insert(binding.realm_id.clone(), binding);
         }
         if !changed {
-            return Ok(payloads.len());
+            return Ok(false);
         }
         for consume_binding in state.mls_welcome_consume_bindings.values_mut() {
             enrich_mls_welcome_consume_binding(
@@ -2473,8 +2576,7 @@ impl FileArkretCryptoStore {
                 &state.direct_conversation_welcome_bindings,
             );
         }
-        self.save(&mut state)?;
-        Ok(payloads.len())
+        Ok(true)
     }
 
     pub fn direct_conversation_binding_event_ref(
@@ -2489,8 +2591,18 @@ impl FileArkretCryptoStore {
     }
 
     pub fn realm_is_direct_conversation(&self, realm_id: &str) -> anyhow::Result<bool> {
+        Ok(Self::is_direct(&self.load()?, realm_id))
+    }
+
+    pub fn may_share_conversation_history(&self, realm_id: &str) -> anyhow::Result<bool> {
+        let id = RealmId::new(realm_id.to_owned())?;
         let state = self.load()?;
-        Ok(state
+        Ok(!Self::is_direct(&state, realm_id)
+            && !state.sidecar_content_strategies.contains_key(&id))
+    }
+
+    fn is_direct(state: &ArkretCryptoStateFile, realm_id: &str) -> bool {
+        state
             .direct_conversation_welcome_bindings
             .contains_key(realm_id)
             || state.realm_policies.get(realm_id).is_some_and(|policy| {
@@ -2499,7 +2611,7 @@ impl FileArkretCryptoStore {
                     "account_subscribe_direct_conversation"
                         | "accepted_realm_create_direct_conversation"
                 )
-            }))
+            })
     }
 
     pub fn pending_mls_welcome_consume_bindings(
@@ -3275,24 +3387,13 @@ fn new_human_mls_identity(
     )
 }
 
-pub fn mls_key_package_record_from_claim(
-    claim: &arkret::KeyPackageClaimRecord,
-) -> anyhow::Result<MlsKeyPackageRecord> {
-    arkret::mls_key_package_record_from_claim(claim).map_err(anyhow::Error::from)
-}
-
 #[must_use]
-pub fn account_scope_id(channel_id: &str, account_id: &str) -> String {
+pub(super) fn account_scope_id(channel_id: &str, account_id: &str) -> String {
     format!("account:{channel_id}:{account_id}")
 }
 
 #[must_use]
-pub fn applet_scope_id(config_id: &str) -> String {
-    format!("applet:{config_id}")
-}
-
-#[must_use]
-pub fn extract_encrypted_payload_from_message_content(
+pub(super) fn extract_encrypted_payload_from_message_content(
     event: &arkret::Event,
 ) -> Option<super::ArkretEventContent> {
     let envelope = serde_json::from_value(event.payload.get("encrypted_content")?.clone()).ok()?;
@@ -3306,7 +3407,7 @@ pub fn extract_encrypted_payload_from_message_content(
 /// `message_metadata` JSON instead of a content block. Decryption goes
 /// through the same MLS group as the content carrier.
 #[must_use]
-pub fn extract_encrypted_metadata_payload_from_message_content(
+pub(super) fn extract_encrypted_metadata_payload_from_message_content(
     event: &arkret::Event,
 ) -> Option<super::ArkretEventContent> {
     let envelope = serde_json::from_value(event.payload.get("encrypted_metadata")?.clone()).ok()?;
@@ -3376,6 +3477,11 @@ fn retain_verified_sidecar_epoch(
             .clone(),
         context.encryption_backup_strategy,
         context.backup_strategy_ref,
+        origin
+            .as_realm_create()?
+            .object
+            .source_realm_id
+            .context("verified Sidecar lacks a source Realm")?,
     );
     if let Some(prior) = state
         .sidecar_content_strategies
@@ -3400,7 +3506,7 @@ fn content_strategy(
             let private = state.sidecar_content_strategies.get(realm_id);
             let shared = state.realm_content_strategies.get(realm_id);
             match (private, shared) {
-                (Some((_, strategy, reference)), None) => Ok((*strategy, reference.clone())),
+                (Some((_, strategy, reference, _)), None) => Ok((*strategy, reference.clone())),
                 (None, Some(strategy)) => Ok((*strategy, realm_id.event_id())),
                 _ => anyhow::bail!("content requires one verified Realm protection choice"),
             }
@@ -3469,7 +3575,7 @@ fn content_root_basis(
 }
 
 #[must_use]
-pub fn message_content_has_encrypted_carrier(content: &BTreeMap<String, Value>) -> bool {
+pub(super) fn message_content_has_encrypted_carrier(content: &BTreeMap<String, Value>) -> bool {
     content.get("encrypted_content").is_some()
 }
 
@@ -4710,6 +4816,12 @@ mod tests {
             .unwrap();
         let reopened = FileArkretCryptoStore::for_account(home.path(), "content", "reader");
         let state = reopened.load().unwrap();
+        let expected = state.accepted_decryptions.values().next().unwrap().content.clone();
+        assert_eq!(reopened.open_verified_history(&reference, &parsed).unwrap(), Some(expected));
+        let mut other = reference.clone();
+        other.event_id = FIXTURE_EVENT_1.clone();
+        assert!(reopened.open_verified_history(&other, &parsed).is_err());
+        assert_eq!(reopened.load().unwrap().generation, state.generation);
         let (root_context, root_ref) = content_root_basis(
             &state,
             &group,
@@ -6128,6 +6240,7 @@ mod tests {
                 test_account("ak:did_core:web:alice.example"),
                 arkret::EncryptionBackupStrategy::EpochContentRoots,
                 FIXTURE_EVENT_1.clone(),
+                FIXTURE_REALM_B.clone(),
             ),
         );
         store.save(&mut state).unwrap();
@@ -6373,6 +6486,7 @@ mod tests {
                 test_account("ak:did_core:web:alice.example"),
                 context.encryption_backup_strategy,
                 context.backup_strategy_ref.clone(),
+                FIXTURE_REALM_B.clone(),
             ),
         );
         state
@@ -6403,6 +6517,7 @@ mod tests {
                 test_account("ak:did_core:web:alice.example"),
                 context.encryption_backup_strategy,
                 other_private.event_id(),
+                FIXTURE_REALM_B.clone(),
             ),
         );
         store.save(&mut state).unwrap();
@@ -6564,6 +6679,10 @@ mod tests {
                 .expect("policy sync should persist"),
             1
         );
+        let original = std::fs::read(&store.path).unwrap();
+        store.ensure_created().unwrap();
+        assert_eq!(store.update_realm_policies_from_sync(&realms).unwrap(), 0);
+        assert_eq!(std::fs::read(&store.path).unwrap(), original);
         let state = store.load().expect("state should load");
         let policy = state
             .realm_policies
@@ -6709,8 +6828,17 @@ mod tests {
                 .unwrap()
         );
         store
+            .record_verified_mls_current_entries(
+                &FIXTURE_REALM,
+                Some(&FIXTURE_REALM),
+                std::slice::from_ref(&entry),
+            )
+            .unwrap();
+        let before = std::fs::read(&store.path).unwrap();
+        store
             .record_verified_mls_current_entries(&FIXTURE_REALM, Some(&FIXTURE_REALM), &[entry])
             .unwrap();
+        assert_eq!(std::fs::read(&store.path).unwrap(), before);
         let reopened = FileArkretCryptoStore::for_account(&home, "c1", "agent");
         assert!(
             reopened
@@ -6943,12 +7071,13 @@ mod tests {
                 test_account("ak:did_core:web:alice.example"),
                 context.encryption_backup_strategy,
                 context.backup_strategy_ref.clone(),
+                FIXTURE_REALM_B.clone(),
             ),
         );
         store.save(&mut state).unwrap();
         assert_eq!(
             store.welcome_queue_realm_ids().unwrap(),
-            vec![FIXTURE_REALM.to_string()]
+            vec![FIXTURE_REALM_B.to_string()]
         );
         assert!(store.presence_ready_realm_ids().unwrap().is_empty());
         assert!(
@@ -7170,7 +7299,7 @@ mod tests {
             last_resort: Some(false),
         };
 
-        let claimed = mls_key_package_record_from_claim(&claim)
+        let claimed = arkret::mls_key_package_record_from_claim(&claim)
             .expect("claim record should project to local MLS record");
         assert_eq!(claimed.state, MlsKeyPackageState::Claimed);
         assert_eq!(claimed.claim_id.as_deref(), Some(claim.claim_id.as_str()));
@@ -7182,10 +7311,10 @@ mod tests {
             DidCoreId::new("ak:did_core:web:other.example").unwrap(),
             account.station_id.clone(),
         ));
-        assert!(mls_key_package_record_from_claim(&wrong_principal).is_err());
+        assert!(arkret::mls_key_package_record_from_claim(&wrong_principal).is_err());
         let mut invalid_keypackage = claim;
         invalid_keypackage.keypackage = "AQ".to_owned();
-        assert!(mls_key_package_record_from_claim(&invalid_keypackage).is_err());
+        assert!(arkret::mls_key_package_record_from_claim(&invalid_keypackage).is_err());
 
         let alice = new_human_mls_identity(
             DidCoreId::new("ak:did_core:webvh:z6mkfixturealice".to_owned()).unwrap(),

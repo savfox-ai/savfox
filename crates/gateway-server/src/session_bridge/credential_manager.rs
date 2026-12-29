@@ -1,18 +1,31 @@
+#[cfg(feature = "external-channels")]
 use anyhow::Context;
+#[cfg(feature = "external-channels")]
 use matrix_bot_sdk::client::{MatrixAuth, MatrixClient};
+#[cfg(feature = "external-channels")]
 use reqwest::Method;
+#[cfg(feature = "external-channels")]
 use savfox_channels::contract::Channel;
+#[cfg(feature = "external-channels")]
 use savfox_channels::matrix::{
     MatrixAutoJoin, MatrixChannelConfig as MatrixPlatformConfig, MatrixInviteEvent,
     resolve_matrix_outbound_config as resolve_saved_matrix_config,
 };
+#[cfg(feature = "external-channels")]
 use serde_json::Value;
+#[cfg(feature = "external-channels")]
 use tracing::{debug, warn};
+#[cfg(feature = "external-channels")]
 use url::Url;
 
-use super::{GatewayChannel, ResolvedMatrixClient, non_empty_trimmed};
+use super::GatewayChannel;
+#[cfg(feature = "external-channels")]
+use super::ResolvedMatrixClient;
+#[cfg(any(feature = "external-channels", feature = "arkret"))]
+use super::non_empty_trimmed;
 use crate::security::approval_coordinator::ApprovalNotification;
 
+#[cfg(feature = "external-channels")]
 fn matrix_invite_matches_target(invite: &MatrixInviteEvent, target: &str) -> bool {
     let target = target.trim();
     if target.is_empty() {
@@ -28,6 +41,7 @@ fn matrix_invite_matches_target(invite: &MatrixInviteEvent, target: &str) -> boo
             .is_some_and(|alias| alias.eq_ignore_ascii_case(target))
 }
 
+#[cfg(feature = "external-channels")]
 fn matrix_invite_auto_join_allowed(
     config: &MatrixPlatformConfig,
     invite: &MatrixInviteEvent,
@@ -49,6 +63,7 @@ fn matrix_invite_auto_join_allowed(
     }
 }
 
+#[cfg(feature = "external-channels")]
 impl GatewayChannel {
     // === Platform API calls ===
 
@@ -66,58 +81,6 @@ impl GatewayChannel {
             channel_id,
             content,
             reply_to_message_id,
-        )
-        .await
-    }
-
-    /// Send a Discord message and return the resulting message ID.
-    pub(crate) async fn send_discord_message_with_id(
-        &self,
-        bot_token: &str,
-        channel_id: &str,
-        content: &str,
-        reply_to_message_id: Option<&str>,
-    ) -> anyhow::Result<Option<String>> {
-        savfox_channels::discord::client::send_message_returning_id(
-            &self.http_client,
-            bot_token,
-            channel_id,
-            content,
-            reply_to_message_id,
-        )
-        .await
-    }
-
-    /// Edit a Discord message.
-    pub(crate) async fn edit_discord_message(
-        &self,
-        bot_token: &str,
-        channel_id: &str,
-        message_id: &str,
-        content: &str,
-    ) -> anyhow::Result<()> {
-        savfox_channels::discord::client::edit_message(
-            &self.http_client,
-            bot_token,
-            channel_id,
-            message_id,
-            content,
-        )
-        .await
-    }
-
-    /// Delete a Discord message.
-    pub(crate) async fn delete_discord_message(
-        &self,
-        bot_token: &str,
-        channel_id: &str,
-        message_id: &str,
-    ) -> anyhow::Result<()> {
-        savfox_channels::discord::client::delete_message(
-            &self.http_client,
-            bot_token,
-            channel_id,
-            message_id,
         )
         .await
     }
@@ -161,46 +124,6 @@ impl GatewayChannel {
         )
         .await
         .map(|_| ())
-    }
-
-    /// Send a Telegram message and return the resulting `message_id`.
-    pub(crate) async fn send_telegram_message_with_id(
-        &self,
-        bot_token: &str,
-        chat_id: &str,
-        text: &str,
-        parse_mode: Option<&str>,
-        reply_to_message_id: Option<&str>,
-    ) -> anyhow::Result<Option<i64>> {
-        savfox_channels::telegram::client::send_message(
-            &self.http_client,
-            bot_token,
-            chat_id,
-            text,
-            parse_mode,
-            reply_to_message_id,
-        )
-        .await
-    }
-
-    /// Edit an existing Telegram message.
-    pub(crate) async fn edit_telegram_message(
-        &self,
-        bot_token: &str,
-        chat_id: &str,
-        message_id: i64,
-        text: &str,
-        parse_mode: Option<&str>,
-    ) -> anyhow::Result<()> {
-        savfox_channels::telegram::client::edit_message(
-            &self.http_client,
-            bot_token,
-            chat_id,
-            message_id,
-            text,
-            parse_mode,
-        )
-        .await
     }
 
     /// Resolve the Telegram bot token from saved configs, runtime secrets, or env.
@@ -271,53 +194,6 @@ impl GatewayChannel {
             thread_ts,
         )
         .await
-    }
-
-    /// Send a Slack message and return the resulting message timestamp.
-    pub(crate) async fn send_slack_message_with_id(
-        &self,
-        bot_token: &str,
-        channel: &str,
-        text: &str,
-        thread_ts: Option<&str>,
-    ) -> anyhow::Result<Option<String>> {
-        savfox_channels::slack::client::send_message_returning_id(
-            &self.http_client,
-            bot_token,
-            channel,
-            text,
-            thread_ts,
-        )
-        .await
-    }
-
-    /// Edit a Slack message by its timestamp.
-    pub(crate) async fn edit_slack_message(
-        &self,
-        bot_token: &str,
-        channel: &str,
-        ts: &str,
-        text: &str,
-    ) -> anyhow::Result<()> {
-        savfox_channels::slack::client::edit_message(
-            &self.http_client,
-            bot_token,
-            channel,
-            ts,
-            text,
-        )
-        .await
-    }
-
-    /// Delete a Slack message by its timestamp.
-    pub(crate) async fn delete_slack_message(
-        &self,
-        bot_token: &str,
-        channel: &str,
-        ts: &str,
-    ) -> anyhow::Result<()> {
-        savfox_channels::slack::client::delete_message(&self.http_client, bot_token, channel, ts)
-            .await
     }
 
     pub(crate) async fn resolve_matrix_client(
@@ -694,60 +570,6 @@ impl GatewayChannel {
         .await
     }
 
-    /// Send a Mattermost message and return the resulting post ID.
-    pub(crate) async fn send_mattermost_message_with_id(
-        &self,
-        server_url: &str,
-        access_token: &str,
-        channel_id: &str,
-        text: &str,
-        root_id: Option<&str>,
-    ) -> anyhow::Result<Option<String>> {
-        savfox_channels::mattermost::client::send_message_returning_id(
-            &self.http_client,
-            server_url,
-            access_token,
-            channel_id,
-            text,
-            root_id,
-        )
-        .await
-    }
-
-    /// Edit a Mattermost post.
-    pub(crate) async fn edit_mattermost_message(
-        &self,
-        server_url: &str,
-        access_token: &str,
-        post_id: &str,
-        text: &str,
-    ) -> anyhow::Result<()> {
-        savfox_channels::mattermost::client::edit_message(
-            &self.http_client,
-            server_url,
-            access_token,
-            post_id,
-            text,
-        )
-        .await
-    }
-
-    /// Delete a Mattermost post.
-    pub(crate) async fn delete_mattermost_message(
-        &self,
-        server_url: &str,
-        access_token: &str,
-        post_id: &str,
-    ) -> anyhow::Result<()> {
-        savfox_channels::mattermost::client::delete_message(
-            &self.http_client,
-            server_url,
-            access_token,
-            post_id,
-        )
-        .await
-    }
-
     /// Send a message via the Google Chat API (webhook URL or Spaces API).
     pub(crate) async fn send_googlechat_message(
         &self,
@@ -883,60 +705,6 @@ impl GatewayChannel {
         .await
     }
 
-    /// Send a Feishu message and return the resulting message_id.
-    pub(crate) async fn send_feishu_message_with_id(
-        &self,
-        base_url: &str,
-        tenant_access_token: &str,
-        receive_id: &str,
-        receive_id_type: &str,
-        text: &str,
-    ) -> anyhow::Result<Option<String>> {
-        savfox_channels::feishu::client::send_message_returning_id(
-            &self.http_client,
-            base_url,
-            tenant_access_token,
-            receive_id,
-            receive_id_type,
-            text,
-        )
-        .await
-    }
-
-    /// Edit a Feishu message by its message_id.
-    pub(crate) async fn edit_feishu_message(
-        &self,
-        base_url: &str,
-        tenant_access_token: &str,
-        message_id: &str,
-        text: &str,
-    ) -> anyhow::Result<()> {
-        savfox_channels::feishu::client::edit_message(
-            &self.http_client,
-            base_url,
-            tenant_access_token,
-            message_id,
-            text,
-        )
-        .await
-    }
-
-    /// Delete a Feishu message by its message_id.
-    pub(crate) async fn delete_feishu_message(
-        &self,
-        base_url: &str,
-        tenant_access_token: &str,
-        message_id: &str,
-    ) -> anyhow::Result<()> {
-        savfox_channels::feishu::client::delete_message(
-            &self.http_client,
-            base_url,
-            tenant_access_token,
-            message_id,
-        )
-        .await
-    }
-
     /// Send a message via DingTalk custom robot webhook.
     ///
     /// `webhook_or_token` accepts either a full webhook URL or an access token.
@@ -993,7 +761,9 @@ impl GatewayChannel {
     ) -> anyhow::Result<()> {
         savfox_channels::irc::send_message(&self.http_client, channel_url, channel_name, text).await
     }
+}
 
+impl GatewayChannel {
     /// Send a message to the appropriate platform via the gateway.
     /// The `channel` format is `platform:id` (e.g., `discord:12345`, `telegram:67890`).
     /// Platform credentials are resolved from saved channel configs, then runtime
@@ -1029,74 +799,80 @@ impl GatewayChannel {
         reply_target: Option<&str>,
         saved_channel_config_id: Option<&str>,
     ) -> anyhow::Result<()> {
-        let runtime = self.runtime_channel_secrets.read().await.clone();
-        let (platform, channel_id) = channel.split_once(':').unwrap_or(("webhook", channel));
-        let savfox_home = &self.config.savfox_home;
-        let actions = notification
-            .actions
-            .iter()
-            .map(|action| {
-                (
-                    action.label.to_owned(),
-                    match platform {
-                        "telegram" => {
-                            format!("approval|{}|{}", action.decision, notification.request_id)
-                        }
-                        _ => format!("approval:{}:{}", action.decision, notification.request_id),
-                    },
-                )
-            })
-            .collect::<Vec<_>>();
+        #[cfg(feature = "external-channels")]
+        {
+            let runtime = self.runtime_channel_secrets.read().await.clone();
+            let (platform, channel_id) = channel.split_once(':').unwrap_or(("webhook", channel));
+            let savfox_home = &self.config.savfox_home;
+            let actions = notification
+                .actions
+                .iter()
+                .map(|action| {
+                    (
+                        action.label.to_owned(),
+                        match platform {
+                            "telegram" => {
+                                format!("approval|{}|{}", action.decision, notification.request_id)
+                            }
+                            _ => {
+                                format!("approval:{}:{}", action.decision, notification.request_id)
+                            }
+                        },
+                    )
+                })
+                .collect::<Vec<_>>();
 
-        match platform {
-            "telegram" => {
-                let saved_token =
-                    savfox_channels::telegram::resolve_telegram_outbound_token(savfox_home)
-                        .await
-                        .ok()
-                        .flatten();
-                let token = saved_token
-                    .or(runtime.telegram_bot_token)
-                    .or_else(|| std::env::var("TELEGRAM_BOT_TOKEN").ok());
-                if let Some(token) = token {
-                    savfox_channels::telegram::send_message_with_inline_keyboard(
-                        &self.http_client,
-                        &token,
-                        channel_id,
-                        &notification.text,
-                        Some("HTML"),
-                        reply_target,
-                        &actions,
-                    )
-                    .await?;
-                    return Ok(());
+            match platform {
+                #[cfg(feature = "external-channels")]
+                "telegram" => {
+                    let saved_token =
+                        savfox_channels::telegram::resolve_telegram_outbound_token(savfox_home)
+                            .await
+                            .ok()
+                            .flatten();
+                    let token = saved_token
+                        .or(runtime.telegram_bot_token)
+                        .or_else(|| std::env::var("TELEGRAM_BOT_TOKEN").ok());
+                    if let Some(token) = token {
+                        savfox_channels::telegram::send_message_with_inline_keyboard(
+                            &self.http_client,
+                            &token,
+                            channel_id,
+                            &notification.text,
+                            Some("HTML"),
+                            reply_target,
+                            &actions,
+                        )
+                        .await?;
+                        return Ok(());
+                    }
                 }
-            }
-            "discord" => {
-                let saved_token =
-                    savfox_channels::discord::resolve_discord_outbound_token(savfox_home)
-                        .await
-                        .ok()
-                        .flatten();
-                let token = saved_token
-                    .or(runtime.discord_bot_token)
-                    .or_else(|| std::env::var("DISCORD_BOT_TOKEN").ok());
-                if let Some(token) = token {
-                    savfox_channels::discord::send_message_with_components_returning_id(
-                        &self.http_client,
-                        &token,
-                        channel_id,
-                        &notification.text,
-                        reply_target,
-                        &actions,
-                    )
-                    .await?;
-                    return Ok(());
+                #[cfg(feature = "external-channels")]
+                "discord" => {
+                    let saved_token =
+                        savfox_channels::discord::resolve_discord_outbound_token(savfox_home)
+                            .await
+                            .ok()
+                            .flatten();
+                    let token = saved_token
+                        .or(runtime.discord_bot_token)
+                        .or_else(|| std::env::var("DISCORD_BOT_TOKEN").ok());
+                    if let Some(token) = token {
+                        savfox_channels::discord::send_message_with_components_returning_id(
+                            &self.http_client,
+                            &token,
+                            channel_id,
+                            &notification.text,
+                            reply_target,
+                            &actions,
+                        )
+                        .await?;
+                        return Ok(());
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
-
         self.send_platform_message_with_context(
             channel,
             &notification.text,
@@ -1124,13 +900,24 @@ impl GatewayChannel {
         saved_channel_config_id: Option<&str>,
         _delivery_operation_id: Option<&str>,
     ) -> anyhow::Result<()> {
-        let runtime = self.runtime_channel_secrets.read().await.clone();
         let (platform, channel_id) = channel.split_once(':').unwrap_or(("webhook", channel));
+        #[cfg(feature = "external-channels")]
+        let runtime = self.runtime_channel_secrets.read().await.clone();
+        #[cfg(feature = "external-channels")]
         let savfox_home = &self.config.savfox_home;
+        #[cfg(not(feature = "external-channels"))]
+        let _ = (discord_token, telegram_token, slack_token);
         #[cfg(not(feature = "arkret"))]
-        let _ = saved_channel_config_id;
+        let _ = (
+            saved_channel_config_id,
+            channel_id,
+            session_id,
+            reply_target,
+            text,
+        );
 
         match platform {
+            #[cfg(feature = "external-channels")]
             "discord" => {
                 let saved_token =
                     savfox_channels::discord::resolve_discord_outbound_token(savfox_home)
@@ -1149,6 +936,7 @@ impl GatewayChannel {
                     warn!("Discord token not configured for channel: {channel}");
                 }
             }
+            #[cfg(feature = "external-channels")]
             "telegram" => {
                 let saved_token =
                     savfox_channels::telegram::resolve_telegram_outbound_token(savfox_home)
@@ -1186,6 +974,7 @@ impl GatewayChannel {
                     warn!(channel = %channel, "No token configured for channel");
                 }
             }
+            #[cfg(feature = "external-channels")]
             "slack" => {
                 let saved_token = savfox_channels::slack::resolve_slack_outbound_token(savfox_home)
                     .await
@@ -1203,6 +992,7 @@ impl GatewayChannel {
                     warn!("Slack token not configured for channel: {channel}");
                 }
             }
+            #[cfg(feature = "external-channels")]
             "matrix" => {
                 if let Some(config) = self.resolve_matrix_outbound_config(channel_id).await? {
                     if let Some(appservice_channel) =
@@ -1256,6 +1046,7 @@ impl GatewayChannel {
                     warn!("Matrix channel not configured in channels/*.json");
                 }
             }
+            #[cfg(feature = "external-channels")]
             "mattermost" => {
                 let saved =
                     savfox_channels::mattermost::resolve_mattermost_outbound_config(savfox_home)
@@ -1277,6 +1068,7 @@ impl GatewayChannel {
                     warn!("Mattermost token not configured for channel: {channel}");
                 }
             }
+            #[cfg(feature = "external-channels")]
             "googlechat" | "gchat" => {
                 let saved =
                     savfox_channels::googlechat::resolve_googlechat_webhook_url(savfox_home)
@@ -1290,6 +1082,7 @@ impl GatewayChannel {
                     warn!("Google Chat webhook URL not configured");
                 }
             }
+            #[cfg(feature = "external-channels")]
             "teams" | "msteams" => {
                 if let Ok(webhook_url) = std::env::var("TEAMS_WEBHOOK_URL") {
                     self.send_teams_message(&webhook_url, text).await?;
@@ -1297,6 +1090,7 @@ impl GatewayChannel {
                     warn!("Teams webhook URL not configured");
                 }
             }
+            #[cfg(feature = "external-channels")]
             "line" => {
                 let saved = savfox_channels::line::resolve_line_outbound_token(savfox_home)
                     .await
@@ -1309,6 +1103,7 @@ impl GatewayChannel {
                     warn!("LINE channel token not configured");
                 }
             }
+            #[cfg(feature = "external-channels")]
             "feishu" | "lark" => {
                 let config = crate::channel_runtime::feishu::resolve_feishu_outbound_config(
                     &self.config.savfox_home,
@@ -1375,6 +1170,7 @@ impl GatewayChannel {
                     );
                 }
             }
+            #[cfg(feature = "external-channels")]
             "dingtalk" => {
                 if channel_id.starts_with("https://") || channel_id.starts_with("http://") {
                     self.send_dingtalk_message(
@@ -1414,12 +1210,14 @@ impl GatewayChannel {
                     }
                 }
             }
+            #[cfg(feature = "external-channels")]
             "irc" => {
                 let channel_url = std::env::var("IRC_BRIDGE_URL")
                     .unwrap_or_else(|_| "http://127.0.0.1:6667".to_owned());
                 self.send_irc_message(&channel_url, channel_id, text)
                     .await?;
             }
+            #[cfg(feature = "external-channels")]
             "whatsapp" => {
                 let saved =
                     savfox_channels::whatsapp::resolve_whatsapp_outbound_config(savfox_home)
@@ -1443,6 +1241,7 @@ impl GatewayChannel {
                     );
                 }
             }
+            #[cfg(feature = "external-channels")]
             "qq" => {
                 let webhook_url = savfox_channels::qq::resolve_qq_webhook_url(savfox_home)
                     .await
@@ -1455,6 +1254,7 @@ impl GatewayChannel {
                     warn!("QQ webhook URL not configured");
                 }
             }
+            #[cfg(feature = "external-channels")]
             "wechat" => {
                 let webhook_url = savfox_channels::wechat::resolve_wechat_webhook_url(savfox_home)
                     .await
@@ -1468,6 +1268,7 @@ impl GatewayChannel {
                     warn!("WeChat webhook URL not configured");
                 }
             }
+            #[cfg(feature = "external-channels")]
             "zalo" => {
                 if let Ok(token) = std::env::var("ZALO_OA_ACCESS_TOKEN") {
                     self.send_zalo_message(&token, channel_id, text).await?;
@@ -1487,15 +1288,9 @@ impl GatewayChannel {
                 )
                 .await?;
             }
-            #[cfg(not(feature = "arkret"))]
-            "arkret" => {
-                warn!("Arkret support is not enabled for channel: {channel}");
-            }
-            _ => {
-                warn!("unknown platform for channel: {channel}");
-            }
+            _ => anyhow::bail!("channel platform unavailable in this build"),
         }
-
+        #[cfg(any(feature = "arkret", feature = "external-channels"))]
         Ok(())
     }
 
@@ -1557,6 +1352,7 @@ impl GatewayChannel {
         Ok(())
     }
 
+    #[cfg(feature = "external-channels")]
     pub(crate) fn infer_feishu_receive_id_type(channel_id: &str, configured: &str) -> String {
         savfox_channels::feishu::client::infer_receive_id_type(channel_id, configured)
     }

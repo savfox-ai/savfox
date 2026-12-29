@@ -1,3 +1,4 @@
+#[cfg(feature = "arkret")]
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -276,168 +277,6 @@ pub(in crate::ws_rpc) async fn handle_web_login_wait(
     }))
 }
 
-fn nostr_profile_path(channel: &GatewayChannel) -> PathBuf {
-    channel
-        .config()
-        .savfox_home
-        .join("gateway")
-        .join("nostr-profile.json")
-}
-
-fn default_nostr_profile() -> Value {
-    json!({
-        "name": "",
-        "about": "",
-        "picture": "",
-        "nip05": "",
-        "public_key": "",
-        "private_key": "",
-        "relays": ["wss://relay.damus.io", "wss://nos.lol"],
-    })
-}
-
-pub(in crate::ws_rpc) async fn load_nostr_profile(channel: &GatewayChannel) -> Value {
-    let path = nostr_profile_path(channel);
-    tokio::fs::read_to_string(path)
-        .await
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .filter(|v| v.is_object())
-        .unwrap_or_else(default_nostr_profile)
-}
-
-pub(in crate::ws_rpc) async fn save_nostr_profile(
-    channel: &GatewayChannel,
-    profile: &Value,
-) -> Result<(), String> {
-    let path = nostr_profile_path(channel);
-    crate::json_store::ensure_parent_dir(&path).await?;
-    let payload = serde_json::to_string_pretty(profile)
-        .map_err(|err| format!("failed to serialize nostr profile: {err}"))?;
-    savfox_utils::fs::write_atomically_async(&path, payload.into_bytes(), Some(0o600))
-        .await
-        .map_err(|err| format!("failed to write nostr profile: {err}"))
-}
-
-pub(in crate::ws_rpc) async fn handle_channels_nostr_profile_get(
-    channel: &Arc<GatewayChannel>,
-) -> RpcResult {
-    let mut profile = load_nostr_profile(channel).await;
-    redact_channel_secrets(&mut profile);
-    Ok(json!({ "profile": profile }))
-}
-
-pub(in crate::ws_rpc) async fn handle_channels_nostr_profile_set(
-    parameters: &Value,
-    channel: &Arc<GatewayChannel>,
-) -> RpcResult {
-    let persisted = load_nostr_profile(channel).await;
-    let mut profile = persisted.clone();
-    if let Some(incoming) = parameters.get("profile").and_then(|v| v.as_object()) {
-        for (key, value) in incoming {
-            profile[key] = value.clone();
-        }
-    } else {
-        for key in [
-            "name",
-            "about",
-            "picture",
-            "nip05",
-            "public_key",
-            "private_key",
-            "relays",
-        ] {
-            if let Some(value) = parameters.get(key) {
-                profile[key] = value.clone();
-            }
-        }
-    }
-    restore_redacted_channel_secrets(&mut profile, &persisted);
-    if contains_redacted_channel_secret(&profile) {
-        return Err((
-            INVALID_REQUEST,
-            "redacted Nostr credential does not match an existing saved value; provide a new credential"
-                .to_owned(),
-        ));
-    }
-    save_nostr_profile(channel, &profile)
-        .await
-        .map_err(|err| (INTERNAL_ERROR, err))?;
-    let mut response_profile = profile;
-    redact_channel_secrets(&mut response_profile);
-    Ok(json!({ "status": "saved", "profile": response_profile }))
-}
-
-pub(in crate::ws_rpc) async fn handle_channels_nostr_profile_import(
-    parameters: &Value,
-    channel: &Arc<GatewayChannel>,
-) -> RpcResult {
-    let private_key = parameters
-        .get("private_key")
-        .or_else(|| parameters.get("keypair"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if private_key.is_empty() {
-        return Err((
-            INVALID_REQUEST,
-            "missing 'private_key' parameter".to_owned(),
-        ));
-    }
-    let mut profile = load_nostr_profile(channel).await;
-    profile["private_key"] = json!(private_key);
-    if let Some(public_key) = parameters.get("public_key").and_then(|v| v.as_str()) {
-        profile["public_key"] = json!(public_key);
-    }
-    save_nostr_profile(channel, &profile)
-        .await
-        .map_err(|err| (INTERNAL_ERROR, err))?;
-    redact_channel_secrets(&mut profile);
-    Ok(json!({
-        "status": "imported",
-        "profile": profile,
-    }))
-}
-
-pub(in crate::ws_rpc) async fn handle_channels_nostr_profile_export(
-    channel: &Arc<GatewayChannel>,
-) -> RpcResult {
-    let profile = load_nostr_profile(channel).await;
-    Ok(json!({
-        "status": "exported",
-        "profile": profile,
-    }))
-}
-
-pub(in crate::ws_rpc) async fn handle_channels_nostr_relays_get(
-    channel: &Arc<GatewayChannel>,
-) -> RpcResult {
-    let profile = load_nostr_profile(channel).await;
-    let relays = profile.get("relays").cloned().unwrap_or_else(|| json!([]));
-    Ok(json!({ "relays": relays }))
-}
-
-pub(in crate::ws_rpc) async fn handle_channels_nostr_relays_set(
-    parameters: &Value,
-    channel: &Arc<GatewayChannel>,
-) -> RpcResult {
-    let relays = parameters
-        .get("relays")
-        .cloned()
-        .unwrap_or_else(|| json!([]));
-    if !relays.is_array() {
-        return Err((INVALID_REQUEST, "'relays' must be an array".to_owned()));
-    }
-    let mut profile = load_nostr_profile(channel).await;
-    profile["relays"] = relays;
-    save_nostr_profile(channel, &profile)
-        .await
-        .map_err(|err| (INTERNAL_ERROR, err))?;
-    Ok(json!({
-        "status": "saved",
-        "relays": profile.get("relays").cloned().unwrap_or_else(|| json!([])),
-    }))
-}
-
 pub(in crate::ws_rpc) async fn handle_channels_config_list(
     channel: &Arc<GatewayChannel>,
 ) -> RpcResult {
@@ -451,6 +290,8 @@ pub(in crate::ws_rpc) async fn handle_channels_config_list(
                 format!("failed to list channel configs: {e}"),
             )
         })?;
+    let mut configs = configs;
+    configs.retain(|config| crate::channel_runtime::platform_enabled(&config.kind));
     Ok(redacted_channel_configs_json(&configs))
 }
 
@@ -462,8 +303,10 @@ pub(in crate::ws_rpc) async fn handle_channels_config_get(
 
     let id = instance_id(parameters, "channel")?;
     match channel_store::load_instance(&channel.config().savfox_home, &id).await {
-        Ok(Some(config)) => Ok(json!({ "config": redacted_channel_config_json(&config) })),
-        Ok(None) => Ok(json!({ "config": serde_json::Value::Null })),
+        Ok(Some(config)) if crate::channel_runtime::platform_enabled(&config.kind) => {
+            Ok(json!({ "config": redacted_channel_config_json(&config) }))
+        }
+        Ok(_) => Ok(json!({ "config": serde_json::Value::Null })),
         Err(e) => Err((INTERNAL_ERROR, format!("failed to get channel config: {e}"))),
     }
 }
@@ -476,6 +319,10 @@ pub(in crate::ws_rpc) async fn handle_channels_config_save(
     use savfox_core::config::channel_store;
 
     let channel_kind = require_str(parameters, "channel")?;
+    let platform = super::channel::canonical_channel_platform(channel_kind);
+    if !crate::channel_runtime::platform_enabled(&platform) {
+        return Err((INVALID_REQUEST, "unknown channel platform".to_owned()));
+    }
     let fallback_name = channel_kind.to_owned();
     let channel_name = parameters
         .get("name")
@@ -648,14 +495,12 @@ pub(in crate::ws_rpc) async fn handle_channels_config_save(
             .await
             .map_err(|error| (INVALID_REQUEST, error))?;
         if let Some(owner_home) = std::env::var_os("SAVFOX_ARKRET_NATIVE_OWNER_HOME") {
-            let owner = std::path::PathBuf::from(owner_home)
-                .canonicalize()
-                .map_err(|_| {
-                    (
-                        INVALID_REQUEST,
-                        "native Arkret home is unavailable".to_owned(),
-                    )
-                })?;
+            let owner = PathBuf::from(owner_home).canonicalize().map_err(|_| {
+                (
+                    INVALID_REQUEST,
+                    "native Arkret home is unavailable".to_owned(),
+                )
+            })?;
             let home = &channel.config().savfox_home;
             if home.canonicalize().ok().as_ref() != Some(&owner) {
                 return Err((

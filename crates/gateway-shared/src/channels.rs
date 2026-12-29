@@ -111,11 +111,6 @@ pub const CHANNEL_CATALOG: &[ChannelCapabilities] = &[
     platform!("whatsapp", webhook, configurable, send),
     platform!("signal", webhook, configurable),
     platform!("zalo", webhook, configurable, send),
-    platform!("nostr", configurable),
-    platform!("imessage", configurable),
-    platform!("nextcloud", configurable),
-    platform!("twitch", configurable),
-    platform!("tlon", configurable),
 ];
 
 pub fn channel_capabilities(platform: &str) -> Option<ChannelCapabilities> {

@@ -819,7 +819,7 @@ fn validate_agent_verification_method(
 }
 
 #[must_use]
-pub fn duplicate_requested_scope_actions(actions: &[String]) -> Vec<String> {
+fn duplicate_requested_scope_actions(actions: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut duplicates = Vec::new();
     for action in actions {
@@ -830,7 +830,7 @@ pub fn duplicate_requested_scope_actions(actions: &[String]) -> Vec<String> {
     duplicates
 }
 
-pub fn unknown_requested_scope_actions(actions: &[String]) -> anyhow::Result<Vec<String>> {
+fn unknown_requested_scope_actions(actions: &[String]) -> anyhow::Result<Vec<String>> {
     let mut unknown = Vec::new();
     for action in actions {
         let trimmed = action.trim();
@@ -984,7 +984,7 @@ pub async fn delete_verified_runtime_scope(
 /// Derive a stable protocol-valid Arkret device id for a locally managed
 /// Savfox runtime identity.
 #[must_use]
-pub fn derive_arkret_device_id(parts: &[&str]) -> String {
+fn derive_arkret_device_id(parts: &[&str]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"savfox.arkret.device.v1");
     for part in parts {
@@ -1065,7 +1065,8 @@ pub async fn load_arkret_channel_configs(
 ///
 /// Arkret account channels are principal-bound, so an exact saved config ID is
 /// mandatory. A type-level fallback could sign with a different Agent.
-pub async fn resolve_arkret_outbound_account_for_config(
+#[cfg(test)]
+async fn resolve_arkret_outbound_account_for_config(
     savfox_home: &PathBuf,
     realm_id: &str,
     saved_channel_config_id: Option<&str>,

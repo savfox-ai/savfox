@@ -11,6 +11,8 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
+#[cfg(test)]
+use arkret::KeyPackagesClaimServiceBinding;
 use arkret::http_client::{Auth, Client, ClientBuilder, DpopAuth};
 use arkret::sync::AccountSubscribeParameters;
 use arkret::{
@@ -18,9 +20,8 @@ use arkret::{
     AgentSessionRefreshProof, AgentSessionRefreshProofContext, AuthoredEvent,
     AuthoritySubmitRequestBody, AuthoritySubmitResponseBody, Base64UrlString, DidCoreId, DidUrl,
     EventAdmissionSubmission, EventId, KeyPackagesClaimRequestBody, KeyPackagesClaimResponseBody,
-    KeyPackagesClaimServiceBinding, NonEmptyString, PeerKeyPackageClaimPurpose,
-    PeerKeyPackageRequesterAuthorization, RealmId, ServiceDescribe, SessionGrantRefreshRequestBody,
-    StrandId, UnsignedAgentSessionRefreshProof,
+    NonEmptyString, PeerKeyPackageClaimPurpose, PeerKeyPackageRequesterAuthorization, RealmId,
+    ServiceDescribe, SessionGrantRefreshRequestBody, StrandId, UnsignedAgentSessionRefreshProof,
 };
 use ed25519_dalek::{Signer as _, SigningKey};
 use garth::session::BoxSessionFuture;
@@ -39,11 +40,29 @@ mod replacement;
 #[allow(clippy::unwrap_used)]
 mod mls_claim_tests;
 
+#[derive(Debug, Clone, Copy)]
+pub enum InventoryStage {
+    Preparation,
+    Inventory,
+    Save,
+}
+
+impl std::fmt::Display for InventoryStage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Preparation => "read preparation",
+            Self::Inventory => "read inventory",
+            Self::Save => "save recovery state",
+        })
+    }
+}
+
 const SESSION_GRANT_PATH: &str = "/_arkret/gate/account/session-grants";
 
 #[derive(Clone)]
 #[allow(missing_debug_implementations)]
 pub struct ArkretHttpClient {
+    sidecar_sources: Arc<std::collections::BTreeMap<RealmId, RealmId>>,
     private_exchanges: Option<super::sidecar::SidecarExchangeStore>,
     pub(super) inner: Client,
     own_station: Option<arkret::http_client::own_station_results::OwnStationStateClient>,
@@ -768,7 +787,8 @@ pub type ArkretAgentSessionProvider = SessionTransportProvider<
 /// Original private authority for a Human admission, or an independently authorized
 /// endpoint or purpose (for example, an enrolled Agent runtime).
 #[derive(Debug, Clone)]
-pub enum ArkretMlsClaimEvidence {
+#[cfg(test)]
+enum ArkretMlsClaimEvidence {
     LeafAllocation(Box<arkret_wire::MlsLeafAllocation>),
     Independent,
 }
@@ -837,7 +857,8 @@ fn validate_mls_claim_request(request: &KeyPackagesClaimRequestBody) -> anyhow::
 
 /// Sign a claim after binding its exact target, current membership generation,
 /// private original and Station pair. Independent claims retain their native selectors.
-pub fn build_mls_key_packages_claim_request(
+#[cfg(test)]
+fn build_mls_key_packages_claim_request(
     fields: arkret::PeerKeyPackagesClaimFields,
     evidence: ArkretMlsClaimEvidence,
     service_binding: KeyPackagesClaimServiceBinding,
@@ -1030,6 +1051,7 @@ impl ArkretHttpClient {
     pub fn from_inner(inner: Client) -> Self {
         Self {
             inner,
+            sidecar_sources: Arc::default(),
             private_exchanges: None,
             own_station: None,
             session_provider: None,
@@ -1069,7 +1091,7 @@ impl ArkretHttpClient {
         let prep = client
             .self_mls_content_recovery(&authorization)
             .await
-            .context("read preparation")?;
+            .context(InventoryStage::Preparation)?;
         source.check_session()?;
         prep.validate_for_authorization(&authorization)?;
         let expected_method = account
@@ -1104,11 +1126,11 @@ impl ArkretHttpClient {
             let (_, inventory) =
                 garth::own_station_results::read_prepared_recovery_inventory(source, &prep)
                     .await
-                    .context("read inventory")?;
+                    .context(InventoryStage::Inventory)?;
             source.check_session()?;
             state.replacement_inventory = Some(inventory);
             state.replacement_ready_submission = None;
-            store.save(&mut state).context("save recovery state")?;
+            store.save(&mut state).context(InventoryStage::Save)?;
         }
         let inventory = state
             .replacement_inventory
@@ -1191,13 +1213,14 @@ impl ArkretHttpClient {
         provider: &ArkretAgentSessionProvider,
         store: &super::crypto_state::FileArkretCryptoStore,
     ) -> garth::Result<Self> {
-        let binding = store
-            .accepted_station_binding()
+        let (binding, sources) = store
+            .station_and_sidecar_sources()
             .map_err(|error| garth::Error::Protocol(error.to_string()))?;
         let inner = garth::TransportProvider::provide(provider).await?;
         let own_station = provider.own_station_result_client(inner.clone(), binding.clone())?;
         Ok(Self {
             inner,
+            sidecar_sources: Arc::new(sources),
             private_exchanges: store.private_exchange_store(),
             own_station: Some(own_station),
             session_provider: Some(provider.clone()),
@@ -1237,6 +1260,17 @@ impl ArkretHttpClient {
             let source = self.sidecar_creation(stream).await?.1.source_realm_id;
             anyhow::ensure!(&source == project, "private stream has another project");
             return Ok(source);
+        }
+        // The persisted genesis selects a candidate only. A fresh session-bound
+        // read still has to prove this private stream belongs to that project.
+        if let Some(source) = self.sidecar_sources.get(realm_id) {
+            let content = self.for_realm(source).await?;
+            let (_, creation) = content.sidecar_creation(stream).await?;
+            anyhow::ensure!(
+                &creation.source_realm_id == source,
+                "Sidecar source changed"
+            );
+            return Ok(creation.source_realm_id);
         }
         let joined = self.joined_realm_locators().await?;
         if joined.contains(realm_id) {
@@ -1592,6 +1626,7 @@ impl ArkretHttpClient {
         let own_station = provider.own_station_result_client(inner.clone(), binding.clone())?;
         Ok(Self {
             inner,
+            sidecar_sources: Arc::clone(&self.sidecar_sources),
             private_exchanges: self.private_exchanges.clone(),
             own_station: Some(own_station),
             session_provider: Some(provider),
@@ -1611,6 +1646,7 @@ impl ArkretHttpClient {
         let own_station = provider.own_station_result_client(inner.clone(), binding.clone())?;
         Ok(Self {
             inner,
+            sidecar_sources: Arc::clone(&self.sidecar_sources),
             private_exchanges: self.private_exchanges.clone(),
             own_station: Some(own_station),
             session_provider: Some(provider.clone()),
@@ -2237,7 +2273,8 @@ pub fn agent_session_exchange_reason(error: &anyhow::Error) -> Option<&str> {
 /// permanently unclaimable. A paused Agent is deliberately excluded because
 /// resuming can make the same authorization usable again.
 #[must_use]
-pub fn agent_session_reason_is_irreversibly_terminal(reason: &str) -> bool {
+#[cfg(test)]
+fn agent_session_reason_is_irreversibly_terminal(reason: &str) -> bool {
     matches!(
         reason,
         "agent_deactivated"
@@ -2247,16 +2284,22 @@ pub fn agent_session_reason_is_irreversibly_terminal(reason: &str) -> bool {
     )
 }
 
-fn agent_session_exchange_error(error: garth::Error) -> anyhow::Error {
-    let reason = match &error {
+pub fn transport_service_reason(error: &garth::Error) -> Option<&str> {
+    match error {
         garth::Error::Api { error, .. } => error
             .extensions
             .get("reason_code")
             .and_then(serde_json::Value::as_str)
-            .or_else(|| reason_code_from_message(&error.detail))
-            .unwrap_or_else(|| error.code()),
+            .or_else(|| reason_code_from_message(&error.detail)),
+        _ => None,
+    }
+}
+
+fn agent_session_exchange_error(error: garth::Error) -> anyhow::Error {
+    let reason = transport_service_reason(&error).unwrap_or_else(|| match &error {
+        garth::Error::Api { error, .. } => error.code(),
         _ => "unknown",
-    };
+    });
     let action = match reason {
         "agent_key_authorization_expired" => "the controller must re-authorize this runtime key",
         "agent_paused" => "the controller must resume this agent",
@@ -2283,7 +2326,7 @@ fn agent_session_exchange_error(error: garth::Error) -> anyhow::Error {
 /// Accept that wire-compatible representation as well as the preferred
 /// structured extension so callers never have to parse the rendered `anyhow`
 /// chain.
-fn reason_code_from_message(message: &str) -> Option<&str> {
+pub fn reason_code_from_message(message: &str) -> Option<&str> {
     const MARKER: &str = "reason_code=";
     let value = message.split_once(MARKER)?.1;
     let end = value
@@ -3734,6 +3777,7 @@ mod tests {
             .unwrap();
         let client = ArkretHttpClient {
             inner,
+            sidecar_sources: Arc::default(),
             private_exchanges: None,
             own_station: Some(own),
             session_provider: Some(provider),

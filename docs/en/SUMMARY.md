@@ -41,8 +41,6 @@
 - [Feishu / Lark](channels/feishu.md)
 - [IRC](channels/irc.md)
 - [Signal](channels/signal.md)
-- [Nostr](channels/nostr.md)
-- [Twitch](channels/twitch.md)
 - [Webhook](channels/webhook.md)
 
 # Providers

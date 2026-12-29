@@ -18,7 +18,15 @@ required-features = ["arkret-conformance"]
 workspace = true
 
 [features]
-default = []
+default = ["arkret", "external-channels"]
+external-channels = [
+    "savfox-channels/discord",
+    "savfox-channels/telegram",
+    "savfox-channels/dingtalk",
+    "savfox-channels/feishu",
+    "dep:feishu-sdk",
+    "dep:matrix-bot-sdk",
+]
 arkret-conformance = ["arkret", "garth/outbound-contract-tests", "savfox-channels/arkret-conformance"]
 arkret = [
     "dep:arkret",
@@ -31,6 +39,7 @@ arkret = [
 ]
 
 [dependencies]
+savfox-bootstrap = { workspace = true }
 arkret-canonical = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
@@ -52,12 +61,12 @@ savfox-browser-automation = { workspace = true }
 savfox-memory = { workspace = true }
 savfox-model-catalog = { workspace = true }
 savfox-channels = { workspace = true }
-feishu-sdk = { workspace = true }
+feishu-sdk = { workspace = true, optional = true }
 jiff = { workspace = true }
 dirs = { workspace = true }
 dotenvy = { workspace = true }
 mime_guess = { workspace = true }
-matrix-bot-sdk = { workspace = true }
+matrix-bot-sdk = { workspace = true, optional = true }
 rust-embed = { workspace = true }
 ed25519-dalek = { workspace = true }
 clap = { workspace = true, features = ["derive", "env"] }

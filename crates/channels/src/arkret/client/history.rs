@@ -1,4 +1,4 @@
-//! Native, original-bound history exchange before dispatching a cold conversation.
+//! Native, original-bound history exchange at model handoff.
 use arkret::{
     ActorId, CommittedEventRef, EventContentEnvelopesExt as _, EventPayloadExt as _, ScopeRef,
 };
@@ -55,7 +55,7 @@ impl ArkretHttpClient {
                 continue;
             }
             let message = event.as_message_create()?;
-            if message.strand_id.as_str() == strand && message.encrypted_content.is_some() {
+            if message.strand_id.as_str() == strand {
                 selected.push(event.clone());
                 if selected.len() == 128 {
                     break;
@@ -68,14 +68,6 @@ impl ArkretHttpClient {
         let source = self.own_station()?;
         let mut opened = Vec::new();
         for event in selected {
-            let envelope = event
-                .as_message_create()?
-                .encrypted_content
-                .context("missing historical message body")?;
-            let input = crate::arkret::ArkretEventContent::from_original(&event, &envelope)?;
-            if store.retained_history_key(&input)?.is_none() {
-                continue;
-            }
             let original = garth::own_station_results::read_window_dependency_by_event_id(
                 source,
                 &event.event_id,
@@ -88,7 +80,18 @@ impl ArkretHttpClient {
                     && full.commit.stream_position < cut.stream_position,
                 "granted history differs from the accepted conversation prefix"
             );
-            if let Some(body) = store.decrypt_retained_history(&reference(full), &input)? {
+            let message = full.event.as_message_create()?;
+            let body = if let Some(envelope) = message.encrypted_content {
+                let input =
+                    crate::arkret::ArkretEventContent::from_original(&full.event, &envelope)?;
+                let store = store.clone();
+                let accepted = reference(full);
+                tokio::task::spawn_blocking(move || store.open_verified_history(&accepted, &input))
+                    .await??
+            } else {
+                message.content.map(serde_json::to_value).transpose()?
+            };
+            if let Some(body) = body {
                 opened.push((event.event_id, body));
             }
             original.session()?;

@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 
 use super::super::types::{INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, RpcResult};
 use super::channel::{channel_is_configured, load_saved_channel_configs};
-use super::channel_management::load_nostr_profile;
 use crate::chat_session::validate_uuid_v7_session_id;
 use crate::security::execution_policy::{ApprovalClientCapabilities, resolve_execution_security};
 use crate::security::path_safety::safe_join;
@@ -867,32 +866,10 @@ pub(crate) async fn handle_agent_capabilities(
     let channels: Vec<String> = {
         let runtime = channel.runtime_channel_secrets().await;
         let saved_configs = load_saved_channel_configs(channel).await;
-        let nostr_profile = load_nostr_profile(channel).await;
-        let nostr_configured = nostr_profile
-            .get("private_key")
-            .and_then(|v| v.as_str())
-            .is_some_and(|v| !v.trim().is_empty());
-        let mut ch = Vec::new();
-        for platform in [
-            "discord",
-            "telegram",
-            "slack",
-            "webhook",
-            "matrix",
-            "dingtalk",
-            "feishu",
-            "mattermost",
-            "googlechat",
-            "line",
-            "irc",
-            "signal",
-            "whatsapp",
-            "nostr",
-        ] {
-            if channel_is_configured(platform, &runtime, &saved_configs, nostr_configured) {
-                ch.push(platform.to_owned());
-            }
-        }
+        let mut ch = crate::channel_runtime::catalog()
+            .filter(|spec| channel_is_configured(spec.platform, &runtime, &saved_configs))
+            .map(|spec| spec.platform.to_owned())
+            .collect::<Vec<_>>();
         ch.sort();
         ch.dedup();
         ch
@@ -1473,13 +1450,20 @@ async fn load_default_agent_config(channel: &GatewayChannel) -> Value {
 
 async fn attach_effective_security(channel: &GatewayChannel, agent: &mut Value) {
     let agent_id = agent.get("id").and_then(Value::as_str).unwrap_or("default");
-    let resolved = resolve_execution_security(
+    let resolved = match resolve_execution_security(
         channel.config(),
         &channel.config().savfox_home,
         agent_id,
         ApprovalClientCapabilities::interactive(),
     )
-    .await;
+    .await
+    {
+        Ok(security) => security,
+        Err(error) => {
+            agent["effective_security"] = json!({"blocked": true, "reason": error.to_string()});
+            return;
+        }
+    };
     agent["effective_security"] = json!({
         "execution_mode": resolved.context.mode.as_str(),
         "sandbox_policy": resolved.context.effective_sandbox,

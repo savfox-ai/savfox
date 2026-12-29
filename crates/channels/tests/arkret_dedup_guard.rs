@@ -70,7 +70,7 @@ fn savfox_listener_does_not_reintroduce_session_outer_loop() {
         .parent()
         .and_then(Path::parent)
         .expect("channels crate should live under crates/channels");
-    let listener = workspace.join("crates/gateway-server/src/channels/arkret.rs");
+    let listener = workspace.join("crates/gateway-server/src/channel_runtime/arkret.rs");
     let contents = fs::read_to_string(&listener)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", listener.display()));
     let forbidden = [
@@ -105,22 +105,23 @@ fn savfox_account_outbound_uses_garth_durable_queue() {
         .parent()
         .and_then(Path::parent)
         .expect("channels crate should live under crates/channels");
-    let source_path = workspace.join("crates/gateway-server/src/channels/arkret.rs");
-    let source = fs::read_to_string(&source_path)
-        .unwrap_or_else(|error| panic!("failed to read {}: {error}", source_path.display()));
+    let runtime = workspace.join("crates/gateway-server/src/channel_runtime");
+    let listener = fs::read_to_string(runtime.join("arkret.rs")).expect("read listener");
+    let source = fs::read_to_string(runtime.join("arkret/outbound.rs")).expect("read outbound");
     let send_start = source
         .find("pub(crate) async fn send_to_arkret_account")
         .expect("missing account outbound entrypoint");
-    let send_source = &source[send_start..];
+    let send_source = source[send_start..].split("#[cfg(test)]").next().unwrap();
     assert!(
         send_source.contains("OutboundEngine::new(outbound_store")
-            && send_source.contains(".enqueue(")
+            && send_source.contains("persist_signed_reply(outbound.store()")
+            && send_source.contains("queue.enqueue(queued,")
             && send_source.contains(".submit_next(&authority,"),
         "Savfox account outbound must enqueue and submit through Garth's durable engine"
     );
     assert!(
-        source.contains("drain_pending_account_outbound")
-            && source.contains("durable producer submission committed"),
+        listener.contains("drain_pending_account_outbound")
+            && listener.contains("durable producer submission committed"),
         "Savfox listener must resume pending outbound items after process restart"
     );
     assert!(
@@ -137,7 +138,7 @@ fn savfox_account_runtime_does_not_restore_legacy_store_or_channel_drain() {
         .and_then(Path::parent)
         .expect("channels crate should live under crates/channels");
     let account_store = workspace.join("crates/channels/src/arkret/account_store.rs");
-    let listener = workspace.join("crates/gateway-server/src/channels/arkret.rs");
+    let listener = workspace.join("crates/gateway-server/src/channel_runtime/arkret.rs");
     let sources = [account_store, listener]
         .map(|path| {
             fs::read_to_string(&path)

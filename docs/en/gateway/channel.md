@@ -48,8 +48,6 @@ pub trait ChatChannel: Send + Sync {
 | WhatsApp | HTTPS (Business API) | Access Token |
 | Signal | HTTPS (signal-cli-rest) | Phone Number |
 | MS Teams | HTTPS (Bot Framework) | App ID + Secret |
-| Nostr | WebSocket (Relay) | Private Key |
-| Twitch | IRC (TMI) | OAuth Token |
 | Webhook | HTTPS | HMAC Secret |
 
 ## Message Flow

@@ -4,27 +4,44 @@ pub(crate) mod arkret;
 #[cfg(feature = "arkret")]
 pub(crate) mod arkret_applet;
 pub(crate) mod channel_stream;
+#[cfg(feature = "external-channels")]
 pub(crate) mod dingtalk;
+#[cfg(feature = "external-channels")]
 pub(crate) mod discord;
+#[cfg(feature = "external-channels")]
 pub(crate) mod feishu;
+#[cfg(feature = "external-channels")]
 pub(crate) mod googlechat;
+#[cfg(feature = "external-channels")]
 pub(crate) mod irc;
+#[cfg(feature = "external-channels")]
 pub(crate) mod line;
+#[cfg(feature = "external-channels")]
 pub(crate) mod matrix;
+#[cfg(feature = "external-channels")]
 pub(crate) mod mattermost;
+#[cfg(feature = "external-channels")]
 pub(crate) mod msteams;
 pub(crate) mod policy;
+#[cfg(feature = "external-channels")]
 pub(crate) mod qq;
 pub(crate) mod recovery;
 pub(crate) mod runtime;
+#[cfg(feature = "external-channels")]
 pub(crate) mod signal;
+#[cfg(feature = "external-channels")]
 pub(crate) mod slack;
+#[cfg(feature = "external-channels")]
 pub(crate) mod telegram;
+#[cfg(feature = "external-channels")]
 pub(crate) mod webhook;
-#[cfg(test)]
+#[cfg(all(test, feature = "external-channels"))]
 mod webhook_security_tests;
+#[cfg(feature = "external-channels")]
 pub(crate) mod wechat;
+#[cfg(feature = "external-channels")]
 pub(crate) mod whatsapp;
+#[cfg(feature = "external-channels")]
 pub(crate) mod zalo;
 
 use std::collections::HashMap;
@@ -33,7 +50,9 @@ use std::sync::Arc;
 
 use salvo::http::StatusCode;
 use salvo::prelude::*;
-pub(crate) use savfox_channels::contract::{Channel, RichMessage};
+pub(crate) use savfox_channels::contract::Channel;
+#[cfg(feature = "external-channels")]
+pub(crate) use savfox_channels::contract::RichMessage;
 #[cfg(feature = "arkret")]
 use serde_json::Value;
 use serde_json::json;
@@ -42,6 +61,23 @@ use tracing::{info, warn};
 
 use crate::session::SessionStore;
 use crate::session_bridge::GatewayChannel;
+
+pub(crate) fn platform_enabled(platform: &str) -> bool {
+    let platform = recovery::canonical_platform(platform);
+    if platform == "arkret" {
+        cfg!(feature = "arkret")
+    } else {
+        cfg!(feature = "external-channels")
+            && savfox_gateway_shared::channel_capabilities(&platform).is_some()
+    }
+}
+
+pub(crate) fn catalog() -> impl Iterator<Item = savfox_gateway_shared::ChannelCapabilities> {
+    savfox_gateway_shared::CHANNEL_CATALOG
+        .iter()
+        .copied()
+        .filter(|spec| platform_enabled(spec.platform))
+}
 
 /// Obtain gateway channel and session store from the depot, rendering an error
 /// response and returning `None` if either is unavailable.
@@ -422,6 +458,7 @@ pub(crate) async fn start_saved_channel(
     info!("Starting channel '{}' of type '{}'", channel_id, kind);
 
     let result = match kind.as_str() {
+        #[cfg(feature = "external-channels")]
         "matrix" => start_matrix_channel(config, registry, channel, session_store).await,
         #[cfg(feature = "arkret")]
         "arkret" => {
@@ -449,15 +486,21 @@ pub(crate) async fn start_saved_channel(
                 anyhow::bail!("unsupported Arkret mode '{mode}'")
             }
         }
+        #[cfg(feature = "external-channels")]
         "dingtalk" => start_dingtalk_channel(config, channel, session_store).await,
+        #[cfg(feature = "external-channels")]
         "discord" => start_discord_channel(config, registry, channel, session_store).await,
+        #[cfg(feature = "external-channels")]
         "telegram" => start_telegram_channel(config, registry, channel, session_store).await,
+        #[cfg(feature = "external-channels")]
         "slack" => start_slack_channel(config, registry, channel).await,
+        #[cfg(feature = "external-channels")]
         kind if savfox_gateway_shared::channel_capabilities(kind)
             .is_some_and(|spec| !spec.listener && spec.endpoint.is_some()) =>
         {
             start_webhook_only_channel(config).await
         }
+        #[cfg(feature = "external-channels")]
         "feishu" | "lark" => start_feishu_channel(config, registry, channel, session_store).await,
         _ => {
             anyhow::bail!("channel type '{kind}' has no supported gateway runtime");
@@ -477,9 +520,13 @@ pub(crate) async fn stop_channel_instance(
 ) -> anyhow::Result<bool> {
     abort_channel_supervisor(channel, &config.id).await;
     let stopped = match recovery::canonical_platform(&config.kind).as_str() {
+        #[cfg(feature = "external-channels")]
         "discord" => savfox_channels::discord::stop_discord_stream(&config.id).await,
+        #[cfg(feature = "external-channels")]
         "telegram" => savfox_channels::telegram::stop_telegram_polling(&config.id).await,
+        #[cfg(feature = "external-channels")]
         "dingtalk" => savfox_channels::dingtalk::stop_dingtalk_stream(&config.id).await,
+        #[cfg(feature = "external-channels")]
         "feishu" => {
             let stopped = savfox_channels::feishu::stop_feishu_stream(&config.id).await;
             let removed = channel
@@ -490,6 +537,7 @@ pub(crate) async fn stop_channel_instance(
                 .is_some();
             stopped || removed
         }
+        #[cfg(feature = "external-channels")]
         "matrix" => {
             let removed = channel
                 .channel_registry()
@@ -527,11 +575,18 @@ pub(crate) async fn channel_runtime_alive(
     config: &savfox_core::config::channel_store::ChannelConfig,
     channel: &Arc<GatewayChannel>,
 ) -> bool {
+    #[cfg(not(feature = "external-channels"))]
+    let _ = channel;
     match recovery::canonical_platform(&config.kind).as_str() {
+        #[cfg(feature = "external-channels")]
         "discord" => savfox_channels::discord::is_discord_stream_running(&config.id).await,
+        #[cfg(feature = "external-channels")]
         "telegram" => savfox_channels::telegram::is_telegram_polling_running(&config.id).await,
+        #[cfg(feature = "external-channels")]
         "dingtalk" => savfox_channels::dingtalk::is_dingtalk_stream_running(&config.id).await,
+        #[cfg(feature = "external-channels")]
         "feishu" => savfox_channels::feishu::is_feishu_stream_running(&config.id).await,
+        #[cfg(feature = "external-channels")]
         "matrix" => channel
             .channel_registry()
             .read()
@@ -558,9 +613,11 @@ fn channel_runtime_last_error(
     config: &savfox_core::config::channel_store::ChannelConfig,
 ) -> Option<String> {
     match recovery::canonical_platform(&config.kind).as_str() {
+        #[cfg(feature = "external-channels")]
         "dingtalk" => savfox_channels::dingtalk::dingtalk_stream_state_snapshot()
             .get(&config.id)
             .and_then(|state| state.last_error.clone()),
+        #[cfg(feature = "external-channels")]
         "discord" => savfox_channels::discord::discord_stream_state_snapshot()
             .get(&config.id)
             .and_then(|state| state.last_error.clone()),
@@ -762,6 +819,7 @@ pub(crate) async fn shutdown_all_channel_instances(
     channel.channel_registry().write().await.clear();
 }
 
+#[cfg(feature = "external-channels")]
 pub(crate) async fn start_matrix_channel(
     config: &savfox_core::config::channel_store::ChannelConfig,
     registry: &ChannelRegistry,
@@ -825,6 +883,7 @@ pub(crate) async fn start_matrix_channel(
     Ok(())
 }
 
+#[cfg(feature = "external-channels")]
 async fn start_discord_channel(
     config: &savfox_core::config::channel_store::ChannelConfig,
     _registry: &ChannelRegistry,
@@ -856,6 +915,7 @@ async fn start_discord_channel(
     Ok(())
 }
 
+#[cfg(feature = "external-channels")]
 async fn start_dingtalk_channel(
     config: &savfox_core::config::channel_store::ChannelConfig,
     channel: &Arc<GatewayChannel>,
@@ -879,6 +939,7 @@ async fn start_dingtalk_channel(
     Ok(())
 }
 
+#[cfg(feature = "external-channels")]
 async fn start_telegram_channel(
     config: &savfox_core::config::channel_store::ChannelConfig,
     _registry: &ChannelRegistry,
@@ -921,6 +982,7 @@ async fn start_telegram_channel(
     Ok(())
 }
 
+#[cfg(feature = "external-channels")]
 async fn start_slack_channel(
     _config: &savfox_core::config::channel_store::ChannelConfig,
     _registry: &ChannelRegistry,
@@ -930,6 +992,7 @@ async fn start_slack_channel(
     Ok(())
 }
 
+#[cfg(feature = "external-channels")]
 async fn start_webhook_only_channel(
     config: &savfox_core::config::channel_store::ChannelConfig,
 ) -> anyhow::Result<()> {
@@ -940,6 +1003,7 @@ async fn start_webhook_only_channel(
     Ok(())
 }
 
+#[cfg(feature = "external-channels")]
 async fn start_feishu_channel(
     config: &savfox_core::config::channel_store::ChannelConfig,
     registry: &ChannelRegistry,
@@ -1012,6 +1076,7 @@ pub(crate) async fn log_all_configured_channels(savfox_home: &PathBuf) -> anyhow
             let status = if *enabled { "ENABLED" } else { "DISABLED" };
             info!("  - {} [{}]", id, status);
 
+            #[cfg(feature = "external-channels")]
             if *enabled
                 && kind.eq_ignore_ascii_case("matrix")
                 && let Err(err) = log_matrix_channel_details(savfox_home, id).await
@@ -1024,6 +1089,7 @@ pub(crate) async fn log_all_configured_channels(savfox_home: &PathBuf) -> anyhow
     Ok(())
 }
 
+#[cfg(feature = "external-channels")]
 async fn log_matrix_channel_details(savfox_home: &PathBuf, channel_id: &str) -> anyhow::Result<()> {
     let matrix_configs = savfox_channels::matrix::load_matrix_channel_configs(savfox_home).await?;
 
@@ -1076,6 +1142,27 @@ async fn log_matrix_channel_details(savfox_home: &PathBuf, channel_id: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::supervisor_retry_delay;
+
+    #[test]
+    fn catalog_only_lists_compiled_platforms() {
+        let platforms = super::catalog()
+            .map(|spec| spec.platform)
+            .collect::<Vec<_>>();
+        assert_eq!(platforms.contains(&"arkret"), cfg!(feature = "arkret"));
+        assert_eq!(
+            super::platform_enabled("lark"),
+            cfg!(feature = "external-channels")
+        );
+        assert!(!super::platform_enabled("unknown"));
+        for platform in savfox_gateway_shared::CHANNEL_CATALOG {
+            if platform.platform != "arkret" {
+                assert_eq!(
+                    platforms.contains(&platform.platform),
+                    cfg!(feature = "external-channels")
+                );
+            }
+        }
+    }
 
     #[test]
     fn supervisor_retry_backoff_is_bounded_and_repeats_forever() {

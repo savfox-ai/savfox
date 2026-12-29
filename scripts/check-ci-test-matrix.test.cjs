@@ -83,3 +83,14 @@ test('shared changes run both consumers, server-only changes skip native Web tes
   assert.ok(missingGatewayChecks(changeWeb('gateway-web/**', 'other/**')).includes('gateway-web -> web build missing'));
   assert.ok(missingGatewayChecks(changeWeb('gateway-web/**', 'gateway-server/**')).includes('gateway-server -> web tests unexpected'));
 });
+
+test('Arkret must run on cross-platform workers and ship in both binary builds', () => {
+  const { missingArkretChecks } = require('./check-ci-test-matrix.cjs');
+  const build = '    - run: cargo build --locked --release --bin savfox --features savfox-cli/arkret';
+  const cross = '  test-cross-platform:\n    - run: cargo nextest run --workspace --features savfox-gateway-server/arkret,savfox-channels/arkret\n';
+  const ci = cross + '  release:\n' + build;
+  assert.deepEqual(missingArkretChecks(ci, build), []);
+  assert.deepEqual(missingArkretChecks(ci.replace('test-cross-platform', 'test-targeted'), build), ['cross-platform Arkret tests']);
+  assert.deepEqual(missingArkretChecks(ci, build.split(' --features')[0]), ['release Arkret binary']);
+  assert.deepEqual(missingArkretChecks(cross, build), ['ci Arkret binary']);
+});
