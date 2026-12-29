@@ -1625,6 +1625,22 @@ async fn refresh_queued_replies(
     Ok(())
 }
 
+/// The caller's deadline can cancel a send while its pre-transport gate awaits.
+/// A snapshot only selects candidates. Garth must acquire exclusive ownership
+/// and reload the current queue before recovering any abandoned claim.
+async fn recover_cancelled_reply_claims(store: &garth::FileStore) -> garth::Result<()> {
+    if store
+        .outbound_snapshot()
+        .await?
+        .items
+        .iter()
+        .any(|item| item.status == garth::SendQueueStatus::Forwarding)
+    {
+        store.recover_abandoned_claims().await?;
+    }
+    Ok(())
+}
+
 async fn drain_pending_account_outbound(
     provider: &ArkretAgentSessionProvider,
     account_store: &garth::FileStore,
@@ -1632,6 +1648,12 @@ async fn drain_pending_account_outbound(
     account: &ArkretAccountConfig,
     crypto_store: &FileArkretCryptoStore,
 ) {
+    if let Err(error) = recover_cancelled_reply_claims(account_store).await {
+        // A live sender can still own the claim. Retry on the next listener
+        // turn, never by creating a second reply or forcing the lock.
+        debug!("arkret: outbound claim recovery deferred: {error}");
+        return;
+    }
     let outbound = OutboundEngine::new(account_store.clone(), garth::SystemClock)
         .with_readback_on_uncertainty();
     let options = arkret::http_client::ClientRequestOptions::default();
@@ -5058,6 +5080,111 @@ mod tests {
     use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 
     use super::*;
+
+    #[tokio::test]
+    async fn cancelled_reply_gate_recovers_only_after_the_live_sender_releases_ownership() {
+        use crate::arkret_delivery::tests::{canonical_conversation, frozen_submission};
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("account.json");
+        let sender = garth::FileStore::open(&path).unwrap();
+        let listener = garth::FileStore::open(&path).unwrap();
+        let outbound =
+            OutboundEngine::new(sender, garth::SystemClock).with_readback_on_uncertainty();
+        let original = frozen_submission(&canonical_conversation(), "reply", 1_789_516_800)
+            .into_queued_submission();
+        outbound.enqueue(original.clone()).await.unwrap();
+        let authority = garth::AuthorityClient::new(
+            arkret::http_client::Client::new("https://station.example".parse().unwrap()).unwrap(),
+        );
+        let options = arkret::http_client::ClientRequestOptions::default();
+        let started = tokio::sync::Notify::new();
+        let mut send = Box::pin(outbound.submit_next(&authority, &options, |_| async {
+            started.notify_one();
+            std::future::pending().await
+        }));
+        tokio::select! {
+            _ = started.notified() => {}
+            _ = &mut send => panic!("the first gate must remain pending"),
+        }
+        let claimed = listener.outbound_snapshot().await.unwrap();
+        assert_eq!(claimed.items.len(), 1);
+        assert_eq!(claimed.items[0].status, garth::SendQueueStatus::Forwarding);
+        assert!(!claimed.items[0].transport_started);
+        assert!(recover_cancelled_reply_claims(&listener).await.is_err());
+        assert_eq!(listener.outbound_snapshot().await.unwrap(), claimed);
+
+        // Drop the in-flight future exactly as the enclosing send timeout does.
+        drop(send);
+        recover_cancelled_reply_claims(&listener).await.unwrap();
+        let mut expected = claimed;
+        expected.items[0].status = garth::SendQueueStatus::Queued;
+        assert_eq!(listener.outbound_snapshot().await.unwrap(), expected);
+        let resumed =
+            OutboundEngine::new(listener, garth::SystemClock).with_readback_on_uncertainty();
+        let outcome = resumed
+            .submit_next(&authority, &options, |request| async move {
+                assert_eq!(request, original.request);
+                Err("gate still closed".to_owned())
+            })
+            .await
+            .unwrap();
+        assert!(matches!(outcome, OutboundEngineOutcome::Retry { .. }));
+        let snapshot = resumed.snapshot().await.unwrap();
+        assert_eq!(snapshot.items.len(), 1);
+        assert_eq!(snapshot.items[0].attempts, 2);
+        assert!(!snapshot.items[0].transport_started);
+        assert_eq!(snapshot.items[0].submission, expected.items[0].submission);
+    }
+
+    #[tokio::test]
+    async fn cancelled_reply_after_transport_is_readback_only() {
+        use crate::arkret_delivery::tests::{canonical_conversation, frozen_submission};
+
+        let home = tempfile::tempdir().unwrap();
+        let store = garth::FileStore::open(home.path().join("account.json")).unwrap();
+        let outbound =
+            OutboundEngine::new(store.clone(), garth::SystemClock).with_readback_on_uncertainty();
+        let original = frozen_submission(&canonical_conversation(), "reply", 1_789_516_800)
+            .into_queued_submission();
+        outbound.enqueue(original.clone()).await.unwrap();
+        let authority = garth::AuthorityClient::new(
+            arkret::http_client::Client::new("https://station.example".parse().unwrap()).unwrap(),
+        );
+        for status in [
+            garth::SendQueueStatus::AwaitingConfirmation,
+            garth::SendQueueStatus::Forwarding,
+        ] {
+            store
+                .mutate_outbound(|queue| {
+                    let mut snapshot = queue.snapshot();
+                    let item = &mut snapshot.items[0];
+                    item.attempts = 1;
+                    item.transport_started = true;
+                    item.status = status;
+                    *queue = garth::SendQueue::from_snapshot(snapshot);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            recover_cancelled_reply_claims(&store).await.unwrap();
+            let options = arkret::http_client::ClientRequestOptions::default();
+            let outcome = outbound
+                .submit_next(&authority, &options, |_| async {
+                    panic!("an uncertain submission cannot enter the send gate again")
+                })
+                .await
+                .unwrap();
+            assert!(matches!(outcome, OutboundEngineOutcome::Idle));
+            let snapshot = outbound.snapshot().await.unwrap();
+            assert_eq!(snapshot.items.len(), 1);
+            let item = &snapshot.items[0];
+            assert_eq!(item.status, garth::SendQueueStatus::AwaitingConfirmation);
+            assert_eq!(item.submission, original);
+            assert!(item.transport_started);
+            assert_eq!(item.attempts, 1);
+        }
+    }
 
     #[test]
     fn private_project_locator_never_shortcuts_public_or_unbound_discovery() {
