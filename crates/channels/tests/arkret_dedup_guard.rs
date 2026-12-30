@@ -116,13 +116,37 @@ fn savfox_account_outbound_uses_garth_durable_queue() {
         send_source.contains("OutboundEngine::new(outbound_store")
             && send_source.contains("persist_signed_reply(outbound.store()")
             && send_source.contains("queue.enqueue(queued,")
-            && send_source.contains(".submit_next(&authority,"),
+            && send_source.contains(".submit_next_prepared(&options,")
+            && send_source.contains("check_queued_publication(request,"),
         "Savfox account outbound must enqueue and submit through Garth's durable engine"
     );
+    let drain = listener
+        .split_once("async fn drain_pending_account_outbound(")
+        .expect("missing durable outbound worker")
+        .1
+        .split("async fn process_durable_account_inbox(")
+        .next()
+        .unwrap();
     assert!(
-        listener.contains("drain_pending_account_outbound")
-            && listener.contains("durable producer submission committed"),
+        drain.contains(".submit_next_prepared(&options,")
+            && drain.contains("check_queued_publication(request,")
+            && drain.contains("durable producer submission committed"),
         "Savfox listener must resume pending outbound items after process restart"
+    );
+    let prepare = listener
+        .split_once("async fn check_queued_publication(")
+        .expect("missing reply preparation")
+        .1
+        .split("async fn refresh_queued_replies(")
+        .next()
+        .unwrap();
+    assert!(
+        prepare.contains("service.for_private_submission(event).await?")
+            && prepare.contains("check_message_route(")
+            && prepare.contains(".prepare_queued_message(")
+            && prepare.contains("writer.require_message_session(")
+            && prepare.contains("garth::AuthorityClient::new(writer.own_station()?.clone())"),
+        "the reply gate must bind a fresh writer before Garth records a transport handoff"
     );
     assert!(
         !send_source.contains("let response = client.submit_event(&event).await?"),

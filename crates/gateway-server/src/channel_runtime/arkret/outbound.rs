@@ -300,9 +300,8 @@ pub(crate) async fn send_to_arkret_account(
         loop {
             let client = service.current().await?;
             refresh_queued_replies(&outbound, &account, &crypto_store, &client).await?;
-            let authority = garth::AuthorityClient::new(client.clone());
             let outcome = outbound
-                .submit_next(&authority, &options, |request| {
+                .submit_next_prepared(&options, |request| {
                     check_queued_publication(request, &account, &crypto_store, &client)
                 })
                 .await?;

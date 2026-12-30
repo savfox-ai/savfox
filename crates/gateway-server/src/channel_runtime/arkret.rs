@@ -1464,9 +1464,12 @@ async fn check_queued_publication(
     store: &FileArkretCryptoStore,
     service: &ArkretHttpClient,
 ) -> Result<
-    arkret::VerifiedSubmission<
-        arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
-    >,
+    (
+        arkret::VerifiedSubmission<
+            arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody,
+        >,
+        garth::AuthorityClient<arkret::http_client::own_station_results::OwnStationStateClient>,
+    ),
     String,
 > {
     let mut stage = "verify_original";
@@ -1509,7 +1512,16 @@ async fn check_queued_publication(
             private.as_ref().map(|(owner, route)| (owner, route)),
         )
         .await?;
-        anyhow::Ok(verified)
+        // Resolving the writer independently can still require a fresh grant,
+        // snapshot and creation proof. Cancellation here leaves the original
+        // eligible for another check. Only the bound Station client may submit.
+        stage = "submission_session";
+        let writer = service
+            .prepare_queued_message(event, private.as_ref().map(|(owner, route)| (owner, route)))
+            .await?;
+        writer.require_message_session(&realm, account, private.is_some())?;
+        let authority = garth::AuthorityClient::new(writer.own_station()?.clone());
+        anyhow::Ok((verified, authority))
     }
     .await;
     result.map_err(|error| {
@@ -1539,7 +1551,7 @@ async fn check_queued_publication(
             stage,
             http_status, wire_code, reason_code, "arkret: queued reply publication deferred"
         );
-        error.to_string()
+        format!("reply publication deferred at {stage}")
     })
 }
 
@@ -1650,9 +1662,8 @@ async fn drain_pending_account_outbound(
                 return;
             }
         };
-        let authority = garth::AuthorityClient::new(client.clone());
         match outbound
-            .submit_next(&authority, &options, |request| {
+            .submit_next_prepared(&options, |request| {
                 check_queued_publication(request, account, crypto_store, &client)
             })
             .await
@@ -4761,7 +4772,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_reply_gate_recovers_only_after_the_live_sender_releases_ownership() {
-        use crate::arkret_delivery::tests::{canonical_conversation, frozen_submission};
+        use arkret::http_client::own_station_results::OwnStationStateClient;
 
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("account.json");
@@ -4769,21 +4780,29 @@ mod tests {
         let listener = garth::FileStore::open(&path).unwrap();
         let outbound =
             OutboundEngine::new(sender, garth::SystemClock).with_readback_on_uncertainty();
-        let original = frozen_submission(&canonical_conversation(), "reply", 1_789_516_800)
-            .into_queued_submission();
+        let (account, event) = queued_message_fixture();
+        let original =
+            garth::QueuedSubmission::new(arkret_wire::AuthoritySubmitRequestBody::Event(
+                arkret_wire::EventAdmissionSubmission::new(event),
+            ))
+            .unwrap();
         outbound.enqueue(original.clone()).await.unwrap();
-        let authority = garth::AuthorityClient::new(
-            arkret::http_client::Client::new("https://station.example".parse().unwrap()).unwrap(),
-        );
         let options = arkret::http_client::ClientRequestOptions::default();
         let started = tokio::sync::Notify::new();
-        let mut send = Box::pin(outbound.submit_next(&authority, &options, |_| async {
-            started.notify_one();
-            std::future::pending().await
-        }));
+        let mut send = Box::pin(
+            outbound.submit_next_prepared::<OwnStationStateClient, _, _>(
+                &options,
+                |request| async {
+                    let verified = verify_runtime_publication(request, &account).unwrap();
+                    assert_eq!(verified.wire(), &original.request);
+                    started.notify_one();
+                    std::future::pending().await
+                },
+            ),
+        );
         tokio::select! {
             _ = started.notified() => {}
-            _ = &mut send => panic!("the first gate must remain pending"),
+            _ = &mut send => panic!("the final writer check must remain pending"),
         }
         let claimed = listener.outbound_snapshot().await.unwrap();
         assert_eq!(claimed.items.len(), 1);
@@ -4801,8 +4820,9 @@ mod tests {
         let resumed =
             OutboundEngine::new(listener, garth::SystemClock).with_readback_on_uncertainty();
         let outcome = resumed
-            .submit_next(&authority, &options, |request| async move {
+            .submit_next_prepared::<OwnStationStateClient, _, _>(&options, |request| async move {
                 assert_eq!(request, original.request);
+                verify_runtime_publication(request, &account).unwrap();
                 Err("gate still closed".to_owned())
             })
             .await
@@ -4817,6 +4837,8 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_reply_after_transport_is_readback_only() {
+        use arkret::http_client::own_station_results::OwnStationStateClient;
+
         use crate::arkret_delivery::tests::{canonical_conversation, frozen_submission};
 
         let home = tempfile::tempdir().unwrap();
@@ -4826,9 +4848,6 @@ mod tests {
         let original = frozen_submission(&canonical_conversation(), "reply", 1_789_516_800)
             .into_queued_submission();
         outbound.enqueue(original.clone()).await.unwrap();
-        let authority = garth::AuthorityClient::new(
-            arkret::http_client::Client::new("https://station.example".parse().unwrap()).unwrap(),
-        );
         for status in [
             garth::SendQueueStatus::AwaitingConfirmation,
             garth::SendQueueStatus::Forwarding,
@@ -4848,7 +4867,7 @@ mod tests {
             recover_cancelled_reply_claims(&store).await.unwrap();
             let options = arkret::http_client::ClientRequestOptions::default();
             let outcome = outbound
-                .submit_next(&authority, &options, |_| async {
+                .submit_next_prepared::<OwnStationStateClient, _, _>(&options, |_| async {
                     panic!("an uncertain submission cannot enter the send gate again")
                 })
                 .await

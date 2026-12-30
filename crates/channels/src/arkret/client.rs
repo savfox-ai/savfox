@@ -1691,6 +1691,28 @@ impl ArkretHttpClient {
             .accepted_response_route(event)
     }
 
+    /// Resolve the final writer before the queue records a possible submission.
+    /// A private request must still have the same owner and route as at dispatch.
+    pub async fn prepare_queued_message(
+        &self,
+        event: &arkret::Event,
+        private: Option<(&arkret::AccountId, &super::sidecar::SidecarReplyRoute)>,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            event.kind == "ak.message.create",
+            "expected a queued message"
+        );
+        if let Some((owner, route)) = private {
+            let (writer, current_owner, current_route) = self.for_private_submission(event).await?;
+            anyhow::ensure!(
+                &current_owner == owner && &current_route == route,
+                "private reply binding changed before submission"
+            );
+            return Ok(writer);
+        }
+        self.for_event_submission(event).await
+    }
+
     async fn for_event_submission(&self, event: &arkret::Event) -> anyhow::Result<Self> {
         if event.kind == "ak.message.create" && self.open_response_route(event)?.is_some() {
             let (scoped, ..) = self.for_private_submission(event).await?;
