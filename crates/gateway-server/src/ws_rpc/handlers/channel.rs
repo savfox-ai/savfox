@@ -1082,16 +1082,17 @@ pub(crate) async fn handle_channels_status(
     }
 
     #[cfg(feature = "external-channels")]
+    let registry_started_channel_ids = {
+        let registry = channel.channel_registry();
+        registry
+            .read()
+            .await
+            .keys()
+            .cloned()
+            .collect::<HashSet<_>>()
+    };
+    #[cfg(feature = "external-channels")]
     {
-        let registry_started_channel_ids = {
-            let registry = channel.channel_registry();
-            registry
-                .read()
-                .await
-                .keys()
-                .cloned()
-                .collect::<HashSet<_>>()
-        };
         channels["matrix"]["started_count"] = json!(started_saved_channel_count(
             "matrix",
             &saved_configs,

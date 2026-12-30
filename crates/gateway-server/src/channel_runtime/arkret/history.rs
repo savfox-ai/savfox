@@ -140,7 +140,7 @@ impl HistoryRequest {
             cut.stream_ref == *stream && cut.stream_position <= head.stream_position,
             "trigger outside visible history"
         );
-        let rows = read_prefix(&client, &head, full).await?;
+        let rows = read_prefix(&client, &head, full, None).await?;
         ensure_realm_content_strategy(&client, &self.store, realm).await?;
         let opened = client
             .granted_conversation_history(
@@ -151,10 +151,23 @@ impl HistoryRequest {
                 &rows,
             )
             .await?;
-        // A revision or redaction committed during recovery invalidates this read.
+        // Recovering a missing key appends a signed request and grant to
+        // this very stream. Revalidate the exact prefix and its extension
+        // without issuing another request or accepting a changed message.
+        let current = visible_head(&client, stream).await?;
+        if current != head {
+            anyhow::ensure!(
+                current.stream_position > head.stream_position,
+                "history head regressed or forked"
+            );
+            read_prefix(&client, &current, full, Some(&head)).await?;
+            anyhow::ensure!(
+                visible_head(&client, stream).await? == current,
+                "history changed during revalidation"
+            );
+        }
         anyhow::ensure!(
-            visible_head(&client, stream).await? == head
-                && self.store.may_share_conversation_history(realm.as_str())?,
+            self.store.may_share_conversation_history(realm.as_str())?,
             "history cut changed"
         );
         original.session()?;
@@ -191,7 +204,9 @@ async fn read_prefix(
     client: &ArkretHttpClient,
     head: &arkret::CommitStreamHead,
     trigger: &arkret::CommittedEventFullView,
+    previous_head: Option<&arkret::CommitStreamHead>,
 ) -> anyhow::Result<Vec<arkret::Event>> {
+    let mut anchored = previous_head.is_none();
     let mut rows = Vec::new();
     let mut previous: Option<arkret::StreamCommit> = None;
     let mut matched = false;
@@ -219,6 +234,25 @@ async fn read_prefix(
             } else {
                 anyhow::ensure!(full.commit.stream_position == 0, "missing history prefix");
             }
+            if let Some(anchor) = previous_head {
+                if full.commit.stream_position == anchor.stream_position {
+                    anyhow::ensure!(
+                        full.commit.stream_ref == anchor.stream_ref
+                            && full.commit.commit_id == anchor.commit_id,
+                        "recovery replaced the selected history prefix"
+                    );
+                    anchored = true;
+                } else if full.commit.stream_position > anchor.stream_position {
+                    anyhow::ensure!(
+                        matches!(
+                            full.event.kind,
+                            arkret::EventKind::MlsHistoryRequest
+                                | arkret::EventKind::MlsHistoryGrant
+                        ),
+                        "non-recovery event changed the history cut"
+                    );
+                }
+            }
             if full.event.event_id == trigger.event.event_id {
                 anyhow::ensure!(
                     !matched && full.event == trigger.event && full.commit == trigger.commit,
@@ -232,6 +266,7 @@ async fn read_prefix(
         if !page.truncated {
             anyhow::ensure!(
                 matched
+                    && anchored
                     && previous
                         .as_ref()
                         .is_some_and(|last| last.stream_position == head.stream_position
