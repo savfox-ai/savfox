@@ -120,7 +120,7 @@ jobs:
         run: bash scripts/prepare-arkret.sh
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -145,7 +145,7 @@ jobs:
         run: bash scripts/prepare-arkret.sh
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
       - run: node --test scripts/channel-docs.test.cjs scripts/check-crate-boundaries.test.cjs scripts/ui-sources.test.cjs scripts/install.test.cjs scripts/npm-wrapper.test.cjs scripts/verify-web-bundle.test.cjs scripts/check-ci-test-matrix.test.cjs scripts/gateway-browser-response.test.cjs scripts/cargo-target.test.cjs scripts/release-packaging.test.cjs
       - run: node scripts/check-ci-test-matrix.cjs
       - run: node scripts/sync-arkret-sources.cjs --check
@@ -179,7 +179,7 @@ jobs:
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
@@ -200,7 +200,7 @@ jobs:
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
@@ -255,7 +255,7 @@ jobs:
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
@@ -289,7 +289,7 @@ jobs:
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
@@ -381,7 +381,7 @@ jobs:
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
@@ -435,7 +435,7 @@ jobs:
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
@@ -465,7 +465,7 @@ jobs:
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
@@ -489,7 +489,7 @@ jobs:
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
           targets: x86_64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@v2
         with:
@@ -514,7 +514,7 @@ jobs:
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
