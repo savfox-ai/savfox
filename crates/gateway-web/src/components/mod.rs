@@ -33,6 +33,7 @@ pub fn app(scope: &Scope) -> Box<dyn Widget> {
     let rpc = ctx.rpc.clone();
     let _ = scope.on_cleanup(move || rpc.disconnect());
     install_history(&ctx);
+    crate::pages::desktop::watch_connection(&ctx);
     let authenticated = ctx.authenticated;
     let yes = ctx.clone();
     let no = ctx.clone();
@@ -175,14 +176,25 @@ fn command_palette_content(ctx: &AppContext, open: Cage<bool>) -> Box<dyn Widget
             sapid::command_action(format!("nav-{index}"), translated)
         })
         .collect::<Vec<_>>();
-    actions.push(sapid::command_action(
-        "sign-out",
-        if ctx.locale.get_untracked() == Locale::ZhCn {
-            "断开连接"
-        } else {
-            "Sign out"
-        },
-    ));
+    if crate::pages::desktop::available() {
+        actions.push(sapid::command_action(
+            "desktop-updates",
+            if ctx.locale.get_untracked() == Locale::ZhCn {
+                "桌面应用更新"
+            } else {
+                "Desktop updates"
+            },
+        ));
+    } else {
+        actions.push(sapid::command_action(
+            "sign-out",
+            if ctx.locale.get_untracked() == Locale::ZhCn {
+                "断开连接"
+            } else {
+                "Sign out"
+            },
+        ));
+    }
     Box::new(
         sapid::command("gateway-navigation")
             .label(ctx.tr("nav.command_palette"))
@@ -190,6 +202,11 @@ fn command_palette_content(ctx: &AppContext, open: Cage<bool>) -> Box<dyn Widget
             .on_open_change(move |value| set(open, value))
             .actions(actions)
             .on_action(move |key| {
+                if key == "desktop-updates" {
+                    set(open, false);
+                    navigation.navigate("/config/updates");
+                    return;
+                }
                 if key == "sign-out" {
                     set(open, false);
                     shell::sign_out(&navigation);

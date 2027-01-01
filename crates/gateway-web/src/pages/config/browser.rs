@@ -139,6 +139,9 @@ pub(super) fn fields(
     .iter()
     .map(|key| (*key, &schema["properties"][*key]))
     .filter(|(key, value)| {
+        if *key == "gateway_url" && crate::pages::desktop::available() {
+            return false;
+        }
         let group = match *key {
             "gateway_url" => "gateway",
             "default_model" => "context",

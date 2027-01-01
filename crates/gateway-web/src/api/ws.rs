@@ -22,7 +22,13 @@ pub fn get_token() -> Option<String> {
     return None;
     #[cfg(target_arch = "wasm32")]
     {
-        web_sys::window()?
+        let window = web_sys::window()?;
+        if let Ok(value) = js_sys::Reflect::get(&window, &"savfoxDesktopToken".into())
+            && let Some(token) = value.as_string()
+        {
+            return Some(token);
+        }
+        window
             .local_storage()
             .ok()??
             .get_item("savfox_token")
@@ -263,6 +269,7 @@ impl WsRpc {
             .ok()
             .flatten()
             .and_then(|storage| storage.get_item("savfox_gateway_url").ok().flatten())
+            .filter(|_| !crate::pages::desktop::available())
             .filter(|url| url.starts_with("wss://") || url.starts_with("ws://"))
             .unwrap_or_else(|| format!("{protocol}//{host}/ws"));
 

@@ -9,6 +9,7 @@ Savfox is a Rust-based AI coding assistant forked from [Codex](https://github.co
 
 ## Features
 
+- **[Savfox Desktop](docs/en/desktop.md)** — Run the local workspace in a desktop window with update checks and parallel downloads. [中文说明](docs/zh/desktop.md)
 - **Interactive TUI** — Chat with an AI agent in a rich terminal interface with markdown rendering, diff preview, and approval workflows
 - **Non-interactive CLI** — Run one-shot tasks with `savfox exec`, pipe results, and integrate into scripts
 - **Gateway Server** — Remote HTTP/WebSocket access with OpenAI-compatible API, session management, and cron scheduling
