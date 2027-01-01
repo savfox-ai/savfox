@@ -1,6 +1,6 @@
 ﻿#!/usr/bin/env bash
 # ---------------------------------------------------------------------------
-# run-tests.sh -- E2E smoke tests for the savfox gateway
+# run-tests.sh -- E2E smoke tests for the savfox server
 # ---------------------------------------------------------------------------
 # This script is executed by the test-runner container in docker-compose.
 # It verifies core HTTP endpoints and basic WebSocket JSON-RPC via curl.

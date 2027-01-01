@@ -67,7 +67,7 @@ impl ToolHandler for AgentStepHandler {
             return model_err("prompt must not be empty");
         }
 
-        let gateway_url = std::env::var("SAVFOX_GATEWAY_URL")
+        let gateway_url = std::env::var("SAVFOX_SERVER_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:18881".to_owned());
 
         let client = gateway_http_client(Duration::from_secs(args.timeout_secs.max(5)))?;

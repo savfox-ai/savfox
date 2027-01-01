@@ -32,7 +32,7 @@ OAuth Token** (`xoxb-...`).
 ## Step 4: Configure the gateway
 
 ```toml
-[gateway.bridges.slack]
+[server.bridges.slack]
 enabled = true
 bot_token = "xoxb-your-slack-bot-token"
 signing_secret = "your-signing-secret"

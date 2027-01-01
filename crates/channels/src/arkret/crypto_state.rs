@@ -5143,7 +5143,7 @@ mod tests {
                 .unwrap(),
                 agent_key_scope_digest: Hash::new(
                     arkret::canonical::canonical_sha256(
-                        &savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap(),
+                        &savfox_channel_contract::arkret::default_agent_runtime_scope().unwrap(),
                     )
                     .unwrap(),
                 )

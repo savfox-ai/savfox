@@ -199,7 +199,7 @@ async function stopDevelopment() {
 
 (async () => {
   try {
-    for (const file of ['index.html', 'wasm/savfox_gateway_glory.js', 'wasm/savfox_gateway_glory_bg.wasm']) assert(fs.existsSync(path.join(output, file)), 'Run scripts/build-web.ps1 before the proxy integration check');
+    for (const file of ['index.html', 'wasm/savfox_ui.js', 'wasm/savfox_ui_bg.wasm']) assert(fs.existsSync(path.join(output, file)), 'Run scripts/build-web.ps1 before the proxy integration check');
     backend = http.createServer(async (incoming, response) => {
       const chunks = [];
       for await (const chunk of incoming) chunks.push(chunk);
@@ -256,7 +256,7 @@ async function stopDevelopment() {
     assert.equal(page.status, 200);
     assert.match(page.headers['content-type'], /^text\/html/);
     assert.equal(page.body.toString(), index.replace('</body>', '<script>new EventSource("/__reload").onmessage=()=>location.reload()</script></body>'));
-    for (const [file, mime] of [['wasm/savfox_gateway_glory.js', /^text\/javascript/], ['wasm/savfox_gateway_glory_bg.wasm', /^application\/wasm/]]) {
+    for (const [file, mime] of [['wasm/savfox_ui.js', /^text\/javascript/], ['wasm/savfox_ui_bg.wasm', /^application\/wasm/]]) {
       const asset = await request(port, '/' + file);
       assert.equal(asset.status, 200);
       assert.match(asset.headers['content-type'], mime);

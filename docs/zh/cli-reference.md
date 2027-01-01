@@ -95,16 +95,16 @@ savfox logout      # 移除已存储的凭证
 
 设备码登录从申请时开始计时。服务端指定的有效期和 15 分钟上限以较短者为准，打开浏览器所用的时间也计入其中。
 
-### `gateway`
+### `server`
 
 启动或管理网关服务器。
 
 ```bash
-savfox gateway                          # 启动服务器
-savfox gateway --port 8080 --token abc  # 自定义端口和令牌
-savfox gateway status                   # 检查服务器状态
-savfox gateway logs --follow            # 实时查看日志
-savfox gateway models                   # 列出可用模型
+savfox server                          # 启动服务器
+savfox server --port 8080 --token abc  # 自定义端口和令牌
+savfox server status                   # 检查服务器状态
+savfox server logs --follow            # 实时查看日志
+savfox server models                   # 列出可用模型
 ```
 
 详见 [网关服务器](gateway.md)。
@@ -126,11 +126,11 @@ savfox gateway models                   # 列出可用模型
 查询需要认证的 Gateway 状态接口。Gateway 不可达、令牌被拒绝或响应数据无效时，命令会以非零状态退出。
 
 ```bash
-savfox status --token "$SAVFOX_GATEWAY_TOKEN"
+savfox status --token "$SAVFOX_SERVER_TOKEN"
 savfox status --format json
 ```
 
-`--token` 默认读取 `SAVFOX_GATEWAY_TOKEN`（兼容回退到旧的 `SAVFOX_TOKEN`）；`--format` 支持 `table` 或 `json`。
+`--token` 默认读取 `SAVFOX_SERVER_TOKEN`（兼容回退到旧的 `SAVFOX_TOKEN`）；`--format` 支持 `table` 或 `json`。
 
 ### `mcp-server`
 
@@ -194,10 +194,10 @@ savfox features disable <F>  # 禁用特性
 
 ### `config`
 
-`savfox config get gateway.port` 按点分路径读取持久化配置中的字段。
+`savfox config get server.port` 按点分路径读取持久化配置中的字段。
 `savfox config validate` 校验配置文档，不会把网关版本和连接信息作为配置传入。
 
-通过 WS-RPC 管理网关配置。`savfox config set gateway.port 18882` 使用合并补丁，
+通过 WS-RPC 管理网关配置。`savfox config set server.port 18882` 使用合并补丁，
 仅修改指定字段并保留其它配置。设置为 JSON `null` 会删除该字段。
 持久化的配置修改需要重启网关才能生效。
 

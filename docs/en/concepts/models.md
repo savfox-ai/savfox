@@ -100,7 +100,7 @@ max_retries = 2
 
 ### CLI
 ```bash
-savfox gateway models
+savfox server models
 ```
 
 ### WS-RPC

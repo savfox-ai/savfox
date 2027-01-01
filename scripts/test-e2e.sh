@@ -10,7 +10,7 @@ fi
 export E2E_GATEWAY_URL="http://127.0.0.1:$port"
 E2E_GATEWAY_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
 export E2E_GATEWAY_TOKEN
-cargo build --locked -p savfox-gateway-server --bin savfox-gateway
+cargo build --locked -p savfox-server --bin savfox-server
 target=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 home=$(mktemp -d "$target/gateway-e2e.XXXXXXXX")
 cleanup() {
@@ -22,16 +22,16 @@ cleanup() {
 }
 trap cleanup EXIT
 export SAVFOX_HOME="$home"
-SAVFOX_GATEWAY_TOKEN="$E2E_GATEWAY_TOKEN" "$target/debug/savfox-gateway" gateway --host 127.0.0.1 --port "$port" &
+SAVFOX_SERVER_TOKEN="$E2E_GATEWAY_TOKEN" "$target/debug/savfox-server" --host 127.0.0.1 --port "$port" &
 pid=$!
 for ((attempt=0; attempt<60; attempt++)); do
     kill -0 "$pid"
     if curl -fsS --max-time 2 "$E2E_GATEWAY_URL/health" >/dev/null 2>&1; then
         kill -0 "$pid"
-        cargo test --locked -p savfox-gateway-server --test e2e_gateway -- --ignored --test-threads=1
+        cargo test --locked -p savfox-server --test e2e_gateway -- --ignored --test-threads=1
         export SAVFOX_HOME="$home/lifecycle"
         mkdir -p "$SAVFOX_HOME"
-        cargo test --locked -p savfox-gateway-server --test gateway_lifecycle_test -- --ignored
+        cargo test --locked -p savfox-server --test gateway_lifecycle_test -- --ignored
         exit 0
     fi
     sleep 1

@@ -105,4 +105,4 @@ savfox --sandbox workspace-write --add-dir /tmp/output exec "将报告生成到 
 
 4. **不信任的任务使用平台沙箱** — `sandbox` 子命令提供操作系统级别的隔离，比内置策略检查更强。
 
-5. **在网关模式下审查审批** — 运行网关服务器时，使用 `savfox gateway approvals list` 审查来自远程客户端的待处理审批。
+5. **在网关模式下审查审批** — 运行网关服务器时，使用 `savfox server approvals list` 审查来自远程客户端的待处理审批。

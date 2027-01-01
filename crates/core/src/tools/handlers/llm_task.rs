@@ -55,9 +55,9 @@ impl ToolHandler for LlmTaskHandler {
         let args: LlmTaskArgs = parse_arguments(&arguments)?;
 
         // Route through the gateway's OpenAI-compatible endpoint.
-        let gateway_url = std::env::var("SAVFOX_GATEWAY_URL")
+        let gateway_url = std::env::var("SAVFOX_SERVER_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:18881".to_owned());
-        let token = std::env::var("SAVFOX_GATEWAY_TOKEN").ok();
+        let token = std::env::var("SAVFOX_SERVER_TOKEN").ok();
 
         let timeout_secs = args.timeout_secs.unwrap_or(REQUEST_TIMEOUT.as_secs());
         let client = reqwest::Client::builder()

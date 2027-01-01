@@ -1,5 +1,4 @@
 [workspace]
-# Old web builds can leave ignored dist/ and target/ directories after the rename.
 members = [
     "crates/*",
     "crates/utils",
@@ -54,8 +53,9 @@ savfox-cli = { version = "0.3.1", path = "crates/savfox-cli", default-features =
 savfox-http-client = { version = "0.3.1", path = "crates/http-client", default-features = true }
 savfox-debug-client = { version = "0.3.1", path = "crates/debug-client", default-features = true }
 savfox-shell-exec-server = { version = "0.3.1", path = "crates/shell-exec-server", default-features = true }
-savfox-gateway-server = { version = "0.3.1", path = "crates/gateway-server", default-features = true }
-savfox-gateway-shared = { version = "0.3.1", path = "crates/gateway-shared", default-features = true }
+savfox-server-manager = { version = "0.3.1", path = "crates/server-manager" }
+savfox-server = { version = "0.3.1", path = "crates/server", default-features = true }
+savfox-server-protocol = { version = "0.3.1", path = "crates/server-protocol", default-features = true }
 savfox-model-catalog = { version = "0.3.1", path = "crates/model-catalog", default-features = true }
 savfox-experimental-api-macros = { version = "0.3.1", path = "crates/experimental-api-macros", default-features = true }
 savfox-keyring-store = { version = "0.3.1", path = "crates/keyring-store", default-features = true }

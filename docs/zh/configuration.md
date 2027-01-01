@@ -60,7 +60,7 @@ mode = "workspace-write"   # "read-only"、"workspace-write"、"full-access"
 ### 网关服务器
 
 ```toml
-[gateway]
+[server]
 port = 18881
 host = "127.0.0.1"
 token = "my-secret-token"  # 省略则自动生成
@@ -69,15 +69,15 @@ token = "my-secret-token"  # 省略则自动生成
 ### 聊天桥接
 
 ```toml
-[gateway.bridges.discord]
+[server.bridges.discord]
 enabled = true
 bot_token = "..."
 
-[gateway.bridges.telegram]
+[server.bridges.telegram]
 enabled = true
 bot_token = "..."
 
-[gateway.bridges.slack]
+[server.bridges.slack]
 enabled = true
 bot_token = "..."
 signing_secret = "..."
@@ -126,7 +126,7 @@ enabled = true
 ```bash
 savfox -c model.model=gpt-4o exec "你好"
 savfox -c sandbox.mode=read-only exec "读取这个文件"
-savfox -c gateway.port=9090 gateway
+savfox -c server.port=9090 server
 ```
 
 可以叠加多个覆盖：

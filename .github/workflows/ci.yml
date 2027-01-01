@@ -63,7 +63,7 @@ jobs:
               # including newly added crates. Building them as dependencies is
               # not sufficient: Cargo does not run dependency unit tests.
               - 'crates/**'
-              - '!crates/{core,config,model-catalog,http-client,llm-client,common,protocol,app-server,app-server-protocol,mcp-server,tui,gateway-server,gateway-shared,channels,gateway-web}/**'
+              - '!crates/{core,config,model-catalog,http-client,llm-client,common,protocol,app-server,app-server-protocol,mcp-server,tui,server,server-protocol,channels,ui}/**'
             core:
               - 'crates/core/**'
               - 'crates/config/**'
@@ -79,8 +79,10 @@ jobs:
             tui:
               - 'crates/tui/**'
             gateway:
-              - 'crates/gateway-server/**'
-              - 'crates/gateway-shared/**'
+              - 'crates/server/**'
+              - 'crates/server-manager/**'
+              - 'crates/desktop/**'
+              - 'crates/server-protocol/**'
               - 'scripts/build-web.ps1'
               - 'scripts/build-web.cjs'
               - 'scripts/ui-sources.cjs'
@@ -102,8 +104,11 @@ jobs:
               - 'docs/**'
               - '*.md'
             web:
-              - 'crates/gateway-web/**'
-              - 'crates/gateway-shared/**'
+              - 'crates/ui/**'
+              - 'crates/channel-contract/**'
+              - 'crates/common/src/agent_boundary.rs'
+              - 'crates/common/Cargo.toml'
+              - 'crates/server-protocol/**'
 
   native-credentials:
     needs: [changes]
@@ -210,16 +215,16 @@ jobs:
       - uses: facebook/install-dotslash@v2
       - uses: actions/download-artifact@v8
         with:
-          name: gateway-web
-          path: crates/gateway-server/static
+          name: ui
+          path: crates/server/static
       - name: Install isolated Secret Service dependencies
         run: sudo apt-get update && sudo apt-get install -y dbus-x11 gnome-keyring libsecret-tools
       - name: Run tests (nextest)
-        run: bash .ci/with-test-secret-service.sh cargo nextest run --locked --no-fail-fast --workspace --profile ci --features savfox-gateway-server/arkret,savfox-channels/arkret
+        run: bash .ci/with-test-secret-service.sh cargo nextest run --locked --no-fail-fast --workspace --profile ci --features savfox-server/arkret,savfox-channels/arkret
       - name: Exercise HTTP, WebSocket and lifecycle against a local gateway
         run: bash scripts/test-e2e.sh
       - name: Verify embedded gateway assets
-        run: cargo nextest run --locked --run-ignored only -p savfox-gateway-server built_frontend_assets_are_served_with_spa_fallback
+        run: cargo nextest run --locked --run-ignored only -p savfox-server built_frontend_assets_are_served_with_spa_fallback
       - name: Run doctests
         run: cargo test --workspace --doc
       - name: Upload failed snapshots
@@ -266,10 +271,12 @@ jobs:
       - uses: facebook/install-dotslash@v2
       - uses: actions/download-artifact@v8
         with:
-          name: gateway-web
-          path: crates/gateway-server/static
+          name: ui
+          path: crates/server/static
       - name: Run tests (nextest)
-        run: cargo nextest run --locked --no-fail-fast --workspace --profile ci --features savfox-gateway-server/arkret,savfox-channels/arkret
+        run: cargo nextest run --locked --no-fail-fast --workspace --profile ci --features savfox-server/arkret,savfox-channels/arkret
+      - name: Verify Desktop supervision and updater compatibility
+        run: cargo test --locked -p savfox-desktop --features desktop
       - name: Run doctests
         run: cargo test --workspace --doc
 
@@ -299,22 +306,22 @@ jobs:
       - uses: actions/download-artifact@v8
         if: needs.web.result == 'success'
         with:
-          name: gateway-web
-          path: crates/gateway-server/static
+          name: ui
+          path: crates/server/static
       - name: Check crate boundaries
         run: node scripts/check-crate-boundaries.cjs
       - name: Check isolated feature combinations
         run: |
           cargo check --locked -p savfox-common --features service
           cargo check --locked -p savfox-channels --no-default-features
-          cargo check --locked -p savfox-gateway-server --no-default-features
-          cargo check --locked -p savfox-gateway-server --no-default-features --features arkret --tests
-          tree=$(cargo tree --locked -p savfox-gateway-server --no-default-features --features arkret -e normal,build --prefix none)
+          cargo check --locked -p savfox-server --no-default-features
+          cargo check --locked -p savfox-server --no-default-features --features arkret --tests
+          tree=$(cargo tree --locked -p savfox-server --no-default-features --features arkret -e normal,build --prefix none)
           if grep -E '^(matrix-bot-sdk|serenity|teloxide|dingtalk-sdk|feishu-sdk) ' <<< "$tree"; then
             echo "External channel SDK present in Arkret-only gateway"
             exit 1
           fi
-          cargo check --locked -p savfox-gateway-server -p savfox-channels --all-features --all-targets
+          cargo check --locked -p savfox-server -p savfox-channels --all-features --all-targets
           cargo check --locked -p savfox-local-models --no-default-features --features lmstudio
           cargo check --locked -p savfox-local-models --no-default-features --features ollama
       - name: Build spawned test binaries
@@ -360,13 +367,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y dbus-x11 gnome-keyring libsecret-tools
       - name: Gateway and channel matrix
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.gateway == 'true' || needs.changes.outputs.channels == 'true' || needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-        run: bash .ci/with-test-secret-service.sh cargo nextest run --no-fail-fast --profile ci -p savfox-gateway-server -p savfox-gateway-shared -p savfox-channels
+        run: bash .ci/with-test-secret-service.sh cargo nextest run --no-fail-fast --profile ci -p savfox-server -p savfox-server-protocol -p savfox-channels -p savfox-channel-contract -p savfox-server-manager
       - name: Gateway and channel optional feature tests
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.gateway == 'true' || needs.changes.outputs.channels == 'true' || needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-        run: bash .ci/with-test-secret-service.sh cargo nextest run --locked --no-fail-fast --profile ci -p savfox-gateway-server -p savfox-gateway-shared -p savfox-channels --all-features
+        run: bash .ci/with-test-secret-service.sh cargo nextest run --locked --no-fail-fast --profile ci -p savfox-server -p savfox-server-protocol -p savfox-channels -p savfox-channel-contract -p savfox-server-manager --all-features
       - name: Web native unit tests
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-        run: cargo nextest run --no-fail-fast --profile ci -p savfox-gateway-web
+        run: cargo nextest run --no-fail-fast --profile ci -p savfox-ui
 
   # ─── Code coverage ─────────────────────────────────────────────────
   coverage:
@@ -391,16 +398,16 @@ jobs:
         run: cargo install cargo-llvm-cov
       - name: Generate coverage report
         run: bash .ci/with-test-secret-service.sh cargo llvm-cov --workspace --lcov --output-path lcov.info
-      - name: Check gateway-server coverage threshold
+      - name: Check server coverage threshold
         run: |
-          SUMMARY=$(bash .ci/with-test-secret-service.sh cargo llvm-cov -p savfox-gateway-server --summary-only 2>/dev/null || true)
+          SUMMARY=$(bash .ci/with-test-secret-service.sh cargo llvm-cov -p savfox-server --summary-only 2>/dev/null || true)
           echo "$SUMMARY"
           COVERAGE=$(echo "$SUMMARY" | awk '/TOTAL/ {gsub("%","",$NF); print $NF}' | tail -n1)
           if [ -z "$COVERAGE" ]; then
-            echo "::error::Failed to parse coverage for savfox-gateway-server"
+            echo "::error::Failed to parse coverage for savfox-server"
             exit 1
           fi
-          echo "savfox-gateway-server coverage: ${COVERAGE}%"
+          echo "savfox-server coverage: ${COVERAGE}%"
           python - <<PY
           import sys
           coverage = float("${COVERAGE}")
@@ -543,6 +550,6 @@ jobs:
         run: node scripts/check-web.cjs
       - uses: actions/upload-artifact@v7
         with:
-          name: gateway-web
-          path: crates/gateway-server/static
+          name: ui
+          path: crates/server/static
           if-no-files-found: error

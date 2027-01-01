@@ -31,8 +31,9 @@ fn extract(stage: &Path, name: &str, size: u64, input: impl Read) -> Result<()> 
         ensure!(size <= 65536);
         return Ok(());
     }
+    let [desktop, server] = names();
     ensure!(
-        names().iter().any(|expected| expected == name),
+        name == desktop || name == server,
         "Unexpected archive entry"
     );
     ensure!((1..=MAX_BINARY).contains(&size));

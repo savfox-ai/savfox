@@ -22,6 +22,6 @@ runs:
         node scripts/verify-web-bundle.cjs
     - uses: actions/upload-artifact@v7
       with:
-        name: gateway-release-web
-        path: crates/gateway-server/static
+        name: release-ui
+        path: crates/server/static
         if-no-files-found: error

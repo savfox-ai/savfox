@@ -14,7 +14,7 @@ use savfox_cli::login::{
 use savfox_cli::{LandlockCommand, SeatbeltCommand, WindowsCommand};
 use savfox_exec::{Cli as ExecCli, Command as ExecCommand, ReviewArgs};
 use savfox_exec_policy::ExecPolicyCheckCommand;
-use savfox_gateway_server::GatewayCommand;
+use savfox_server::GatewayCommand;
 use savfox_tui::update_action::UpdateAction;
 use savfox_tui::{AppExitInfo, Cli as TuiCli, ExitReason};
 use supports_color::Stream;
@@ -109,8 +109,8 @@ enum Subcommand {
     /// [experimental] Run the app server or related tooling.
     AppServer(AppServerCommand),
 
-    /// [experimental] Run the gateway server for remote WebSocket/HTTP access.
-    Gateway(GatewayCommand),
+    /// Run Savfox Server for WebSocket and HTTP access.
+    Server(GatewayCommand),
 
     /// [experimental] Run ACP bridge over stdio.
     Acp(acp_bridge::AcpCommand),
@@ -659,14 +659,14 @@ async fn cli_main(savfox_linux_sandbox_exe: Option<PathBuf>) -> anyhow::Result<(
                 )?;
             }
         },
-        Some(Subcommand::Gateway(gateway_cli)) => {
+        Some(Subcommand::Server(gateway_cli)) => {
             if let Some(subcmd) = gateway_cli.subcommand {
                 // Run a CLI management subcommand against a running gateway.
-                savfox_gateway_server::gateway_cli::run_subcommand(subcmd).await?;
+                savfox_server::gateway_cli::run_subcommand(subcmd).await?;
             } else {
                 // Start the gateway server.
                 let gateway_config = gateway_cli.into_config();
-                savfox_gateway_server::run_main(gateway_config).await?;
+                savfox_server::run_main(gateway_config).await?;
             }
         }
         Some(Subcommand::Acp(cmd)) => {
@@ -768,17 +768,17 @@ async fn cli_main(savfox_linux_sandbox_exe: Option<PathBuf>) -> anyhow::Result<(
             wizard::run_wizard(cmd).await?;
         }
         Some(Subcommand::Sessions(cmd)) => {
-            let gateway_url = std::env::var("SAVFOX_GATEWAY_URL")
+            let gateway_url = std::env::var("SAVFOX_SERVER_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:18881".to_owned());
-            let token = std::env::var("SAVFOX_GATEWAY_TOKEN").unwrap_or_default();
+            let token = std::env::var("SAVFOX_SERVER_TOKEN").unwrap_or_default();
             sessions_cmd::run(cmd, &gateway_url, &token)
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
         }
         Some(Subcommand::Agents(cmd)) => {
-            let gateway_url = std::env::var("SAVFOX_GATEWAY_URL")
+            let gateway_url = std::env::var("SAVFOX_SERVER_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:18881".to_owned());
-            let token = std::env::var("SAVFOX_GATEWAY_TOKEN").unwrap_or_default();
+            let token = std::env::var("SAVFOX_SERVER_TOKEN").unwrap_or_default();
             agents_cmd::run(cmd, &gateway_url, &token)
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?;

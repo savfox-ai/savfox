@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use arkret::{AccountId, DeviceId, DidCoreId, DidUrl, RealmId, ServiceOperationId};
 use arkret_canonical::Timestamp;
-pub use savfox_gateway_shared::arkret::default_agent_runtime_scope;
+pub use savfox_channel_contract::arkret::default_agent_runtime_scope;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -320,7 +320,7 @@ impl ArkretChannelConfig {
                 missing.join(", ")
             );
         }
-        savfox_gateway_shared::arkret::validate_agent_runtime_scope(&account.requested_scope)
+        savfox_channel_contract::arkret::validate_agent_runtime_scope(&account.requested_scope)
             .map_err(anyhow::Error::msg)?;
         parsed.validate_for_stage(stage)?;
         Ok(parsed)
@@ -777,7 +777,7 @@ impl ArkretAccountConfig {
                 missing_actions.join(", ")
             );
         }
-        savfox_gateway_shared::arkret::validate_agent_runtime_scope(&self.requested_scope)
+        savfox_channel_contract::arkret::validate_agent_runtime_scope(&self.requested_scope)
             .map_err(anyhow::Error::msg)?;
         Ok(())
     }
@@ -900,7 +900,7 @@ pub async fn save_verified_runtime_scope(
     granted_actions: &[String],
 ) -> anyhow::Result<VerifiedArkretRuntimeScope> {
     anyhow::ensure!(
-        savfox_gateway_shared::arkret::session_scope_matches_request(
+        savfox_channel_contract::arkret::session_scope_matches_request(
             &account.requested_scope,
             granted_actions
         ),

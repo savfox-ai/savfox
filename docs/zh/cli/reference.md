@@ -82,13 +82,13 @@ savfox fork --last
 savfox fork <SESSION_ID>
 ```
 
-### `savfox gateway`
+### `savfox server`
 
 启动或管理 gateway：
 
 ```bash
-savfox gateway
-savfox gateway --port 8080 --token abc
+savfox server
+savfox server --port 8080 --token abc
 ```
 
 常见子命令包括：
@@ -131,7 +131,7 @@ savfox gateway --port 8080 --token abc
 
 - 日常开发：优先使用交互模式或 `exec`
 - 自动化 / 脚本：优先使用 `exec --json`
-- 远程接入：使用 `gateway`
+- 远程接入：使用 `server`
 - 需要恢复上下文：使用 `resume` / `fork`
 
 更精细的参数和最新行为请优先以 `savfox --help`、具体子命令的 `--help` 以及当前代码实现为准。

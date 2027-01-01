@@ -4,7 +4,7 @@ The Slack channel connects Savfox to a Slack workspace, letting users interact w
 
 ## Prerequisites
 
-- A running Savfox gateway (`savfox gateway`)
+- A running Savfox gateway (`savfox server`)
 - Admin access to a Slack workspace (or permission to install apps)
 
 ## Step 1: Create a Slack App
@@ -58,7 +58,7 @@ The signing secret is used to verify that incoming webhook requests genuinely co
 Add the Slack channel to `~/.savfox/config.toml`:
 
 ```toml
-[gateway.channels.slack]
+[server.channels.slack]
 enabled = true
 bot_token = "xoxb-1234567890-1234567890123-abcdefghijklmnopqrstuvwx"
 signing_secret = "abc123def456ghi789jkl012mno345pq"
@@ -67,7 +67,7 @@ signing_secret = "abc123def456ghi789jkl012mno345pq"
 ## Step 7: Start the Gateway
 
 ```bash
-savfox gateway
+savfox server
 ```
 
 ## Usage

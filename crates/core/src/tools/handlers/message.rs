@@ -50,9 +50,9 @@ impl ToolHandler for MessageHandler {
         }
 
         // Send the message via the gateway's /api/message endpoint.
-        // The gateway URL is determined from the SAVFOX_GATEWAY_URL environment variable,
+        // The gateway URL is determined from the SAVFOX_SERVER_URL environment variable,
         // defaulting to localhost:18881.
-        let gateway_url = std::env::var("SAVFOX_GATEWAY_URL")
+        let gateway_url = std::env::var("SAVFOX_SERVER_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:18881".to_owned());
 
         let client = gateway_http_client(REQUEST_TIMEOUT)?;

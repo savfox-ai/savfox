@@ -44,7 +44,7 @@ impl ToolHandler for ChannelToolsHandler {
         };
         let args: ChannelToolsArgs = parse_arguments(&arguments)?;
         // Route to the gateway's message API for platform-specific dispatch.
-        let gateway_url = std::env::var("SAVFOX_GATEWAY_URL")
+        let gateway_url = std::env::var("SAVFOX_SERVER_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:18881".to_owned());
 
         let client = gateway_http_client(REQUEST_TIMEOUT)?;

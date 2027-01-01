@@ -111,7 +111,7 @@ impl AgentSessionGrantTransport {
         )?;
         if outcome.device_id.is_some()
             || outcome.previous_session_grant_id.is_some()
-            || !savfox_gateway_shared::arkret::session_scope_matches_request(
+            || !savfox_channel_contract::arkret::session_scope_matches_request(
                 &request.requested_scope,
                 &outcome.granted_scope,
             )
@@ -707,7 +707,7 @@ impl AuthenticatedTransportFactory for AgentAuthenticatedTransportFactory {
             || state.account_id != self.account_id
             || state.audience_id != self.account_id.station_id
             || state.expires_at <= arkret_canonical::Timestamp::now()
-            || !savfox_gateway_shared::arkret::session_scope_matches_request(
+            || !savfox_channel_contract::arkret::session_scope_matches_request(
                 &self.requested_scope,
                 &state.granted_scope,
             )
@@ -821,7 +821,7 @@ fn validate_mls_claim_request(request: &KeyPackagesClaimRequestBody) -> anyhow::
     } = &request.requester_authorization
     {
         anyhow::ensure!(
-            savfox_gateway_shared::arkret::agent_verification_method_matches_core_id(
+            savfox_channel_contract::arkret::agent_verification_method_matches_core_id(
                 request
                     .requester_account_id
                     .as_ref()
@@ -839,7 +839,7 @@ fn validate_mls_claim_request(request: &KeyPackagesClaimRequestBody) -> anyhow::
     ) {
         anyhow::ensure!(
             target.station_id == request.service_binding.destination_id
-                && savfox_gateway_shared::arkret::agent_verification_method_matches_core_id(
+                && savfox_channel_contract::arkret::agent_verification_method_matches_core_id(
                     target.principal_id.as_str(),
                     method.as_str()
                 ),
@@ -1873,7 +1873,7 @@ impl ArkretHttpClient {
         audience: &str,
         realm_id: Option<&str>,
     ) -> anyhow::Result<(ArkretAgentSessionProvider, ArkretNativeCredentialSource)> {
-        savfox_gateway_shared::arkret::validate_agent_runtime_scope(&requested_scope)
+        savfox_channel_contract::arkret::validate_agent_runtime_scope(&requested_scope)
             .map_err(anyhow::Error::msg)?;
         let principal_did = account_id.principal_id.clone();
         let expected_scope = requested_scope.clone();
@@ -2686,7 +2686,7 @@ mod tests {
                 );
                 let jwk = arkret_models_identity_fixture_jwk(public);
                 let mut granted_scope =
-                    savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap();
+                    savfox_channel_contract::arkret::default_agent_runtime_scope().unwrap();
                 granted_scope.sort();
                 let issuer = DidCoreId::new("ak:did_core:web:station.example").unwrap();
                 SessionGrantState {
@@ -2738,7 +2738,7 @@ mod tests {
         let at = arkret_canonical::Timestamp::now();
         let input = AgentSessionGrantSigningInput::new(
             state.account_id.clone(),
-            savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap(),
+            savfox_channel_contract::arkret::default_agent_runtime_scope().unwrap(),
             authorization_event(),
             arkret::RequestedAgentSessionGrantScope {
                 realm_ids: realms,
@@ -2834,7 +2834,7 @@ mod tests {
     #[test]
     fn agent_scope_transport_factory_checks_every_initial_or_refreshed_grant() {
         let mut requested_scope =
-            savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap();
+            savfox_channel_contract::arkret::default_agent_runtime_scope().unwrap();
         requested_scope.sort();
         let factory = AgentAuthenticatedTransportFactory {
             base_url: Url::parse("https://arkret.example.org").unwrap(),
@@ -3202,7 +3202,7 @@ mod tests {
         let issued_at = arkret_canonical::Timestamp::now();
         let unsigned = AgentSessionGrantSigningInput::new(
             state.account_id.clone(),
-            savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap(),
+            savfox_channel_contract::arkret::default_agent_runtime_scope().unwrap(),
             authorization_event(),
             arkret::RequestedAgentSessionGrantScope {
                 realm_ids: Vec::new(),
@@ -3272,7 +3272,8 @@ mod tests {
                 "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
             )
             .unwrap(),
-            requested_scope: savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap(),
+            requested_scope: savfox_channel_contract::arkret::default_agent_runtime_scope()
+                .unwrap(),
             session_transport: test_session_transport(),
             content_realm: None,
             reply_strand: None,
@@ -4094,7 +4095,7 @@ mod tests {
             let actual = agent_session_exchange_reason(&error).unwrap();
             assert_eq!(actual, reason);
             assert_eq!(
-                savfox_gateway_shared::arkret::agent_scope_recovery(actual),
+                savfox_channel_contract::arkret::agent_scope_recovery(actual),
                 Some(recovery)
             );
         }

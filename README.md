@@ -53,7 +53,9 @@ savfox --full-auto exec "Refactor the auth module"
 
 ### Gateway Development
 
-Build the web frontend and start the gateway server with [just](https://github.com/casey/just):
+Use `savfox server` or the standalone `savfox-server` executable for [Savfox Server](docs/en/gateway.md). Browsers and [Desktop](docs/en/desktop.md) use the same Glory/Sapid UI.
+
+Build the UI and start the server with [just](https://github.com/casey/just).
 
 The frontend uses Glory `0.15.0`, Kartis `0.15.0` and Sapid `0.15.1` from crates.io, pinned in
 `Cargo.lock`; shared local checkouts are not required. Install Node.js, the Rust WASM target
@@ -62,29 +64,28 @@ and wasm-bindgen CLI matching `Cargo.lock`; see the
 
 ```bash
 # Build frontend + start gateway (debug, default port 18881)
-just gateway
+just server
 
 # Override defaults
-just port=9000 token=mysecret gateway
+just port=9000 server
 
 # Release build
-just gateway-release
+just server-release
 ```
 
-`just gateway` reuses the last Glory web build when `crates/gateway-web/`,
-`crates/gateway-shared/`, and the relevant shared frontend inputs have not changed.
+`just server` reuses the last Glory web build when `crates/ui/`,
+`crates/server-protocol/`, and the relevant shared frontend inputs have not changed.
 
 For automatic frontend rebuild and page reload during UI development, run two terminals:
 
 ```bash
 # Terminal 1 — watches and rebuilds WASM on every save
-just gateway-frontend
+just ui
 
 # Terminal 2 — runs the gateway backend
-just gateway-backend
+just server-backend
 ```
 
-`just web-serve` and `just gateway-skip-web` remain available as compatibility aliases.
 
 Other available recipes:
 
@@ -100,7 +101,7 @@ just fmt           # cargo fmt --all
 just help          # list all recipes
 ```
 
-> **How it works:** `build.rs` in `gateway-server` declares the `static/` folder as
+> **How it works:** `build.rs` in `server` declares the `static/` folder as
 > a Cargo dependency, so the backend automatically re-embeds the fresh frontend after
 > each synced Glory WASM build. `scripts/build-web.ps1` skips the web rebuild and static
 > copy when the tracked frontend inputs have not changed.
@@ -130,7 +131,7 @@ To publish manually, specify `--registry`, `--tag` and `--push`.
 - [Crate Boundaries](docs/en/concepts/crate-boundaries.md)
 - [Protocol Ownership](docs/en/concepts/protocol-ownership.md)
 - [Testing Matrix](docs/en/concepts/testing-matrix.md)
-- [Gateway Web Build and Release](docs/en/gateway/web-build-release.md)
+- [Shared UI Build and Release](docs/en/gateway/web-build-release.md)
 
 ## License
 

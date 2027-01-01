@@ -82,7 +82,7 @@ pub(crate) fn gateway_http_client(
     timeout: std::time::Duration,
 ) -> Result<reqwest::Client, FunctionCallError> {
     let mut builder = reqwest::Client::builder().timeout(timeout);
-    if let Some(token) = std::env::var("SAVFOX_GATEWAY_TOKEN")
+    if let Some(token) = std::env::var("SAVFOX_SERVER_TOKEN")
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
@@ -90,7 +90,7 @@ pub(crate) fn gateway_http_client(
         let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| {
                 FunctionCallError::RespondToModel(
-                    "SAVFOX_GATEWAY_TOKEN contains characters that are not valid in an HTTP header"
+                    "SAVFOX_SERVER_TOKEN contains characters that are not valid in an HTTP header"
                         .to_owned(),
                 )
             })?;
@@ -110,18 +110,18 @@ pub(crate) fn gateway_endpoint(
     path_segments: &[&str],
 ) -> Result<reqwest::Url, FunctionCallError> {
     let mut url = reqwest::Url::parse(base_url).map_err(|err| {
-        FunctionCallError::RespondToModel(format!("invalid SAVFOX_GATEWAY_URL: {err}"))
+        FunctionCallError::RespondToModel(format!("invalid SAVFOX_SERVER_URL: {err}"))
     })?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(FunctionCallError::RespondToModel(
-            "SAVFOX_GATEWAY_URL must use http or https".to_owned(),
+            "SAVFOX_SERVER_URL must use http or https".to_owned(),
         ));
     }
     url.set_query(None);
     url.set_fragment(None);
     let mut segments = url.path_segments_mut().map_err(|()| {
         FunctionCallError::RespondToModel(
-            "SAVFOX_GATEWAY_URL cannot be used as an HTTP base URL".to_owned(),
+            "SAVFOX_SERVER_URL cannot be used as an HTTP base URL".to_owned(),
         )
     })?;
     segments.pop_if_empty();
@@ -201,7 +201,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("SAVFOX_GATEWAY_URL must use http or https")
+                .contains("SAVFOX_SERVER_URL must use http or https")
         );
     }
 }

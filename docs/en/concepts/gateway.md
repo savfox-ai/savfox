@@ -30,7 +30,7 @@ file serving. TLS is supported via PEM certificate and key paths in
 
 ## GatewayChannel
 
-`GatewayChannel` is the central message router (`crates/gateway-server/src/channel.rs`).
+`GatewayChannel` is the central message router (`crates/server/src/channel.rs`).
 It owns:
 
 - **ThreadManager** -- creates, resumes, and controls agent threads.
@@ -124,13 +124,13 @@ sessions by the UTC hour of their last update. Missing costs appear as a dash.
 
 ```bash
 # Foreground
-savfox gateway --port 18881 --token <token>
+savfox server --port 18881 --token <token>
 
 # Daemon
-savfox gateway start --port 18881
-savfox gateway stop
-savfox gateway restart
+savfox server start --port 18881
+savfox server stop
+savfox server restart
 
 # System service (systemd or launchd)
-savfox gateway install --name savfox-gateway
+savfox server install --name savfox-server
 ```

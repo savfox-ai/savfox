@@ -98,10 +98,10 @@
         # ── NixOS Module: systemd service for the gateway ─────────────────
         nixosModules.default = { config, lib, pkgs, ... }:
           let
-            cfg = config.services.savfox-gateway;
+            cfg = config.services.savfox-server;
           in
           {
-            options.services.savfox-gateway = {
+            options.services.savfox-server = {
               enable = lib.mkEnableOption "Savfox Gateway Server";
 
               package = lib.mkOption {
@@ -153,7 +153,7 @@
             };
 
             config = lib.mkIf cfg.enable {
-              systemd.services.savfox-gateway = {
+              systemd.services.savfox-server = {
                 description = "Savfox Gateway Server";
                 wantedBy = [ "multi-user.target" ];
                 after = [ "network-online.target" ];
@@ -162,7 +162,7 @@
                 serviceConfig = {
                   ExecStart = lib.concatStringsSep " " ([
                     "${cfg.package}/bin/savfox"
-                    "gateway"
+                    "server"
                     "--port" (toString cfg.port)
                     "--host" cfg.host
                   ] ++ lib.optionals (cfg.token != "") [

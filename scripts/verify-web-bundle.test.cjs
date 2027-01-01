@@ -14,7 +14,7 @@ function fixture(callback) {
       fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
       fs.writeFileSync(path.join(dir, file), file.endsWith('.wasm') ? Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]) : 'fixture');
     }
-    fs.writeFileSync(path.join(dir, 'index.html'), '<script type="module">import init from "/wasm/savfox_gateway_glory.js";</script>');
+    fs.writeFileSync(path.join(dir, 'index.html'), '<script type="module">import init from "/wasm/savfox_ui.js";</script>');
     callback(dir);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
@@ -30,7 +30,7 @@ test('missing and empty release assets fail validation', () => {
 });
 test('corrupt WASM and missing bootstrap CSS fail validation', () => {
   fixture(dir => {
-    fs.writeFileSync(path.join(dir, 'wasm/savfox_gateway_glory_bg.wasm'), 'not wasm');
+    fs.writeFileSync(path.join(dir, 'wasm/savfox_ui_bg.wasm'), 'not wasm');
     assert.throws(() => verifyWebBundle(dir), /WebAssembly/);
   });
   fixture(dir => {

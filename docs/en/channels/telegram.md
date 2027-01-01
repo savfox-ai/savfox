@@ -4,7 +4,7 @@ The Telegram channel connects Savfox to a Telegram bot, allowing users to chat w
 
 ## Prerequisites
 
-- A running Savfox gateway (`savfox gateway`)
+- A running Savfox gateway (`savfox server`)
 - A Telegram account
 
 ## Step 1: Create a Bot via BotFather
@@ -37,7 +37,7 @@ To allow the bot to read all messages in groups (not just commands and mentions)
 Add the Telegram channel to your `~/.savfox/config.toml`:
 
 ```toml
-[gateway.channels.telegram]
+[server.channels.telegram]
 enabled = true
 bot_token = "123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
 ```
@@ -45,7 +45,7 @@ bot_token = "123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
 For additional security, set a webhook secret token. Telegram sends this in the `x-telegram-bot-api-secret-token` header so the gateway can verify requests originate from Telegram:
 
 ```toml
-[gateway.channels.telegram]
+[server.channels.telegram]
 enabled = true
 bot_token = "123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
 webhook_secret_token = "my-random-secret-string"
@@ -66,7 +66,7 @@ For local development, use a tunnel service (e.g., ngrok, Cloudflare Tunnel) to 
 ## Step 5: Start the Gateway
 
 ```bash
-savfox gateway
+savfox server
 ```
 
 ## Usage

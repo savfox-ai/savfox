@@ -23,8 +23,8 @@ WizardStyle=modern
 [Files]
 Source: "service.ps1"; DestDir: "{app}"; Check: IsAdminInstallMode; Flags: ignoreversion
 Source: "{#Stage}\savfox-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Stage}\savfox-gateway.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Stage}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Stage}\savfox-server.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\scope.txt"; DestDir: "{app}"; DestName: "savfox-all-users"; Check: IsAdminInstallMode; Flags: ignoreversion
 Source: "{#Stage}\scope.txt"; DestDir: "{app}"; DestName: "savfox-current-user"; Check: not IsAdminInstallMode; Flags: ignoreversion
 
@@ -58,14 +58,14 @@ begin
   Result := '';
   if not IsAdminInstallMode then Exit;
   ResumeNeeded := True;
-  if not ServiceAction('Suspend') then Result := 'Could not stop Savfox Gateway.';
+  if not ServiceAction('Suspend') then Result := 'Could not stop Savfox Server.';
 end;
 
 procedure DeinitializeSetup();
 begin
   if ResumeNeeded then
     if not ServiceAction('Resume') then
-      MsgBox('Could not restart Savfox Gateway. Check the Windows service log.', mbError, MB_OK);
+      MsgBox('Could not restart Savfox Server. Check the Windows service log.', mbError, MB_OK);
 end;
 
 function InitializeUninstall(): Boolean;

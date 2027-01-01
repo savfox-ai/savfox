@@ -1,18 +1,18 @@
 # Gateway 配置参考
 
-Savfox gateway 通过 CLI 参数、`config.toml` 中的 `[gateway]` 段以及环境变量共同配置。
+Savfox gateway 通过 CLI 参数、`config.toml` 中的 `[server]` 段以及环境变量共同配置。
 
 ## 配置来源优先级
 
 1. CLI 参数
-2. `config.toml` 中的 `[gateway]`
+2. `config.toml` 中的 `[server]`
 3. 环境变量
 4. 内置默认值
 
 ## CLI 启动参数
 
 ```bash
-savfox gateway [OPTIONS] [SUBCOMMAND]
+savfox server [OPTIONS] [SUBCOMMAND]
 ```
 
 | 参数 | 默认值 | 说明 |
@@ -25,21 +25,21 @@ savfox gateway [OPTIONS] [SUBCOMMAND]
 
 ## 系统配置与管理入口
 
-`/config` 默认展示配置概览，分为网关与安全、界面与通知、执行与工具、会话与上下文、运行环境及
+`/config` 默认展示配置概览，分为服务端与安全、界面与通知、执行与工具、会话与上下文、运行环境及
 高级配置。搜索覆盖字段名、中文标签和说明。Schema 由运行时的 `ConfigToml` 和
 `GatewayConfig` 类型生成。无效旧字段不再显示，保存时直接删除，不向其他配置位置迁移。
 
 模型与账号、智能体、渠道、技能和定时任务使用各自管理页及存储。渠道凭据保存在
-渠道页和 `channels/*.json`；不再读取 `[gateway.channels]`、`[gateway.bridges]`。
+渠道页和 `channels/*.json`；不再读取 `[server.channels]`、`[server.bridges]`。
 语音合成、对话与唤醒统一到 `/speech`；节点、在线连接与配对统一到 `/devices`。
 浏览器选项按类型归入系统配置：主题、语言、桌面通知在“界面与通知”，WebSocket 地址在
-“网关与安全”，新会话默认模型在“会话与上下文”。移除独立的个人偏好页面、导航及
+“服务端与安全”，新会话默认模型在“会话与上下文”。移除独立的个人偏好页面、导航及
 `/settings` 路由。语言与主题统一在“界面与通知”（`/config/interface`）中设置，右上角不再显示
 切换控件；点击“保存配置”后生效，主题支持跟随系统、浅色和深色。服务器日志设置保留在日志页。
 高级配置提供诊断与手动 RPC 入口，不再占用主导航。
 
 ```toml
-[gateway]
+[server]
 host = "127.0.0.1"
 port = 18881
 trust_x_forwarded_for = false
@@ -47,12 +47,12 @@ trust_x_forwarded_for = false
 # tls_cert = "/path/to/cert.pem"
 # tls_key = "/path/to/key.pem"
 
-[gateway.rate_limit]
+[server.rate_limit]
 max_requests = 100
 window_secs = 60
 max_connections_per_ip = 10
 
-[gateway.response_footer]
+[server.response_footer]
 enabled = true
 max_length = 240
 ```

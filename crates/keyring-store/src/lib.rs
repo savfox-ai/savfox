@@ -21,8 +21,8 @@
 //! use savfox_keyring_store::tests::MockKeyringStore;
 //!
 //! let store = MockKeyringStore::default();
-//! store.save("savfox-gateway", "token", "abc123").unwrap();
-//! let value = store.load("savfox-gateway", "token").unwrap();
+//! store.save("savfox-server", "token", "abc123").unwrap();
+//! let value = store.load("savfox-server", "token").unwrap();
 //! assert_eq!(value.as_deref(), Some("abc123"));
 //! ```
 

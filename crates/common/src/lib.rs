@@ -34,6 +34,9 @@ mod config_summary;
 
 #[cfg(feature = "config-summary")]
 pub use config_summary::create_config_summary_entries;
+#[cfg(feature = "agent-boundary")]
+pub mod agent_boundary;
+
 // Unified permission presets (sandbox + approval + tool access) for TUI and Gateway.
 #[cfg(feature = "permission-presets")]
 pub mod permission_presets;

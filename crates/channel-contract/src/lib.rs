@@ -1,5 +1,8 @@
 //! Chat adapter interfaces shared by the gateway, engine and platform implementations.
 
+#[cfg(feature = "arkret")]
+pub mod arkret;
+
 use async_trait::async_trait;
 use serde_json::Value;
 

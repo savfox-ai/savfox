@@ -1,6 +1,8 @@
 # Savfox 桌面版
 
-Windows 可使用安装程序为当前用户或所有用户安装。使用便携版时，将桌面便携包解压到可写目录，保持 `savfox-desktop` 和 `savfox-gateway` 位于同一目录，启动 `savfox-desktop`。Windows x64 上两个文件都带有 `.exe` 后缀，需要 WebView2。macOS 支持 Intel 和 Apple 芯片。Linux x64 需要 GTK 3 和 WebKitGTK 4.1。
+Windows 可使用安装程序为当前用户或所有用户安装。使用便携版时，将桌面便携包解压到可写目录，保持 `savfox-desktop` 和 `savfox-server` 位于同一目录，启动 `savfox-desktop`。Windows x64 上两个文件都带有 `.exe` 后缀，需要 WebView2。macOS 支持 Intel 和 Apple 芯片。Linux x64 需要 GTK 3 和 WebKitGTK 4.1。
+
+浏览器和 Desktop 共享 `savfox-ui`。Desktop 使用 `savfox-server-manager` 管理进程，并负责自动更新。独立发行包、Desktop 便携包和 Windows 安装程序统一使用 `savfox-server`。Windows 服务名为 `SavfoxServer`。
 
 ## 连接和后台服务
 
@@ -12,7 +14,7 @@ Windows 可使用安装程序为当前用户或所有用户安装。使用便携
 
 ### Windows 系统服务
 
-使用安装器为所有用户安装到默认的 `Program Files\Savfox Desktop`，先停掉用户后台服务，关闭登录启动并保存，再选择 **安装并启动** 并确认管理员授权。系统服务 `SavfoxGateway` 由 Windows 服务控制管理器自动启动，不需要用户登录。使用独立的虚拟服务账户，配置和会话位于 `%ProgramData%\SavfoxGateway\home`，需要单独配置模型凭据。移除服务保留数据。要更改服务端口、监听范围或异常恢复选项，请先移除服务，更改并保存后重新安装。
+使用安装器为所有用户安装到默认的 `Program Files\Savfox Desktop`，先停掉用户后台服务，关闭登录启动并保存，再选择 **安装并启动** 并确认管理员授权。系统服务 `SavfoxServer` 由 Windows 服务控制管理器自动启动，不需要用户登录。使用独立的虚拟服务账户，配置和会话位于 `%ProgramData%\SavfoxServer\home`，需要单独配置模型凭据。移除服务保留数据。要更改服务端口、监听范围或异常恢复选项，请先移除服务，更改并保存后重新安装。
 
 ## 更新
 

@@ -13,7 +13,7 @@ proxy roots in the platform trust store. This avoids the older Rustls
 
 ## Prerequisites
 
-- A running Savfox gateway (`savfox gateway`)
+- A running Savfox gateway (`savfox server`)
 - A Discord account with permission to add bots to your server
 
 ## Step 1: Create a Discord Application
@@ -48,7 +48,7 @@ On the Bot settings page:
 Add the Discord channel to your `~/.savfox/config.toml`:
 
 ```toml
-[gateway.channels.discord]
+[server.channels.discord]
 enabled = true
 bot_token = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX.XXXXXX.XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
 mode = "stream" # default; use "webhook" to disable gateway streaming
@@ -60,7 +60,7 @@ mode = "stream" # default; use "webhook" to disable gateway streaming
 Alternatively, set the token via an environment variable to avoid storing it in the config file:
 
 ```toml
-[gateway.channels.discord]
+[server.channels.discord]
 enabled = true
 bot_token = "$DISCORD_BOT_TOKEN"
 ```
@@ -69,13 +69,13 @@ Then export the variable before starting the gateway:
 
 ```bash
 export DISCORD_BOT_TOKEN="MTIzNDU2..."
-savfox gateway
+savfox server
 ```
 
 ## Step 5: Start the Gateway
 
 ```bash
-savfox gateway
+savfox server
 ```
 
 The gateway exposes the Discord interactions endpoint and also starts the
@@ -115,5 +115,5 @@ Each Discord user gets a separate session by default. Group channels share a ses
 To reset a user's session, use the gateway management API:
 
 ```bash
-savfox gateway channels
+savfox server channels
 ```

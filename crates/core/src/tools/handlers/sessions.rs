@@ -63,7 +63,7 @@ impl ToolHandler for SessionsHandler {
             }
         };
 
-        let gateway_url = std::env::var("SAVFOX_GATEWAY_URL")
+        let gateway_url = std::env::var("SAVFOX_SERVER_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:18881".to_owned());
 
         match tool_name.as_str() {

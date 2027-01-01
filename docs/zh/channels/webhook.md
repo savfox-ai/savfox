@@ -10,7 +10,7 @@
 ## 基础配置
 
 ```toml
-[gateway.channels.webhook]
+[server.channels.webhook]
 enabled = true
 callback_url = "https://your-service.example.com/savfox-events"
 secret = "your-shared-hmac-secret"

@@ -1,14 +1,14 @@
-﻿# Gateway Subcommands (`savfox gateway`)
+﻿# Server Subcommands (`savfox server`)
 
-The `gateway` subcommand starts and manages the Savfox gateway server. The gateway provides HTTP/WebSocket access for web clients, chat platform bridges, and multi-device usage.
+The `server` subcommand starts and manages the Savfox gateway server. The gateway provides HTTP/WebSocket access for web clients, chat platform bridges, and multi-device usage.
 
 ## Starting the Server
 
 ```bash
-savfox gateway
-savfox gateway --port 8080
-savfox gateway --port 8080 --token my-secret-token
-savfox gateway --host 0.0.0.0 --port 443 --tls-cert cert.pem --tls-key key.pem
+savfox server
+savfox server --port 8080
+savfox server --port 8080 --token my-secret-token
+savfox server --host 0.0.0.0 --port 443 --tls-cert cert.pem --tls-key key.pem
 ```
 
 | Flag | Default | Description |
@@ -33,7 +33,7 @@ All management subcommands connect to a running gateway instance.
 Check whether the gateway is running and healthy:
 
 ```bash
-savfox gateway status
+savfox server status
 ```
 
 Returns the server version, uptime, active session count, and connected client count.
@@ -43,9 +43,9 @@ Returns the server version, uptime, active session count, and connected client c
 View or stream server logs:
 
 ```bash
-savfox gateway logs              # Show recent log entries
-savfox gateway logs --follow     # Stream logs in real time
-savfox gateway logs --lines 200  # Show last 200 lines
+savfox server logs              # Show recent log entries
+savfox server logs --follow     # Stream logs in real time
+savfox server logs --lines 200  # Show last 200 lines
 ```
 
 | Flag | Description |
@@ -58,7 +58,7 @@ savfox gateway logs --lines 200  # Show last 200 lines
 List all LLM models available through the configured providers:
 
 ```bash
-savfox gateway models
+savfox server models
 ```
 
 This queries each enabled provider and returns a combined model list with provider name, model ID, and capabilities.
@@ -68,9 +68,9 @@ This queries each enabled provider and returns a combined model list with provid
 Manage execution approval requests from remote clients. When the agent needs permission to run a command, the request appears here:
 
 ```bash
-savfox gateway approvals list
-savfox gateway approvals approve <REQUEST_ID>
-savfox gateway approvals deny <REQUEST_ID> --reason "Not safe to run"
+savfox server approvals list
+savfox server approvals approve <REQUEST_ID>
+savfox server approvals deny <REQUEST_ID> --reason "Not safe to run"
 ```
 
 | Subcommand | Description |
@@ -84,9 +84,9 @@ savfox gateway approvals deny <REQUEST_ID> --reason "Not safe to run"
 Manage paired devices. Device pairing allows phones, tablets, or other machines to connect to the gateway:
 
 ```bash
-savfox gateway devices list
-savfox gateway devices pair --name "My Phone"
-savfox gateway devices revoke <DEVICE_ID>
+savfox server devices list
+savfox server devices pair --name "My Phone"
+savfox server devices revoke <DEVICE_ID>
 ```
 
 | Subcommand | Description |
@@ -100,7 +100,7 @@ savfox gateway devices revoke <DEVICE_ID>
 List and manage chat bridge channel integrations:
 
 ```bash
-savfox gateway channels
+savfox server channels
 ```
 
 Displays all configured bridges (Discord, Telegram, Slack, etc.) and their connection status.
@@ -110,7 +110,7 @@ Displays all configured bridges (Discord, Telegram, Slack, etc.) and their conne
 Manage connected nodes in a multi-node deployment:
 
 ```bash
-savfox gateway nodes
+savfox server nodes
 ```
 
 Shows each connected node's ID, role, and last heartbeat time.
@@ -120,7 +120,7 @@ Shows each connected node's ID, role, and last heartbeat time.
 Gateway settings live in `~/.savfox/config.toml`:
 
 ```toml
-[gateway]
+[server]
 port = 18881
 host = "127.0.0.1"
 token = "my-secret-token"
@@ -129,25 +129,25 @@ token = "my-secret-token"
 Override any value from the CLI:
 
 ```bash
-savfox -c gateway.port=9090 gateway
+savfox -c server.port=9090 server
 ```
 
 ## Examples
 
 ```bash
 # Start on a custom port with auto-generated token
-savfox gateway --port 9090
+savfox server --port 9090
 
 # Start with TLS for production use
-savfox gateway --host 0.0.0.0 --port 443 --tls-cert /etc/ssl/cert.pem --tls-key /etc/ssl/key.pem
+savfox server --host 0.0.0.0 --port 443 --tls-cert /etc/ssl/cert.pem --tls-key /etc/ssl/key.pem
 
 # Check health from another terminal
-savfox gateway status
+savfox server status
 
 # Watch logs while debugging a bridge
-savfox gateway logs --follow
+savfox server logs --follow
 
 # Approve a pending execution
-savfox gateway approvals list
-savfox gateway approvals approve abc123
+savfox server approvals list
+savfox server approvals approve abc123
 ```

@@ -1,9 +1,6 @@
-# Gateway Web Build and Release
+# Shared UI Build and Release
 
-The browser application uses Glory's semantic UI and Sapid widgets. It lives in
-`crates/gateway-web`; shared browser/backend models remain in
-`crates/gateway-shared`. Authentication and the existing HTTP/WebSocket protocol
-remain owned by the gateway.
+Browsers and Desktop share the Glory/Sapid interface in `crates/ui`. The `savfox-ui` package uses the `savfox_ui` JS and WASM basename. HTTP, WebSocket and JSON-RPC contracts live in `crates/server-protocol`. Authentication and request handling live in `crates/server`. Build inputs include shared sources in `channel-contract` and `common`.
 
 The gateway serves the SPA shell, JavaScript and WASM at stable URLs. Keep the ETag and If-None-Match headers intact at reverse proxies so unchanged files can return HTTP 304 after revalidation.
 
@@ -24,30 +21,29 @@ matching the `wasm-bindgen` entry in `Cargo.lock`. Set `WASM_BINDGEN` or pass
 
 Builds inherit Cargo and temporary-file settings. The script asks cargo metadata for the actual target directory before compilation. Generated bundles and stamps stay under its web-build subdirectory. It does not start Docker.
 
-The gateway-web build script compiles locale TOML files into sorted translation tables and encodes the session toolbar SVGs as data URLs. Edit the source files under `crates/gateway-web/locales` and `crates/gateway-web/src/utils/icons.rs`. Both the build fingerprint and the development watcher include `crates/gateway-web/build.rs`.
+The UI build script compiles locale TOML files into sorted translation tables and encodes the session toolbar SVGs as data URLs. Edit the source files under `crates/ui/locales` and `crates/ui/src/utils/icons.rs`. Both the build fingerprint and the development watcher include `crates/ui/build.rs`.
 
 ## Local workflows
 
 ```powershell
 just web-build                 # debug WASM bundle and gateway static sync
 just web-build-release         # release bundle and static sync
-just gateway                   # build frontend, then run gateway
-just gateway-release
+just server                   # build frontend, then run gateway
+just server-release
 ```
 
-For development, run `just gateway-frontend` and `just gateway-backend` in separate
+For development, run `just ui` and `just server-backend` in separate
 terminals. Node.js runs the frontend server on port 18080, watches application
 sources and dependency manifests/lockfile, rebuilds WASM and reloads connected pages. It proxies
 `/api`, `/health` and WebSocket `/ws` to port 18881. Set `SAVFOX_DEV_BACKEND` to
-override the proxy target. `just web-serve` and `just gateway-skip-web` remain
-available.
+override the proxy target.
 
 ## Build boundary
 
 `scripts/build-web.ps1` delegates to the Node.js engine in `scripts/build-web.cjs`.
 It runs Cargo with `--locked` and wasm-bindgen, copies Sapid CSS from the exact
 crates.io package selected by `cargo metadata` and copies application
-assets, and publishes a complete bundle to `crates/gateway-server/static`. The
+assets, and publishes a complete bundle to `crates/server/static`. The
 intermediate bundle is in `<cargo-target>/web-build/web/<profile>`. `-SkipCopy`
 builds only that bundle; `-Force` rebuilds and resyncs it. Content fingerprints
 include the application, locales, shared types, workspace lockfile, Glory, Sapid,
@@ -69,7 +65,7 @@ For shell-independent builds, run `node scripts/build-web.cjs`; its options are
 
 ## Verification and deployment
 
-Run `cargo test -p savfox-gateway-web -p savfox-gateway-shared`, a WASM build, and the gateway's ignored
+Run `cargo test -p savfox-ui -p savfox-server-protocol`, a WASM build, and the gateway's ignored
 `built_frontend_assets_are_served_with_spa_fallback` test after generating the
 bundle. Browser acceptance must cover authentication, navigation, RPC requests,
 chat streaming and reconnect behavior.

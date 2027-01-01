@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 
 use clap::Parser;
-use savfox_gateway_server::{GatewaySubcommand, gateway_cli};
+use savfox_server_manager::commands as daemon;
 
 use crate::completion_support;
 
@@ -20,7 +20,7 @@ pub enum DaemonAction {
     /// Install the gateway as a user service.
     Install {
         /// Service/task name.
-        #[clap(long, default_value = "savfox-gateway")]
+        #[clap(long, default_value = "savfox-server")]
         name: String,
         /// Runtime override (`auto`, `systemd`, `launchd`, `windows-task`).
         #[clap(long, default_value = "auto")]
@@ -29,7 +29,7 @@ pub enum DaemonAction {
     /// Uninstall the gateway user service.
     Uninstall {
         /// Service/task name.
-        #[clap(long, default_value = "savfox-gateway")]
+        #[clap(long, default_value = "savfox-server")]
         name: String,
         /// Runtime override (`auto`, `systemd`, `launchd`, `windows-task`).
         #[clap(long, default_value = "auto")]
@@ -41,7 +41,7 @@ pub enum DaemonAction {
         #[clap(long, default_value = "127.0.0.1")]
         host: IpAddr,
         /// Port to bind.
-        #[clap(long, default_value_t = savfox_gateway_server::config::DEFAULT_PORT)]
+        #[clap(long, default_value_t = savfox_server_manager::DEFAULT_PORT)]
         port: u16,
         /// PID file path.
         #[clap(long)]
@@ -59,7 +59,7 @@ pub enum DaemonAction {
         #[clap(long, default_value = "127.0.0.1")]
         host: IpAddr,
         /// Port to bind.
-        #[clap(long, default_value_t = savfox_gateway_server::config::DEFAULT_PORT)]
+        #[clap(long, default_value_t = savfox_server_manager::DEFAULT_PORT)]
         port: u16,
         /// PID file path.
         #[clap(long)]
@@ -68,13 +68,21 @@ pub enum DaemonAction {
     /// Show gateway daemon status.
     Status {
         /// Gateway URL (for health/status probing).
-        #[clap(long, default_value = "http://127.0.0.1:18881")]
+        #[clap(
+            long,
+            env = "SAVFOX_SERVER_URL",
+            default_value = "http://127.0.0.1:18881"
+        )]
         url: String,
     },
     /// Show gateway daemon logs.
     Logs {
         /// Gateway URL.
-        #[clap(long, default_value = "http://127.0.0.1:18881")]
+        #[clap(
+            long,
+            env = "SAVFOX_SERVER_URL",
+            default_value = "http://127.0.0.1:18881"
+        )]
         url: String,
         /// Number of lines.
         #[clap(long, default_value_t = 100)]
@@ -87,39 +95,26 @@ pub enum DaemonAction {
 
 pub async fn run(cmd: DaemonCommand) -> Result<(), Box<dyn std::error::Error>> {
     let mut auto_install_completion = false;
-    let subcommand = match cmd.action {
+    match cmd.action {
         DaemonAction::Install { name, runtime } => {
             auto_install_completion = true;
-            if runtime != "auto" {
-                eprintln!("Using runtime override: {runtime}");
-            }
-            GatewaySubcommand::Install { name, runtime }
+            daemon::run_install(&name, Some(&runtime))?;
         }
-        DaemonAction::Uninstall { name, runtime } => GatewaySubcommand::Uninstall { name, runtime },
+        DaemonAction::Uninstall { name, runtime } => daemon::run_uninstall(&name, Some(&runtime))?,
         DaemonAction::Start {
             host,
             port,
             pid_file,
-        } => GatewaySubcommand::Start {
-            host,
-            port,
-            pid_file,
-        },
-        DaemonAction::Stop { pid_file } => GatewaySubcommand::Stop { pid_file },
+        } => daemon::run_start(host, port, pid_file).await?,
+        DaemonAction::Stop { pid_file } => daemon::run_stop(pid_file).await?,
         DaemonAction::Restart {
             host,
             port,
             pid_file,
-        } => GatewaySubcommand::Restart {
-            host,
-            port,
-            pid_file,
-        },
-        DaemonAction::Status { url } => GatewaySubcommand::Status { url },
-        DaemonAction::Logs { url, lines, follow } => GatewaySubcommand::Logs { url, lines, follow },
-    };
-
-    gateway_cli::run_subcommand(subcommand).await?;
+        } => daemon::run_restart(host, port, pid_file).await?,
+        DaemonAction::Status { url } => daemon::run_status(&url).await?,
+        DaemonAction::Logs { url, lines, follow } => daemon::run_logs(&url, lines, follow).await?,
+    }
 
     if auto_install_completion {
         match completion_support::install_for_current_shell() {

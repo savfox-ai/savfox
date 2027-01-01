@@ -262,7 +262,7 @@ gateway 会按认证 token 做 token-bucket 限流。超过限制的请求会返
 3. 用户批准或拒绝
 4. 决议再被路由回 agent，决定继续还是中止
 
-用户也可以通过 `savfox gateway approvals` 在 CLI 中处理审批。
+用户也可以通过 `savfox server approvals` 在 CLI 中处理审批。
 
 ## 多渠道会话
 

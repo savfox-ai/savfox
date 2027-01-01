@@ -46,7 +46,7 @@ function webDependencyGraph(metadata, lockfile) {
     const field = name => block.match(new RegExp('^' + name + ' = "([^"]+)"\\r?$', 'm'))?.[1];
     if (field('checksum')) checksums.set([field('source'), field('name'), field('version')].join(' '), field('checksum'));
   }
-  const entry = metadata.packages.find(pkg => pkg.name === 'savfox-gateway-web');
+  const entry = metadata.packages.find(pkg => pkg.name === 'savfox-ui');
   if (!entry) throw new Error('Missing gateway web workspace package');
   const reached = new Map();
   function visit(id) {

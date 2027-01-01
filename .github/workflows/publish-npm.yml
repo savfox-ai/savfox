@@ -42,8 +42,8 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: gateway-release-web
-          path: crates/gateway-server/static
+          name: release-ui
+          path: crates/server/static
       - run: node scripts/verify-web-bundle.cjs
 
       - name: Build Linux x64
@@ -83,8 +83,8 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: gateway-release-web
-          path: crates/gateway-server/static
+          name: release-ui
+          path: crates/server/static
       - run: node scripts/verify-web-bundle.cjs
 
       - name: Build macOS x64
@@ -124,8 +124,8 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: gateway-release-web
-          path: crates/gateway-server/static
+          name: release-ui
+          path: crates/server/static
       - run: node scripts/verify-web-bundle.cjs
 
       - name: Build Windows x64

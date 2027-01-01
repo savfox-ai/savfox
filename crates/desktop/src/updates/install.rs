@@ -19,7 +19,7 @@ const PREFIX: &str = ".savfox-update-";
 const RETRY: Duration = Duration::from_millis(100);
 
 fn names() -> [String; 2] {
-    ["savfox-desktop", "savfox-gateway"]
+    ["savfox-desktop", "savfox-server"]
         .map(|base| format!("{base}{}", std::env::consts::EXE_SUFFIX))
 }
 
@@ -286,9 +286,9 @@ pub(crate) fn apply(tag: &str, target: Option<PathBuf>, digest: Option<String>) 
             &digest.context("Missing setup digest")?,
         );
     }
-    let [desktop, gateway] = names();
-    let installed = [root.join(&desktop), root.join(&gateway)];
-    let candidates = [stage.join(&desktop), stage.join(&gateway)];
+    let [desktop, server] = names();
+    let installed = [root.join(&desktop), root.join(&server)];
+    let candidates = [stage.join(&desktop), stage.join(&server)];
     let files = [&installed[0], &installed[1], &candidates[0], &candidates[1]];
     let fingerprints = || files.iter().map(|p| hash(p)).collect::<Result<Vec<_>>>();
     let expected = fingerprints()?;
@@ -307,7 +307,7 @@ pub(crate) fn apply(tag: &str, target: Option<PathBuf>, digest: Option<String>) 
                 if stage.join("resume-background").exists() {
                     crate::server::stop_user(&installed[0])?;
                 }
-                bail!("Updated desktop did not connect to its gateway");
+                bail!("Updated desktop did not connect to its server");
             }
             Ok(())
         })
@@ -391,11 +391,11 @@ mod tests {
 
     #[test]
     fn accepts_only_verified_complete_archives() -> Result<()> {
-        let [desktop, gateway] = names();
+        let [desktop, server] = names();
         for extra in [None, Some("../escape"), Some("unknown")] {
             let stage = tempfile::tempdir()?;
             let mut zip = zip::ZipWriter::new(tempfile::tempfile()?);
-            for name in [desktop.as_str(), gateway.as_str(), "LICENSE-APACHE"]
+            for name in [desktop.as_str(), server.as_str(), "LICENSE-APACHE"]
                 .into_iter()
                 .chain(extra)
             {

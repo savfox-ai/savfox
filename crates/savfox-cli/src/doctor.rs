@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use clap::Parser;
 use owo_colors::OwoColorize;
 use savfox_core::config::{CONFIG_TOML_FILE, find_savfox_home};
-use savfox_gateway_server::config::{Severity, validate_config};
+use savfox_server::config::{Severity, validate_config};
 use serde::{Deserialize, Serialize};
 
 /// Diagnose system health and configuration.
@@ -374,7 +374,7 @@ fn check_web_ui_assets(savfox_home: &Path, summary: &mut DoctorSummary) {
 
     let mut candidates = vec![
         savfox_home.join("web").join("index.html"),
-        PathBuf::from("crates/gateway-server/static/index.html"),
+        PathBuf::from("crates/server/static/index.html"),
     ];
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()

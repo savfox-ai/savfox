@@ -8,7 +8,7 @@ Savfox 当前有三层协议承载，它们相关但不能混用。
 | ----- | ---- | -------- |
 | `savfox-protocol` | 多个 native surface 共享的领域模型；tool/user-input/config/session 基元 | editor 专有 JSON-RPC 包装；browser 专有 view model |
 | `savfox-app-server-protocol` | app-server JSON-RPC request/notification 以及 TS/schema 导出面 | 通用运行时业务逻辑；gateway browser 模型 |
-| `savfox-gateway-shared` | gateway web UI 与 backend 共享 serde 类型 | TUI/editor 专有契约；core-only 内部模型 |
+| `savfox-server-protocol` | Server、CLI 和 UI 共用的 HTTP、WebSocket 握手和 JSON-RPC 消息 | TUI/editor 专有契约；core-only 内部模型 |
 
 ## 决策规则
 
@@ -24,9 +24,9 @@ Savfox 当前有三层协议承载，它们相关但不能混用。
 - 导出 tooling 必须包含它
 - 它带有 app-server 的版本化约束
 
-### 放进 `savfox-gateway-shared` 的情况
+### 放进 `savfox-server-protocol` 的情况
 
-- browser frontend 与 gateway backend 直接共享它
+- Server 和 UI 或 CLI 直接交换的数据
 - 它特定于 gateway 的 REST/WebSocket 或 web UI 行为
 - wasm/native serde 兼容性是主要诉求
 

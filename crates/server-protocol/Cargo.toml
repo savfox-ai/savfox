@@ -1,0 +1,18 @@
+[package]
+name = "savfox-server-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "savfox_server_protocol"
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+savfox-common = { workspace = true, features = ["agent-boundary"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
