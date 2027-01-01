@@ -183,7 +183,7 @@ async fn resume_includes_initial_messages_and_sends_prior_items() {
         "{}",
         json!({
             "timestamp": "2024-01-01T00:00:01.000Z",
-            "type": "message",
+            "type": "response_item",
             "payload": prior_user_json
         })
     )
@@ -205,7 +205,7 @@ async fn resume_includes_initial_messages_and_sends_prior_items() {
         "{}",
         json!({
             "timestamp": "2024-01-01T00:00:02.000Z",
-            "type": "message",
+            "type": "response_item",
             "payload": prior_system_json
         })
     )
@@ -227,7 +227,7 @@ async fn resume_includes_initial_messages_and_sends_prior_items() {
         "{}",
         json!({
             "timestamp": "2024-01-01T00:00:03.000Z",
-            "type": "message",
+            "type": "response_item",
             "payload": prior_item_json
         })
     )
@@ -1395,6 +1395,10 @@ async fn token_count_includes_rate_limits_snapshot() {
     pretty_assertions::assert_eq!(
         final_json,
         json!({
+            "usage_attribution": {
+                "model_provider_id": "openai",
+                "request_model": core_test_support::models::DEFAULT_TEST_MODEL,
+            },
             "info": {
                 "total_token_usage": {
                     "input_tokens": 123,
@@ -1626,7 +1630,9 @@ async fn context_window_error_sets_total_tokens_to_model_window() -> anyhow::Res
     assert!(
         matches!(
             error_event,
-            EventMsg::Error(ref err) if err.message == expected_context_window_message
+            EventMsg::Error(ref err)
+                if err.savfox_error_info == Some(savfox_core::protocol::SavfoxErrorInfo::ContextWindowExceeded)
+                    && err.message.contains(&expected_context_window_message)
         ),
         "expected context window error; got {error_event:?}"
     );

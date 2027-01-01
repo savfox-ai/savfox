@@ -52,7 +52,7 @@ async fn list_models_hides_api_unsupported_models_from_api_key_auth() -> Result<
         .map(|preset| preset.slug)
         .collect();
 
-    assert_eq!(slugs, vec!["api-ok".to_owned()]);
+    assert_eq!(slugs, vec!["openai/api-ok".to_owned()]);
 
     Ok(())
 }
@@ -79,7 +79,10 @@ async fn list_models_returns_every_model_for_chatgpt_auth() -> Result<()> {
         .collect();
     slugs.sort();
 
-    assert_eq!(slugs, vec!["api-ok".to_owned(), "chatgpt-only".to_owned()]);
+    assert_eq!(
+        slugs,
+        vec!["openai/api-ok".to_owned(), "openai/chatgpt-only".to_owned()]
+    );
 
     Ok(())
 }

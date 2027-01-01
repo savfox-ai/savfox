@@ -59,6 +59,7 @@ async fn chat_mode_stream_cli() {
         &home,
         &format!(
             r#"
+model = {{ slug = "gpt-5.1-savfox-max", provider = "mock" }}
 model_provider = "mock"
 
 [model_providers.mock]
@@ -153,6 +154,7 @@ async fn exec_cli_applies_model_instructions_file() {
         &home,
         &format!(
             r#"
+model = {{ slug = "gpt-5.1-savfox-max", provider = "mock" }}
 model_provider = "mock"
 model_instructions_file = "{custom_path_str}"
 

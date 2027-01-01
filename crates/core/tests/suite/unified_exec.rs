@@ -439,6 +439,8 @@ async fn check_workdir_override(absolute: bool) -> Result<()> {
         end.aggregated_output.trim(),
         workdir.canonicalize()?.to_string_lossy()
     );
+    // Keep the mock alive until the model has consumed the command output.
+    wait_for_event(&savfox, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
     Ok(())
 }
 

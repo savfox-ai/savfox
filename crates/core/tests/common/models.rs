@@ -33,6 +33,7 @@ pub fn test_catalog() -> Vec<ModelInfo> {
         if slug.starts_with("gpt-5.1") {
             model.apply_patch_tool_type = Some(ApplyPatchToolType::Freeform);
             model.shell_type = ConfigShellToolType::ShellCommand;
+            model.supports_reasoning_summaries = true;
             model.default_reasoning_level = Some(ReasoningEffort::Medium);
             if slug.contains("savfox") {
                 model.truncation_policy = TruncationPolicyConfig::tokens(10_000);

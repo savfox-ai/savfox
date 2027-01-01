@@ -94,14 +94,16 @@ async fn user_shell_cmd_can_be_interrupted() {
         .savfox;
 
     // Start a long-running command and then interrupt it.
-    let sleep_cmd = "sleep 5".to_owned();
+    let sleep_cmd = "echo shell-started; sleep 30".to_owned();
     savfox
         .submit(Op::RunUserShellCommand { command: sleep_cmd })
         .await
         .unwrap();
 
-    // Wait until it has started (ExecCommandBegin), then interrupt.
-    let _ = wait_for_event(&savfox, |ev| matches!(ev, EventMsg::ExecCommandBegin(_))).await;
+    // ExecCommandBegin precedes spawning. Wait for the shell itself to run.
+    wait_for_event(&savfox, |event| matches!(event,
+        EventMsg::ExecCommandOutputDelta(delta) if String::from_utf8_lossy(&delta.chunk).contains("shell-started")
+    )).await;
     savfox.submit(Op::Interrupt).await.unwrap();
 
     // Expect a TurnAborted(Interrupted) notification.

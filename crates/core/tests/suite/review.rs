@@ -523,7 +523,7 @@ async fn review_input_isolated_from_parent_history() {
         let user_json = serde_json::to_value(&user).unwrap();
         let user_line = serde_json::json!({
             "timestamp": "2024-01-01T00:00:01.000Z",
-            "type": "message",
+            "type": "response_item",
             "payload": user_json
         });
         f.write_all(format!("{user_line}\n").as_bytes())
@@ -543,7 +543,7 @@ async fn review_input_isolated_from_parent_history() {
         let assistant_json = serde_json::to_value(&assistant).unwrap();
         let assistant_line = serde_json::json!({
             "timestamp": "2024-01-01T00:00:02.000Z",
-            "type": "message",
+            "type": "response_item",
             "payload": assistant_json
         });
         f.write_all(format!("{assistant_line}\n").as_bytes())

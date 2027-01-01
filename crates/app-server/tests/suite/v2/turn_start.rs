@@ -6,7 +6,7 @@ use app_test_support::{
     McpProcess, create_apply_patch_sse_response, create_exec_command_sse_response,
     create_final_assistant_message_sse_response, create_mock_responses_server_sequence,
     create_mock_responses_server_sequence_unchecked, create_shell_command_sse_response,
-    format_with_current_shell_display, to_response, write_models_cache_with_models,
+    format_with_current_shell_display, to_response,
 };
 use core_test_support::{responses, skip_if_no_network};
 use pretty_assertions::assert_eq;
@@ -15,9 +15,10 @@ use savfox_app_server_protocol::{
     CommandExecutionRequestApprovalResponse, CommandExecutionStatus, FileChangeApprovalDecision,
     FileChangeOutputDeltaNotification, FileChangeRequestApprovalResponse,
     ItemCompletedNotification, ItemStartedNotification, JSONRPCNotification, JSONRPCResponse,
-    PatchApplyStatus, PatchChangeKind, RequestId, ServerRequest, SessionItem, SessionStartParams,
-    SessionStartResponse, TextElement, TurnCompletedNotification, TurnStartParams,
-    TurnStartResponse, TurnStartedNotification, TurnStatus, UserInput as V2UserInput,
+    JsonRpcMessage, PatchApplyStatus, PatchChangeKind, RequestId, ServerRequest, SessionItem,
+    SessionStartParams, SessionStartResponse, TextElement, TurnCompletedNotification,
+    TurnStartParams, TurnStartResponse, TurnStartedNotification, TurnStatus,
+    UserInput as V2UserInput,
 };
 use savfox_core::features::{FEATURES, Feature};
 use savfox_core::protocol_config_types::ReasoningSummary;
@@ -403,7 +404,7 @@ async fn turn_start_accepts_personality_override_v2() -> Result<()> {
         "never",
         &BTreeMap::from([(Feature::Personality, true)]),
     )?;
-    write_personality_models_cache(savfox_home.path())?;
+    publish_personality_model(savfox_home.path())?;
 
     let mut mcp = McpProcess::new(savfox_home.path()).await?;
     timeout(DEFAULT_READ_TIMEOUT, mcp.initialize()).await??;
@@ -485,7 +486,7 @@ async fn turn_start_change_personality_mid_session_v2() -> Result<()> {
         "never",
         &BTreeMap::from([(Feature::Personality, true)]),
     )?;
-    write_personality_models_cache(savfox_home.path())?;
+    publish_personality_model(savfox_home.path())?;
 
     let mut mcp = McpProcess::new(savfox_home.path()).await?;
     timeout(DEFAULT_READ_TIMEOUT, mcp.initialize()).await??;
@@ -1067,6 +1068,54 @@ async fn turn_start_updates_sandbox_and_cwd_between_turns_v2() -> Result<()> {
     Ok(())
 }
 
+// A session approval covers the file, but a read-only sandbox may still require
+// separate consent to retry outside it. Reject any fresh file approval here.
+async fn finish_patch(
+    mcp: &mut McpProcess,
+    session: &str,
+    turn: &str,
+    item: &str,
+) -> Result<SessionItem> {
+    let mut retried = false;
+    loop {
+        match mcp.read_next_message().await? {
+            JsonRpcMessage::Request(request) => {
+                let ServerRequest::FileChangeRequestApproval { request_id, params } =
+                    request.try_into()?
+                else {
+                    anyhow::bail!("unexpected request during patch");
+                };
+                assert!(!retried);
+                retried = true;
+                assert_eq!(params.session_id, session);
+                assert_eq!(params.turn_id, turn);
+                assert_eq!(params.item_id, item);
+                assert_eq!(
+                    params.reason.as_deref(),
+                    Some("command failed; retry without sandbox?")
+                );
+                mcp.send_response(
+                    request_id,
+                    serde_json::to_value(FileChangeRequestApprovalResponse {
+                        decision: FileChangeApprovalDecision::Accept,
+                    })?,
+                )
+                .await?;
+            }
+            JsonRpcMessage::Notification(n) if n.method == "item/completed" => {
+                let completed: ItemCompletedNotification =
+                    serde_json::from_value(n.params.expect("item/completed params"))?;
+                if let SessionItem::FileChange { id, status, .. } = &completed.item {
+                    assert_eq!(id, item);
+                    assert_eq!(*status, PatchApplyStatus::Completed);
+                    return Ok(completed.item);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[tokio::test]
 async fn turn_start_file_change_approval_v2() -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -1204,18 +1253,10 @@ async fn turn_start_file_change_approval_v2() -> Result<()> {
         output_delta.delta
     );
 
-    let completed_file_change = timeout(DEFAULT_READ_TIMEOUT, async {
-        loop {
-            let completed_notif = mcp
-                .read_stream_until_notification_message("item/completed")
-                .await?;
-            let completed: ItemCompletedNotification =
-                serde_json::from_value(completed_notif.params.expect("item/completed params"))?;
-            if let SessionItem::FileChange { .. } = completed.item {
-                return Ok::<SessionItem, anyhow::Error>(completed.item);
-            }
-        }
-    })
+    let completed_file_change = timeout(
+        DEFAULT_READ_TIMEOUT,
+        finish_patch(&mut mcp, &session.id, &turn.id, "patch-call"),
+    )
     .await??;
     let SessionItem::FileChange { ref id, status, .. } = completed_file_change else {
         unreachable!("loop ensures we break on file change items");
@@ -1355,7 +1396,7 @@ async fn turn_start_file_change_approval_accept_for_session_persists_v2() -> Res
     .await??;
     timeout(
         DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_notification_message("item/completed"),
+        finish_patch(&mut mcp, &session.id, &turn_1.id, "patch-call-1"),
     )
     .await??;
     timeout(
@@ -1380,11 +1421,12 @@ async fn turn_start_file_change_approval_accept_for_session_persists_v2() -> Res
             ..Default::default()
         })
         .await?;
-    timeout(
+    let response = timeout(
         DEFAULT_READ_TIMEOUT,
         mcp.read_stream_until_response_message(RequestId::Integer(turn_2_req)),
     )
     .await??;
+    let TurnStartResponse { turn: turn_2 } = to_response(response)?;
 
     let started_file_change_2 = timeout(DEFAULT_READ_TIMEOUT, async {
         loop {
@@ -1405,8 +1447,7 @@ async fn turn_start_file_change_approval_accept_for_session_persists_v2() -> Res
     assert_eq!(id, "patch-call-2");
     assert_eq!(status, PatchApplyStatus::InProgress);
 
-    // If the server incorrectly emits FileChangeRequestApproval, the helper below will error
-    // (it bails on unexpected JsonRpcMessage::Request), causing the test to fail.
+    // finish_patch checks any buffered approval requests as well.
     timeout(
         DEFAULT_READ_TIMEOUT,
         mcp.read_stream_until_notification_message("item/fileChange/outputDelta"),
@@ -1414,7 +1455,7 @@ async fn turn_start_file_change_approval_accept_for_session_persists_v2() -> Res
     .await??;
     timeout(
         DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_notification_message("item/completed"),
+        finish_patch(&mut mcp, &session.id, &turn_2.id, "patch-call-2"),
     )
     .await??;
     timeout(
@@ -1757,7 +1798,7 @@ stream_max_retries = 0
     )
 }
 
-fn write_personality_models_cache(savfox_home: &Path) -> std::io::Result<()> {
+fn publish_personality_model(savfox_home: &Path) -> std::io::Result<()> {
     let mut model = ModelInfo::new("personality-catalog-model", "Personality Catalog Model");
     model.visibility = ModelVisibility::List;
     model.base_instructions = "Base catalog instructions".to_owned();
@@ -1771,5 +1812,16 @@ fn write_personality_models_cache(savfox_home: &Path) -> std::io::Result<()> {
             ),
         }),
     });
-    write_models_cache_with_models(savfox_home, vec![model])
+    // The shared model cache belongs to OpenAI. Publish the fixture under
+    // the mock account selected by create_config_toml.
+    savfox_core::config::provider_store::persist_provider_connection(
+        savfox_home,
+        "mock_provider",
+        "mock_provider",
+        "Mock provider for test",
+        &[serde_json::to_value(model)?],
+        None,
+        None,
+    )?;
+    Ok(())
 }

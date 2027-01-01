@@ -44,6 +44,7 @@ jobs:
             rust:
               - 'patches/**'
               - '.cargo/audit.toml'
+              - 'scripts/build-test-binaries.cjs'
               - 'scripts/check-crate-boundaries.cjs'
               - 'crates/**'
               - '.config/nextest.toml'
@@ -52,6 +53,7 @@ jobs:
               - 'Cargo.lock'
             workspace:
               - 'patches/**'
+              - 'scripts/build-test-binaries.cjs'
               - 'scripts/check-crate-boundaries.cjs'
               - '.config/nextest.toml'
               - '.github/workflows/ci.yml'
@@ -202,8 +204,10 @@ jobs:
         with:
           name: ui
           path: crates/server/static
-      - name: Install isolated Secret Service dependencies
-        run: sudo apt-get update && sudo apt-get install -y dbus-x11 gnome-keyring libsecret-tools
+      - name: Install ripgrep and isolated Secret Service dependencies
+        run: sudo apt-get update && sudo apt-get install -y ripgrep dbus-x11 gnome-keyring libsecret-tools
+      - name: Build spawned test binaries
+        run: node scripts/build-test-binaries.cjs --features savfox-server/arkret,savfox-channels/arkret
       - name: Run tests (nextest)
         run: bash .ci/with-test-secret-service.sh cargo nextest run --locked --no-fail-fast --workspace --profile ci --features savfox-server/arkret,savfox-channels/arkret
       - name: Exercise HTTP, WebSocket and lifecycle against a local gateway
@@ -255,6 +259,11 @@ jobs:
         with:
           name: ui
           path: crates/server/static
+      - name: Ensure ripgrep is available for core tests
+        shell: bash
+        run: command -v rg || cargo install ripgrep --locked
+      - name: Build spawned test binaries
+        run: node scripts/build-test-binaries.cjs --features savfox-server/arkret,savfox-channels/arkret
       - name: Run tests (nextest)
         run: cargo nextest run --locked --no-fail-fast --workspace --profile ci --features savfox-server/arkret,savfox-channels/arkret
       - name: Verify Desktop supervision and updater compatibility
@@ -305,25 +314,10 @@ jobs:
           cargo check --locked -p savfox-local-models --no-default-features --features ollama
       - name: Build spawned test binaries
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.tui == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-        run: |
-          bins=(--bin savfox)
-          if [ "${{ needs.changes.outputs.workspace }}" = "true" ] || [ "${{ needs.changes.outputs.core }}" = "true" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "schedule" ]; then
-            bins+=(--bin savfox-exec --bin savfox-linux-sandbox --bin test_stdio_server --bin test_streamable_http_server)
-          fi
-
-          cargo build "${bins[@]}"
-
-          {
-            echo "CARGO_BIN_EXE_savfox=$PWD/target/debug/savfox"
-          } >> "$GITHUB_ENV"
-          if [ "${{ needs.changes.outputs.workspace }}" = "true" ] || [ "${{ needs.changes.outputs.core }}" = "true" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "schedule" ]; then
-            {
-              echo "CARGO_BIN_EXE_savfox_exec=$PWD/target/debug/savfox-exec"
-              echo "CARGO_BIN_EXE_savfox_linux_sandbox=$PWD/target/debug/savfox-linux-sandbox"
-              echo "CARGO_BIN_EXE_test_stdio_server=$PWD/target/debug/test_stdio_server"
-              echo "CARGO_BIN_EXE_test_streamable_http_server=$PWD/target/debug/test_streamable_http_server"
-            } >> "$GITHUB_ENV"
-          fi
+        run: node scripts/build-test-binaries.cjs
+      - name: Install ripgrep for core tests
+        if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.core == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+        run: command -v rg || (sudo apt-get update && sudo apt-get install -y ripgrep)
       - name: Core matrix
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.core == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         run: cargo nextest run --no-fail-fast --profile ci -p savfox-core -p savfox-config -p savfox-model-catalog -p savfox-http-client -p savfox-llm-client
