@@ -232,7 +232,7 @@ async fn wait_for_turn_completed(mcp: &mut McpProcess, turn_id: &str) -> Result<
         )
         .await??;
         let completed: TurnCompletedNotification =
-            serde_json::from_value(notification.params.clone().expect("turn/completed params"))?;
+            serde_json::from_value(notification.params.expect("turn/completed params"))?;
         if completed.turn.id == turn_id {
             return Ok(());
         }
@@ -249,7 +249,7 @@ async fn wait_for_context_compaction_started(
         )
         .await??;
         let started: ItemStartedNotification =
-            serde_json::from_value(notification.params.clone().expect("item/started params"))?;
+            serde_json::from_value(notification.params.expect("item/started params"))?;
         if let SessionItem::ContextCompaction { .. } = started.item {
             return Ok(started);
         }
@@ -266,7 +266,7 @@ async fn wait_for_context_compaction_completed(
         )
         .await??;
         let completed: ItemCompletedNotification =
-            serde_json::from_value(notification.params.clone().expect("item/completed params"))?;
+            serde_json::from_value(notification.params.expect("item/completed params"))?;
         if let SessionItem::ContextCompaction { .. } = completed.item {
             return Ok(completed);
         }

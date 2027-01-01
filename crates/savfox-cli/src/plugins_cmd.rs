@@ -1037,17 +1037,17 @@ mod tests {
     use super::*;
 
     fn write_plugin(path: &Path, version: &str) {
-        fs::create_dir_all(path).unwrap();
+        fs::create_dir_all(path).expect("create plugin directory");
         fs::write(
             path.join(PRIMARY_MANIFEST_FILE),
             format!("name = 'test'\nversion = '{version}'"),
         )
-        .unwrap();
+        .expect("write manifest");
     }
 
     #[test]
     fn forced_install_refuses_overlapping_paths() {
-        let home = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().expect("plugin home");
         let plugins = home.path().join("plugins");
         let target = plugins.join("test");
         write_plugin(&target, "1");
@@ -1060,18 +1060,23 @@ mod tests {
         ] {
             assert!(install_from_directory(&source, &plugins, true, None).is_err());
         }
-        assert_eq!(load_local_manifest(&target).unwrap().version, "1");
+        assert_eq!(
+            load_local_manifest(&target)
+                .expect("original manifest")
+                .version,
+            "1"
+        );
         #[cfg(unix)]
         {
             let alias = home.path().join("test");
-            std::os::unix::fs::symlink(&target, &alias).unwrap();
+            std::os::unix::fs::symlink(&target, &alias).expect("create alias");
             assert!(install_from_directory(&alias, &plugins, true, None).is_err());
         }
     }
 
     #[test]
     fn failed_update_preserves_previous_plugin_and_lock() {
-        let home = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().expect("plugin home");
         let plugins = home.path().join("plugins");
         let target = plugins.join("test");
         let source = home.path().join("test");
@@ -1083,24 +1088,52 @@ mod tests {
         #[cfg(unix)]
         {
             let link = source.join("loop");
-            std::os::unix::fs::symlink(&source, &link).unwrap();
+            std::os::unix::fs::symlink(&source, &link).expect("create loop");
             assert!(install_from_directory(&source, &plugins, true, None).is_err());
-            fs::remove_file(link).unwrap();
-            assert_eq!(load_local_manifest(&target).unwrap().version, "1");
+            fs::remove_file(link).expect("remove loop");
+            assert_eq!(
+                load_local_manifest(&target)
+                    .expect("manifest after rejected update")
+                    .version,
+                "1"
+            );
         }
-        fs::create_dir(&lock_path).unwrap();
-        let prepare = || install_from_directory(&source, &plugins, true, None).unwrap();
+        fs::create_dir(&lock_path).expect("block lockfile");
+        let prepare = || {
+            install_from_directory(&source, &plugins, true, None)
+                .expect("prepare local installation")
+        };
         assert!(prepare().publish(&mut lock, "local", true).is_err());
-        assert_eq!(load_local_manifest(&target).unwrap().version, "1");
-        assert_eq!(lock.plugins["test"].version, "1");
-        fs::remove_dir(&lock_path).unwrap();
-        prepare().publish(&mut lock, "local", true).unwrap();
-        assert_eq!(load_local_manifest(&target).unwrap().version, "2");
         assert_eq!(
-            load_lock_file(&lock_path).unwrap().plugins["test"].version,
+            load_local_manifest(&target)
+                .expect("original version retained")
+                .version,
+            "1"
+        );
+        assert_eq!(lock.plugins["test"].version, "1");
+        fs::remove_dir(&lock_path).expect("unblock lockfile");
+        prepare()
+            .publish(&mut lock, "local", true)
+            .expect("publish update");
+        assert_eq!(
+            load_local_manifest(&target)
+                .expect("updated manifest")
+                .version,
             "2"
         );
-        assert_eq!(fs::read_dir(plugins).unwrap().count(), 1);
+        assert_eq!(
+            load_lock_file(&lock_path)
+                .expect("updated lockfile")
+                .plugins["test"]
+                .version,
+            "2"
+        );
+        assert_eq!(
+            fs::read_dir(plugins)
+                .expect("list installed plugins")
+                .count(),
+            1
+        );
     }
 
     #[test]

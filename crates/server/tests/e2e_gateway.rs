@@ -731,13 +731,13 @@ async fn chat_reply_does_not_claim_delivery_to_an_unavailable_webhook() {
     );
 
     let catalog = ws_rpc_call(&mut ws, 1202, "channels.list", json!({})).await;
-    let platforms = catalog["channels"].as_array().unwrap();
+    let platforms = catalog["channels"].as_array().expect("channels array");
     #[cfg(feature = "external-channels")]
     {
         let webhook = platforms
             .iter()
             .find(|entry| entry["platform"] == "webhook")
-            .unwrap();
+            .expect("webhook platform");
         assert_eq!(webhook["receive"], true);
         assert_eq!(webhook["send"], false);
     }
@@ -756,7 +756,7 @@ async fn chat_reply_does_not_claim_delivery_to_an_unavailable_webhook() {
     assert!(
         delivery["error"]["message"]
             .as_str()
-            .unwrap()
+            .expect("delivery error message")
             .contains("channel platform unavailable")
     );
 

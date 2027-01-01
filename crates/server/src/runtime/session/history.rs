@@ -791,6 +791,10 @@ mod tests {
     // Run with --nocapture for timings. Use the production message projection
     // and index, and avoid timing assertions on shared CI machines.
     #[test]
+    #[expect(
+        clippy::print_stdout,
+        reason = "report measured I/O to the test harness"
+    )]
     fn history_search_measurements() {
         use std::collections::HashSet;
         use std::io::BufRead;
@@ -971,6 +975,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::print_stdout,
+        reason = "report measured I/O to the test harness"
+    )]
     fn history_page_io_depends_on_page_size_after_indexing() {
         let event = RolloutItem::EventMsg(EventMsg::AgentMessage(AgentMessageEvent {
             message: "answer".into(),

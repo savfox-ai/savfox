@@ -5412,6 +5412,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::exit,
+        reason = "the child must terminate without running destructors"
+    )]
     async fn process_restart_preserves_inbox_and_cursor() {
         const CHILD: &str = "SAVFOX_ACCOUNT_COMMIT_CHILD";
         let (account, event) = queued_message_fixture();

@@ -480,8 +480,8 @@ fn resumed_model_switch_records_each_usage_sample_with_its_request_model() -> an
     assert_eq!(
         samples,
         vec![
-            ("openai".to_string(), "gpt-5.1".to_string(), 11, 11),
-            ("openai".to_string(), "gpt-5.2".to_string(), 7, 18),
+            ("openai".to_owned(), "gpt-5.1".to_owned(), 11, 11),
+            ("openai".to_owned(), "gpt-5.2".to_owned(), 7, 18),
         ]
     );
     Ok(())

@@ -1476,9 +1476,7 @@ mod installed_scope_tests {
         (
             garth::CursorScope::CommitStream {
                 service_id: None,
-                st: arkret::StreamRef::Realm {
-                    realm_id: realm.clone(),
-                },
+                stream_ref: arkret::StreamRef::Realm { realm_id: realm },
             },
             garth::CursorScope::CommitStream {
                 service_id: None,
@@ -1682,9 +1680,7 @@ mod installed_scope_tests {
         let realm = arkret::RealmId::from_event_id(&id(20));
         let shared = garth::CursorScope::CommitStream {
             service_id: None,
-            _ref: arkret::StreamRef::Realm {
-                realm_id: realm.clone(),
-            },
+            stream_ref: arkret::StreamRef::Realm { realm_id: realm },
         };
         let private = garth::CursorScope::CommitStream {
             service_id: None,
@@ -1746,9 +1742,7 @@ mod installed_scope_tests {
     fn recovery_and_live_scans_reject_wrong_stream_generation_and_forked_cuts() {
         let event = arkret::EventId::from_digest(arkret::DigestSuite::Sha256, [1; 32]);
         let realm = arkret::RealmId::from_event_id(&event);
-        stream = arkret::StreamRef::Realm {
-            realm_id: realm.clone(),
-        };
+        let stream = arkret::StreamRef::Realm { realm_id: realm };
         let commit_id = arkret::StreamCommitId::from_digest([2; 32]);
         // This fixture tests cut binding of an already authenticated result,
         // not governance signature verification or producer-proof validity.
@@ -2380,8 +2374,8 @@ mod recovery_tests {
         let mut commit = arkret::StreamCommit {
             commit_id: arkret::StreamCommitId::from_digest([0; 32]),
 
-            stream_ref: arkret::Streamlm {
-                realm_id: event.require_realm_id().unwrap().clone(),
+            stream_ref: arkret::StreamRef::Realm {
+                realm_id: event.require_realm_id().unwrap(),
             },
             stream_position: position,
             previous_commit_ref: previous,
@@ -2455,9 +2449,7 @@ mod recovery_tests {
         let event = arkret::Event {
             event_id: arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [0; 32]),
             kind: arkret::EventKind::MessageCreate,
-            ef: arkret::ScopeRef::Realm {
-                realm_id: realm_id.clone(),
-            },
+            scope_ref: arkret::ScopeRef::Realm { realm_id },
 
             actor_id: arkret::ActorId::account(fixture.account),
             executed_by: None,
@@ -2657,8 +2649,8 @@ mod recovery_tests {
         .unwrap();
         serde_json::json!({
             "manifest": snapshot,
-            "page": arkreSnapshotPage {
-                snapshot_id: snapshot.snapshot_id.clone(),
+            "page": arkret_wire::SnapshotPage {
+                snapshot_id: snapshot.snapshot_id,
                 page_index: 0,
                 entries: Vec::new(),
                 next_cursor: None,
@@ -2928,8 +2920,8 @@ mod recovery_tests {
                     snapshot_floor,
                 ),
             ]);
-            let mut replica = garth::own_station_results::OnReplica::new(
-                event.require_realm_id().unwrap().clone(),
+            let mut replica = garth::own_station_results::OwnStationReplica::new(
+                event.require_realm_id().unwrap(),
             );
             replica
                 .restore_checkpoint_head(&own, &base_head)
@@ -3198,8 +3190,8 @@ mod recovery_tests {
             },
             baseline_through: 0,
             after: 0,
-            replica: garth::own_station_results::OnReplica::new(
-                event.require_realm_id().unwrap().clone(),
+            replica: garth::own_station_results::OwnStationReplica::new(
+                event.require_realm_id().unwrap(),
             ),
             pages: Vec::new(),
             events: Vec::new(),

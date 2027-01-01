@@ -7307,7 +7307,7 @@ pub(crate) fn show_review_commit_picker_with_entries(
     let mut items: Vec<SelectionItem> = Vec::with_capacity(entries.len());
     for entry in entries {
         let subject = entry.subject.clone();
-        let sha = entry.sha.clone();
+        let sha = entry.sha;
         let search_val = format!("{subject} {sha}");
 
         items.push(SelectionItem {

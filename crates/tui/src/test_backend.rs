@@ -45,8 +45,8 @@ impl VT100Backend {
 
     pub(crate) fn set_size(&mut self, width: u16, height: u16) {
         self.crossterm_backend.writer_mut().set_size(
-            NonZeroU16::new(height).unwrap(),
-            NonZeroU16::new(width).unwrap(),
+            NonZeroU16::new(height).expect("terminal height must be nonzero"),
+            NonZeroU16::new(width).expect("terminal width must be nonzero"),
         );
     }
 
