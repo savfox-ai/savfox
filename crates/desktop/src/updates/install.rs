@@ -1,5 +1,5 @@
 //! A copy of the running Desktop takes over only after it acknowledges readiness
-//! and the parent closes its gateway. All renames stay on the install volume.
+//! and the managed user server has stopped. All renames stay on the install volume.
 mod archive;
 mod setup;
 use setup::Scope;
@@ -59,6 +59,7 @@ fn wait_for(child: &mut Child, marker: &Path, seconds: u64) -> Result<()> {
 pub(crate) struct Pending {
     stage: Option<TempDir>,
     helper: Child,
+    resume: bool,
 }
 
 impl Drop for Pending {
@@ -66,6 +67,9 @@ impl Drop for Pending {
         if self.stage.is_some() {
             let _ = self.helper.kill();
             let _ = self.helper.wait();
+            if self.resume {
+                let _ = crate::server::spawn_user();
+            }
         }
     }
 }
@@ -166,6 +170,7 @@ pub(super) fn prepare(package: &Package) -> Result<Pending> {
     }
     let mut pending = Pending {
         helper: command.spawn()?,
+        resume: false,
         stage: Some(stage),
     };
     let ready = pending
@@ -175,6 +180,13 @@ pub(super) fn prepare(package: &Package) -> Result<Pending> {
         .path()
         .join("ready");
     wait_for(&mut pending.helper, &ready, 60)?;
+    // The elevated installer owns SCM stop/resume. Only stop our own per-user supervisor.
+    let marker = ready.with_file_name("resume-background");
+    File::create_new(&marker)?;
+    pending.resume = crate::server::stop_user(&current)?;
+    if !pending.resume {
+        fs::remove_file(marker)?;
+    }
     Ok(pending)
 }
 
@@ -223,7 +235,13 @@ fn replace(root: &Path, stage: &Path, start: impl FnOnce() -> Result<()>) -> Res
 }
 
 fn start(root: &Path, stage: &Path, rollback: bool) -> Result<Child> {
-    Ok(Command::new(root.join(&names()[0]))
+    let mut cmd = Command::new(root.join(&names()[0]));
+    if stage.join("resume-background").exists() {
+        cmd.env("SAVFOX_RESUME_BACKGROUND", "1");
+    } else {
+        cmd.env_remove("SAVFOX_RESUME_BACKGROUND");
+    }
+    Ok(cmd
         .arg(if rollback {
             "--rolled-back"
         } else {
@@ -286,6 +304,9 @@ pub(crate) fn apply(tag: &str, target: Option<PathBuf>, digest: Option<String>) 
             {
                 let _ = child.kill();
                 let _ = child.wait();
+                if stage.join("resume-background").exists() {
+                    crate::server::stop_user(&installed[0])?;
+                }
                 bail!("Updated desktop did not connect to its gateway");
             }
             Ok(())
@@ -324,6 +345,7 @@ pub(crate) fn acknowledge(id: &str, rollback: bool) -> Result<()> {
             if stage.join("finished").is_file()
                 && fs::remove_file(stage.join(helper_name())).is_ok()
             {
+                let _ = fs::remove_file(stage.join("resume-background"));
                 let _ = fs::remove_file(stage.join("finished"));
                 let _ = fs::remove_dir(stage);
                 break;

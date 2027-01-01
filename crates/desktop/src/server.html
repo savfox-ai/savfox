@@ -1,0 +1,105 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<style>
+:root{color-scheme:light dark;--bg:#f5f6f8;--card:white;--fg:#192334;--muted:#556476;--line:#dce1e7;--accent:#12624f;--error:#b0392c}
+@media(prefers-color-scheme:dark){:root{--bg:#141820;--card:#1d2430;--fg:#eef3fa;--muted:#abb9cd;--line:#374152;--accent:#14745e;--error:#ffad99}}
+*{box-sizing:border-box}body{background:var(--bg);color:var(--fg);font:14px/1.55 system-ui;margin:0}
+main{width:min(860px,94%);margin:32px auto}header,footer,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;margin:16px 0}
+h1,h2,p{margin:0}h1{font-size:25px}h2{font-size:16px}p,small{color:var(--muted)}small{font-size:13px}
+button,input{font:inherit;border:1px solid var(--line);color:inherit;background:var(--card);border-radius:8px;padding:7px 13px}
+button{cursor:pointer;font-weight:550}button:hover{border-color:var(--muted)}button:disabled{opacity:.45;cursor:default}
+.primary{background:var(--accent);color:white;border-color:transparent}
+input[type=checkbox]{width:17px;height:17px;accent-color:var(--accent);margin:0}
+label{display:flex;gap:10px;align-items:center;padding:8px 0}
+.flex{flex:1}.fields{display:grid;grid-template-columns:1fr 1fr;gap:0 16px;margin:12px 0}
+#err{color:var(--error);overflow-wrap:anywhere}#status{display:inline-flex;align-items:center;gap:8px}
+#status:before{content:"";width:9px;height:9px;background:var(--muted);border-radius:50%}#status.online:before{background:#23ac85}
+hr{border:none;border-top:1px solid var(--line);margin:16px 0}input[type=number]{width:105px}
+</style></head><body><main>
+<header><div class="flex"><small>SAVFOX DESKTOP</small><h1 data-t="Server settings|服务设置"></h1></div>
+<button id="lang"></button><button data-action="Connect" class="primary" data-t="Open workspace|进入工作区"></button></header>
+<div id="err" role="alert"></div>
+<section>
+<div class="row"><div class="flex"><h2 id="status"></h2><p id="host"></p></div>
+<button data-action="Refresh" data-t="Refresh|刷新"></button><button data-action="Logs" data-t="View log|查看日志"></button></div>
+<hr><div class="row"><button class="primary" data-action="Start" data-t="Start|启动"></button>
+<button data-action="Restart" data-t="Restart|重启"></button><button data-action="Stop" data-t="Stop|停止"></button>
+<small id="hint"></small></div>
+</section>
+<section>
+<div class="row"><h2 class="flex" data-t="Local gateway|本机网关"></h2><label><span data-t="Port|端口"></span><input id="port" type="number" min="1024" max="65535" required></label></div>
+<div class="fields">
+<label><input type="checkbox" id="auto"><span data-t="Start if missing when Desktop opens|打开 Desktop 时自动启动未运行的服务"></span></label>
+<label><input type="checkbox" id="keep"><span data-t="Keep running after Desktop closes|关闭 Desktop 后保持运行"></span></label>
+<label><input type="checkbox" id="recover"><span data-t="Restart after a crash|异常退出后自动重启"></span></label>
+<label><input type="checkbox" id="lan"><span data-t="Allow LAN access (all IPv4 interfaces)|允许局域网访问（所有 IPv4 网卡）"></span></label>
+<label id="loginRow"><input type="checkbox" id="login"><span data-t="Start server at Windows sign-in|登录 Windows 时启动后台服务"></span></label>
+</div>
+<p id="note"></p><hr>
+<label><span data-t="Remote server|远程服务"></span><input class="flex" id="remote" type="url" placeholder="https://savfox.example.org" maxlength="512"></label>
+<p data-t="Leave blank for local. Remote connections use their own login and skip local startup.|留空连接本机。远程连接需要单独登录，打开 Desktop 时跳过本机启动。"></p>
+<footer style="margin-top:16px"><small class="flex" data-t="Use Ctrl / Cmd + , to return to this screen.|使用 Ctrl / Cmd + 逗号键返回此页。"></small><button class="primary" id="save" data-t="Save settings|保存设置"></button></footer>
+</section>
+<section id="systemRow"><div class="row"><h2 class="flex" data-t="Windows service|Windows 系统服务"></h2>
+<button data-action="Install" data-t="Install and start|安装并启动"></button><button data-action="Remove" data-t="Stop and remove|停止并移除"></button></div>
+<p id="sysNote"></p></section>
+<section><div class="row"><h2 class="flex" data-t="Desktop updates|桌面应用更新"></h2><small id="version"></small><button id="update"></button></div></section>
+</main><script>
+const s=__STATE__, $=id=>document.getElementById(id),post=msg=>window.ipc.postMessage('__KEY__'+msg);
+let zh=s.zh??navigator.language.startsWith('zh'),busy=false,dirty=false;
+const t=str=>str.split('|')[zh?1:0], action=a=>document.querySelector('[data-action="'+a+'"]');
+const fields=['auto','keep','login','lan','recover'];
+const p=s.p||{};
+for(const id of fields)$(id).checked=!!p[id];
+$('port').value=p.port||18881;$('remote').value=p.remote||'';
+$('err').textContent=s.error||'';
+$('loginRow').style.display=s.windows?'':'none';$('systemRow').hidden=!s.windows;
+for(const id of ['port','lan','recover'])$(id).disabled=s.managed||s.system;
+$('keep').disabled=$('login').disabled=!!s.system;
+action('Install').hidden=!!s.system;action('Remove').hidden=!s.system;
+action('Install').disabled=!s.eligible||s.managed||p.login||s.online;
+action('Start').disabled=s.online||s.managed;
+action('Restart').disabled=action('Stop').disabled=!s.managed;
+$('status').className=s.online?'online':'';
+$('host').textContent=(p.lan?'0.0.0.0':'127.0.0.1')+':'+$('port').value;
+document.querySelectorAll('input').forEach(el=>el.oninput=()=>{dirty=true;});
+function send(a){
+ if(dirty && !a.Save){
+   $('err').textContent=t('Save your changes first.|请先保存更改。');
+   return;
+ }
+ if(busy)return;
+ busy=true;document.querySelectorAll('button').forEach(b=>b.disabled=true);
+ $('err').textContent=t('Working…|正在处理…');
+ post('server:'+JSON.stringify(a));
+}
+document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>send(b.dataset.action));
+$('save').onclick=()=>{
+ if(!$('port').reportValidity()||!$('remote').reportValidity())return;
+ const next={port:Number($('port').value),remote:$('remote').value.trim()};
+ for(const id of fields)next[id]=$(id).checked;
+ send({Save:next});
+};
+window.savfoxUpdate=JSON.stringify(__UPDATE__);
+function update(){
+ const u=JSON.parse(window.savfoxUpdate),b=$('update');
+ const phase=zh?({Idle:'待检查',Checking:'检查中',Current:'已是最新版本',Unpublished:'暂无发布',Available:'有新版本',Downloading:'下载中',Ready:'下载完成',Installing:'正在安装',CheckFailed:'检查失败',DownloadFailed:'下载失败',InstallFailed:'安装失败'})[u.phase]:u.phase;
+ const progress=u.phase==='Downloading'&&u.size?' '+Math.floor(u.bytes*100/u.size)+'%':'';
+ $('version').textContent='v'+u.version+' · '+phase+(u.tag?' '+u.tag:'')+progress;
+ const [cmd,label]=({Available:['Download','Download|下载'],DownloadFailed:['Download','Retry|重试'],Downloading:['Cancel','Cancel|取消'],Ready:['Restart','Restart and update|重启更新'],InstallFailed:['Restart','Retry update|重试更新']})[u.phase]||['Check','Check now|检查更新'];
+ b.disabled=busy||['Checking','Installing'].includes(u.phase);
+ b.textContent=t(label);b.onclick=()=>post(JSON.stringify(cmd));
+}
+function render(){
+ document.documentElement.lang=zh?'zh-CN':'en';
+ $('lang').textContent=zh?'English':'中文';
+ document.querySelectorAll('[data-t]').forEach(el=>el.textContent=t(el.dataset.t));
+ $('status').textContent=t(s.online?'Running|运行中':s.managed?'Waiting for gateway|等待网关就绪':'Offline|未连接');
+ $('hint').textContent=t(s.system?'Windows service|Windows 系统服务':s.managed?'User background process|用户后台进程':s.online?'External server · connect only|外部服务 · 仅连接':'Local server|本机服务');
+ $('note').textContent=t(s.system?'Remove the service to change its port, recovery or LAN settings.|移除系统服务后可修改端口、崩溃恢复和局域网设置。':'Stop the background server before changing port, recovery or LAN. Use LAN only on trusted networks.|修改端口、崩溃恢复或局域网前请停止后台服务。仅在可信网络开启局域网访问。');
+ $('sysNote').textContent=t(!s.eligible?'Requires an all-users installation in Program Files\\Savfox Desktop.|需要为所有用户安装到 Program Files\\Savfox Desktop。':s.system?'Starts at boot. Removing the service keeps its data.|开机自动启动，移除服务会保留服务数据。':'Starts at boot with a separate account and data directory. Stop the local server and disable sign-in startup first. Administrator approval required.|使用独立账户和数据目录，开机自动启动。请先停服、关闭登录启动并保存设置。安装需要管理员授权。');
+ update();
+}
+$('lang').onclick=()=>send({Language:!zh});addEventListener('savfox:update',update);render();
+</script></body></html>

@@ -21,6 +21,9 @@ image = { workspace = true, features = ["png"], optional = true }
 tao = { workspace = true, optional = true }
 wry = { workspace = true, optional = true }
 dirs.workspace = true
+hmac.workspace = true
+base64.workspace = true
+savfox-utils.workspace = true
 dunce.workspace = true
 serde_json.workspace = true
 jiff.workspace = true
@@ -29,13 +32,16 @@ opener.workspace = true
 zip.workspace = true
 tar.workspace = true
 flate2 = { workspace = true, features = ["rust_backend"] }
-uuid = { workspace = true, features = ["v4"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
 anyhow.workspace = true
 futures-util.workspace = true
 hex = { workspace = true, features = ["alloc"] }
-reqwest = { workspace = true, features = ["rustls", "stream", "json"] }
+reqwest = { workspace = true, features = ["rustls", "stream", "json", "blocking"] }
 semver.workspace = true
 serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "time", "rt-multi-thread", "macros", "sync", "net"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-service.workspace = true
