@@ -452,7 +452,7 @@ pub(crate) struct TerminalPtySession {
     last_activity: Mutex<Instant>,
     notify: Notify,
     turn: Mutex<()>,
-    sentinel_lines: Mutex<BTreeMap<String, String>>,
+    sentinel_lines: Mutex<BTreeMap<String, CompletionScanner>>,
 }
 
 impl TerminalPtySession {
@@ -510,20 +510,7 @@ impl TerminalPtySession {
         // mentioning the marker for a completed turn.
         let saw_sentinel = {
             let mut lines = self.sentinel_lines.lock().await;
-            let line = lines.entry(stream.to_owned()).or_default();
-            let mut complete = false;
-            for ch in text.chars() {
-                if ch == '\n' {
-                    complete |= is_completion_line(line);
-                    line.clear();
-                } else {
-                    line.push(ch);
-                    if line.len() > 4096 {
-                        line.clear();
-                    }
-                }
-            }
-            complete
+            lines.entry(stream.to_owned()).or_default().feed(&text)
         };
         let (entries, bytes) = {
             let mut transcript = self.transcript.lock().await;
@@ -851,7 +838,9 @@ impl TerminalPtyManager {
             metadata.turn_pending = true;
             metadata.completed_at = None;
         }
-        session.sentinel_lines.lock().await.clear();
+        for scanner in session.sentinel_lines.lock().await.values_mut() {
+            scanner.begin_turn();
+        }
         if let Err(error) = self.write(key, input).await {
             session.metadata.write().await.turn_pending = false;
             return Err(error);
@@ -1092,6 +1081,64 @@ fn spawn_native_reader(
 
 fn duration_millis_u64(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+#[derive(Default)]
+struct CompletionScanner {
+    line: String,
+    repainting: bool,
+    skip_partial: bool,
+}
+
+impl CompletionScanner {
+    fn begin_turn(&mut self) {
+        // Preserve a possible split resize sequence across the turn boundary.
+        if !self.repainting
+            && !self.line.contains("\x1b[8;")
+            && !self.line.ends_with("\x1b[8")
+            && !self.line.ends_with("\x1b[")
+            && !self.line.ends_with('\x1b')
+        {
+            self.line.clear();
+            self.skip_partial = false;
+        }
+    }
+
+    fn feed(&mut self, text: &str) -> bool {
+        // Windows ConPTY replays old screen rows between a window-size report
+        // and cursor restoration. Keep the transcript, but ignore replayed markers.
+        static REPAINT: OnceLock<regex::Regex> = OnceLock::new();
+        let mut complete = false;
+        for ch in text.chars() {
+            if ch != '\n' {
+                self.line.push(ch);
+                if self.line.len() > 4096 {
+                    self.line.clear();
+                    self.skip_partial = true;
+                }
+                continue;
+            }
+            let mut line = self.line.as_str();
+            if line.contains('\x1b') {
+                let control = REPAINT.get_or_init(|| {
+                    regex::Regex::new(r"\x1b\[8;\d+;\d+t\x1b\[H|\x1b\[(?:\d+;\d+H|\?25h)")
+                        .expect("valid ConPTY repaint pattern")
+                });
+                for code in control.find_iter(&self.line) {
+                    if code.as_str().ends_with("\x1b[H") {
+                        self.repainting = true;
+                    } else if self.repainting {
+                        self.repainting = false;
+                        line = &self.line[code.end()..];
+                    }
+                }
+            }
+            complete |= !self.repainting && !self.skip_partial && is_completion_line(line);
+            self.line.clear();
+            self.skip_partial = false;
+        }
+        complete
+    }
 }
 
 fn is_completion_line(line: &str) -> bool {
@@ -1462,6 +1509,16 @@ while (($line = [Console]::ReadLine()) -ne $null) {
             .close_all(TerminalPtyCloseReason::ExplicitClose)
             .await
             .expect("cleanup");
+    }
+
+    #[test]
+    fn conpty_resize_does_not_replay_old_completion_markers() {
+        let mut scanner = super::CompletionScanner::default();
+        assert!(!scanner.feed("\x1b[?25l\x1b[8;33;"));
+        scanner.begin_turn();
+        assert!(!scanner.feed("97t\x1b[Hprevious\r\n::savfox-complete\x1b[K\r\n"));
+        assert!(!scanner.feed("::savfox-complete\r\n\x1b[9;1H\x1b[?25hsize:97x33\r\n"));
+        assert!(scanner.feed("::savfox-complete\r\n"));
     }
 
     #[test]
