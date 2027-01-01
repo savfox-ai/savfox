@@ -647,8 +647,8 @@ const server = http.createServer((request, response) => {
     assert((await period.innerText()).includes('7 days'));
     await period.click();
     await page.getByRole('listbox').waitFor({ state: 'visible' });
-    await page.getByRole('option', { name: 'Today', exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('.usage-cost-hero__period')?.textContent.includes('Today'));
+    await page.getByRole('option', { name: 'Last 24 hours', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('.usage-cost-hero__period')?.textContent.includes('Last 24 hours'));
     assert(calls.some(call => call.method === 'usage.cost' && call.params.period === 'today'), 'Selecting a period must refresh the matching usage data');
     await period.press('ArrowDown');
     await period.press('End');
