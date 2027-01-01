@@ -90,16 +90,6 @@ const packageManagerEnvVar =
     : "SAVFOX_MANAGED_BY_NPM";
 env[packageManagerEnvVar] = "1";
 
-const child = spawn(binaryPath, process.argv.slice(2), {
-  stdio: "inherit",
-  env,
-});
-
-child.on("error", (err) => {
-  console.error(err);
-  process.exit(1);
-});
-
 const forwardSignal = (signal) => {
   if (child.exitCode !== null || child.signalCode !== null) {
     return;
@@ -115,6 +105,18 @@ const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
 for (const signal of signals) {
   process.on(signal, forwardSignal);
 }
+
+// Register handlers before the child can announce readiness on inherited stdout.
+// Node dispatches signals on the event loop after spawn returns.
+const child = spawn(binaryPath, process.argv.slice(2), {
+  stdio: "inherit",
+  env,
+});
+
+child.on("error", (err) => {
+  console.error(err);
+  process.exit(1);
+});
 
 const childResult = await new Promise((resolve) => {
   child.on("exit", (code, signal) => {
