@@ -4,6 +4,16 @@ use std::process::Command;
 fn main() -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
     if std::env::var_os("SAVFOX_BOOTSTRAP_TEST_CHILD").is_none() {
+        // This harness must stay single-threaded before initialize changes PATH.
+        // Nextest asks for both the complete and ignored lists before execution.
+        let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+        if args.iter().any(|arg| arg == "--ignored") {
+            return Ok(());
+        }
+        if args.iter().any(|arg| arg == "--list") {
+            println!("startup: test");
+            return Ok(());
+        }
         let home = tempfile::tempdir()?;
         std::fs::write(
             home.path().join(".env"),
