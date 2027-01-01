@@ -208,6 +208,8 @@ pub(crate) struct DeliveryCheckpoint {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ArkretExecutionBinding {
+    #[serde(default)]
+    pub isolated_history: bool,
     pub binding_id: Uuid,
     pub local_session_id: String,
     #[serde(flatten)]
@@ -1395,6 +1397,7 @@ impl ArkretExecutionBindingStore {
         .await?
     }
 
+    #[cfg(test)]
     pub(crate) async fn ensure_binding(
         &self,
         local_session_id: &str,
@@ -1404,13 +1407,37 @@ impl ArkretExecutionBindingStore {
         agent_sender_did: &str,
         mode: ArkretDeliveryMode,
     ) -> anyhow::Result<(ArkretExecutionBinding, bool)> {
+        self.ensure_turn_binding(
+            local_session_id,
+            conversation,
+            source_event_id,
+            source_sender_did,
+            agent_sender_did,
+            mode,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn ensure_turn_binding(
+        &self,
+        local_session_id: &str,
+        conversation: RemoteConversationKey,
+        source_event_id: &str,
+        source_sender_did: &str,
+        agent_sender_did: &str,
+        mode: ArkretDeliveryMode,
+        isolated_history: bool,
+    ) -> anyhow::Result<(ArkretExecutionBinding, bool)> {
         conversation.validate()?;
-        let request_scoped = mode.request_scoped(&conversation);
+        let request_scoped = isolated_history || mode.request_scoped(&conversation);
         let (_guard, _file_lock) = self.lock().await?;
         let mut state = self.load_unlocked().await?;
         if let Some(binding) = state.bindings.values_mut().find(|binding| {
             binding.conversation == conversation
                 && binding.mode == mode
+                && binding.isolated_history == isolated_history
                 && (!request_scoped || binding.source_event_id == source_event_id)
         }) {
             anyhow::ensure!(
@@ -1428,12 +1455,14 @@ impl ArkretExecutionBindingStore {
                 binding.local_session_id == local_session_id
                     && (binding.conversation != conversation
                         || binding.mode != mode
+                        || binding.isolated_history != isolated_history
                         || (request_scoped && binding.source_event_id != source_event_id))
             }),
             "local execution session is already bound to another Arkret delivery target"
         );
         let now = arkret_canonical::Timestamp::now();
         let binding = ArkretExecutionBinding {
+            isolated_history,
             binding_id: Uuid::now_v7(),
             local_session_id: local_session_id.to_owned(),
             conversation,
@@ -3554,6 +3583,61 @@ pub(crate) mod tests {
             .unwrap();
         assert!(!created);
         assert_eq!(continued.binding_id, interactive.binding_id);
+    }
+
+    #[tokio::test]
+    async fn quoted_turns_cannot_reuse_a_previous_rollout_or_collide_on_reopen() {
+        let home = tempfile::tempdir().unwrap();
+        let store = ArkretExecutionBindingStore::new(home.path());
+        let conversation = canonical_conversation();
+        let mode = ArkretDeliveryMode::InteractiveChat;
+        let (first, _) = store
+            .ensure_turn_binding(
+                "one",
+                conversation.clone(),
+                "a",
+                "owner",
+                "agent",
+                mode,
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(
+            store
+                .ensure_turn_binding(
+                    "one",
+                    conversation.clone(),
+                    "b",
+                    "owner",
+                    "agent",
+                    mode,
+                    true
+                )
+                .await
+                .is_err()
+        );
+        let reopened = ArkretExecutionBindingStore::new(home.path());
+        let (second, created) = reopened
+            .ensure_turn_binding(
+                "two",
+                conversation.clone(),
+                "b",
+                "owner",
+                "agent",
+                mode,
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(created);
+        assert_ne!(first.binding_id, second.binding_id);
+        let (retry, created) = reopened
+            .ensure_turn_binding("two", conversation, "b", "owner", "agent", mode, true)
+            .await
+            .unwrap();
+        assert!(!created);
+        assert_eq!(retry.binding_id, second.binding_id);
     }
 
     #[tokio::test]

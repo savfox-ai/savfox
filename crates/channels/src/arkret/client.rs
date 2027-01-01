@@ -356,6 +356,13 @@ fn content_actions_cover(actions: &[String], reply_strand: Option<&StrandId>) ->
     }
 }
 
+fn history_actions_cover(actions: &[String]) -> bool {
+    content_actions_cover(actions, None)
+        && actions
+            .iter()
+            .any(|op| op == arkret::ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1)
+}
+
 fn private_submission_actions_cover(actions: &[String]) -> bool {
     content_actions_cover(actions, None)
         && actions
@@ -1163,12 +1170,12 @@ impl ArkretHttpClient {
 
     /// Check the accepted issuer outcome and original signed resource intent.
     /// The Station still checks action-time authority on Event submission.
-    pub fn require_message_session(
+    fn checked_content_grant(
         &self,
         realm: &RealmId,
         account: &ArkretAccountConfig,
-        private: bool,
-    ) -> anyhow::Result<()> {
+        require_realm: bool,
+    ) -> anyhow::Result<SessionGrantState> {
         self.own_station()?.check_session()?;
         let provider = self
             .session_provider
@@ -1193,13 +1200,39 @@ impl ArkretHttpClient {
         )?;
         anyhow::ensure!(
             factory.content_realm.as_ref() == Some(realm)
-                && (!private || factory.reply_strand.is_none())
-                && state.granted_scope.iter().any(|action| action
-                    == if private {
-                        arkret_wire::CapabilityActionId::SIDECAR_WRITE
-                    } else {
-                        "ak.message.create"
-                    })
+                && (!require_realm || factory.reply_strand.is_none()),
+            "content grant has another resource"
+        );
+        Ok(state)
+    }
+
+    pub fn require_history_session(
+        &self,
+        realm: &RealmId,
+        account: &ArkretAccountConfig,
+    ) -> anyhow::Result<()> {
+        let state = self.checked_content_grant(realm, account, true)?;
+        anyhow::ensure!(
+            history_actions_cover(&state.granted_scope),
+            "content grant does not cover history reads"
+        );
+        Ok(())
+    }
+
+    pub fn require_message_session(
+        &self,
+        realm: &RealmId,
+        account: &ArkretAccountConfig,
+        private: bool,
+    ) -> anyhow::Result<()> {
+        let state = self.checked_content_grant(realm, account, private)?;
+        anyhow::ensure!(
+            state.granted_scope.iter().any(|action| action
+                == if private {
+                    arkret_wire::CapabilityActionId::SIDECAR_WRITE
+                } else {
+                    "ak.message.create"
+                })
                 && state
                     .granted_scope
                     .iter()
@@ -3292,6 +3325,16 @@ mod tests {
         other.account_id.principal_id = DidCoreId::new("ak:did_core:web:other.example").unwrap();
         assert!(factory.refresh_options(&other, &fallback).is_err());
         assert!(factory.build(&other).is_err());
+    }
+
+    #[test]
+    fn history_requires_read_and_scan_in_the_actual_grant() {
+        let mut granted = vec!["ak.event.read".to_owned()];
+        assert!(!history_actions_cover(&granted));
+        granted.push(arkret::ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1.to_owned());
+        assert!(history_actions_cover(&granted));
+        granted.remove(0);
+        assert!(!history_actions_cover(&granted));
     }
 
     #[test]

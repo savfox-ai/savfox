@@ -275,7 +275,21 @@ impl FileArkretCryptoStore {
                 return Ok(Some(cached.content.clone()));
             }
         }
-        self.decrypt_retained_history(reference, input)
+        if let Some(body) = self.decrypt_retained_history(reference, input)? {
+            return Ok(Some(body));
+        }
+        // Epoch AEAD is independently readable for a verified current group.
+        // Open on a disposable copy, including our own confirmed replies.
+        let Some(record) = state.mls_group_states.get(input.group_id.as_str()) else {
+            return Ok(None);
+        };
+        let mut group = ArkretMlsGroup::restore_from_state_record(record)?;
+        if input.epoch != group.epoch() {
+            return Ok(None);
+        }
+        let payload = self.resolve_event_content(input)?;
+        let plaintext = zeroize::Zeroizing::new(group.decrypt_payload(&payload)?);
+        Ok(Some(serde_json::from_slice(&plaintext)?))
     }
 
     pub(crate) fn decrypt_retained_history(

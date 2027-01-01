@@ -106,7 +106,11 @@ impl HistoryRequest {
         {
             return None;
         }
-        match self.read().await {
+        // Keep the native scan and recovery futures out of the coordinator's
+        // per-turn state machine, including builds without external channels.
+        let read: futures_util::future::BoxFuture<'_, anyhow::Result<GrantedHistory>> =
+            Box::pin(self.read());
+        match read.await {
             Ok(history) if (self.current)() => history.prompt(conversation, trigger, prompt),
             _ => {
                 warn!("arkret: fresh history unavailable, omitting quoted context");
@@ -119,10 +123,7 @@ impl HistoryRequest {
         let stream = &self.conversation.stream_ref;
         let realm = stream.require_realm_id()?;
         let client = self.client.for_realm(realm).await?;
-        anyhow::ensure!(
-            client.content_project()? == realm,
-            "different history project"
-        );
+        client.require_history_session(realm, &self.account)?;
         let head = visible_head(&client, stream).await?;
         let original = garth::own_station_results::read_window_dependency_by_event_id(
             client.own_station()?,
@@ -171,6 +172,7 @@ impl HistoryRequest {
             "history cut changed"
         );
         original.session()?;
+        client.require_history_session(realm, &self.account)?;
         Ok(GrantedHistory {
             conversation: self.conversation.clone(),
             trigger: self.trigger.clone(),

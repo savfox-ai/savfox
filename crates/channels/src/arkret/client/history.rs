@@ -20,6 +20,51 @@ fn reference(full: &arkret::CommittedEventFullView) -> CommittedEventRef {
     }
 }
 
+fn select_history(
+    cut: &CommittedEventRef,
+    strand: &str,
+    rows: &[arkret::Event],
+) -> anyhow::Result<Vec<arkret::Event>> {
+    let Some(end) = rows.iter().position(|event| event.event_id == cut.event_id) else {
+        anyhow::bail!("history trigger is missing");
+    };
+    anyhow::ensure!(
+        rows[end].stream_ref()? == cut.stream_ref
+            && rows[end].as_message_create()?.strand_id.as_str() == strand,
+        "history cut is not the selected discussion"
+    );
+    let mut changed = std::collections::BTreeSet::new();
+    for event in rows {
+        match event.kind {
+            arkret::EventKind::MessageRevise => {
+                changed.insert(event.as_message_revise()?.message_id);
+            }
+            arkret::EventKind::MessageRedact => {
+                changed.insert(event.as_message_redact()?.message_id);
+            }
+            _ => {}
+        }
+    }
+    let mut selected = Vec::new();
+    for event in rows[..end].iter().rev() {
+        if event.kind != arkret::EventKind::MessageCreate
+            || event.stream_ref()? != cut.stream_ref
+            || changed.contains(&arkret_wire::MessageId::from_event_id(&event.event_id))
+        {
+            continue;
+        }
+        let message = event.as_message_create()?;
+        if message.strand_id.as_str() == strand {
+            selected.push(event.clone());
+            if selected.len() == 128 {
+                break;
+            }
+        }
+    }
+    selected.reverse();
+    Ok(selected)
+}
+
 impl ArkretHttpClient {
     /// Open granted bodies for this conversation without replaying old MLS
     /// messages through the live ratchet or recording delivery acknowledgments.
@@ -31,38 +76,12 @@ impl ArkretHttpClient {
         strand: &str,
         rows: &[arkret::Event],
     ) -> anyhow::Result<Vec<(EventId, serde_json::Value)>> {
-        let Some(end) = rows.iter().position(|event| event.event_id == cut.event_id) else {
+        let realm = cut.stream_ref.require_realm_id()?;
+        self.require_history_session(realm, account)?;
+        let selected = select_history(cut, strand, rows)?;
+        if selected.is_empty() {
             return Ok(Vec::new());
-        };
-        let mut changed = std::collections::BTreeSet::new();
-        for event in rows {
-            match event.kind {
-                arkret::EventKind::MessageRevise => {
-                    changed.insert(event.as_message_revise()?.message_id);
-                }
-                arkret::EventKind::MessageRedact => {
-                    changed.insert(event.as_message_redact()?.message_id);
-                }
-                _ => {}
-            }
         }
-        let mut selected = Vec::new();
-        for event in rows[..end].iter().rev() {
-            if event.kind != arkret::EventKind::MessageCreate
-                || event.stream_ref()? != cut.stream_ref
-                || changed.contains(&arkret_wire::MessageId::from_event_id(&event.event_id))
-            {
-                continue;
-            }
-            let message = event.as_message_create()?;
-            if message.strand_id.as_str() == strand {
-                selected.push(event.clone());
-                if selected.len() == 128 {
-                    break;
-                }
-            }
-        }
-        selected.reverse();
         self.recover_ordinary_history(store, account, cut, &selected)
             .await?;
         let source = self.own_station()?;
@@ -97,6 +116,7 @@ impl ArkretHttpClient {
             original.session()?;
         }
         source.check_session()?;
+        self.require_history_session(realm, account)?;
         Ok(opened)
     }
 
@@ -339,5 +359,60 @@ impl ArkretHttpClient {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arkret::{MessageCreateRequest, build_message_create_event};
+
+    #[test]
+    fn quotes_stop_at_trigger_but_later_redaction_still_removes_text() {
+        let id = |n| EventId::from_digest(arkret::DigestSuite::Sha256, [n; 32]);
+        let request = MessageCreateRequest {
+            project_realm: RealmId::from_event_id(&id(17)),
+            scope_ref: ScopeRef::realm(RealmId::from_event_id(&id(17))),
+            strand_id: StrandId::from_event_id(&id(34)).to_string(),
+            track_name: "discussion".into(),
+            body: "prior".into(),
+            actor_account_id: arkret::AccountId::new(
+                arkret::DidCoreId::new(
+                    "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
+                )
+                .unwrap(),
+                arkret::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+            ),
+            thread_root_id: None,
+            sidecar_exchange: None,
+        };
+        let prior = build_message_create_event(&request).unwrap();
+        let mut trigger = prior.clone();
+        trigger.event_id = id(41);
+        let mut later = prior.clone();
+        later.event_id = id(42);
+        let cut = CommittedEventRef {
+            event_id: trigger.event_id.clone(),
+            stream_ref: trigger.stream_ref().unwrap(),
+            stream_position: 1,
+            commit_id: arkret::StreamCommitId::from_digest([1; 32]),
+        };
+        let rows = [prior.clone(), trigger.clone(), later.clone()];
+        assert_eq!(
+            select_history(&cut, &request.strand_id, &rows).unwrap(),
+            vec![prior.clone()]
+        );
+        assert!(select_history(&cut, "another", &rows).is_err());
+        assert!(select_history(&cut, &request.strand_id, &rows[..1]).is_err());
+        later.kind = arkret::EventKind::MessageRedact;
+        later.payload = std::collections::BTreeMap::from([(
+            "message_id".into(),
+            serde_json::json!(arkret_wire::MessageId::from_event_id(&prior.event_id)),
+        )]);
+        assert!(
+            select_history(&cut, &request.strand_id, &[prior, trigger, later])
+                .unwrap()
+                .is_empty()
+        );
     }
 }

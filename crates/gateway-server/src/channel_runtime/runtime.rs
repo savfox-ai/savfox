@@ -598,7 +598,7 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
                 start_meta.delivery_mode.as_deref(),
             );
             match store
-                .ensure_binding(
+                .ensure_turn_binding(
                     &tracked.session_id,
                     crate::arkret_delivery::RemoteConversationKey {
                         private_exchange: start_meta.reply_target.as_deref().is_some_and(
@@ -621,6 +621,7 @@ pub(crate) async fn spawn_start_thread_pipeline_with_meta(
                         .as_deref()
                         .unwrap_or("arkret-agent"),
                     mode,
+                    start_meta.arkret_history.is_some(),
                 )
                 .await
             {

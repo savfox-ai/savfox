@@ -4038,6 +4038,15 @@ mod tests {
             Some(binding_ref.clone())
         );
         let generation = store.load().unwrap().generation;
+        let observations = std::fs::read(store.path()).unwrap();
+        store
+            .record_verified_direct_conversation_current_entries(
+                &FIXTURE_REALM_B,
+                &actor,
+                std::slice::from_ref(&entry),
+            )
+            .unwrap();
+        assert_eq!(std::fs::read(store.path()).unwrap(), observations);
         let mut conflicting = entry.clone();
         let CurrentState::Value { value, .. } = &mut conflicting;
         value["binding_event_id"] = json!(FIXTURE_EVENT_1.as_str());
@@ -4816,8 +4825,17 @@ mod tests {
             .unwrap();
         let reopened = FileArkretCryptoStore::for_account(home.path(), "content", "reader");
         let state = reopened.load().unwrap();
-        let expected = state.accepted_decryptions.values().next().unwrap().content.clone();
-        assert_eq!(reopened.open_verified_history(&reference, &parsed).unwrap(), Some(expected));
+        let expected = state
+            .accepted_decryptions
+            .values()
+            .next()
+            .unwrap()
+            .content
+            .clone();
+        assert_eq!(
+            reopened.open_verified_history(&reference, &parsed).unwrap(),
+            Some(expected)
+        );
         let mut other = reference.clone();
         other.event_id = FIXTURE_EVENT_1.clone();
         assert!(reopened.open_verified_history(&other, &parsed).is_err());
