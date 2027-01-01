@@ -87,11 +87,12 @@ async fn user_shell_cmd_can_be_interrupted() {
     // Set up isolated config and conversation.
     let server = start_mock_server().await;
     let mut builder = test_savfox();
-    let savfox = builder
+    // Keep the fixture alive so the shell can enter its temporary working directory.
+    let fixture = builder
         .build(&server)
         .await
-        .expect("create new conversation")
-        .savfox;
+        .expect("create new conversation");
+    let savfox = &fixture.savfox;
 
     // Start a long-running command and then interrupt it.
     let sleep_cmd = "echo shell-started; sleep 30".to_owned();
@@ -101,13 +102,13 @@ async fn user_shell_cmd_can_be_interrupted() {
         .unwrap();
 
     // ExecCommandBegin precedes spawning. Wait for the shell itself to run.
-    wait_for_event(&savfox, |event| matches!(event,
+    wait_for_event(savfox, |event| matches!(event,
         EventMsg::ExecCommandOutputDelta(delta) if String::from_utf8_lossy(&delta.chunk).contains("shell-started")
     )).await;
     savfox.submit(Op::Interrupt).await.unwrap();
 
     // Expect a TurnAborted(Interrupted) notification.
-    let msg = wait_for_event(&savfox, |ev| matches!(ev, EventMsg::TurnAborted(_))).await;
+    let msg = wait_for_event(savfox, |ev| matches!(ev, EventMsg::TurnAborted(_))).await;
     let EventMsg::TurnAborted(ev) = msg else {
         unreachable!()
     };
