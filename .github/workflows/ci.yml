@@ -118,7 +118,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025, macos-15]
-    runs-on: ${{ matrix.os }}
+    runs-on: >-
+      ${{ matrix.os == 'macos-15' &&
+          github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
+          vars.MACOS_ARM64_RUNNER || matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
@@ -227,7 +231,11 @@ jobs:
   # Full cross-platform tests are expensive; keep regular CI fast and run these
   # on demand or on the weekly scheduled sweep.
   test-cross-platform:
-    runs-on: ${{ matrix.os }}
+    runs-on: >-
+      ${{ matrix.os == 'macos-latest' &&
+          github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
+          vars.MACOS_ARM64_RUNNER || matrix.os }}
     timeout-minutes: 60
     needs: [web]
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.extended_checks)
