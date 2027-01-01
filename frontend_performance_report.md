@@ -8,10 +8,7 @@
 
 ## 数据查询与推送
 
-- [概览页](crates/gateway-web/src/pages/overview.rs) 的 `uptime_ms`、`tick_interval_ms` 和 `cron_enabled` 仍需核对数据来源。区分无法获取的值与服务未启用的状态。
-- 核对 [用量页](crates/gateway-web/src/pages/usage.rs) 的 `daily_distribution` 数据来源，评估合并 `usage.status` 和 `usage.cost` 的重复会话查询。
 - 核对审批记录的 `ask` 与 `reason`、审批通知的事件名，以及客户端空闲连接的保活需要。
-- 评估将网关消息和查询结果统一为共享类型，包括 [节点和配对模型](crates/gateway-shared/src/nodes.rs)，并在通用查询接口中减少重复反序列化。
 - [全局审批通知](crates/gateway-web/src/components/approvals.rs) 与 [审批页](crates/gateway-web/src/pages/approvals.rs) 都会查询 `exec.approvals.get`。评估按登录凭据共享待审批列表，验证断线重连、审批完成和切换账户后的同步。
 - 评估用完成通知减少 [登录页](crates/gateway-web/src/pages/models/login.rs) 的轮询，保留断线和超时后的状态核对。
 - 在 [日志页](crates/gateway-web/src/pages/logs.rs) 测量大列表的节点数量和滚动耗时。评估按需订阅日志时，验证离页退订、重连去重和缓冲区上限。

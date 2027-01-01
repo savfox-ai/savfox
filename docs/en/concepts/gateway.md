@@ -109,6 +109,17 @@ The gateway embeds a Glory + Sapid WASM single-page application via `rust-embed`
 Assets are served from `web/dist/`, with SPA fallback routing for unmatched GET
 requests.
 
+The overview calls `sessions.list` with `summary_only: true` to receive only
+`total_persistent` and `total_tokens` for sessions the caller can access.
+Omitting this option returns the full list. Scheduler state and job counts
+come from `cron.status`. A dash indicates unavailable data.
+
+Usage Analytics uses one `usage.cost` request per selected period. The list
+includes sessions with nonzero token counts last updated in the past 24 hours,
+7 days, 30 days, or at any time. Token totals include the full lifetime of
+each matching session. The 24 positions in `hourly_distribution` count
+sessions by the UTC hour of their last update. Missing costs appear as a dash.
+
 ## Deployment options
 
 ```bash

@@ -14,7 +14,7 @@ use super::super::utils::{opt_bool, opt_str, opt_u64};
 use crate::cron_service::CronService;
 use crate::log_store;
 use crate::protocol::GatewayMessage;
-use crate::session::{GatewaySessionManager, SessionStore};
+use crate::session::{GatewaySessionManager, SessionEntry, SessionStore};
 use crate::session_bridge::GatewayChannel;
 
 pub(crate) async fn handle_config_schema() -> RpcResult {
@@ -80,55 +80,89 @@ pub(crate) async fn handle_usage_cost(
         // Return per-session entries with token breakdown.
         let sessions = session_store.list().await;
 
-        // Time filtering based on period.
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        let cutoff_ms = match period {
-            "today" => now_ms.saturating_sub(24 * 60 * 60 * 1000),
-            "week" => now_ms.saturating_sub(7 * 24 * 60 * 60 * 1000),
-            "month" => now_ms.saturating_sub(30 * 24 * 60 * 60 * 1000),
-            _ => 0, // "all"
-        };
+        Ok(usage_summary(
+            &sessions,
+            period,
+            crate::json_store::now_ms(),
+        ))
+    }
+}
 
-        let entries: Vec<Value> = sessions
-            .iter()
-            .filter(|s| s.updated_at >= cutoff_ms || cutoff_ms == 0)
-            .filter(|s| s.total_tokens > 0)
-            .map(|s| {
-                json!({
-                    "session_id": s.session_id,
-                    "model": s.model,
-                    "tokens": s.total_tokens,
-                    "input_tokens": s.input_tokens,
-                    "output_tokens": s.output_tokens,
-                    "cost": null,
-                })
-            })
-            .collect();
+fn usage_summary(sessions: &[SessionEntry], period: &str, now_ms: u64) -> Value {
+    const DAY: u64 = 86_400_000;
+    let cutoff = match period {
+        "today" => now_ms.saturating_sub(DAY),
+        "week" => now_ms.saturating_sub(7 * DAY),
+        "month" => now_ms.saturating_sub(30 * DAY),
+        _ => 0,
+    };
+    let mut entries = Vec::new();
+    let mut hourly = [0u64; 24];
+    let (mut total, mut input, mut output) = (0u64, 0u64, 0u64);
+    for session in sessions {
+        if session.updated_at < cutoff || session.total_tokens == 0 {
+            continue;
+        }
+        // Session totals are cumulative. Only the last update has a timestamp.
+        hourly[((session.updated_at % DAY) / 3_600_000) as usize] += 1;
+        total += session.total_tokens;
+        input += session.input_tokens;
+        output += session.output_tokens;
+        entries.push(json!({
+            "session_id": session.session_id,
+            "model": session.model,
+            "tokens": session.total_tokens,
+            "input_tokens": session.input_tokens,
+            "output_tokens": session.output_tokens,
+            "cost": null,
+        }));
+    }
+    json!({
+        "period": period,
+        "total_tokens": total,
+        "prompt_tokens": input,
+        "completion_tokens": output,
+        "total_sessions": entries.len(),
+        "hourly_distribution": hourly,
+        "entries": entries,
+    })
+}
 
-        let total_tokens: u64 = entries
-            .iter()
-            .filter_map(|e| e.get("tokens").and_then(|v| v.as_u64()))
-            .sum();
-        let total_input: u64 = entries
-            .iter()
-            .filter_map(|e| e.get("input_tokens").and_then(|v| v.as_u64()))
-            .sum();
-        let total_output: u64 = entries
-            .iter()
-            .filter_map(|e| e.get("output_tokens").and_then(|v| v.as_u64()))
-            .sum();
-
-        Ok(json!({
-            "period": period,
-            "total_tokens": total_tokens,
-            "prompt_tokens": total_input,
-            "completion_tokens": total_output,
-            "total_sessions": entries.len(),
-            "entries": entries,
-        }))
+#[test]
+fn usage_summary_uses_the_same_sessions_for_totals_hours_and_rows() {
+    let hour = 3_600_000;
+    let now = 40 * 24 * hour;
+    let session = |updated_at| SessionEntry {
+        updated_at,
+        total_tokens: 5,
+        input_tokens: 3,
+        output_tokens: 2,
+        ..SessionEntry::default()
+    };
+    let sessions = [
+        session(now - hour),
+        session(now - 7 * 24 * hour),
+        session(now - 7 * 24 * hour - 1),
+        session(now - 31 * 24 * hour),
+        SessionEntry {
+            updated_at: now,
+            ..SessionEntry::default()
+        },
+    ];
+    for (period, count) in [("today", 1u64), ("week", 2), ("month", 3), ("all", 4)] {
+        let summary = usage_summary(&sessions, period, now);
+        assert_eq!(summary["total_sessions"], count);
+        assert_eq!(summary["entries"].as_array().unwrap().len(), count as usize);
+        assert_eq!(summary["total_tokens"], count * 5);
+        assert_eq!(summary["prompt_tokens"], count * 3);
+        assert_eq!(summary["completion_tokens"], count * 2);
+        let hours = summary["hourly_distribution"].as_array().unwrap();
+        assert_eq!(hours.len(), 24);
+        assert_eq!(hours.iter().filter_map(Value::as_u64).sum::<u64>(), count);
+        if period == "week" {
+            assert_eq!(hours[0], 1);
+            assert_eq!(hours[23], 1);
+        }
     }
 }
 

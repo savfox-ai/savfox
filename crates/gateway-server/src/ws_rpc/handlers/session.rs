@@ -1614,19 +1614,25 @@ pub(crate) async fn handle_chat_abort(
 // ── Sessions ────────────────────────────────────────────────────────────────
 
 pub(crate) async fn handle_sessions_list(
+    summary_only: bool,
     session_mgr: &Arc<GatewaySessionManager>,
     session_store: &Arc<SessionStore>,
     channel: &Arc<GatewayChannel>,
     principal: Option<&str>,
 ) -> RpcResult {
-    let ws_ids = session_mgr.session_ids().await;
-    let persistent = session_store.list().await;
-    let mut sorted_sessions = persistent.clone();
-    sorted_sessions.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
-
-    let mut persistent_keys = Vec::with_capacity(sorted_sessions.len());
+    let mut sorted_sessions = session_store.list().await;
+    if !summary_only {
+        sorted_sessions.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
+    }
+    let capacity = if summary_only {
+        0
+    } else {
+        sorted_sessions.len()
+    };
+    let mut persistent_keys = Vec::with_capacity(capacity);
     let mut total_tokens = 0_u64;
-    let mut entries: Vec<Value> = Vec::with_capacity(sorted_sessions.len());
+    let mut total_persistent = 0_usize;
+    let mut entries: Vec<Value> = Vec::with_capacity(capacity);
     for entry in sorted_sessions {
         if channel
             .claude_runtime
@@ -1636,8 +1642,12 @@ pub(crate) async fn handle_sessions_list(
         {
             continue;
         }
-        persistent_keys.push(entry.session_id.clone());
+        total_persistent += 1;
         total_tokens = total_tokens.saturating_add(entry.total_tokens);
+        if summary_only {
+            continue;
+        }
+        persistent_keys.push(entry.session_id.clone());
         #[cfg(feature = "arkret")]
         let arkret_delivery =
             crate::arkret_delivery::ArkretExecutionBindingStore::new(&channel.config().savfox_home)
@@ -1689,6 +1699,10 @@ pub(crate) async fn handle_sessions_list(
             "agent_id": agent_id,
         }));
     }
+    if summary_only {
+        return Ok(json!({"total_persistent": total_persistent, "total_tokens": total_tokens}));
+    }
+    let ws_ids = session_mgr.session_ids().await;
     Ok(json!({
         "active_connections": ws_ids,
         "persistent_sessions": persistent_keys,
@@ -2757,6 +2771,7 @@ mod tests {
         let core_id = savfox_protocol::SessionId::new().to_string();
         let mut web = store.get_or_create(&web_id).await.expect("web session");
         web.label = Some("Web conversation".to_owned());
+        web.total_tokens = 42;
         web.agent_id = Some("web-agent".to_owned());
         web.core_thread_id = Some(core_id.clone());
         web.remote_thread_id = Some("platform-topic-47".to_owned());
@@ -2779,9 +2794,18 @@ mod tests {
             channel_recovery_supervisors:
                 crate::channel_runtime::recovery::create_channel_recovery_supervisors(),
         }));
-        let response = super::handle_sessions_list(&manager, &store, &channel, Some("list-reader"))
-            .await
-            .expect("current sessions.list");
+        let summary =
+            super::handle_sessions_list(true, &manager, &store, &channel, Some("list-reader"))
+                .await
+                .expect("summary");
+        assert_eq!(
+            summary,
+            serde_json::json!({"total_persistent":2,"total_tokens":42})
+        );
+        let response =
+            super::handle_sessions_list(false, &manager, &store, &channel, Some("list-reader"))
+                .await
+                .expect("current sessions.list");
         assert_eq!(response["total_persistent"], 2);
         let decoded: SessionsResponse =
             serde_json::from_value(response).expect("frontend must consume the real RPC response");

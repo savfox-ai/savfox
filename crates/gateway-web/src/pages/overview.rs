@@ -8,19 +8,39 @@ fn critical_count(report: &Value) -> Option<u64> {
     report.pointer("/summary/critical").and_then(Value::as_u64)
 }
 
+fn scheduler_label(data: &Value) -> Option<&'static str> {
+    data["running"]
+        .as_bool()
+        .map(|running| if running { "Enabled" } else { "Disabled" })
+}
+
+#[test]
+fn unavailable_scheduler_is_distinct_from_disabled() {
+    assert_eq!(scheduler_label(&Value::Null), None);
+    assert_eq!(scheduler_label(&json!({"running":false})), Some("Disabled"));
+    assert_eq!(
+        scheduler_label(&json!({"running":true,"running_jobs":0})),
+        Some("Enabled")
+    );
+}
+
 pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
     let locale = ctx.locale;
     let gateway = query(ctx, "status", Some(json!({"include_security_audit":false})));
     let channels = query(ctx, "channels.status", Some(json!({"probe":false})));
-    let usage = query(ctx, "usage.status", None);
     let models = query(ctx, "models.list", None);
-    let sessions = query(ctx, "sessions.list", None);
+    let sessions = query(ctx, "sessions.list", Some(json!({"summary_only":true})));
     let report = query(ctx, "security.audit", None);
     let cron = query(ctx, "cron.status", None);
     let connected = ctx.connected;
     let model_data = models.value;
     let session_data = sessions.value;
-    let usage_data = usage.value;
+    let session_count = session_data.map(|v| {
+        v["total_persistent"]
+            .as_u64()
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "—".into())
+    });
     let gateway_data = gateway.value;
     let cron_data = cron.value;
     let connection = ctx.scope.bond(move || {
@@ -60,7 +80,7 @@ pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
                     .content(ctx.scope.bond(move || {
                         format!(
                             "{} {}",
-                            array(&model_data.get(), &["models"]).len(),
+                            model_data.with(|v| v["models"].as_array().map_or(0,Vec::len)),
                             ui::translate(locale.get(), "Models")
                         )
                     })),
@@ -70,7 +90,7 @@ pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
                     .content(ctx.scope.bond(move || {
                         format!(
                             "{} {}",
-                            array(&session_data.get(), &["entries"]).len(),
+                            session_count.get(),
                             ui::translate(locale.get(), "Sessions")
                         )
                     })),
@@ -104,15 +124,11 @@ pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
             ),
             hero_stat(
                 locale,
-                "Next Cron",
+                "Cron scheduler",
                 ctx.scope.bond(move || {
-                    let value = cron_data.get();
-                    value
-                        .get("next_run")
-                        .or_else(|| value.get("next_run_at"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("—")
-                        .to_owned()
+                    cron_data.with(|data| scheduler_label(data)
+                        .map(|label| ui::translate(locale.get(), label))
+                        .unwrap_or_else(|| "—".into()))
                 }),
             ),
         )),
@@ -133,11 +149,7 @@ pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
             "Connected clients",
             gateway_data.map(|v| v["connected_clients"].as_u64().unwrap_or(0).to_string()),
         ),
-        stat(
-            locale,
-            "Sessions",
-            session_data.map(|v| v["entries"].as_array().map_or(0, Vec::len).to_string()),
-        ),
+        stat(locale, "Sessions", session_count),
         stat(
             locale,
             "Models",
@@ -146,15 +158,21 @@ pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
         stat(
             locale,
             "Total tokens",
-            usage_data.map(|v| v["total_tokens"].as_u64().unwrap_or(0).to_string()),
+            session_data.map(|v| {
+                v["total_tokens"]
+                    .as_u64()
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "—".into())
+            }),
         ),
         stat(
             locale,
-            "Total cost",
-            usage_data.map(|v| {
-                v["total_cost"]
-                    .as_f64()
-                    .map(|cost| format!("${cost:.4}"))
+            "Channels",
+            channels.value.map(|data| {
+                data.get("instances")
+                    .or_else(|| data.get("channels"))
+                    .and_then(Value::as_object)
+                    .map(|items| items.len().to_string())
                     .unwrap_or_else(|| "—".into())
             }),
         ),
@@ -178,46 +196,27 @@ pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
             )),
         )],
     );
-    let system_stats = row().class("ov-system-grid").fill((
-        stat(
-            locale,
-            "Uptime",
-            gateway_data.map(|v| {
-                v["uptime_ms"]
-                    .as_u64()
-                    .map(|ms| format!("{}m", ms / 60000))
-                    .unwrap_or_else(|| "—".into())
-            }),
-        ),
-        stat(
-            locale,
-            "Tick interval",
-            gateway_data.map(|v| {
-                v["tick_interval_ms"]
-                    .as_u64()
-                    .map(|ms| format!("{ms}ms"))
-                    .unwrap_or_else(|| "—".into())
-            }),
-        ),
-        stat(
-            locale,
-            "Cron jobs",
-            ctx.scope.bond(move || {
-                ui::translate(
-                    locale.get(),
-                    if gateway_data.get()["cron_enabled"]
-                        .as_bool()
-                        .or_else(|| cron_data.get()["running"].as_bool())
-                        .unwrap_or(false)
-                    {
-                        "Enabled"
-                    } else {
-                        "Disabled"
-                    },
-                )
-            }),
-        ),
-    ));
+    let system_stats = row().class("ov-system-grid").fill(
+        [
+            ("Cron jobs", "job_count"),
+            ("Enabled jobs", "enabled_jobs"),
+            ("Running jobs", "running_jobs"),
+        ]
+        .map(|(label, key)| {
+            stat(
+                locale,
+                label,
+                cron_data.map(move |data| {
+                    data[key]
+                        .as_u64()
+                        .map(|count| count.to_string())
+                        .unwrap_or_else(|| "—".into())
+                }),
+            )
+        })
+        .into_iter()
+        .collect::<Vec<_>>(),
+    );
     let channel_data = channels.value;
     let channel_rows = ctx.scope.bond(move || {
         let value = channel_data.get();
@@ -293,7 +292,6 @@ pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
     let refresh_resources = [
         gateway.clone(),
         channels.clone(),
-        usage.clone(),
         models.clone(),
         sessions.clone(),
         report.clone(),
@@ -359,6 +357,8 @@ pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
                     nav(ctx, "Connect provider", "/models/connect-provider"),
                 )),
                 status(ctx, &gateway),
+                status(ctx, &sessions),
+                status(ctx, &cron),
                 connection_card,
                 stats,
                 system_stats,

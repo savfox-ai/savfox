@@ -192,6 +192,7 @@ pub(crate) async fn dispatch_rpc(
 
         // ── Sessions ────────────────────────────────────────────────────
         "sessions.list" => Box::pin(handle_sessions_list(
+            utils::opt_bool(&params, "summary_only", false),
             session_mgr,
             session_store,
             channel,
