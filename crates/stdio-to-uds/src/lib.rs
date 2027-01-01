@@ -81,7 +81,7 @@ fn forward_input(
         match nix::unistd::read(&stdin, &mut buffer) {
             Ok(0) => return shutdown_write(stream),
             Ok(count) => stream.write_all(&buffer[..count])?,
-            Err(Errno::EINTR) => continue,
+            Err(Errno::EINTR) => {}
             Err(error) => return Err(error.into()),
         }
     }

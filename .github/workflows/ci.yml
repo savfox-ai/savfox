@@ -177,7 +177,7 @@ jobs:
           cache-on-failure: true
       - name: Install Linux desktop dependencies for all-feature Clippy
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev
-      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --all-features --keep-going -- -D warnings
 
   # ─── Tests ─────────────────────────────────────────────────────────
   test:
