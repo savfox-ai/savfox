@@ -5253,10 +5253,7 @@ impl ChatScreen {
                 }
                 #[cfg(not(target_os = "windows"))]
                 {
-                    Self::approval_preset_actions(
-                        preset.policy.approval,
-                        preset.policy.sandbox.clone(),
-                    )
+                    Self::approval_preset_actions(preset.policy.approval, preset.policy.sandbox)
                 }
             } else {
                 Self::approval_preset_actions(preset.policy.approval, preset.policy.sandbox)
