@@ -1,4 +1,4 @@
-//! Test the actual supervisor against a disposable gateway. No real user settings or SCM.
+//! Test the actual supervisor against a disposable server. No real user settings or SCM.
 #![cfg(all(windows, debug_assertions, feature = "desktop"))]
 
 use std::fs;
@@ -12,7 +12,7 @@ use std::{env,fs,io::Read,path::PathBuf};
 fn main() {
     let dir=PathBuf::from(env::var_os("SAVFOX_DESKTOP_TEST_DIR").unwrap());
     let port=env::var("SAVFOX_DESKTOP_PORT").unwrap();
-    assert_eq!(env::args().nth(3).unwrap(),"127.0.0.1");
+    assert_eq!(env::args().nth(2).unwrap(),"127.0.0.1");
     let _listener=std::net::TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
     println!("savfox-ready {port}");
     if fs::File::create_new(dir.join("first")).is_ok(){
@@ -39,11 +39,11 @@ fn background_lock_recovery_and_graceful_stop() -> Result<()> {
     let dir = tmp.path();
     let app = dir.join("savfox-desktop.exe");
     fs::copy(env!("CARGO_BIN_EXE_savfox-desktop"), &app)?;
-    fs::write(dir.join("gateway.rs"), FIXTURE)?;
+    fs::write(dir.join("server.rs"), FIXTURE)?;
     ensure!(
         Command::new("rustc")
             .current_dir(dir)
-            .args(["gateway.rs", "-o", "savfox-gateway.exe"])
+            .args(["server.rs", "-o", "savfox-server.exe"])
             .status()?
             .success()
     );

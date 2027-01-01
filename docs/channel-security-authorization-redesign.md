@@ -28,9 +28,9 @@
 
 ### 2.1 Agent 权限在 Channel 主路径中未生效
 
-`crates/gateway-server/src/channel_runtime/runtime.rs` 能解析 `routed_agent`，但后续主要把它作为模型名传入 `invoke_agent_text_in_session_with_approval`。Channel Session Bridge 在 `crates/gateway-server/src/session_bridge/invocation.rs` 中直接克隆全局 `Config`，再启动、恢复或分叉 Session。
+`crates/server/src/channel_runtime/runtime.rs` 能解析 `routed_agent`，但后续主要把它作为模型名传入 `invoke_agent_text_in_session_with_approval`。Channel Session Bridge 在 `crates/server/src/session_bridge/invocation.rs` 中直接克隆全局 `Config`，再启动、恢复或分叉 Session。
 
-与之相对，`crates/gateway-server/src/ws_rpc/handlers/session.rs` 会调用 `apply_agent_permission_policy_to_config`。该函数目前位于 `crates/gateway-server/src/ws_rpc/handlers/agent.rs`，只被 WS Session 路径复用。
+与之相对，`crates/server/src/ws_rpc/handlers/session.rs` 会调用 `apply_agent_permission_policy_to_config`。该函数目前位于 `crates/server/src/ws_rpc/handlers/agent.rs`，只被 WS Session 路径复用。
 
 结果是同一个 Agent 从 Web/WS 与从 Telegram、Discord、Slack 等 Channel 进入时，可能获得不同的 sandbox、approval 和 tool access 行为。
 
@@ -52,8 +52,8 @@ Core 实际已经支持 `ApprovedForSession` 和 `ApprovedExecpolicyAmendment`�
 当前至少存在：
 
 - Core EventMsg 驱动的 Session 内审批。
-- `crates/gateway-server/src/exec_approval.rs` 的持久化 pending/resolved、nonce 和 REST/WS 审批。
-- `crates/gateway-server/src/approval_policy_store.rs` 的 `auto/manual/deny` 与 node rules。
+- `crates/server/src/exec_approval.rs` 的持久化 pending/resolved、nonce 和 REST/WS 审批。
+- `crates/server/src/approval_policy_store.rs` 的 `auto/manual/deny` 与 node rules。
 
 它们并未形成同一个请求生命周期。Channel 当前消费第一条，Gateway 管理接口主要消费后两条，容易出现展示、解析、超时、审计和真实执行状态不一致。
 
@@ -157,7 +157,7 @@ flowchart LR
 新增 Gateway 共享模块，例如：
 
 ```text
-crates/gateway-server/src/security/
+crates/server/src/security/
   mod.rs
   policy_resolver.rs
   approval_coordinator.rs
@@ -420,12 +420,12 @@ grant 具有明确 TTL，Gateway 重启后默认不恢复；需要持久行为�
 Gateway 默认入口配置例如：
 
 ```toml
-[gateway.channel_security]
+[server.channel_security]
 default_interactive_mode = "interactive"
 default_non_interactive_mode = "unattended"
 approval_timeout_secs = 180
 
-[gateway.channel_security.windows]
+[server.channel_security.windows]
 require_enforcement_for_unattended = true
 ```
 
@@ -504,13 +504,13 @@ Agent 页面保存必须直接使用 `crates/common/src/permission_presets.rs` �
 
 | 位置 | 计划变更 | 阶段 |
 | --- | --- | --- |
-| `crates/gateway-shared/src/agents.rs` 或新 `security.rs` | ExecutionMode、客户端能力和可序列化配置 | P0 |
-| `crates/gateway-server/src/security/*` | 共享策略解析、fingerprint、审批协调和审计 | P0/P2 |
-| `crates/gateway-server/src/channel_runtime/runtime.rs` | 路由 Agent 后解析安全上下文 | P0 |
-| `crates/gateway-server/src/session_bridge/invocation.rs` | 带安全上下文启动/恢复/分叉，非交互立即拒绝 | P0 |
-| `crates/gateway-server/src/ws_rpc/handlers/agent.rs` | 移除 handler 私有的策略应用实现，调用共享模块 | P0 |
-| `crates/gateway-server/src/exec_approval.rs` | 迁入统一 coordinator，保留 nonce/防重放能力 | P2 |
-| `crates/gateway-server/src/approval_policy_store.rs` | 只读迁移并停止作为独立规则源 | P2 |
+| `crates/server-protocol/src/agents.rs` 或新 `security.rs` | ExecutionMode、客户端能力和可序列化配置 | P0 |
+| `crates/server/src/security/*` | 共享策略解析、fingerprint、审批协调和审计 | P0/P2 |
+| `crates/server/src/channel_runtime/runtime.rs` | 路由 Agent 后解析安全上下文 | P0 |
+| `crates/server/src/session_bridge/invocation.rs` | 带安全上下文启动/恢复/分叉，非交互立即拒绝 | P0 |
+| `crates/server/src/ws_rpc/handlers/agent.rs` | 移除 handler 私有的策略应用实现，调用共享模块 | P0 |
+| `crates/server/src/exec_approval.rs` | 迁入统一 coordinator，保留 nonce/防重放能力 | P2 |
+| `crates/server/src/approval_policy_store.rs` | 只读迁移并停止作为独立规则源 | P2 |
 | `crates/common/src/permission_presets.rs` | 成为预设唯一来源，增加组合预设元数据 | P0 |
 | `crates/gateway-dioxus/src/pages/agents.rs` | 使用共享预设并展示实际 enforcement | P0/P1 |
 | `crates/core` / `crates/protocol` | P0 复用现有 ReviewDecision；P3 再引入 Profile、RequestPermissions、Granular | P0/P3 |
@@ -596,11 +596,11 @@ P4 的持久规则仍编译或写入 Core execpolicy，不能形成新规则引�
 ### 12.3 建议验证命令
 
 ```bash
-cargo test -p savfox-gateway-server
+cargo test -p savfox-server
 cargo test -p savfox-core approvals
 cargo test -p savfox-app-server-protocol
 cargo test -p savfox-windows-sandbox
-cargo clippy -p savfox-gateway-server -p savfox-core --all-targets -- -D warnings
+cargo clippy -p savfox-server -p savfox-core --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
@@ -704,7 +704,7 @@ RequestPermissions/Guardian/domain grant 等尚未闭环的配置。
 
 - `cargo check` 联合验证 Gateway Server、Gateway Dioxus、Core、
   App Server Protocol 和 Channels：通过。
-- `cargo test -p savfox-gateway-server`：完整包通过（395 个库测试及全部非忽略
+- `cargo test -p savfox-server`：完整包通过（395 个库测试及全部非忽略
   integration/doc test）。
 - Core 定向验证：execpolicy 36 个库测试及 1 个集成测试、Windows safe-command
   11 个测试、Granular patch 边界与 Git safelist 回归均通过。

@@ -51,4 +51,4 @@ EXPOSE 18881
 HEALTHCHECK --interval=5s --timeout=3s --start-period=8s --retries=5 \
     CMD curl -sf http://localhost:18881/health || exit 1
 
-CMD ["savfox", "gateway", "--host", "0.0.0.0", "--port", "18881", "--token", "e2e-test-token-00000000"]
+CMD ["savfox", "server", "--host", "0.0.0.0", "--port", "18881", "--token", "e2e-test-token-00000000"]

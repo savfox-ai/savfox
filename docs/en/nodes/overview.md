@@ -52,7 +52,7 @@ Nodes register via the pairing flow:
 ### List Connected Nodes
 
 ```bash
-savfox gateway devices
+savfox server devices
 ```
 
 ### Via WS-RPC

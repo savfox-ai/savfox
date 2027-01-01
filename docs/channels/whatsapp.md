@@ -22,7 +22,7 @@ WhatsApp.
 ## Step 2: Configure the gateway
 
 ```toml
-[gateway.channels.whatsapp]
+[server.channels.whatsapp]
 enabled = true
 phone_number_id = "YOUR_PHONE_NUMBER_ID"
 access_token = "YOUR_PERMANENT_ACCESS_TOKEN"

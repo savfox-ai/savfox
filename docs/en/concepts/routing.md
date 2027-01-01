@@ -308,7 +308,7 @@ When the agent wants to execute a command that requires approval:
 3. The user approves or denies.
 4. The resolution is routed back to the agent, which proceeds or aborts.
 
-Approvals can also be managed via `savfox gateway approvals` from the CLI.
+Approvals can also be managed via `savfox server approvals` from the CLI.
 
 ## Multi-Channel Sessions
 

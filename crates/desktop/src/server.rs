@@ -1,15 +1,19 @@
 //! The background process owns the Gateway pipe. Desktop only owns a controller.
 use crate::data_dir;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::fs;
+use std::path::Path;
+
+pub(crate) use manager::spawn_user;
+#[cfg(windows)]
+use manager::windows;
+use savfox_server_manager::{
+    self as manager, Machine, Settings, machine, machine_dir, occupied, write_json,
+};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-#[cfg(windows)]
-mod windows;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -26,7 +30,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            port: 18881,
+            port: manager::DEFAULT_PORT,
             auto: true,
             keep: true,
             recover: true,
@@ -66,233 +70,14 @@ impl Preferences {
     }
 }
 
-fn write_json(dir: &Path, name: &str, value: &impl Serialize) -> Result<()> {
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer(&mut tmp, value)?;
-    tmp.persist(dir.join(name))?;
-    Ok(())
-}
-
-struct Gateway(Child, std::sync::mpsc::Receiver<()>);
-
-impl Drop for Gateway {
-    fn drop(&mut self) {
-        drop(self.0.stdin.take());
-        for _ in 0..40 {
-            if matches!(self.0.try_wait(), Ok(Some(_))) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn launch(p: &Preferences, dir: &Path, system: bool) -> Result<Gateway> {
-    let port = p.port;
-    let binary = std::env::current_exe()?
-        .with_file_name(format!("savfox-gateway{}", std::env::consts::EXE_SUFFIX));
-    let mut cmd = Command::new(binary);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    if system {
-        cmd.current_dir(dir.join("home"))
-            .env("SAVFOX_HOME", dir.join("home"))
-            .env(
-                "SAVFOX_GATEWAY_TOKEN",
-                fs::read_to_string(dir.join("token"))?.trim(),
-            );
-    }
-    let log = dir.join("server.log");
-    if log.metadata().is_ok_and(|m| m.len() > 4_000_000) {
-        if system {
-            File::create(&log)?;
-        } else {
-            let _ = fs::rename(&log, dir.join("previous.log"));
-        }
-    }
-    let mut child = cmd
-        .args([
-            "gateway",
-            "--host",
-            if p.lan { "0.0.0.0" } else { "127.0.0.1" },
-            "--port",
-            &port.to_string(),
-        ])
-        .stderr(File::options().append(true).create(true).open(log)?)
-        .env("SAVFOX_DESKTOP_PORT", port.to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .context("Cannot start the bundled savfox-gateway")?;
-    let stdout = child.stdout.take().context("Gateway readiness pipe")?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        use std::io::{BufRead, BufReader};
-        let ready = format!("savfox-ready {port}");
-        for line in BufReader::new(stdout)
-            .lines()
-            .map_while(std::result::Result::ok)
-        {
-            if line == ready {
-                let _ = tx.send(());
-            }
-        }
-    });
-    Ok(Gateway(child, rx))
-}
-
-fn lock(dir: &Path) -> Result<Option<File>> {
-    let f = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("server.lock"))?;
-    match f.try_lock() {
-        Ok(()) => Ok(Some(f)),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct Owner {
-    exe: PathBuf,
-    id: Uuid,
-}
-
-fn owner(dir: &Path) -> Result<Option<Owner>> {
-    if lock(dir)?.is_some() {
-        return Ok(None);
-    }
-    Ok(Some(serde_json::from_slice(&fs::read(
-        dir.join("owner.json"),
-    )?)?))
-}
-
-fn occupied(port: u16) -> bool {
-    std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(200))
-        .is_ok()
-}
-
 pub(super) fn background() -> Result<()> {
-    let dir = data_dir();
-    fs::create_dir_all(&dir)?;
-    let Some(_lock) = lock(&dir)? else {
-        return Ok(());
-    };
-    let id = Uuid::new_v4();
-    write_json(
-        &dir,
-        "owner.json",
-        &Owner {
-            exe: std::env::current_exe()?,
-            id,
-        },
-    )?;
-    let stop = dir.join(format!("stop-{id}"));
-    let result = supervise(&dir, false, || stop.exists(), || Ok(()));
-    let _ = fs::remove_file(stop);
-    let _ = fs::remove_file(dir.join("owner.json"));
-    result
+    manager::background(&data_dir())
 }
-
-fn supervise(
-    dir: &Path,
-    system: bool,
-    stop: impl Fn() -> bool,
-    ready: impl Fn() -> Result<()>,
-) -> Result<()> {
-    let p = Preferences::load(dir)?;
-    let mut failures = 0;
-    let mut announced = false;
-    loop {
-        if stop() {
-            return Ok(());
-        }
-        ensure!(!occupied(p.port), "Gateway port already in use");
-        let mut gateway = launch(&p, dir, system)?;
-        let started = Instant::now();
-        let mut running = false;
-        loop {
-            if stop() {
-                return Ok(());
-            }
-            if gateway.0.try_wait()?.is_some() {
-                break;
-            }
-            if !running && gateway.1.try_recv().is_ok() {
-                running = true;
-                if !announced {
-                    ready()?;
-                    announced = true;
-                }
-            }
-            if !running && started.elapsed() > Duration::from_secs(60) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(150));
-        }
-        drop(gateway);
-        if started.elapsed() > Duration::from_secs(120) {
-            failures = 0;
-        }
-        ensure!(announced && p.recover && failures < 4, "Gateway exited");
-        for _ in 0..(10 << failures) {
-            if stop() {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        failures += 1;
-    }
-}
-
-/// Only the supervisor for this executable may be stopped. No PID-based kill.
 pub(crate) fn stop_user(exe: &Path) -> Result<bool> {
-    let dir = data_dir();
-    let Some(o) = owner(&dir)? else {
-        return Ok(false);
-    };
-    if dunce::simplified(&o.exe) != dunce::simplified(exe) {
-        return Ok(false);
-    }
-    fs::write(dir.join(format!("stop-{}", o.id)), [])?;
-    for _ in 0..100 {
-        if lock(&dir)?.is_some() {
-            return Ok(true);
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    bail!("Timed out stopping background server")
+    manager::stop_user(&data_dir(), exe)
 }
-
-pub(crate) fn spawn_user() -> Result<()> {
-    let mut cmd = Command::new(std::env::current_exe()?);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000200);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-    let mut child = cmd
-        .arg("--background")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+fn owned() -> Result<bool> {
+    manager::owned(&data_dir())
 }
 
 fn matches_proof(token: &str, nonce: &str, proof: &[u8]) -> bool {
@@ -337,16 +122,12 @@ fn probe(origin: &str, system: bool) -> Result<Option<String>> {
     };
     Ok([
         fs::read_to_string(token_file).ok(),
-        std::env::var("SAVFOX_GATEWAY_TOKEN").ok(),
+        std::env::var("SAVFOX_SERVER_TOKEN").ok(),
     ]
     .into_iter()
     .flatten()
     .map(|s| s.trim().to_owned())
     .find(|s| matches_proof(s, &nonce, &proof)))
-}
-
-fn machine_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default()).join("SavfoxGateway")
 }
 
 #[cfg(windows)]
@@ -378,23 +159,16 @@ pub(super) enum Screen {
     Workspace(String, Option<String>),
 }
 
-#[derive(Default)]
-struct Machine {
-    installed: bool,
-    running: bool,
-    eligible: bool,
-}
-
-fn machine() -> Result<Machine> {
-    #[cfg(windows)]
-    return windows::status();
-    #[cfg(not(windows))]
-    Ok(Machine::default())
-}
-
 fn manage(action: &str, p: &Preferences) -> Result<()> {
     #[cfg(windows)]
-    return windows::manage(action, p);
+    return windows::manage(
+        action,
+        &Settings {
+            port: p.port,
+            lan: p.lan,
+            recover: p.recover,
+        },
+    );
     #[cfg(not(windows))]
     bail!("Windows only: {action} on {}", p.port)
 }
@@ -402,17 +176,12 @@ fn manage(action: &str, p: &Preferences) -> Result<()> {
 fn prefs(m: &Machine) -> Result<Preferences> {
     let mut p = Preferences::load(&data_dir())?;
     if m.installed {
-        let system = Preferences::load(&machine_dir())?;
+        let system = Settings::load(&machine_dir())?;
         p.port = system.port;
         p.lan = system.lan;
         p.recover = system.recover;
     }
     Ok(p)
-}
-
-fn owned() -> Result<bool> {
-    let exe = std::env::current_exe()?;
-    Ok(owner(&data_dir())?.is_some_and(|o| dunce::simplified(&o.exe) == dunce::simplified(&exe)))
 }
 
 fn panel(error: String) -> Result<Screen> {

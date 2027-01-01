@@ -7,12 +7,12 @@
 # Scale:    fly scale count 1 --region iad -c deploy/fly.toml
 #
 # Required secrets (set via `fly secrets set`):
-#   SAVFOX_GATEWAY_TOKEN   -- authentication token for WS/HTTP clients
+#   SAVFOX_SERVER_TOKEN   -- authentication token for WS/HTTP clients
 #   OPENAI_API_KEY         -- (optional) OpenAI provider key
 #   ANTHROPIC_API_KEY      -- (optional) Anthropic provider key
 # ---------------------------------------------------------------------------
 
-app = "savfox-gateway"
+app = "savfox-server"
 primary_region = "iad"
 
 [build]
@@ -23,7 +23,7 @@ primary_region = "iad"
   SAVFOX_HOME = "/data"
 
 [processes]
-  app = "savfox gateway --host 0.0.0.0 --port 18881"
+  app = "savfox server --host 0.0.0.0 --port 18881"
 
 [http_service]
   internal_port = 18881

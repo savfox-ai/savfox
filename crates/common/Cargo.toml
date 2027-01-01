@@ -15,7 +15,6 @@ icu_provider = { workspace = true, optional = true, features = ["sync"] }
 sys-locale = { workspace = true, optional = true }
 clap = { workspace = true, features = ["derive", "wrap_help"], optional = true }
 savfox-core = { workspace = true, optional = true }
-savfox-gateway-shared = { workspace = true, optional = true }
 savfox-local-models = { workspace = true, optional = true }
 savfox-protocol = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
@@ -30,7 +29,8 @@ cli = ["dep:clap", "dep:savfox-protocol", "dep:icu_decimal", "dep:icu_locale_cor
 elapsed = []
 sandbox_summary = ["dep:savfox-protocol"]
 config-summary = ["dep:savfox-core", "sandbox_summary"]
-permission-presets = ["dep:savfox-protocol", "dep:savfox-gateway-shared"]
+agent-boundary = ["dep:serde"]
+permission-presets = ["dep:savfox-protocol", "agent-boundary"]
 local-models = ["dep:savfox-core", "dep:savfox-local-models"]
 
 [dev-dependencies]

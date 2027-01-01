@@ -1,6 +1,8 @@
 # Savfox Desktop
 
-On Windows, run the desktop setup program for a per-user or all-users installation. For portable installations, extract the desktop archive into a writable folder. Keep `savfox-desktop` and `savfox-gateway` together, then run `savfox-desktop` (both names end in `.exe` on Windows). Windows x64 uses WebView2. macOS supports Intel and Apple silicon. Linux x64 requires GTK 3 and WebKitGTK 4.1.
+On Windows, run the desktop setup program for a per-user or all-users installation. For portable installations, extract the desktop archive into a writable folder. Keep `savfox-desktop` and `savfox-server` together, then run `savfox-desktop` (both names end in `.exe` on Windows). Windows x64 uses WebView2. macOS supports Intel and Apple silicon. Linux x64 requires GTK 3 and WebKitGTK 4.1.
+
+Browsers and Desktop share `savfox-ui`. Desktop uses `savfox-server-manager` for process control and owns the update transaction. Standalone and Desktop distributions use the same `savfox-server` executable name. The Windows service ID is `SavfoxServer`.
 
 ## Connections and background operation
 
@@ -12,7 +14,7 @@ Desktop checks `127.0.0.1:18881` first. It connects to an existing gateway or la
 
 ### Windows service
 
-Install for all users in the default `Program Files\Savfox Desktop` folder. Stop the user process, disable sign-in startup and save. Select **Install and start** and approve elevation. Windows starts `SavfoxGateway` at boot under a dedicated virtual service account. Its configuration and sessions live in `%ProgramData%\SavfoxGateway\home`. Configure model credentials separately. Removing the service preserves its data. To change its port, network binding or recovery policy, remove the service, save the new settings and reinstall it.
+Install for all users in the default `Program Files\Savfox Desktop` folder. Stop the user process, disable sign-in startup and save. Select **Install and start** and approve elevation. Windows starts `SavfoxServer` at boot under a dedicated virtual service account. Its configuration and sessions live in `%ProgramData%\SavfoxServer\home`. Configure model credentials separately. Removing the service preserves its data. To change its port, network binding or recovery policy, remove the service, save the new settings and reinstall it.
 
 ## Updates
 

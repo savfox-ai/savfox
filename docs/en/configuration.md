@@ -73,18 +73,18 @@ Examples:
 
 ```toml
 model = "${SAVFOX_MODEL:-gpt-4o}"
-gateway_token = "${SAVFOX_GATEWAY_TOKEN:?SAVFOX_GATEWAY_TOKEN is required}"
+gateway_token = "${SAVFOX_SERVER_TOKEN:?SAVFOX_SERVER_TOKEN is required}"
 ```
 
 ```yaml
 model: ${SAVFOX_MODEL:-gpt-4o}
-gateway_token: ${SAVFOX_GATEWAY_TOKEN:?SAVFOX_GATEWAY_TOKEN is required}
+gateway_token: ${SAVFOX_SERVER_TOKEN:?SAVFOX_SERVER_TOKEN is required}
 ```
 
 Supported variables:
 
 - Any environment variable available to the running Savfox process is supported.
-- Common examples in config files: `SAVFOX_MODEL`, `SAVFOX_GATEWAY_TOKEN`, `SAVFOX_HOME`, `PATH`, `HOME`/`USERPROFILE`.
+- Common examples in config files: `SAVFOX_MODEL`, `SAVFOX_SERVER_TOKEN`, `SAVFOX_HOME`, `PATH`, `HOME`/`USERPROFILE`.
 
 ## Config Sections
 
@@ -126,7 +126,7 @@ mode = "workspace-write"   # "read-only", "workspace-write", "full-access"
 ### Gateway Server
 
 ```toml
-[gateway]
+[server]
 port = 18881
 host = "127.0.0.1"
 token = "my-secret-token"  # omit for auto-generated
@@ -135,15 +135,15 @@ token = "my-secret-token"  # omit for auto-generated
 ### Chat Bridges
 
 ```toml
-[gateway.bridges.discord]
+[server.bridges.discord]
 enabled = true
 bot_token = "..."
 
-[gateway.bridges.telegram]
+[server.bridges.telegram]
 enabled = true
 bot_token = "..."
 
-[gateway.bridges.slack]
+[server.bridges.slack]
 enabled = true
 bot_token = "..."
 signing_secret = "..."
@@ -192,7 +192,7 @@ Override any config value from the command line with `-c`:
 ```bash
 savfox -c model.model=gpt-4o exec "Hello"
 savfox -c sandbox.mode=read-only exec "Read this file"
-savfox -c gateway.port=9090 gateway
+savfox -c server.port=9090 server
 ```
 
 Multiple overrides can be stacked:

@@ -61,7 +61,7 @@ Any model available through the OpenAI API can be used. Common choices:
 | `o3-mini` | Reasoning tasks with lower cost |
 | `o3` | Maximum reasoning capability |
 
-The full list depends on your API plan. Check with `savfox gateway models` or the OpenAI dashboard.
+The full list depends on your API plan. Check with `savfox server models` or the OpenAI dashboard.
 
 ## Base URL Override
 

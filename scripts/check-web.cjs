@@ -41,7 +41,7 @@ const terminalAppend = text => terminalEntries.push({ sequence: terminalEntries.
 const redactedChannelSecret = '__SAVFOX_CHANNEL_SECRET_REDACTED__';
 const channel = { id: 'discord-test', kind: 'discord', name: 'Browser Discord', enabled: true, config: { bot_token: redactedChannelSecret, mode: 'stream' } };
 let channelRunning = true;
-let fixtureConfig = { model: { provider: 'openai', slug: 'test-model' }, gateway: { port: 18881 }, model_context_window: 32000 };
+let fixtureConfig = { model: { provider: 'openai', slug: 'test-model' }, server: { port: 18881 }, model_context_window: 32000 };
 let configVersion = 1;
 let fixtureClients = [{session_id:'fixture-client-session',name:'Fixture client',connected_at:'2026-11-01T00:00:00Z',is_current:false}];
 let voiceSettings = { enabled: false, keyword: "hey savfox" };
@@ -116,7 +116,7 @@ function fixture(method, params) {
     case 'config.get': return { config: structuredClone(fixtureConfig), revision: String(configVersion), removed_fields: [] };
     case 'config.set': { assert.equal(params.revision,String(configVersion)); fixtureConfig=structuredClone(params.config); configVersion++; return {status:'saved',config:structuredClone(fixtureConfig),revision:String(configVersion),restart_required:true}; }
     case 'config.export': return {content:JSON.stringify(fixtureConfig),redacted:true};
-    case 'config.schema': return { schema: { type: 'object', properties: { gateway: { type: 'object', properties: { port: { type: 'integer' }, response_footer:{type:'object',properties:{enabled:{type:'boolean',default:true}}}, rate_limit:{type:'object',properties:{max_requests:{type:'integer'}}} } }, model_context_window:{type:'integer'},check_for_update_on_startup:{anyOf:[{type:'boolean'},{type:'null'}]},mcp_servers:{type:'object',additionalProperties:{type:'object'}},model:{type:'object'} } } };
+    case 'config.schema': return { schema: { type: 'object', properties: { server: { type: 'object', properties: { port: { type: 'integer' }, response_footer:{type:'object',properties:{enabled:{type:'boolean',default:true}}}, rate_limit:{type:'object',properties:{max_requests:{type:'integer'}}} } }, model_context_window:{type:'integer'},check_for_update_on_startup:{anyOf:[{type:'boolean'},{type:'null'}]},mcp_servers:{type:'object',additionalProperties:{type:'object'}},model:{type:'object'} } } };
     case 'cron.list': return { jobs: [] };
     case 'cron.status': return { enabled: true };
     case 'cron.runs': return { runs: [] };
@@ -419,7 +419,7 @@ const server = http.createServer((request, response) => {
       assert.deepEqual(await refreshAll.boundingBox(), before, 'Hover must not move or resize the primary button');
     }
     report.checks.push('primary button hover retains identical geometry in both themes');
-    for (const route of ['/agents', '/agents/new', '/agents/browser-agent', '/agents/browser-agent/files', '/agents/browser-agent/tools', '/agents/browser-agent/skills', '/models', '/models/connect-provider', '/channels', '/channels/add', '/channels/edit/discord-test', '/channels/health/discord-test', '/channels/arkret', '/channels/whatsapp', '/channels/matrix', '/cron', '/cron/new', '/config', '/config/gateway', '/config/execution', '/config/context', '/config/advanced', '/devices/connections', '/logs', '/usage', '/approvals', '/devices', '/devices/nodes/browser-node', '/config/diagnostics', '/skills', '/speech', '/speech/wake', '/devices/pair', '/config/interface', '/sessions?session_id=browser-session']) {
+    for (const route of ['/agents', '/agents/new', '/agents/browser-agent', '/agents/browser-agent/files', '/agents/browser-agent/tools', '/agents/browser-agent/skills', '/models', '/models/connect-provider', '/channels', '/channels/add', '/channels/edit/discord-test', '/channels/health/discord-test', '/channels/arkret', '/channels/whatsapp', '/channels/matrix', '/cron', '/cron/new', '/config', '/config/server', '/config/execution', '/config/context', '/config/advanced', '/devices/connections', '/logs', '/usage', '/approvals', '/devices', '/devices/nodes/browser-node', '/config/diagnostics', '/skills', '/speech', '/speech/wake', '/devices/pair', '/config/interface', '/sessions?session_id=browser-session']) {
       await page.goto(base + route);
       await page.locator('.top-header__health--ok').waitFor();
       await page.locator('.page-title').first().waitFor();
@@ -449,7 +449,7 @@ const server = http.createServer((request, response) => {
     await browserSave.waitFor();
     const themeChoice=page.getByRole('combobox',{name:'Theme',exact:true});
     await themeChoice.click(); await page.getByRole('option',{name:'Light',exact:true}).click();
-    await page.getByRole('button',{name:'Gateway and security',exact:true}).click();
+    await page.getByRole('button',{name:'Server and security',exact:true}).click();
     const browserUrl=page.getByLabel('Gateway WebSocket URL (empty uses this host)',{exact:true});
     await browserUrl.fill('https://invalid.example');
     await page.getByText('Gateway URL must start with ws:// or wss://',{exact:true}).waitFor();
@@ -488,14 +488,14 @@ const server = http.createServer((request, response) => {
     assert.equal(await page.locator('html').getAttribute('lang'),'en');
     assert.equal(await page.title(),'Savfox - Your AI assistant');
     // Restore this-host connection before reloading; the test gateway is deliberately local.
-    await page.getByRole('button',{name:'Gateway and security',exact:true}).click();
+    await page.getByRole('button',{name:'Server and security',exact:true}).click();
     await browserUrl.fill(''); await browserSave.click();
     await page.getByText('Browser settings saved. Reload the page to connect to the new gateway.',{exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>localStorage.getItem('savfox_gateway_url')),'');
     await page.reload();
     await page.getByRole('button',{name:'Interface and notifications',exact:true}).click();
     assert((await themeChoice.innerText()).includes('Light'),'Saved browser theme must survive reload');
-    await page.getByRole('button',{name:'Gateway and security',exact:true}).click();
+    await page.getByRole('button',{name:'Server and security',exact:true}).click();
     await page.getByLabel('Search configuration fields',{exact:true}).fill('Desktop notifications');
     await page.getByRole('checkbox',{name:'Desktop notifications',exact:true}).waitFor();
     await page.getByLabel('Search configuration fields',{exact:true}).fill('');
@@ -505,11 +505,11 @@ const server = http.createServer((request, response) => {
     await themeChoice.waitFor();
     assert.equal(await saveConfiguration.isDisabled(),true);
     await themeChoice.click(); await page.getByRole('option',{name:'Dark',exact:true}).click();
-    await page.getByRole('button',{name:'Gateway and security',exact:true}).click();
+    await page.getByRole('button',{name:'Server and security',exact:true}).click();
     assert.equal(await page.getByRole('button',{name:'All settings',exact:true}).count(),0);
     await page.getByLabel('Port',{exact:true}).fill('18882');
     await saveConfiguration.click();
-    await waitForCall(call=>call.method==='config.set' && call.params.config.gateway.port===18882);
+    await waitForCall(call=>call.method==='config.set' && call.params.config.server.port===18882);
     await page.getByText('Configuration saved. Restart the gateway to activate changes. Browser settings saved.',{exact:true}).waitFor();
     assert.equal(calls.filter(call=>call.method==='config.set').length,beforeBrowserSave+1,'Mixed changes must send one server write');
     assert.equal(calls.find(call=>call.method==='config.set').params.config.browser,undefined,'Browser options must stay out of the server document');
@@ -520,14 +520,14 @@ const server = http.createServer((request, response) => {
     const rawConfig=page.getByLabel('System configuration JSON',{exact:true});
     await rawConfig.fill('{ invalid json');
     assert.equal(await saveConfiguration.isDisabled(),true);
-    const imported=structuredClone(fixtureConfig); delete imported.model_context_window; imported.gateway.port=18883;
+    const imported=structuredClone(fixtureConfig); delete imported.model_context_window; imported.server.port=18883;
     await rawConfig.fill(JSON.stringify(imported));
     await saveConfiguration.click();
-    await waitForCall(call=>call.method==='config.set' && call.params.config.gateway.port===18883 && !('model_context_window' in call.params.config));
+    await waitForCall(call=>call.method==='config.set' && call.params.config.server.port===18883 && !('model_context_window' in call.params.config));
     await page.reload();
     await rawConfig.waitFor();
-    await page.waitForFunction(()=>{try{return JSON.parse(document.querySelector('textarea[aria-label="System configuration JSON"]')?.value || '{}').gateway?.port===18883;}catch{return false;}});
-    assert.equal(JSON.parse(await rawConfig.inputValue()).gateway.port,18883);
+    await page.waitForFunction(()=>{try{return JSON.parse(document.querySelector('textarea[aria-label="System configuration JSON"]')?.value || '{}').server?.port===18883;}catch{return false;}});
+    assert.equal(JSON.parse(await rawConfig.inputValue()).server.port,18883);
     await page.getByRole('button',{name:'Execution and tools',exact:true}).click();
     const mcp=page.getByLabel('Mcp servers',{exact:true});
     await mcp.fill('{"fixture":{"command":"server"}}');
@@ -542,7 +542,7 @@ const server = http.createServer((request, response) => {
     await inherited.click(); await page.getByRole('option',{name:'Use default',exact:true}).click();
     await saveConfiguration.click();
     await waitForCall(call=>call.method==='config.set' && call.params.revision==='5' && !('check_for_update_on_startup' in call.params.config));
-    await page.getByRole('button',{name:'Gateway and security',exact:true}).click();
+    await page.getByRole('button',{name:'Server and security',exact:true}).click();
     assert.equal(await page.getByRole('checkbox',{name:'Enabled',exact:true}).isChecked(),true,'A missing setting must display its actual schema default');
     await page.getByLabel('Search configuration fields',{exact:true}).fill('port');
     await page.getByLabel('Port',{exact:true}).waitFor();
@@ -647,8 +647,8 @@ const server = http.createServer((request, response) => {
     assert((await period.innerText()).includes('7 days'));
     await period.click();
     await page.getByRole('listbox').waitFor({ state: 'visible' });
-    await page.getByRole('option', { name: 'Today', exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('.usage-cost-hero__period')?.textContent.includes('Today'));
+    await page.getByRole('option', { name: 'Last 24 hours', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('.usage-cost-hero__period')?.textContent.includes('Last 24 hours'));
     assert(calls.some(call => call.method === 'usage.cost' && call.params.period === 'today'), 'Selecting a period must refresh the matching usage data');
     await period.press('ArrowDown');
     await period.press('End');

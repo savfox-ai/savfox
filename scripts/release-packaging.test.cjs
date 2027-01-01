@@ -236,3 +236,57 @@ test('release entry point checks sibling revisions before changing any Cargo fil
   assert.equal(git(root, 'status', '--porcelain'), '');
   assert.equal(fs.readFileSync(path.join(sibling, 'Cargo.toml'), 'utf8'), '[workspace]\n# local work\n');
 });
+
+test('Windows setup installs the standalone server from a clean build', () => {
+  const dir = path.join(repo, 'packaging/windows');
+  const script = fs.readFileSync(path.join(dir, 'savfox.iss'), 'utf8');
+  const staged = new Set(['savfox-desktop.exe', 'savfox-server.exe', 'scope.txt']);
+  for (const [, source] of script.matchAll(/^Source: "([^"]+)"/gm)) {
+    if (source.startsWith('{#Stage}\\')) {
+      assert.ok(staged.has(source.slice(9)), source);
+    } else {
+      assert.ok(fs.statSync(path.resolve(dir, ...source.split('\\'))).isFile(), source);
+    }
+  }
+  assert.match(script, /Source: "\{#Stage\}\\savfox-server\.exe"; DestDir: "\{app\}"; Flags: ignoreversion/);
+});
+
+test('Desktop archives contain only the release pair and license on every platform', t => {
+  const dir = temporary(t);
+  const script = String.raw`
+import hashlib, pathlib, runpy, sys, tarfile, zipfile
+package = runpy.run_path(sys.argv[1])['package']
+stage = pathlib.Path(sys.argv[2])
+license = stage / 'LICENSE-APACHE'
+license.write_bytes(b'license')
+for suffix, ext in [('.exe', '.zip'), ('', '.tar.gz')]:
+    for name in ['savfox-desktop', 'savfox-server']:
+        (stage / (name + suffix)).write_bytes(name.encode())
+    for desktop in [True, False]:
+        archive = stage / ('test' + ext)
+        package(stage, archive, desktop, license)
+        expected = (['savfox-desktop', 'savfox-server'] if desktop else ['savfox-server'])
+        expected = [n + suffix for n in expected] + ['LICENSE-APACHE']
+        server = expected[-2]
+        if suffix:
+            with zipfile.ZipFile(archive) as z:
+                assert z.namelist() == expected
+                assert z.read(server) == b'savfox-server'
+        else:
+            with tarfile.open(archive) as t:
+                assert t.getnames() == expected
+                assert all(f.isfile() for f in t)
+                assert t.extractfile(server).read() == b'savfox-server'
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        assert pathlib.Path(str(archive)+'.sha256').read_text().strip() == digest+'  '+archive.name
+license.write_bytes(bytes(65537))
+try:
+    package(stage, archive, True, license)
+except ValueError as error:
+    assert 'LICENSE-APACHE' in str(error)
+else:
+    raise AssertionError('Oversized license accepted')
+`;
+  const result = spawnSync(python, ['-I', '-c', script, path.join(repo, 'scripts/package-server.py'), dir], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+});

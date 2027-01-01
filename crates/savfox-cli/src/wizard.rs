@@ -790,7 +790,7 @@ fn step_summary(state: &WizardState, savfox_home: &Path, first_run: bool) {
 
     println!("{}", "Next steps:".bold());
     println!("  - Run diagnostics: savfox doctor");
-    println!("  - Start gateway: savfox gateway --port 18881");
+    println!("  - Start gateway: savfox server --port 18881");
     println!("  - Verify channel login in dashboard or RPC");
     println!();
     println!("{}", "Setup complete!".bold());

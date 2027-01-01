@@ -19,7 +19,7 @@ if ($Scope -eq 'AllUsers') {
     $base = [Environment]::GetFolderPath('ProgramFiles')
     $hive = 'HKLM:'
     $marker = 'savfox-all-users'
-    if ((Get-Service SavfoxGateway -ErrorAction SilentlyContinue) -or (Test-Path "$env:ProgramData/SavfoxGateway")) {
+    if ((Get-Service SavfoxServer -ErrorAction SilentlyContinue) -or (Test-Path "$env:ProgramData/SavfoxServer")) {
         throw 'Refusing to touch an existing service'
     }
 } else {
@@ -40,7 +40,7 @@ try {
     foreach ($pass in $passes) {
         $arguments = @("/$Scope") + $silent
         if ($pass -ge 2) {
-            foreach ($file in 'savfox-desktop.exe','savfox-gateway.exe') {
+            foreach ($file in 'savfox-desktop.exe','savfox-server.exe') {
                 if ($Scope -eq 'AllUsers' -and $pass -eq 2) { continue }
                 Set-Content -LiteralPath (Join-Path $dir $file) -Value 'old version fixture'
             }
@@ -50,7 +50,7 @@ try {
         if ($result.ExitCode -ne 0) { throw "Setup failed ($($result.ExitCode))" }
         if (-not (Test-Path -LiteralPath "$dir/$marker")) { throw 'Wrong install scope' }
         if ((Get-ItemProperty -LiteralPath $key).DisplayVersion -ne $Tag.Substring(1)) { throw 'Wrong registered version' }
-        foreach ($file in 'savfox-desktop.exe','savfox-gateway.exe') {
+        foreach ($file in 'savfox-desktop.exe','savfox-server.exe') {
             if ((Get-FileHash "$dir/$file").Hash -ne (Get-FileHash "$reference/$file").Hash) {
                 throw "Installer did not replace $file"
             }
@@ -62,8 +62,8 @@ try {
                 & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$dir/service.ps1" Install 18881
                 if ($LASTEXITCODE) { throw 'Could not register Windows service' }
             }
-            $svc = Get-CimInstance Win32_Service -Filter "Name='SavfoxGateway'"
-            if ($svc.StartMode -ne 'Auto' -or $svc.StartName -ne 'NT SERVICE\SavfoxGateway') {
+            $svc = Get-CimInstance Win32_Service -Filter "Name='SavfoxServer'"
+            if ($svc.StartMode -ne 'Auto' -or $svc.StartName -ne 'NT SERVICE\SavfoxServer') {
                 throw 'Incorrect service registration'
             }
             if ($pass -le 2) {
@@ -73,7 +73,7 @@ try {
                     $before = $svc.ProcessId
                 } else {
                     if ($svc.ProcessId -eq $before) { throw 'Service was not restarted' }
-                    Stop-Service SavfoxGateway
+                    Stop-Service SavfoxServer
                 }
             } elseif ($svc.State -ne 'Stopped') { throw 'Stopped service started during upgrade' }
         }
@@ -86,4 +86,4 @@ try {
 }
 if ((Test-Path -LiteralPath $dir) -or (Test-Path -LiteralPath $key)) { throw 'Incomplete uninstall' }
 
-if ($Scope -eq 'AllUsers' -and (Get-Service SavfoxGateway -ErrorAction SilentlyContinue)) { throw 'Service still installed' }
+if ($Scope -eq 'AllUsers' -and (Get-Service SavfoxServer -ErrorAction SilentlyContinue)) { throw 'Service still installed' }

@@ -18,16 +18,16 @@
 
 | 位置 | 已有行为 | 接入时的工作 |
 | --- | --- | --- |
-| [terminal_agent.rs](../crates/gateway-server/src/terminal_agent.rs) | Claude preset 是 `claude -p {{prompt}}`，默认 `one_shot`、普通文本；管理 cwd、输出上限和子进程 | 增加专用 preset 与事件能力；保留旧 preset 的显式调用方式 |
-| [agent_terminal_delegate.rs](../crates/gateway-server/src/agent_terminal_delegate.rs) | 拼接系统指令、历史和附件；处理工作树、日志和 rollout；目前结果的 `last_token_usage` 固定为 `None` | 分发 Claude adapter；传递运行上下文和用量；避免恢复时重复注入历史 |
-| [codex_app_server.rs](../crates/gateway-server/src/codex_app_server.rs) | 已有双向 JSON-RPC、会话 ID 持久化和同会话串行锁；审批目前直接拒绝 | 参考会话锁、stderr 排空和事件转换；协议状态机独立实现 |
-| [approval_coordinator.rs](../crates/gateway-server/src/security/approval_coordinator.rs) | 关联 nonce、Channel 范围、Core session 和审批 ID；决策通过 `session.submit(Op::...)` 回传 Core | 增加厂商执行目标，复用鉴权和通知；不能将 Claude 控制 ID 冒充 Core approval ID |
-| [chat_session.rs](../crates/gateway-server/src/chat_session.rs) | 停止候选指向 Core session，提交 `Op::Interrupt` | 注册 Claude 活跃执行并增加精确取消路由 |
-| [WS session handler](../crates/gateway-server/src/ws_rpc/handlers/session.rs) | terminal 分支直接等待调用，使用无界事件通道并广播给所有连接 | 接入生命周期、审批与用量；有界传输、受权事件投递；停止和审批可在执行中到达 |
-| [gateway shared agents](../crates/gateway-shared/src/agents.rs) | 有 runtime、mode、workspace、审批桥接声明；字符串枚举允许 `Other` | 增加已知模式、字段及语义校验，不能依赖未知枚举值被接受 |
+| [terminal_agent.rs](../crates/server/src/terminal_agent.rs) | Claude preset 是 `claude -p {{prompt}}`，默认 `one_shot`、普通文本；管理 cwd、输出上限和子进程 | 增加专用 preset 与事件能力；保留旧 preset 的显式调用方式 |
+| [agent_terminal_delegate.rs](../crates/server/src/agent_terminal_delegate.rs) | 拼接系统指令、历史和附件；处理工作树、日志和 rollout；目前结果的 `last_token_usage` 固定为 `None` | 分发 Claude adapter；传递运行上下文和用量；避免恢复时重复注入历史 |
+| [codex_app_server.rs](../crates/server/src/codex_app_server.rs) | 已有双向 JSON-RPC、会话 ID 持久化和同会话串行锁；审批目前直接拒绝 | 参考会话锁、stderr 排空和事件转换；协议状态机独立实现 |
+| [approval_coordinator.rs](../crates/server/src/security/approval_coordinator.rs) | 关联 nonce、Channel 范围、Core session 和审批 ID；决策通过 `session.submit(Op::...)` 回传 Core | 增加厂商执行目标，复用鉴权和通知；不能将 Claude 控制 ID 冒充 Core approval ID |
+| [chat_session.rs](../crates/server/src/chat_session.rs) | 停止候选指向 Core session，提交 `Op::Interrupt` | 注册 Claude 活跃执行并增加精确取消路由 |
+| [WS session handler](../crates/server/src/ws_rpc/handlers/session.rs) | terminal 分支直接等待调用，使用无界事件通道并广播给所有连接 | 接入生命周期、审批与用量；有界传输、受权事件投递；停止和审批可在执行中到达 |
+| [gateway shared agents](../crates/server-protocol/src/agents.rs) | 有 runtime、mode、workspace、审批桥接声明；字符串枚举允许 `Other` | 增加已知模式、字段及语义校验，不能依赖未知枚举值被接受 |
 | [Dioxus agents page](../crates/gateway-dioxus/src/pages/agents.rs) | Claude 选项目前生成 `one_shot` 配置 | 新增专用模式及迁移选项，显示真实运行能力 |
 
-Channel 也通过 [session_bridge.rs](../crates/gateway-server/src/channel/session_bridge.rs) 调用 terminal delegate。该调用目前没有流式 sink，不能把“没有 sink”解释为允许执行或存在可用的审批回路。
+Channel 也通过 [session_bridge.rs](../crates/server/src/channel/session_bridge.rs) 调用 terminal delegate。该调用目前没有流式 sink，不能把“没有 sink”解释为允许执行或存在可用的审批回路。
 
 ## 对 hagency-rs 方案的取舍
 
@@ -61,7 +61,7 @@ Claude 执行上下文与生命周期
 Claude Code 子进程
 ```
 
-建议代码放在 `crates/gateway-server/src/claude_code/`。按职责划分协议读写、会话绑定、审批适配与运行所有者；不要把 Claude 协议混入通用文本 parser，也不要为了此次接入重构整个 Core。
+建议代码放在 `crates/server/src/claude_code/`。按职责划分协议读写、会话绑定、审批适配与运行所有者；不要把 Claude 协议混入通用文本 parser，也不要为了此次接入重构整个 Core。
 
 每个调用保留唯一 `run_id`，运行上下文携带 agent、逻辑聊天、认证主体或 Channel 范围、实际 cwd、设置策略和可选事件 sink。执行注册表持有取消入口；执行任务始终持有子进程所有者。浏览器断线与用户停止是不同事件，不得因关闭页面就无条件中断任务。
 
@@ -138,7 +138,7 @@ stderr 达到保存上限后继续排空。事件发送采用有界队列；拥�
 
 第一版为 `AskUserQuestion` 实现专用问答事件，校验原问题与选项，按目标版本格式更新原始输入；取消和超时返回明确拒绝。MCP elicitation 第一版显式返回不支持，并在 MCP 能力清单里说明。两者不能伪装成普通工具批准，也不能让功能依赖 CLI 在无终端环境里等待输入。
 
-新增 Claude 内容、审批摘要与 nonce 不走 `broadcast_to_all`。接收者同时满足相应 scope 和执行所属范围；仅检查订阅或 Operator scope 不能证明属于该聊天。现有 [session manager](../crates/gateway-server/src/runtime/session/session.rs) 的 scope 过滤和 session 投递可以作为基础，但目标范围必须经过服务端鉴权。查询状态、日志、用量、取消和审批均使用同一授权边界。
+新增 Claude 内容、审批摘要与 nonce 不走 `broadcast_to_all`。接收者同时满足相应 scope 和执行所属范围；仅检查订阅或 Operator scope 不能证明属于该聊天。现有 [session manager](../crates/server/src/runtime/session/session.rs) 的 scope 过滤和 session 投递可以作为基础，但目标范围必须经过服务端鉴权。查询状态、日志、用量、取消和审批均使用同一授权边界。
 
 ## 完成与取消
 
@@ -238,7 +238,7 @@ fixtures 只证明解析和路由，真实 CLI 测试证明协议兼容，两者
 
 ## v3 实施与再次审核
 
-已新增 [Claude Rust adapter](../crates/gateway-server/src/claude_code/mod.rs)，拆为协议状态机、进程驱动和运行/审批 registry。前端提供 Claude Stream (Rust) 配置、逐次审批、AskUserQuestion 回答和按聊天停止。用法与迁移见[中文说明](zh/gateway/claude-code.md)及[英文说明](en/gateway/claude-code.md)。没有引入 SDK 桥接进程，也没有切换 Anthropic API provider 的职责。
+已新增 [Claude Rust adapter](../crates/server/src/claude_code/mod.rs)，拆为协议状态机、进程驱动和运行/审批 registry。前端提供 Claude Stream (Rust) 配置、逐次审批、AskUserQuestion 回答和按聊天停止。用法与迁移见[中文说明](zh/gateway/claude-code.md)及[英文说明](en/gateway/claude-code.md)。没有引入 SDK 桥接进程，也没有切换 Anthropic API provider 的职责。
 
 | 已实现项 | 实际行为与再次审核修正 |
 | --- | --- |
@@ -279,15 +279,15 @@ fixtures 只证明解析和路由，真实 CLI 测试证明协议兼容，两者
 
 | 命令/验证 | 结果 |
 | --- | --- |
-| `cargo test -p savfox-gateway-server --lib` | 442 passed，0 failed，1 ignored。包含 19 项 Claude adapter 测试及 1 项 WS 集成测试；被忽略的静态资源测试另行运行。 |
-| `cargo test -p savfox-gateway-server` | 单元、集成及文档测试合计 504 passed，0 failed，26 ignored；其中 24 项既有端到端/生命周期测试需要外部运行环境，未强行解除忽略。静态资源测试另行运行，另有 1 项文档示例维持忽略。 |
-| `cargo test -p savfox-gateway-shared -p savfox-gateway-dioxus` | shared 30 passed，Dioxus 68 passed，均无失败；包含 Claude 配置的 JSON 往返验证。 |
+| `cargo test -p savfox-server --lib` | 442 passed，0 failed，1 ignored。包含 19 项 Claude adapter 测试及 1 项 WS 集成测试；被忽略的静态资源测试另行运行。 |
+| `cargo test -p savfox-server` | 单元、集成及文档测试合计 504 passed，0 failed，26 ignored；其中 24 项既有端到端/生命周期测试需要外部运行环境，未强行解除忽略。静态资源测试另行运行，另有 1 项文档示例维持忽略。 |
+| `cargo test -p savfox-server-protocol -p savfox-gateway-dioxus` | shared 30 passed，Dioxus 68 passed，均无失败；包含 Claude 配置的 JSON 往返验证。 |
 | `pwsh -NoProfile -File scripts/build-web.ps1` | 成功构建并同步前端 dist/gateway static。 |
-| `cargo test -p savfox-gateway-server --lib static_assets::tests::built_frontend_assets_are_served_with_spa_fallback -- --ignored` | 1 passed；验证 SPA 路由、JS/WASM 资源及 MIME。 |
+| `cargo test -p savfox-server --lib static_assets::tests::built_frontend_assets_are_served_with_spa_fallback -- --ignored` | 1 passed；验证 SPA 路由、JS/WASM 资源及 MIME。 |
 | `cargo fmt --all -- --check`、`git diff --check` | 通过。stable formatter 对既有 unstable 配置提示不影响检查成功。 |
-| `cargo clippy -p savfox-gateway-server -p savfox-gateway-shared -p savfox-gateway-dioxus --all-targets` | 命令成功；新增/修改代码未产生 Clippy 警告。既有文件仍有警告。 |
-| 同上增加 `-- -D warnings` | 未通过：被既有 `crates/memory/src/storage.rs:315`、`gateway-shared/src/arkret.rs`、`utils/src/pty/pty.rs:26` 等警告阻塞。未修改无关代码或降低 workspace lint 门槛。 |
+| `cargo clippy -p savfox-server -p savfox-server-protocol -p savfox-gateway-dioxus --all-targets` | 命令成功；新增/修改代码未产生 Clippy 警告。既有文件仍有警告。 |
+| 同上增加 `-- -D warnings` | 未通过：被既有 `crates/memory/src/storage.rs:315`、`server-protocol/src/arkret.rs`、`utils/src/pty/pty.rs:26` 等警告阻塞。未修改无关代码或降低 workspace lint 门槛。 |
 
 WS 集成测试使用两枚显示名称相同的 Operator token，证明非 owner 不能批准、读历史（包括 UUID 大小写变体）或获得列表中的 Claude 会话 ID/统计；断线后原 token 能查询 pending 并回答；排队任务按 run ID 取消后，原任务的审批仍活跃；重复提交不重跑、不重复用量/rollout；返回结果持有期间同会话锁仍不可获取，释放结果后才可获取。手工文件类型错误和未知 mode 明确失败，未触发另一 runtime。
 
-合成协议 peer 及源码来源见 [fixture README](../crates/gateway-server/tests/fixtures/claude/README.md)。它是测试进程，不是真实 CLI 录制；参考官方 Python SDK commit b6e9d12fe1cc98dde988ab7b7713c1feeee50c6c 的协议实现，运行时没有 Python SDK 依赖。真实登录态、实际 CLI 权限/问答/resume/后台结束，以及各发布平台清理仍须实测，不能用上述离线结果认证任意 CLI 版本。
+合成协议 peer 及源码来源见 [fixture README](../crates/server/tests/fixtures/claude/README.md)。它是测试进程，不是真实 CLI 录制；参考官方 Python SDK commit b6e9d12fe1cc98dde988ab7b7713c1feeee50c6c 的协议实现，运行时没有 Python SDK 依赖。真实登录态、实际 CLI 权限/问答/resume/后台结束，以及各发布平台清理仍须实测，不能用上述离线结果认证任意 CLI 版本。

@@ -18,7 +18,7 @@ fn main(){
         "--check-version"=>assert_eq!(args[1],"v9000.0.0"),
         "--updated"=>{
             assert_eq!(env::var_os("SAVFOX_RESUME_BACKGROUND").is_some(),env::var("FIXTURE_SCOPE").unwrap()!="/CURRENTUSER");
-            assert_eq!(fs::read(root.join("savfox-gateway.exe")).unwrap(),b"new gateway");
+            assert_eq!(fs::read(root.join("savfox-server.exe")).unwrap(),b"new gateway");
             if root.join(&args[1]).is_dir(){
                 fs::write(root.join(&args[1]).join("healthy"),"v9000.0.0").unwrap();
             }
@@ -36,7 +36,7 @@ fn main(){
             assert!(!dir.starts_with(r"\\?\"));
             assert_eq!(fs::canonicalize(dir).unwrap(),fs::canonicalize(&root).unwrap());
             fs::copy(env::current_exe().unwrap(),root.join("savfox-desktop.exe")).unwrap();
-            fs::write(root.join("savfox-gateway.exe"),b"new gateway").unwrap();
+            fs::write(root.join("savfox-server.exe"),b"new gateway").unwrap();
         }
         _=>panic!("Unexpected argument")
     }
@@ -86,7 +86,7 @@ fn helper_waits_then_restarts_portable_and_installed_desktops() -> Result<()> {
         let target = root.join("savfox-desktop.exe");
         fs::copy(app, &helper)?;
         fs::copy(app, &target)?;
-        fs::write(root.join("savfox-gateway.exe"), b"old gateway")?;
+        fs::write(root.join("savfox-server.exe"), b"old gateway")?;
         let mut cmd = Command::new(helper);
         cmd.env("FIXTURE_ROOT", root)
             .env("FIXTURE_SCOPE", scope)
@@ -94,7 +94,7 @@ fn helper_waits_then_restarts_portable_and_installed_desktops() -> Result<()> {
             .stdin(Stdio::piped());
         if portable {
             fs::copy(&fixture, stage.path().join("savfox-desktop.exe"))?;
-            fs::write(stage.path().join("savfox-gateway.exe"), b"new gateway")?;
+            fs::write(stage.path().join("savfox-server.exe"), b"new gateway")?;
         } else {
             let marker = if scope == "/ALLUSERS" {
                 "savfox-all-users"
@@ -115,7 +115,7 @@ fn helper_waits_then_restarts_portable_and_installed_desktops() -> Result<()> {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert_eq!(fs::read(root.join("savfox-gateway.exe"))?, b"old gateway");
+        assert_eq!(fs::read(root.join("savfox-server.exe"))?, b"old gateway");
         child
             .stdin
             .take()

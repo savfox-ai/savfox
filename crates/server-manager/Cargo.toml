@@ -1,0 +1,31 @@
+[package]
+name = "savfox-server-manager"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Savfox Server process supervision and OS service adapters"
+
+[lints]
+workspace = true
+
+[features]
+commands = ["dep:arkret-canonical", "dep:reqwest", "dep:savfox-utils", "dep:tokio", "dep:tracing"]
+
+[dependencies]
+anyhow.workspace = true
+dunce.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tempfile.workspace = true
+uuid = { workspace = true, features = ["v4", "serde"] }
+dirs.workspace = true
+arkret-canonical = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true, features = ["rustls", "json"] }
+savfox-utils = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["rt", "time"] }
+tracing = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+base64.workspace = true
+windows-service.workspace = true

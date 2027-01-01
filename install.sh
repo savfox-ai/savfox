@@ -264,7 +264,7 @@ main() {
     echo ""
     info "Get started:"
     info "  savfox exec \"Hello, world!\""
-    info "  savfox gateway --port 18881"
+    info "  savfox server --port 18881"
     echo ""
 }
 

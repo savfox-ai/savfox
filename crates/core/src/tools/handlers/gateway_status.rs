@@ -45,7 +45,7 @@ impl ToolHandler for GatewayStatusHandler {
             _ => return model_err("GatewayStatusHandler received unsupported payload"),
         };
         let args: GatewayStatusArgs = parse_arguments(&arguments)?;
-        let gateway_url = std::env::var("SAVFOX_GATEWAY_URL")
+        let gateway_url = std::env::var("SAVFOX_SERVER_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:18881".to_owned());
 
         let timeout = if args.action == "restart" {

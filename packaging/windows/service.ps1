@@ -7,7 +7,7 @@ param(
     [string]$OwnerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 )
 $ErrorActionPreference = 'Stop'
-$name = 'SavfoxGateway'
+$name = 'SavfoxServer'
 $account = "NT SERVICE\$name"
 $root = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Savfox Desktop'
 if ($PSScriptRoot -ne $root) { throw 'Expected machine-wide installation' }
@@ -85,7 +85,7 @@ switch ($Action) {
             New-Item -ItemType File -Path "$data\owner-$sid" | Out-Null
         }
         # sc.exe needs literal quotes in the stored ImagePath.
-        $arguments = 'create SavfoxGateway binPath= "\"{0}\" --windows-service" start= auto obj= "NT SERVICE\SavfoxGateway" DisplayName= "Savfox Gateway"' -f $exe
+        $arguments = 'create SavfoxServer binPath= "\"{0}\" --windows-service" start= auto obj= "NT SERVICE\SavfoxServer" DisplayName= "Savfox Server"' -f $exe
         $created = Start-Process -FilePath "$env:SystemRoot\System32\sc.exe" -ArgumentList $arguments -WindowStyle Hidden -PassThru -Wait
         if ($created.ExitCode -ne 0) { throw "SCM registration failed ($($created.ExitCode))" }
         try {

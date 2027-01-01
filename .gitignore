@@ -26,10 +26,10 @@ examples/**/pnpm-lock.yaml
 nul
 _*.md
 
-crates/gateway-server/static/*
-!crates/gateway-server/static/.gitkeep
-crates/gateway-glory/dist
-crates/gateway-web/dist
+# Generated UI assets
+crates/server/static/*
+!crates/server/static/.gitkeep
+crates/ui/dist
 crates/app-server-protocol/schema
 .tmp*
 *.log

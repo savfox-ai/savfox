@@ -5,13 +5,18 @@ const { join } = require('node:path');
 const optionalUtils = ['image', 'portable-pty', 'assert_cmd', 'runfiles'];
 const checks = [
   ['savfox-utils', [], optionalUtils],
+  ['savfox-server-manager', [], ['savfox-server', 'savfox-core', 'tokio', 'reqwest']],
+  ['savfox-desktop', ['--features', 'desktop'], ['savfox-server', 'savfox-core', 'savfox-ui']],
+  ['savfox-server-protocol', [], ['savfox-core', 'savfox-protocol', 'savfox-server', 'tokio']],
+  ['savfox-common', ['--features', 'permission-presets'], ['savfox-server-protocol']],
+  ['savfox-channel-contract', ['--features', 'arkret', '--target', 'wasm32-unknown-unknown'], ['savfox-server', 'savfox-channels', 'savfox-core']],
   ['savfox-channels', [], ['savfox-core', 'savfox-common', 'arkret-models-kernel']],
   ['savfox-channels', ['--no-default-features'], ['savfox-core', 'arkret-models-kernel']],
-  ['savfox-channels', ['--all-features'], ['savfox-core', 'savfox-gateway-server']],
-  ['savfox-common', ['--features', 'service'], ['savfox-core', 'savfox-local-models', 'clap', 'savfox-gateway-shared']],
+  ['savfox-channels', ['--all-features'], ['savfox-core', 'savfox-server', 'savfox-server-protocol']],
+  ['savfox-common', ['--features', 'service'], ['savfox-core', 'savfox-local-models', 'clap', 'savfox-server-protocol']],
   ['savfox-local-models', ['--all-features'], ['savfox-core']],
   ['savfox-protocol', [], [...optionalUtils, 'savfox-core']],
-  ['savfox-gateway-web', ['--target', 'wasm32-unknown-unknown'], ['savfox-core', 'savfox-gateway-server', 'savfox-protocol']],
+  ['savfox-ui', ['--target', 'wasm32-unknown-unknown'], ['savfox-core', 'savfox-server', 'savfox-protocol']],
 ];
 
 function checkTree([pkg, flags, forbidden], tree) {

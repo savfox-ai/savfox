@@ -70,7 +70,7 @@ fn savfox_listener_does_not_reintroduce_session_outer_loop() {
         .parent()
         .and_then(Path::parent)
         .expect("channels crate should live under crates/channels");
-    let listener = workspace.join("crates/gateway-server/src/channel_runtime/arkret.rs");
+    let listener = workspace.join("crates/server/src/channel_runtime/arkret.rs");
     let contents = fs::read_to_string(&listener)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", listener.display()));
     let forbidden = [
@@ -105,7 +105,7 @@ fn savfox_account_outbound_uses_garth_durable_queue() {
         .parent()
         .and_then(Path::parent)
         .expect("channels crate should live under crates/channels");
-    let runtime = workspace.join("crates/gateway-server/src/channel_runtime");
+    let runtime = workspace.join("crates/server/src/channel_runtime");
     let listener = fs::read_to_string(runtime.join("arkret.rs")).expect("read listener");
     let source = fs::read_to_string(runtime.join("arkret/outbound.rs")).expect("read outbound");
     let send_start = source
@@ -162,7 +162,7 @@ fn savfox_account_runtime_does_not_restore_legacy_store_or_channel_drain() {
         .and_then(Path::parent)
         .expect("channels crate should live under crates/channels");
     let account_store = workspace.join("crates/channels/src/arkret/account_store.rs");
-    let listener = workspace.join("crates/gateway-server/src/channel_runtime/arkret.rs");
+    let listener = workspace.join("crates/server/src/channel_runtime/arkret.rs");
     let sources = [account_store, listener]
         .map(|path| {
             fs::read_to_string(&path)

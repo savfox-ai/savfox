@@ -22,7 +22,7 @@ subscriptions are cleaned up.
 
 ## Persistent sessions (SessionStore)
 
-`SessionStore` (`crates/gateway-server/src/runtime/session/store.rs`) persists
+`SessionStore` (`crates/server/src/runtime/session/store.rs`) persists
 metadata in SQLite at `{savfox_home}/gateway-session-store.sqlite`. Rollout history
 remains JSONL under `{savfox_home}/sessions/`, identified by its core session UUID.
 

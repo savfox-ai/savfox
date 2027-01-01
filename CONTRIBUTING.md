@@ -63,7 +63,7 @@ cargo build
 cargo build --release
 
 # Build specific crate
-cargo build -p savfox-gateway-server
+cargo build -p savfox-server
 
 # Build the Glory + Sapid web UI (requires wasm-bindgen-cli)
 pwsh -NoProfile -File scripts/build-web.ps1 -Release
@@ -149,9 +149,11 @@ crates/
 ├── savfox-cli/             # Main binary (CLI dispatcher)
 ├── core/                   # Agent engine, config, tools, memory
 ├── llm-client/             # Multi-provider LLM HTTP client (OpenAI / Anthropic / Responses)
-├── gateway-server/         # HTTP/WebSocket gateway + REST API + Web UI host
-├── gateway-shared/         # Wire types shared between gateway-server and the web UI
-├── gateway-web/         # Glory-based web UI
+├── server/                 # HTTP/WebSocket API and embedded UI host
+├── server-protocol/        # HTTP and WS-RPC contracts shared by Server, UI and CLI
+├── server-manager/         # Process supervision and OS services
+├── ui/                     # Glory/Sapid interface for browsers and Desktop
+├── desktop/                # Native shell, offline controls and updater
 ├── app-server/             # JSON-RPC daemon used by TUI / IDE plugins
 ├── app-server-protocol/    # JSON-RPC v1 wire protocol for the app-server
 ├── protocol/               # Agent ↔ engine protocol (events, sandbox policies)
@@ -174,7 +176,7 @@ Run `ls crates/` for the current full list (48 crates as of this writing).
 |------|-------|-------------|
 | CLI | `savfox-cli` | Command-line interface and dispatch |
 | Core engine | `core` | Agent loop, tools, config, memory |
-| Gateway | `gateway-server` | WebSocket / REST server, channels, web UI host |
+| Gateway | `server` | WebSocket / REST server, channels, web UI host |
 | API client | `llm-client` | LLM provider integrations (OpenAI, Anthropic, Responses) |
 | Channels | `channels` | Slack / Discord / Telegram / Matrix / etc. adapters |
 | Sandbox | `linux-sandbox`, `windows-sandbox`, `exec-policy` | Per-platform sandboxes + the policy DSL |
@@ -184,9 +186,9 @@ Run `ls crates/` for the current full list (48 crates as of this writing).
 The minimal recipe (see [`docs/en/channels/adapter-contract.md`](docs/en/channels/adapter-contract.md) for the full trait surface):
 
 1. Create `crates/channels/src/<platform>/{client.rs,parse.rs,config.rs,mod.rs}` following the existing modules.
-2. Add the platform to `ChannelsConfig` in `crates/gateway-server/src/config/config.rs`.
-3. Wire the webhook route in `crates/gateway-server/src/server.rs::build_router`.
-4. Mirror the config struct in `crates/gateway-shared/src/channels.rs` so the web UI can render the settings page.
+2. Add the platform to `ChannelsConfig` in `crates/server/src/config/config.rs`.
+3. Wire the webhook route in `crates/server/src/server.rs::build_router`.
+4. Mirror the config struct in `crates/server-protocol/src/channels.rs` so the web UI can render the settings page.
 5. Add inbound + outbound parser tests; constant-time HMAC verify (see `crates/channels/src/http.rs::verify_webhook_hmac` for the pattern).
 
 ### Adding a new LLM provider

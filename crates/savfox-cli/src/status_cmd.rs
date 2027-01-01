@@ -23,7 +23,7 @@ pub struct StatusCommand {
     #[clap(long, default_value_t = 18881)]
     pub port: u16,
     /// Gateway Bearer token.
-    #[clap(long, env = "SAVFOX_GATEWAY_TOKEN")]
+    #[clap(long, env = "SAVFOX_SERVER_TOKEN")]
     pub token: Option<String>,
     /// Output format.
     #[clap(long, value_enum, default_value_t = StatusFormat::Table)]
@@ -35,7 +35,7 @@ pub async fn run(cmd: StatusCommand) -> anyhow::Result<()> {
         .token
         .or_else(|| std::env::var("SAVFOX_TOKEN").ok())
         .filter(|value| !value.trim().is_empty())
-        .context("gateway auth token is required; pass --token or set SAVFOX_GATEWAY_TOKEN")?;
+        .context("gateway auth token is required; pass --token or set SAVFOX_SERVER_TOKEN")?;
     let endpoint = gateway_status_endpoint(&cmd.host, cmd.port)?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))

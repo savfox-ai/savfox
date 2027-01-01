@@ -5,38 +5,34 @@
 # Use PowerShell on Windows
 set windows-shell := ["pwsh", "-NoProfile", "-Command"]
 
-# Default values - override ports with: just port=9000 gateway
-# Optional gateway token: set SAVFOX_GATEWAY_TOKEN. If unset, the gateway
+# Default values - override ports with: just port=9000 server
+# Optional token: set SAVFOX_SERVER_TOKEN. If unset, the gateway
 # generates and persists a token at startup.
 port  := "18881"
 dev_backend_port := "18881"
 frontend_port := "18080"
 
-# Native window and a private loopback gateway, packaged together for releases.
+# Native window and independent local server, packaged together for releases.
 desktop:
     pwsh -NoProfile -File scripts/build-web.ps1
-    cargo build --locked -p savfox-gateway-server --bin savfox-gateway --no-default-features --features arkret
+    cargo build --locked -p savfox-server --bin savfox-server --no-default-features --features arkret
     cargo run --locked -p savfox-desktop --features desktop
 
 # ── Gateway ─────────────────────────────────────────────────────────────────
 
 # Build web frontend if needed + run gateway server (debug)
-gateway:
+server:
     pwsh -NoProfile -File scripts/build-web.ps1
-    $gatewayArgs = @('run', '--bin', 'savfox', '--', 'gateway', '--port', '{{port}}'); if ($env:SAVFOX_GATEWAY_TOKEN) { $gatewayArgs += @('--token', $env:SAVFOX_GATEWAY_TOKEN) }; cargo @gatewayArgs
+    cargo run --bin savfox -- server --port {{port}}
 
 # Build web frontend if needed + run gateway server (release)
-gateway-release:
+server-release:
     pwsh -NoProfile -File scripts/build-web.ps1 -Release
-    $gatewayArgs = @('run', '--release', '--bin', 'savfox', '--', 'gateway', '--port', '{{port}}'); if ($env:SAVFOX_GATEWAY_TOKEN) { $gatewayArgs += @('--token', $env:SAVFOX_GATEWAY_TOKEN) }; cargo @gatewayArgs
-
-# Run gateway server without rebuilding the web frontend
-gateway-skip-web:
-    $gatewayArgs = @('run', '--bin', 'savfox', '--', 'gateway', '--port', '{{port}}'); if ($env:SAVFOX_GATEWAY_TOKEN) { $gatewayArgs += @('--token', $env:SAVFOX_GATEWAY_TOKEN) }; cargo @gatewayArgs
+    cargo run --release --bin savfox -- server --port {{port}}
 
 # Run the Arkret-enabled gateway backend on the fixed dev port expected by the frontend proxy
-gateway-backend:
-    $gatewayArgs = @('run', '--bin', 'savfox', '--features', 'savfox-gateway-server/arkret', '--', 'gateway', '--port', '{{dev_backend_port}}'); if ($env:SAVFOX_GATEWAY_TOKEN) { $gatewayArgs += @('--token', $env:SAVFOX_GATEWAY_TOKEN) }; cargo @gatewayArgs
+server-backend:
+    cargo run --bin savfox --features savfox-server/arkret -- server --port {{dev_backend_port}}
 
 # ── Web frontend ─────────────────────────────────────────────────────────────
 
@@ -48,12 +44,8 @@ web-build:
 web-build-release:
     pwsh -NoProfile -File scripts/build-web.ps1 -Release
 
-# Live-reload web frontend (run alongside `just gateway-skip-web` in another terminal)
-web-serve:
-    node scripts/serve-web.cjs {{frontend_port}}
-
 # Rebuild Glory WASM on save with dev-server proxying /api, /health, and /ws to the local gateway backend
-gateway-frontend:
+ui:
     node scripts/serve-web.cjs {{frontend_port}}
 
 # ── General Cargo ─────────────────────────────────────────────────────────────
@@ -96,7 +88,7 @@ test-tui:
 
 # Targeted tests: gateway, shared gateway types, and channels
 test-gateway:
-    cargo test -p savfox-gateway-server -p savfox-gateway-shared -p savfox-channels
+    cargo test -p savfox-server -p savfox-server-protocol -p savfox-server-manager -p savfox-channel-contract -p savfox-channels
 
 # Targeted tests: channel adapters only
 test-channels:

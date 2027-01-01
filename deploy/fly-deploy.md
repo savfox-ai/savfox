@@ -9,13 +9,13 @@
 
 ```bash
 # Create the app (first time only)
-fly apps create savfox-gateway
+fly apps create savfox-server
 
 # Create a persistent volume for session data (1 GB, expand later if needed)
 fly volumes create savfox_data --region iad --size 1
 
 # Set required secrets
-fly secrets set SAVFOX_GATEWAY_TOKEN="<your-gateway-token>"
+fly secrets set SAVFOX_SERVER_TOKEN="<your-gateway-token>"
 
 # Set provider API keys (add whichever you need)
 fly secrets set OPENAI_API_KEY="sk-..."
@@ -47,11 +47,11 @@ fly status -c deploy/fly.toml
 fly logs -c deploy/fly.toml
 
 # Hit the health endpoint
-curl https://savfox-gateway.fly.dev/health
+curl https://savfox-server.fly.dev/health
 
 # Validate your token
 curl -H "Authorization: Bearer <your-token>" \
-     https://savfox-gateway.fly.dev/api/token/validate
+     https://savfox-server.fly.dev/api/token/validate
 ```
 
 ## Scaling
@@ -86,7 +86,7 @@ fly volumes extend <vol_id> --size 5
 
 | Secret                  | Required | Description                          |
 |-------------------------|----------|--------------------------------------|
-| SAVFOX_GATEWAY_TOKEN    | Yes      | Auth token for WebSocket/HTTP access |
+| SAVFOX_SERVER_TOKEN    | Yes      | Auth token for WebSocket/HTTP access |
 | OPENAI_API_KEY          | No       | OpenAI API key                       |
 | ANTHROPIC_API_KEY       | No       | Anthropic API key                    |
 | GROQ_API_KEY            | No       | Groq API key                         |
@@ -106,7 +106,7 @@ fly ssh console -c deploy/fly.toml
 fly ssh console -c deploy/fly.toml -C "df -h /data"
 
 # Restart the app
-fly apps restart savfox-gateway
+fly apps restart savfox-server
 ```
 
 ## Custom Domain
@@ -115,5 +115,5 @@ fly apps restart savfox-gateway
 # Add a custom domain
 fly certs add gateway.yourdomain.com -c deploy/fly.toml
 
-# Then create a CNAME record: gateway.yourdomain.com -> savfox-gateway.fly.dev
+# Then create a CNAME record: gateway.yourdomain.com -> savfox-server.fly.dev
 ```

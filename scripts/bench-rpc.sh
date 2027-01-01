@@ -2,7 +2,7 @@
 # Benchmark RPC latency against a local gateway instance.
 #
 # Runs only the ignored `rpc_latency_benchmark` test from
-# `crates/gateway-server/tests/e2e_gateway.rs`.
+# `crates/server/tests/e2e_gateway.rs`.
 
 set -euo pipefail
 
@@ -25,7 +25,7 @@ echo "Building gateway..."
 cargo build --bin savfox 2>&1
 
 echo "Starting gateway on port $TEST_PORT..."
-cargo run --bin savfox -- gateway --port "$TEST_PORT" --token "$TEST_TOKEN" &
+cargo run --bin savfox -- server --port "$TEST_PORT" --token "$TEST_TOKEN" &
 GATEWAY_PID=$!
 
 cleanup() {
@@ -67,11 +67,11 @@ echo "Running RPC latency benchmark..."
 echo "--------------------------------------------"
 # Rust's test harness exits successfully when a filter matches zero tests.
 # Verify the exact test exists before accepting a successful benchmark run.
-TEST_LIST=$(cargo test -p savfox-gateway-server --test e2e_gateway -- --list)
+TEST_LIST=$(cargo test -p savfox-server --test e2e_gateway -- --list)
 if ! printf '%s\n' "$TEST_LIST" | grep -qx 'rpc_latency_benchmark: test'; then
     echo "ERROR: rpc_latency_benchmark is missing; no benchmark was run."
     exit 1
 fi
-cargo test -p savfox-gateway-server --test e2e_gateway rpc_latency_benchmark -- --exact --ignored --nocapture
+cargo test -p savfox-server --test e2e_gateway rpc_latency_benchmark -- --exact --ignored --nocapture
 echo "--------------------------------------------"
 echo "RPC benchmark completed. Report: $SAVFOX_RPC_BENCH_OUTPUT"

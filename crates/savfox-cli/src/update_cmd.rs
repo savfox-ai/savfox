@@ -198,10 +198,10 @@ async fn run_install(
 
     if !skip_restart && gateway_daemon_likely_running() {
         eprintln!("Gateway daemon PID file detected. Running post-update restart...");
-        if run_self_command(&current_exe, &["gateway", "restart"])? {
+        if run_self_command(&current_exe, &["server", "restart"])? {
             eprintln!("Gateway daemon restart completed.");
         } else {
-            eprintln!("Gateway daemon restart failed. Run `savfox gateway restart` manually.");
+            eprintln!("Gateway daemon restart failed. Run `savfox server restart` manually.");
         }
     }
 

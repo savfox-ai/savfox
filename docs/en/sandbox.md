@@ -105,4 +105,4 @@ savfox --sandbox workspace-write --add-dir /tmp/output exec "Generate reports to
 
 4. **Use platform sandbox for untrusted tasks** — The `sandbox` subcommand provides OS-level isolation that is stronger than the built-in policy checks.
 
-5. **Review approvals in gateway mode** — When running the gateway server, use `savfox gateway approvals list` to review pending approvals from remote clients.
+5. **Review approvals in gateway mode** — When running the gateway server, use `savfox server approvals list` to review pending approvals from remote clients.

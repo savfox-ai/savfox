@@ -21,8 +21,12 @@ Surface crates should stay thin:
 - `savfox-tui`
 - `savfox-app-server`
 - `savfox-mcp-server`
-- `savfox-gateway-server`
-- `savfox-gateway-web`
+- `savfox-server`
+- `savfox-ui`
+- `savfox-desktop`
+- `savfox-server-manager`
+
+Desktop interacts with Server through process controls and HTTP/WebSocket. The manager provides synchronous supervision and OS integration by default. CLI callers enable `commands`. Permission boundaries live in the `agent-boundary` feature of `savfox-common` and Arkret scope validation in the `arkret` feature of `savfox-channel-contract`.
 
 They may adapt transport, lifecycle, and UX. They should not duplicate core policy or business rules.
 
@@ -30,7 +34,7 @@ They may adapt transport, lifecycle, and UX. They should not duplicate core poli
 
 - `savfox-protocol`: shared protocol and data-model layer across native surfaces.
 - `savfox-app-server-protocol`: app-server specific wire contract and export surface.
-- `savfox-gateway-shared`: browser/backend shared serde types for gateway UI and RPC.
+- `savfox-server-protocol`: browser/backend shared serde types for gateway UI and RPC.
 
 Protocol crates should carry data contracts, not runtime business logic.
 
@@ -54,7 +58,7 @@ core -> protocol / lower-level support crates
 Avoid these edges:
 - `savfox-core` depending on gateway, TUI, app-server, or Glory crates
 - protocol crates depending on surface crates
-- `savfox-gateway-web` depending on native-only runtime crates
+- `savfox-ui` depending on native-only runtime crates
 - `savfox-channels` depending on TUI or app-server crates
 
 ## Placement guide

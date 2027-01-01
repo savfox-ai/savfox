@@ -9,7 +9,12 @@ description = "Shared channel adapter interfaces and message types for Savfox"
 [lints]
 workspace = true
 
+[features]
+arkret = ["dep:arkret-schema", "dep:arkret-wire"]
+
 [dependencies]
+arkret-schema = { workspace = true, optional = true }
+arkret-wire = { workspace = true, optional = true }
 anyhow.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true

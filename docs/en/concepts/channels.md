@@ -22,7 +22,7 @@ External Platform          Gateway                 Agent Engine
 
 ## The Chatchannel trait
 
-All channels implement the `Chatchannel` trait (`crates/gateway-server/src/channels/mod.rs`):
+All channels implement the `Chatchannel` trait (`crates/server/src/channels/mod.rs`):
 
 ```rust
 pub trait Chatchannel: Send + Sync {
@@ -119,22 +119,22 @@ channel credentials are configured in two ways:
 ### config.toml
 
 ```toml
-[gateway.channels.discord]
+[server.channels.discord]
 enabled = true
 bot_token = "YOUR_BOT_TOKEN"
 application_id = "YOUR_APP_ID"
 application_public_key = "YOUR_PUBLIC_KEY"
 
-[gateway.channels.telegram]
+[server.channels.telegram]
 enabled = true
 bot_token = "123456789:ABCdef..."
 
-[gateway.channels.slack]
+[server.channels.slack]
 enabled = true
 bot_token = "xoxb-..."
 signing_secret = "..."
 
-[gateway.channels.webhook]
+[server.channels.webhook]
 enabled = true
 callback_url = "https://..."
 secret = "hmac-secret"

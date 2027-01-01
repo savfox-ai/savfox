@@ -120,59 +120,59 @@ savfox fork <SESSION_ID> # Fork specific session
 
 ---
 
-### `savfox gateway`
+### `savfox server`
 
 Run or manage the gateway server.
 
 ```bash
-savfox gateway                           # Start the gateway
-savfox gateway --port 8080 --token abc   # Start with custom port/token
-savfox gateway --host 0.0.0.0            # Listen on all interfaces
-savfox gateway --tls-cert cert.pem --tls-key key.pem
+savfox server                           # Start the gateway
+savfox server --port 8080 --token abc   # Start with custom port/token
+savfox server --host 0.0.0.0            # Listen on all interfaces
+savfox server --tls-cert cert.pem --tls-key key.pem
 ```
 
-#### `savfox gateway start`
+#### `savfox server start`
 
 Start the gateway as a background daemon.
 
 ```bash
-savfox gateway start --port 18881 --host 127.0.0.1
-savfox gateway start --pid-file /var/run/savfox-gateway.pid
+savfox server start --port 18881 --host 127.0.0.1
+savfox server start --pid-file /var/run/savfox-server.pid
 ```
 
-#### `savfox gateway stop`
+#### `savfox server stop`
 
 Stop a running gateway daemon.
 
 ```bash
-savfox gateway stop
-savfox gateway stop --pid-file /var/run/savfox-gateway.pid
+savfox server stop
+savfox server stop --pid-file /var/run/savfox-server.pid
 ```
 
-#### `savfox gateway restart`
+#### `savfox server restart`
 
 Restart the gateway daemon (stop then start).
 
 ```bash
-savfox gateway restart --port 18881
+savfox server restart --port 18881
 ```
 
-#### `savfox gateway status`
+#### `savfox server status`
 
 Check the status of a running gateway.
 
 ```bash
-savfox gateway status
-savfox gateway status --url http://192.168.1.100:18881
+savfox server status
+savfox server status --url http://192.168.1.100:18881
 ```
 
-#### `savfox gateway logs`
+#### `savfox server logs`
 
 View gateway logs.
 
 ```bash
-savfox gateway logs
-savfox gateway logs --lines 100 --follow
+savfox server logs
+savfox server logs --lines 100 --follow
 ```
 
 | Flag       | Default                         | Description              |
@@ -181,72 +181,72 @@ savfox gateway logs --lines 100 --follow
 | `--lines`  | `50`                            | Number of log lines      |
 | `--follow` | `false`                         | Follow logs in real-time |
 
-#### `savfox gateway models`
+#### `savfox server models`
 
 List available models from the gateway.
 
 ```bash
-savfox gateway models
-savfox gateway models --url http://192.168.1.100:18881
+savfox server models
+savfox server models --url http://192.168.1.100:18881
 ```
 
-#### `savfox gateway approvals`
+#### `savfox server approvals`
 
 Manage execution approval requests.
 
 ```bash
-savfox gateway approvals                    # List pending
-savfox gateway approvals list               # List pending
-savfox gateway approvals approve <ID>       # Approve by ID
-savfox gateway approvals deny <ID>          # Deny by ID
-savfox gateway approvals deny <ID> --reason "unsafe command"
+savfox server approvals                    # List pending
+savfox server approvals list               # List pending
+savfox server approvals approve <ID>       # Approve by ID
+savfox server approvals deny <ID>          # Deny by ID
+savfox server approvals deny <ID> --reason "unsafe command"
 ```
 
-#### `savfox gateway devices`
+#### `savfox server devices`
 
 Manage device pairing.
 
 ```bash
-savfox gateway devices                      # List devices
-savfox gateway devices list                 # List paired devices
-savfox gateway devices pair                 # Generate pairing token
-savfox gateway devices pair --name "phone"  # Name the device
-savfox gateway devices revoke <ID>          # Revoke a device
+savfox server devices                      # List devices
+savfox server devices list                 # List paired devices
+savfox server devices pair                 # Generate pairing token
+savfox server devices pair --name "phone"  # Name the device
+savfox server devices revoke <ID>          # Revoke a device
 ```
 
-#### `savfox gateway channels`
+#### `savfox server channels`
 
 List chat channel integrations.
 
 ```bash
-savfox gateway channels
+savfox server channels
 ```
 
-#### `savfox gateway nodes`
+#### `savfox server nodes`
 
 List connected nodes.
 
 ```bash
-savfox gateway nodes
+savfox server nodes
 ```
 
-#### `savfox gateway install`
+#### `savfox server install`
 
 Install the gateway as a system service.
 
 ```bash
-savfox gateway install
-savfox gateway install --name custom-gateway
+savfox server install
+savfox server install --name custom-gateway
 ```
 
 Creates a systemd unit on Linux or a launchd plist on macOS.
 
-#### `savfox gateway uninstall`
+#### `savfox server uninstall`
 
 Remove the gateway system service.
 
 ```bash
-savfox gateway uninstall
+savfox server uninstall
 ```
 
 ---

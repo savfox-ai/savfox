@@ -73,7 +73,7 @@ test('missing or malformed registry checksums are rejected', () => {
 test('web build tracks transitive build features and checksums independently of backend and dev packages', () => {
   const { webDependencyGraph } = require('./ui-sources.cjs');
   const edge = (pkg, kind) => ({ pkg, dep_kinds: [{ kind }] });
-  const packages = ['savfox-gateway-web', 'tool', 'library', 'server', 'test'].map(name => ({ name, id: name, version: '1', source: name === 'library' ? 'registry+example' : null }));
+  const packages = ['savfox-ui', 'tool', 'library', 'server', 'test'].map(name => ({ name, id: name, version: '1', source: name === 'library' ? 'registry+example' : null }));
   const nodes = packages.map(({ id }) => ({ id, deps: [], features: [] }));
   nodes[0].deps = [edge('tool', 'build'), edge('test', 'dev')];
   nodes[1].deps = [edge('library', null)];

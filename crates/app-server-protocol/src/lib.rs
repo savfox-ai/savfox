@@ -2,7 +2,7 @@
 //!
 //! This crate is the canonical schema source for the JSON-RPC frames that
 //! flow between the Savfox app-server (host process) and its embedders
-//! — TUI, IDE plugins, the gateway-server, and external SDKs. All
+//! — TUI, IDE plugins, the server, and external SDKs. All
 //! request, notification, and response shapes are defined in
 //! [`protocol::v1`] and intentionally use `#[serde(deny_unknown_fields)]`
 //! so an unknown field at the wire is treated as a hard error rather than

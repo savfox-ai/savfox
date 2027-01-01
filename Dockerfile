@@ -43,8 +43,8 @@ WORKDIR /work/savfox-ai/savfox
 COPY . .
 
 # Copy pre-built web assets into the location rust-embed expects
-COPY --from=web-builder /work/savfox-ai/savfox/crates/gateway-server/static/ \
-     crates/gateway-server/static/
+COPY --from=web-builder /work/savfox-ai/savfox/crates/server/static/ \
+     crates/server/static/
 
 RUN cargo build --locked --release --bin savfox && \
     strip target/release/savfox
@@ -74,4 +74,4 @@ EXPOSE 18881
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -f http://localhost:18881/health || exit 1
 
-CMD ["savfox", "gateway", "--host", "0.0.0.0", "--port", "18881"]
+CMD ["savfox", "server", "--host", "0.0.0.0", "--port", "18881"]

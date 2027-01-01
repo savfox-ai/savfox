@@ -8,7 +8,7 @@ Savfox uses three protocol layers. They are related but not interchangeable.
 | ----- | ---- | -------------- |
 | `savfox-protocol` | shared domain models used across native surfaces; tool/user-input/config/session primitives | editor-only JSON-RPC wrappers; browser-only view models |
 | `savfox-app-server-protocol` | app-server JSON-RPC requests, notifications, exported TS/schema surface | generic runtime business logic; gateway browser models |
-| `savfox-gateway-shared` | gateway web UI and backend shared serde types | TUI/editor-specific contracts; core-only internal models |
+| `savfox-server-protocol` | HTTP, WebSocket handshake and JSON-RPC contracts for Server, CLI and UI | TUI/editor-specific contracts; core-only internal models |
 
 ## Decision rules
 
@@ -30,9 +30,9 @@ Examples:
 - export tooling must include it
 - it carries app-server protocol versioning concerns
 
-### Put a type in `savfox-gateway-shared` when
+### Put a type in `savfox-server-protocol` when
 
-- the browser frontend and gateway backend share it directly
+- Server and its UI or CLI clients exchange it directly
 - it is specific to gateway REST/WebSocket or web UI behavior
 - wasm/native serde compatibility is the main requirement
 

@@ -14,13 +14,13 @@ pub struct ConfigCommand {
     /// Gateway URL
     #[clap(
         long,
-        env = "SAVFOX_GATEWAY_URL",
+        env = "SAVFOX_SERVER_URL",
         default_value = "http://127.0.0.1:18881"
     )]
     pub gateway_url: String,
 
     /// Authentication token
-    #[clap(long, env = "SAVFOX_GATEWAY_TOKEN", default_value = "")]
+    #[clap(long, env = "SAVFOX_SERVER_TOKEN", default_value = "")]
     pub token: String,
 }
 
@@ -28,14 +28,14 @@ pub struct ConfigCommand {
 pub enum ConfigAction {
     /// Get current configuration (optionally a specific path)
     Get {
-        /// Dot-separated config path to retrieve (e.g. "gateway.port").
+        /// Dot-separated config path to retrieve (e.g. "server.port").
         /// If omitted, returns the full configuration.
         path: Option<String>,
     },
 
     /// Set a configuration value
     Set {
-        /// Dot-separated config path (e.g. "gateway.port")
+        /// Dot-separated config path (e.g. "server.port")
         path: String,
 
         /// Value to set (JSON literal or plain string)
@@ -217,7 +217,7 @@ fn parse_value(s: &str) -> serde_json::Value {
 }
 
 /// Build a nested JSON object from a dot-separated path.
-/// e.g. "gateway.port" with value 8080 => { "gateway": { "port": 8080 } }
+/// e.g. "server.port" with value 8080 => { "server": { "port": 8080 } }
 fn build_nested_object(path: &str, value: serde_json::Value) -> serde_json::Value {
     let parts: Vec<&str> = path.split('.').collect();
     let mut result = value;
@@ -247,11 +247,11 @@ mod response_tests {
 
     #[test]
     fn configuration_paths_are_relative_to_the_document() {
-        let response = json!({"version":"test", "config":{"gateway":{"port":18881}}});
+        let response = json!({"version":"test", "config":{"server":{"port":18881}}});
         assert_eq!(
             super::extract_path(
                 super::config_document(&response).expect("extract the config response document"),
-                "gateway.port",
+                "server.port",
             ),
             json!(18881)
         );
@@ -286,10 +286,10 @@ mod response_tests {
                 .expect("decode the config JSON-RPC request");
                 assert_eq!(request["method"], method);
                 let result = if method == "config.get" {
-                    json!({"version":"test", "config":{"gateway":{"port":0}}})
+                    json!({"version":"test", "config":{"server":{"port":0}}})
                 } else {
-                    assert_eq!(request["params"], json!({"gateway":{"port":0}}));
-                    json!({"valid":false,"errors":[{"field":"gateway.port"}]})
+                    assert_eq!(request["params"], json!({"server":{"port":0}}));
+                    json!({"valid":false,"errors":[{"field":"server.port"}]})
                 };
                 socket
                     .send(tokio_tungstenite::tungstenite::Message::Text(
@@ -345,12 +345,12 @@ mod set_tests {
             assert_eq!(request["method"], "config.patch");
             assert_eq!(
                 request["params"],
-                json!({"patch":{"gateway":{"port":18882}}})
+                json!({"patch":{"server":{"port":18882}}})
             );
             // Model the gateway's merge-patch contract, including sibling preservation.
             let mut config =
-                json!({"model":"provider/model", "gateway":{"host":"localhost", "port":18881}});
-            config["gateway"]["port"] = request["params"]["patch"]["gateway"]["port"].clone();
+                json!({"model":"provider/model", "server":{"host":"localhost", "port":18881}});
+            config["server"]["port"] = request["params"]["patch"]["server"]["port"].clone();
             socket
                 .send(tokio_tungstenite::tungstenite::Message::Text(
                     json!({"jsonrpc":"2.0", "id":request["id"], "result":{"status":"patched"}})
@@ -363,7 +363,7 @@ mod set_tests {
         });
         super::run(super::ConfigCommand {
             action: super::ConfigAction::Set {
-                path: "gateway.port".into(),
+                path: "server.port".into(),
                 value: "18882".into(),
             },
             gateway_url: format!("http://{address}"),
@@ -373,7 +373,7 @@ mod set_tests {
         .expect("set the selected config field through the gateway");
         assert_eq!(
             server.await.expect("join the mock config gateway"),
-            json!({"model":"provider/model", "gateway":{"host":"localhost", "port":18882}})
+            json!({"model":"provider/model", "server":{"host":"localhost", "port":18882}})
         );
     }
 }
