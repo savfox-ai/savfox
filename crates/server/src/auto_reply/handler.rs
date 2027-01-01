@@ -155,14 +155,10 @@ fn is_command_allowed(config: &AutoReplyConfig, command_name: &str) -> bool {
             return false;
         }
     }
-    if config
+    !config
         .command_denylist
         .iter()
         .any(|c| c.trim_start_matches('/').eq_ignore_ascii_case(&command))
-    {
-        return false;
-    }
-    true
 }
 
 fn resolve_group_activation(config: &AutoReplyConfig, channel_id: &str) -> GroupActivation {

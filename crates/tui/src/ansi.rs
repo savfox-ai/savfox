@@ -20,6 +20,7 @@ pub fn ansi_escape_line(s: &str) -> Line<'static> {
 
 /// Keep the parser's owned spans, including their styles. Malformed output
 /// must not abort transcript rendering or pass raw terminal controls through.
+#[must_use]
 pub fn ansi_escape(s: &str) -> Text<'static> {
     s.into_text().unwrap_or_else(|_| {
         tracing::warn!("could not parse ANSI output");

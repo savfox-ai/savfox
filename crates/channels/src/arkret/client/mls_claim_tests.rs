@@ -21,7 +21,7 @@ fn signature(signer: &str, seed: u8, bytes: &[u8]) -> KeyOperationSignature {
 
 fn fixture() -> ClaimFixture {
     let realm = RealmId::new("ak:realm:AY789mrKRCQEVlbVgiTgLdjVO5oCMJiUCrF-D-JlRNxI").unwrap();
-    let scope = arkret::ScopeRef::realm(realm.clone());
+    let scope = arkret::ScopeRef::realm(realm);
     let binding = KeyPackagesClaimServiceBinding {
         source_id: DidCoreId::new("ak:did_core:web:source.example").unwrap(),
         destination_id: DidCoreId::new("ak:did_core:web:destination.example").unwrap(),

@@ -89,6 +89,7 @@ impl SkillRegistry {
         self.installer.is_installed(name).await
     }
 
+    #[must_use]
     pub fn skills_dir(&self) -> &Path {
         &self.skills_dir
     }

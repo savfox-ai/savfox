@@ -79,7 +79,6 @@ impl QmdManager {
             .and_then(|t| {
                 arkret_canonical::Timestamp::from_parts(t.elapsed().ok()?.as_secs() as i64, 0)
             })
-            .map(|dt| dt)
             .unwrap_or_else(arkret_canonical::Timestamp::now);
 
         let updated_at = metadata
@@ -88,7 +87,6 @@ impl QmdManager {
             .and_then(|t| {
                 arkret_canonical::Timestamp::from_parts(t.elapsed().ok()?.as_secs() as i64, 0)
             })
-            .map(|dt| dt)
             .unwrap_or_else(arkret_canonical::Timestamp::now);
 
         Ok(QmdFile {

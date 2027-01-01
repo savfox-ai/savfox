@@ -79,7 +79,11 @@ fn merge(previous: &mut Event, next: &Event, bytes: usize) -> bool {
     if previous.id != next.id || delta_bytes(&previous.msg).is_none_or(|n| n + bytes > BATCH) {
         return false;
     }
-    use EventMsg::*;
+    use EventMsg::{
+        AgentMessageContentDelta, AgentMessageDelta, AgentReasoningDelta,
+        AgentReasoningRawContentDelta, ExecCommandOutputDelta, PlanDelta, ReasoningContentDelta,
+        ReasoningRawContentDelta,
+    };
     match (&mut previous.msg, &next.msg) {
         (AgentMessageDelta(a), AgentMessageDelta(b)) => a.delta.push_str(&b.delta),
         (AgentReasoningDelta(a), AgentReasoningDelta(b)) => a.delta.push_str(&b.delta),

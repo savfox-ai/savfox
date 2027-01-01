@@ -1254,7 +1254,7 @@ impl SavfoxMessageProcessor {
             remaining = requested_page_size.saturating_sub(items.len());
 
             // Encode RolloutCursor into the JSON-RPC string form returned to clients.
-            let next_cursor_value = page.next_cursor.clone();
+            let next_cursor_value = page.next_cursor;
             next_cursor = next_cursor_value
                 .as_ref()
                 .and_then(|cursor| serde_json::to_value(cursor).ok())

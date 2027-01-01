@@ -157,12 +157,10 @@ async fn validate_arkret_config_before_save(
     let parsed = savfox_channels::arkret::ArkretChannelConfig::from_strict_agent_config(config)
         .map_err(|error| format!("{error:#}"))?;
     let account = &parsed.accounts[0];
-    if let Some(previous) = savfox_core::config::channel_store::get_channel_config(
-        &savfox_home.to_path_buf(),
-        &config.id,
-    )
-    .await
-    .map_err(|error| error.to_string())?
+    if let Some(previous) =
+        savfox_core::config::channel_store::get_channel_config(savfox_home, &config.id)
+            .await
+            .map_err(|error| error.to_string())?
     {
         validate_existing_arkret_scope_edit(&previous.config, &config.config)?;
     }
@@ -455,29 +453,27 @@ pub(in crate::ws_rpc) async fn handle_channels_config_save(
     #[cfg(feature = "arkret")]
     if channel_kind.eq_ignore_ascii_case("arkret")
         && let Some(incoming_agent) = arkret_patch_agent_id(&patch)
+        && let Some(cfg) = existing.as_ref()
+        && let Ok(parsed) =
+            savfox_channels::arkret::ArkretChannelConfig::from_strict_agent_config(cfg)
     {
-        if let Some(cfg) = existing.as_ref()
-            && let Ok(parsed) =
-                savfox_channels::arkret::ArkretChannelConfig::from_strict_agent_config(cfg)
-        {
-            for account in &parsed.accounts {
-                let bound = account
-                    .authorized_event_ref
-                    .as_deref()
-                    .is_some_and(|reference| !reference.trim().is_empty());
-                let bound_agent = account.principal_id.clone();
-                if bound && bound_agent.trim() != incoming_agent.trim() {
-                    return Err((
-                        INVALID_REQUEST,
-                        format!(
-                            "Arkret channel '{}' is already bound to Agent {bound_agent}. \
+        for account in &parsed.accounts {
+            let bound = account
+                .authorized_event_ref
+                .as_deref()
+                .is_some_and(|reference| !reference.trim().is_empty());
+            let bound_agent = account.principal_id.clone();
+            if bound && bound_agent.trim() != incoming_agent.trim() {
+                return Err((
+                    INVALID_REQUEST,
+                    format!(
+                        "Arkret channel '{}' is already bound to Agent {bound_agent}. \
                              Unbind the current Agent (channels.arkret.unbind) before pairing \
                              {incoming_agent}; rebinding without unbinding would orphan the \
                              current Agent's local MLS state.",
-                            cfg.id
-                        ),
-                    ));
-                }
+                        cfg.id
+                    ),
+                ));
             }
         }
     }

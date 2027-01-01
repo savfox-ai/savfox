@@ -1067,7 +1067,7 @@ pub async fn load_arkret_channel_configs(
 /// mandatory. A type-level fallback could sign with a different Agent.
 #[cfg(test)]
 async fn resolve_arkret_outbound_account_for_config(
-    savfox_home: &PathBuf,
+    savfox_home: &std::path::Path,
     realm_id: &str,
     saved_channel_config_id: Option<&str>,
 ) -> anyhow::Result<Option<(ArkretChannelConfig, ArkretAccountConfig)>> {
@@ -1085,7 +1085,7 @@ async fn resolve_arkret_outbound_account_for_config(
 /// Supplying `expected_account_id` disables first-sender fallback, so a
 /// checkpoint can never be signed by another account in the same config.
 pub async fn resolve_arkret_outbound_account_for_binding(
-    savfox_home: &PathBuf,
+    savfox_home: &std::path::Path,
     realm_id: &str,
     saved_channel_config_id: Option<&str>,
     expected_account_id: Option<&str>,

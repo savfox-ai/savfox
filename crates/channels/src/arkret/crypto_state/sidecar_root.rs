@@ -184,7 +184,7 @@ impl FileArkretCryptoStore {
         state.pending_sidecar_roots.remove(root.root_ref.as_str());
         state
             .sidecar_root_backups
-            .insert(root.root_ref.clone(), packet.backup_id.clone());
+            .insert(root.root_ref.clone(), packet.backup_id);
         self.save(&mut state)
     }
 }

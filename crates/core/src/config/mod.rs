@@ -141,7 +141,7 @@ fn merge_provider_store_model_providers(
         if account_id != provider_id
             && let Some(base_provider) = base_provider.clone()
         {
-            let mut merged = base_provider.clone();
+            let mut merged = base_provider;
 
             // Account-scoped providers are synthetic aliases for an
             // underlying provider id, so they should inherit the base
@@ -152,7 +152,7 @@ fn merge_provider_store_model_providers(
                 {
                     merged.base_url = Some(existing_base_url);
                 } else {
-                    merged.base_url = Some(base_url.clone());
+                    merged.base_url = Some(base_url);
                 }
                 if let Some(existing_name) = trim_nonempty(&existing.name)
                     && existing_name != account_id
@@ -184,14 +184,14 @@ fn merge_provider_store_model_providers(
                     merged.stream_idle_timeout_ms = existing.stream_idle_timeout_ms;
                 }
             } else {
-                merged.base_url = Some(base_url.clone());
+                merged.base_url = Some(base_url);
             }
 
             if has_stored_api_key {
                 merged.env_key = env_key.or_else(|| merged.env_key.clone());
             }
 
-            model_providers.insert(account_id.clone(), merged);
+            model_providers.insert(account_id, merged);
             continue;
         }
 

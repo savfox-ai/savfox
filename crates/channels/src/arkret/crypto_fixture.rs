@@ -94,16 +94,22 @@ pub(super) fn original(scope: &arkret::ScopeRef, actor: &arkret::ActorId) -> Eve
         scope.clone(),
         actor.clone(),
         serde_json::json!({}),
-        "2026-11-09T00:00:00.000Z".parse().unwrap(),
+        "2026-11-09T00:00:00.000Z"
+            .parse()
+            .expect("fixture timestamp"),
     )
-    .unwrap()
+    .expect("fixture event")
 }
 
 pub(super) fn candidate(payload: &arkret::EncryptedPayload) -> super::ArkretEventContent {
     let mut original = payload.pre_encryption_header.material.outer_event.clone();
-    original["event_id"] =
-        serde_json::to_value(&payload.pre_encryption_header.group_state_ref).unwrap();
+    original["event_id"] = serde_json::to_value(&payload.pre_encryption_header.group_state_ref)
+        .expect("serialize group reference");
     original["payload"] = serde_json::json!({});
-    let event: Event = serde_json::from_value(original).unwrap();
-    super::ArkretEventContent::from_original(&event, &payload.to_envelope().unwrap()).unwrap()
+    let event: Event = serde_json::from_value(original).expect("parse original event");
+    super::ArkretEventContent::from_original(
+        &event,
+        &payload.to_envelope().expect("payload envelope"),
+    )
+    .expect("event content")
 }

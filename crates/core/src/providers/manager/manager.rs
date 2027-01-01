@@ -136,7 +136,7 @@ impl ModelsManager {
             .await
             .into_iter()
             .find(|model| model.is_default)
-            .map(|model| model.slug.clone())
+            .map(|model| model.slug)
             .ok_or_else(|| {
                 SavfoxError::Fatal(
                     "no models are available: sign in to a provider, or set `model` in \

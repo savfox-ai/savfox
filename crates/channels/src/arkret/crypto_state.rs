@@ -381,6 +381,7 @@ impl ArkretCryptoStateFile {
 
     /// Keep a recovered group out of presence and ordinary history discovery
     /// until its own epoch's signed consume has been acknowledged.
+    #[must_use]
     pub fn has_pending_welcome(&self, group_id: &str, epoch: u64) -> bool {
         self.mls_welcome_consume_bindings.values().any(|binding| {
             binding.mls_group_id == group_id
@@ -389,6 +390,7 @@ impl ArkretCryptoStateFile {
         })
     }
 
+    #[must_use]
     pub fn has_shared_realm_strategy(&self, realm: &RealmId) -> bool {
         self.realm_content_strategies.contains_key(realm)
             && !self.sidecar_content_strategies.contains_key(realm)
@@ -633,6 +635,7 @@ impl FileArkretCryptoStore {
         ))
     }
 
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -696,12 +699,11 @@ impl FileArkretCryptoStore {
                 let wrapped: WrappedCryptoStateFile = serde_json::from_slice(&bytes)
                     .with_context(|| format!("parse {}", self.path.display()))?;
                 let owned;
-                let cipher = match cipher {
-                    Some(cipher) => cipher,
-                    None => {
-                        owned = self.wrapping_cipher(false)?;
-                        &owned
-                    }
+                let cipher = if let Some(cipher) = cipher {
+                    cipher
+                } else {
+                    owned = self.wrapping_cipher(false)?;
+                    &owned
                 };
                 let mut plaintext = self.decrypt_wrapped_state(&wrapped, cipher)?;
                 let decoded = serde_json::from_slice(&plaintext)
@@ -1273,10 +1275,12 @@ impl FileArkretCryptoStore {
         )
     }
 
+    #[must_use]
     pub fn home(&self) -> &Path {
         &self.home
     }
 
+    #[must_use]
     pub fn with_runtime_endpoint(&self, entry: arkret_wire::EndpointAuthBundleEntry) -> Self {
         let mut bound = self.clone();
         bound.runtime_endpoint = Some(entry);
@@ -4836,7 +4840,7 @@ mod tests {
             reopened.open_verified_history(&reference, &parsed).unwrap(),
             Some(expected)
         );
-        let mut other = reference.clone();
+        let mut other = reference;
         other.event_id = FIXTURE_EVENT_1.clone();
         assert!(reopened.open_verified_history(&other, &parsed).is_err());
         assert_eq!(reopened.load().unwrap().generation, state.generation);
@@ -4850,7 +4854,7 @@ mod tests {
         .unwrap();
         assert_eq!(root_context, material.content_context.root_context);
         assert_eq!(root_ref, material.content_context.root_ref);
-        let mut fresh = state.clone();
+        let mut fresh = state;
         fresh.accepted_decryptions.clear();
         assert_eq!(
             content_root_basis(
@@ -5195,7 +5199,7 @@ mod tests {
         let alice_device = DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001").unwrap();
         let owner = human_originals(&station, alice_device.clone());
         let alice_account = owner.account.clone();
-        let alice_actor = ActorId::account(alice_account.clone());
+        let alice_actor = ActorId::account(alice_account);
         let alice = ArkretMlsIdentity::new_human_device(
             alice_actor.clone(),
             alice_device.clone(),
@@ -5522,7 +5526,7 @@ mod tests {
             crate::arkret::crypto_fixture::local_material(
                 &bob_group,
                 "ak.message.create",
-                &(accepted.event.event_id.clone()),
+                &accepted.event.event_id,
             )
             .unwrap(),
         )
@@ -5698,10 +5702,8 @@ mod tests {
             .unwrap();
         let mut next_accepted = accepted;
         next_accepted.event.event_id = FIXTURE_EVENT_14.clone();
-        next_accepted.event.actor_id = ActorId::account(arkret::AccountId::new(
-            bob_account.principal_id.clone(),
-            station,
-        ));
+        next_accepted.event.actor_id =
+            ActorId::account(arkret::AccountId::new(bob_account.principal_id, station));
         next_accepted.event.payload = serde_json::from_value(
             serde_json::to_value(
                 crate::arkret::crypto_fixture::commit_payload(
@@ -5745,7 +5747,7 @@ mod tests {
             .iter()
             .find(|p| p.proposal_type == 1)
             .unwrap();
-        let mut next_records = records.clone();
+        let mut next_records = records;
         next_records.push(MlsRosterRecord::Add {
             committed_at: next_accepted.commit.committed_at,
             commit_event_ref: next_accepted.event.event_id.clone(),
@@ -5840,7 +5842,7 @@ mod tests {
                     &next_accepted,
                     &next_base,
                     &ArkretMlsRosterMaterial {
-                        sidecar_origin: Some(sidecar_origin.clone()),
+                        sidecar_origin: Some(sidecar_origin),
                         request: next_roster.request.clone(),
                         pages: Vec::new(),
                         recovery_material: Default::default(),
@@ -6411,7 +6413,7 @@ mod tests {
         };
         let sidecar_origin = test_sidecar_origin(accepted.event.actor_id.as_account_id().unwrap());
         let roster = ArkretMlsRosterMaterial {
-            sidecar_origin: Some(sidecar_origin.clone()),
+            sidecar_origin: Some(sidecar_origin),
             request: arkret::MlsMemberRosterAuthorityReadRequestBody {
                 effective_scope: scope.clone(),
                 target_commit_event_ref: FIXTURE_EVENT_6.clone(),
@@ -7311,8 +7313,7 @@ mod tests {
             keypackage: bob_key_package.keypackage.clone(),
             capabilities: bob_key_package.capabilities.clone(),
             authorization_event_id: FIXTURE_EVENT_9.clone(),
-            expires_at: arkret_canonical::Timestamp::now()
-                + jiff::SignedDuration::from_hours((1) * 24),
+            expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours(24),
             revocation_status: Some("active".to_owned()),
             last_resort: Some(false),
         };

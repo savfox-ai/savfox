@@ -394,7 +394,7 @@ impl RolloutRecorder {
             let v = raw_line;
 
             // Parse the rollout line structure
-            match serde_json::from_value::<RolloutLine>(v.clone()) {
+            match serde_json::from_value::<RolloutLine>(v) {
                 Ok(rollout_line) => match rollout_line.item {
                     RolloutItem::SessionMeta(session_meta_line) => {
                         // Use the FIRST SessionMeta encountered in the file as the canonical

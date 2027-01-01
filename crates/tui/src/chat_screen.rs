@@ -3318,7 +3318,7 @@ impl ChatScreen {
             for skill in skill_mentions {
                 items.push(UserInput::Skill {
                     name: skill.name.clone(),
-                    path: skill.path.clone(),
+                    path: skill.path,
                 });
             }
         }
@@ -5205,7 +5205,7 @@ impl ChatScreen {
                     .hide_full_access_warning
                     .unwrap_or(false);
             let actions: Vec<SelectionAction> = if requires_confirmation {
-                let preset_clone = preset.clone();
+                let preset_clone = preset;
                 vec![Box::new(move |tx| {
                     tx.send(AppEvent::OpenFullAccessConfirmation {
                         preset: preset_clone.clone(),
@@ -5218,7 +5218,7 @@ impl ChatScreen {
                     if WindowsSandboxLevel::from_config(&self.config)
                         == WindowsSandboxLevel::Disabled
                     {
-                        let preset_clone = preset.clone();
+                        let preset_clone = preset;
                         if savfox_core::windows_sandbox::sandbox_setup_is_complete(
                             self.config.savfox_home.as_path(),
                         ) {
@@ -5238,7 +5238,7 @@ impl ChatScreen {
                     } else if let Some((sample_paths, extra_count, failed_scan)) =
                         self.world_writable_warning_details()
                     {
-                        let preset_clone = preset.clone();
+                        let preset_clone = preset;
                         vec![Box::new(move |tx| {
                             tx.send(AppEvent::OpenWorldWritableWarningConfirmation {
                                 preset: Some(preset_clone.clone()),
@@ -5248,10 +5248,7 @@ impl ChatScreen {
                             });
                         })]
                     } else {
-                        Self::approval_preset_actions(
-                            preset.policy.approval,
-                            preset.policy.sandbox.clone(),
-                        )
+                        Self::approval_preset_actions(preset.policy.approval, preset.policy.sandbox)
                     }
                 }
                 #[cfg(not(target_os = "windows"))]
@@ -5262,7 +5259,7 @@ impl ChatScreen {
                     )
                 }
             } else {
-                Self::approval_preset_actions(preset.policy.approval, preset.policy.sandbox.clone())
+                Self::approval_preset_actions(preset.policy.approval, preset.policy.sandbox)
             };
             items.push(SelectionItem {
                 name,
@@ -6383,9 +6380,9 @@ impl ChatScreen {
                 )
             };
             if let Some(install_url) = connector.install_url.clone() {
-                let title = connector_title.clone();
+                let title = connector_title;
                 let instructions = instructions.to_owned();
-                let description = link_description.clone();
+                let description = link_description;
                 item.actions = vec![Box::new(move |tx| {
                     tx.send(AppEvent::OpenAppLink {
                         title: title.clone(),
@@ -6748,7 +6745,7 @@ impl ChatScreen {
         let mut items: Vec<SelectionItem> = Vec::with_capacity(commits.len());
         for entry in commits {
             let subject = entry.subject.clone();
-            let sha = entry.sha.clone();
+            let sha = entry.sha;
             let search_val = format!("{subject} {sha}");
 
             items.push(SelectionItem {

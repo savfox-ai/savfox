@@ -2381,6 +2381,7 @@ fn agent_session_exchange_error(error: garth::Error) -> anyhow::Error {
 /// Accept that wire-compatible representation as well as the preferred
 /// structured extension so callers never have to parse the rendered `anyhow`
 /// chain.
+#[must_use]
 pub fn reason_code_from_message(message: &str) -> Option<&str> {
     const MARKER: &str = "reason_code=";
     let value = message.split_once(MARKER)?.1;

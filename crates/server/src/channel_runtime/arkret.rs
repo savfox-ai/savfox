@@ -2214,7 +2214,7 @@ async fn upload_account_mls_key_packages(
         return;
     }
     match client.inner().keypackages_upload(&request).await {
-        Ok(_) if !still_current() => return,
+        Ok(_) if !still_current() => (),
         Ok(outcome) => {
             if let Err(error) = crypto_store.confirm_key_package_uploads(records, &outcome) {
                 warn!(channel_id = %channel.id, account_id = %account.id, "arkret: upload receipt persistence failed: {error:#}");
@@ -4590,7 +4590,7 @@ async fn construct_native_account_provider_inner(
                         }
                     }
                 }
-                return Err(error.into());
+                return Err(error);
             }
         };
     let granted = provider
@@ -4957,7 +4957,7 @@ mod tests {
             },
             crate::arkret_delivery::RemoteConversationKey {
                 account_id: "other".into(),
-                ..conversation.clone()
+                ..conversation
             },
         ] {
             assert!(
@@ -5355,7 +5355,7 @@ mod tests {
             expires_at: arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5),
             entries: vec![arkret::AgentParticipationView {
                 target_scope: arkret::ParticipationScope::Realm {
-                    realm_id: event.require_realm_id().unwrap().clone(),
+                    realm_id: event.require_realm_id().unwrap(),
                 },
                 selection: arkret::ParticipationBits::ALL,
                 version: 1,

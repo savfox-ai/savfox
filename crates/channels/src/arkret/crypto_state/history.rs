@@ -233,7 +233,7 @@ impl FileArkretCryptoStore {
             reference.event_id == input.original.event_id,
             "history source differs"
         );
-        let payload = input.resolve(material.clone())?;
+        let payload = input.resolve(material)?;
         let key: &[u8; 16] = key.try_into()?;
         let bytes = zeroize::Zeroizing::new(
             arkret::crypto::content_history::open_content_from_granted_key(

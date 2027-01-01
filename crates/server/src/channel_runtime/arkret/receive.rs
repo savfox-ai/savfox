@@ -331,13 +331,12 @@ impl InventoryDiscovery {
             }
             Err(error) => {
                 let now = tokio::time::Instant::now();
-                self.next = match scope_retry_hint(&error, now) {
-                    Ok(hint) => Some(now + self.retries.next_delay_with_hint(hint)),
-                    Err(()) => {
-                        // Keep the original error for diagnostics, not a pending auto timer.
-                        let _ = self.retries.next_delay_with_hint(None);
-                        None
-                    }
+                self.next = if let Ok(hint) = scope_retry_hint(&error, now) {
+                    Some(now + self.retries.next_delay_with_hint(hint))
+                } else {
+                    // Keep the original error for diagnostics, not a pending auto timer.
+                    let _ = self.retries.next_delay_with_hint(None);
+                    None
                 };
                 let stage = error
                     .downcast_ref::<savfox_channels::arkret::InventoryStage>()
@@ -394,12 +393,11 @@ impl ScopeMaintenanceRetries {
                         now,
                     )
                 });
-                match hint {
-                    Ok(hint) => state.1 = now + state.0.next_delay_with_hint(hint),
-                    Err(()) => {
-                        let _ = state.0.next_delay_with_hint(None);
-                        self.held.insert(scope);
-                    }
+                if let Ok(hint) = hint {
+                    state.1 = now + state.0.next_delay_with_hint(hint)
+                } else {
+                    let _ = state.0.next_delay_with_hint(None);
+                    self.held.insert(scope);
                 }
                 Ok(Some(error))
             }
@@ -1478,7 +1476,7 @@ mod installed_scope_tests {
         (
             garth::CursorScope::CommitStream {
                 service_id: None,
-                stream_ref: arkret::StreamRef::Realm {
+                st: arkret::StreamRef::Realm {
                     realm_id: realm.clone(),
                 },
             },
@@ -1684,7 +1682,7 @@ mod installed_scope_tests {
         let realm = arkret::RealmId::from_event_id(&id(20));
         let shared = garth::CursorScope::CommitStream {
             service_id: None,
-            stream_ref: arkret::StreamRef::Realm {
+            _ref: arkret::StreamRef::Realm {
                 realm_id: realm.clone(),
             },
         };
@@ -1748,7 +1746,7 @@ mod installed_scope_tests {
     fn recovery_and_live_scans_reject_wrong_stream_generation_and_forked_cuts() {
         let event = arkret::EventId::from_digest(arkret::DigestSuite::Sha256, [1; 32]);
         let realm = arkret::RealmId::from_event_id(&event);
-        let stream = arkret::StreamRef::Realm {
+        stream = arkret::StreamRef::Realm {
             realm_id: realm.clone(),
         };
         let commit_id = arkret::StreamCommitId::from_digest([2; 32]);
@@ -2382,7 +2380,7 @@ mod recovery_tests {
         let mut commit = arkret::StreamCommit {
             commit_id: arkret::StreamCommitId::from_digest([0; 32]),
 
-            stream_ref: arkret::StreamRef::Realm {
+            stream_ref: arkret::Streamlm {
                 realm_id: event.require_realm_id().unwrap().clone(),
             },
             stream_position: position,
@@ -2457,7 +2455,7 @@ mod recovery_tests {
         let event = arkret::Event {
             event_id: arkret::EventId::from_digest(arkret::canonical::DigestSuite::Sha256, [0; 32]),
             kind: arkret::EventKind::MessageCreate,
-            scope_ref: arkret::ScopeRef::Realm {
+            ef: arkret::ScopeRef::Realm {
                 realm_id: realm_id.clone(),
             },
 
@@ -2659,7 +2657,7 @@ mod recovery_tests {
         .unwrap();
         serde_json::json!({
             "manifest": snapshot,
-            "page": arkret_wire::SnapshotPage {
+            "page": arkreSnapshotPage {
                 snapshot_id: snapshot.snapshot_id.clone(),
                 page_index: 0,
                 entries: Vec::new(),
@@ -2930,7 +2928,7 @@ mod recovery_tests {
                     snapshot_floor,
                 ),
             ]);
-            let mut replica = garth::own_station_results::OwnStationReplica::new(
+            let mut replica = garth::own_station_results::OnReplica::new(
                 event.require_realm_id().unwrap().clone(),
             );
             replica
@@ -3200,7 +3198,7 @@ mod recovery_tests {
             },
             baseline_through: 0,
             after: 0,
-            replica: garth::own_station_results::OwnStationReplica::new(
+            replica: garth::own_station_results::OnReplica::new(
                 event.require_realm_id().unwrap().clone(),
             ),
             pages: Vec::new(),

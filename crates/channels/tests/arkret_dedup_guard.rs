@@ -111,7 +111,10 @@ fn savfox_account_outbound_uses_garth_durable_queue() {
     let send_start = source
         .find("pub(crate) async fn send_to_arkret_account")
         .expect("missing account outbound entrypoint");
-    let send_source = source[send_start..].split("#[cfg(test)]").next().unwrap();
+    let send_source = source[send_start..]
+        .split("#[cfg(test)]")
+        .next()
+        .expect("send implementation");
     assert!(
         send_source.contains("OutboundEngine::new(outbound_store")
             && send_source.contains("persist_signed_reply(outbound.store()")
@@ -126,7 +129,7 @@ fn savfox_account_outbound_uses_garth_durable_queue() {
         .1
         .split("async fn process_durable_account_inbox(")
         .next()
-        .unwrap();
+        .expect("drain operation");
     assert!(
         drain.contains(".submit_next_prepared(&options,")
             && drain.contains("check_queued_publication(request,")
@@ -139,7 +142,7 @@ fn savfox_account_outbound_uses_garth_durable_queue() {
         .1
         .split("async fn refresh_queued_replies(")
         .next()
-        .unwrap();
+        .expect("prepare operation");
     assert!(
         prepare.contains("service.for_private_submission(event).await?")
             && prepare.contains("check_message_route(")

@@ -1015,7 +1015,7 @@ mod tests {
                     .messages,
                 cold.messages
             );
-            let replacement = history_file(&[event.clone()]);
+            let replacement = history_file(std::slice::from_ref(&event));
             std::fs::copy(replacement.path(), file.path()).unwrap();
             assert_eq!(
                 read_history_page(file.path(), 20, None, None)

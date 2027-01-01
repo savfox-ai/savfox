@@ -131,7 +131,10 @@ mod tests {
             Ok(())
         }
         async fn send_message(&self, _: &str, message: &str) -> anyhow::Result<()> {
-            self.0.lock().unwrap().push(message.to_owned());
+            self.0
+                .lock()
+                .expect("message log poisoned")
+                .push(message.to_owned());
             Ok(())
         }
         async fn handle_webhook(&self, _: Value) -> anyhow::Result<ChannelAction> {
@@ -167,7 +170,7 @@ mod tests {
             ));
         }
         assert_eq!(
-            *channel.0.lock().unwrap(),
+            *channel.0.lock().expect("message log poisoned"),
             ["Heading", "Heading\nBody", "Example\n````md\n```\n````"]
         );
     }

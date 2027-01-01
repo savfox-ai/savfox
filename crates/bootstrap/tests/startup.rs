@@ -29,7 +29,7 @@ fn main() -> anyhow::Result<()> {
             .expect("debug builds support temporary homes")
             .path();
         assert_eq!(
-            std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            std::env::split_paths(&std::env::var_os("PATH").expect("aliases require PATH"))
                 .next()
                 .as_deref(),
             Some(dir)

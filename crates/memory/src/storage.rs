@@ -49,7 +49,7 @@ impl VectorStorage {
     // publish another model while the query embedding is in flight.
     async fn check_generation(
         db: &mut sqlx::SqliteConnection,
-        expected: &Option<MemoryIndexMeta>,
+        expected: Option<&MemoryIndexMeta>,
     ) -> Result<(), sqlx::Error> {
         if let Some(expected) = expected {
             let raw: Option<String> =
@@ -170,7 +170,7 @@ impl VectorStorage {
             return Err(sqlx::Error::Protocol("invalid vector".into()));
         }
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        Self::check_generation(&mut tx, &self.expected).await?;
+        Self::check_generation(&mut tx, self.expected.as_ref()).await?;
         sqlx::query("DELETE FROM chunks WHERE id=?")
             .bind(&chunk.id)
             .execute(&mut *tx)
@@ -306,7 +306,7 @@ impl VectorStorage {
         tokio::task::spawn_blocking(move || {
             tokio::runtime::Handle::current().block_on(async move {
                 let mut tx = pool.begin().await?;
-                Self::check_generation(&mut tx,&expected).await?;
+                Self::check_generation(&mut tx, expected.as_ref()).await?;
                 let mut rows = sqlx::query_as::<_, (String, Vec<u8>)>(
                     "SELECT c.id, e.embedding FROM chunks c JOIN embeddings e ON c.id = e.chunk_id ORDER BY c.rowid",
                 ).fetch(&mut *tx);
@@ -611,12 +611,10 @@ impl ChunkRow {
             created_at: self
                 .created_at
                 .parse::<arkret_canonical::Timestamp>()
-                .map(|dt| dt)
                 .unwrap_or_else(|_| arkret_canonical::Timestamp::now()),
             updated_at: self
                 .updated_at
                 .parse::<arkret_canonical::Timestamp>()
-                .map(|dt| dt)
                 .unwrap_or_else(|_| arkret_canonical::Timestamp::now()),
         }
     }
@@ -663,12 +661,10 @@ impl ChunkWithEmbeddingRow {
             created_at: self
                 .created_at
                 .parse::<arkret_canonical::Timestamp>()
-                .map(|dt| dt)
                 .unwrap_or_else(|_| arkret_canonical::Timestamp::now()),
             updated_at: self
                 .updated_at
                 .parse::<arkret_canonical::Timestamp>()
-                .map(|dt| dt)
                 .unwrap_or_else(|_| arkret_canonical::Timestamp::now()),
         }
     }

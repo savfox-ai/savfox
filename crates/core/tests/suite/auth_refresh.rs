@@ -40,7 +40,7 @@ async fn refresh_token_succeeds_updates_storage() -> Result<()> {
 
     let ctx = RefreshTokenTestContext::new(&server)?;
     let initial_last_refresh =
-        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours((1) * 24);
+        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours(24);
     let initial_tokens = build_tokens(INITIAL_ACCESS_TOKEN, INITIAL_REFRESH_TOKEN);
     let initial_auth = AuthDotJson {
         auth_mode: Some(AuthMode::Chatgpt),
@@ -103,7 +103,7 @@ async fn returns_fresh_tokens_as_is() -> Result<()> {
 
     let ctx = RefreshTokenTestContext::new(&server)?;
     let initial_last_refresh =
-        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours((1) * 24);
+        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours(24);
     let initial_tokens = build_tokens(INITIAL_ACCESS_TOKEN, INITIAL_REFRESH_TOKEN);
     let initial_auth = AuthDotJson {
         auth_mode: Some(AuthMode::Chatgpt),
@@ -210,7 +210,7 @@ async fn refresh_token_returns_permanent_error_for_expired_refresh_token() -> Re
 
     let ctx = RefreshTokenTestContext::new(&server)?;
     let initial_last_refresh =
-        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours((1) * 24);
+        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours(24);
     let initial_tokens = build_tokens(INITIAL_ACCESS_TOKEN, INITIAL_REFRESH_TOKEN);
     let initial_auth = AuthDotJson {
         auth_mode: Some(AuthMode::Chatgpt),
@@ -261,7 +261,7 @@ async fn refresh_token_returns_transient_error_on_server_failure() -> Result<()>
 
     let ctx = RefreshTokenTestContext::new(&server)?;
     let initial_last_refresh =
-        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours((1) * 24);
+        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours(24);
     let initial_tokens = build_tokens(INITIAL_ACCESS_TOKEN, INITIAL_REFRESH_TOKEN);
     let initial_auth = AuthDotJson {
         auth_mode: Some(AuthMode::Chatgpt),
@@ -314,7 +314,7 @@ async fn unauthorized_recovery_reloads_then_refreshes_tokens() -> Result<()> {
 
     let ctx = RefreshTokenTestContext::new(&server)?;
     let initial_last_refresh =
-        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours((1) * 24);
+        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours(24);
     let initial_tokens = build_tokens(INITIAL_ACCESS_TOKEN, INITIAL_REFRESH_TOKEN);
     let initial_auth = AuthDotJson {
         auth_mode: Some(AuthMode::Chatgpt),
@@ -407,7 +407,7 @@ async fn unauthorized_recovery_skips_reload_on_account_mismatch() -> Result<()> 
 
     let ctx = RefreshTokenTestContext::new(&server)?;
     let initial_last_refresh =
-        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours((1) * 24);
+        arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_hours(24);
     let initial_tokens = build_tokens(INITIAL_ACCESS_TOKEN, INITIAL_REFRESH_TOKEN);
     let initial_auth = AuthDotJson {
         auth_mode: Some(AuthMode::Chatgpt),

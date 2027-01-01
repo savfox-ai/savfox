@@ -196,41 +196,6 @@ fn read_dotenv(path: &Path, mut set: impl FnMut(String, String), mut warn: impl 
     }
 }
 
-#[cfg(test)]
-mod dotenv_tests {
-    use super::*;
-    #[test]
-    fn warns_without_leaking_values_and_keeps_valid_variables() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".env");
-        let mut warnings = Vec::new();
-        read_dotenv(
-            &path,
-            |_, _| panic!("no file"),
-            |warning| warnings.push(warning),
-        );
-        assert!(warnings.is_empty());
-        std::fs::write(
-            &path,
-            "FIRST=1\n!invalid=secret\nsavfox_Home=secret\nLAST=2\n",
-        )
-        .unwrap();
-        let mut vars = Vec::new();
-        read_dotenv(
-            &path,
-            |k, v| vars.push((k, v)),
-            |warning| warnings.push(warning),
-        );
-        assert_eq!(
-            vars,
-            [("FIRST".into(), "1".into()), ("LAST".into(), "2".into())]
-        );
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("record 2"));
-        assert!(!warnings[0].contains("secret"));
-    }
-}
-
 /// Creates a temporary directory with either:
 ///
 /// - UNIX: `apply_patch` symlink to the current executable
@@ -328,4 +293,39 @@ fn prepend_path_entry_for_savfox_aliases() -> std::io::Result<TempDir> {
     }
 
     Ok(temp_dir)
+}
+
+#[cfg(test)]
+mod dotenv_tests {
+    use super::*;
+    #[test]
+    fn warns_without_leaking_values_and_keeps_valid_variables() {
+        let dir = tempfile::tempdir().expect("temporary dotenv directory");
+        let path = dir.path().join(".env");
+        let mut warnings = Vec::new();
+        read_dotenv(
+            &path,
+            |_, _| panic!("no file"),
+            |warning| warnings.push(warning),
+        );
+        assert!(warnings.is_empty());
+        std::fs::write(
+            &path,
+            "FIRST=1\n!invalid=secret\nsavfox_Home=secret\nLAST=2\n",
+        )
+        .expect("write dotenv fixture");
+        let mut vars = Vec::new();
+        read_dotenv(
+            &path,
+            |k, v| vars.push((k, v)),
+            |warning| warnings.push(warning),
+        );
+        assert_eq!(
+            vars,
+            [("FIRST".into(), "1".into()), ("LAST".into(), "2".into())]
+        );
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("record 2"));
+        assert!(!warnings[0].contains("secret"));
+    }
 }

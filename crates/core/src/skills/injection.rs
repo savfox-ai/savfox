@@ -157,6 +157,7 @@ const MCP_PATH_PREFIX: &str = "mcp://";
 const SKILL_PATH_PREFIX: &str = "skill://";
 const SKILL_FILENAME: &str = "SKILL.md";
 
+#[must_use]
 pub fn tool_kind_for_path(path: &str) -> ToolMentionKind {
     if path.starts_with(APP_PATH_PREFIX) {
         ToolMentionKind::App
@@ -174,11 +175,13 @@ fn is_skill_filename(path: &str) -> bool {
     file_name.eq_ignore_ascii_case(SKILL_FILENAME)
 }
 
+#[must_use]
 pub fn app_id_from_path(path: &str) -> Option<&str> {
     path.strip_prefix(APP_PATH_PREFIX)
         .filter(|value| !value.is_empty())
 }
 
+#[must_use]
 pub fn normalize_skill_path(path: &str) -> &str {
     path.strip_prefix(SKILL_PATH_PREFIX).unwrap_or(path)
 }
@@ -191,6 +194,7 @@ pub struct ToolMention<'a> {
     pub range: std::ops::Range<usize>,
 }
 
+#[must_use]
 pub fn parse_tool_mentions(text: &str) -> Vec<ToolMention<'_>> {
     let text_bytes = text.as_bytes();
     let mut mentions = Vec::new();

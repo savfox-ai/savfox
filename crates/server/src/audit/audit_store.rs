@@ -15,7 +15,7 @@ const MAX_BATCH: usize = 64;
 type Ack = oneshot::Sender<std::io::Result<()>>;
 
 enum Command {
-    Record(AuditEvent, Ack),
+    Record(Box<AuditEvent>, Ack),
     Shutdown(Ack),
 }
 
@@ -53,7 +53,8 @@ impl AuditStore {
     }
 
     pub async fn log(&self, event: AuditEvent) -> std::io::Result<()> {
-        self.submit(|ack| Command::Record(event, ack)).await
+        self.submit(|ack| Command::Record(Box::new(event), ack))
+            .await
     }
 
     pub async fn shutdown(&self) -> std::io::Result<()> {
@@ -70,7 +71,7 @@ impl AuditStore {
             for command in batch.drain(..) {
                 match command {
                     Command::Record(event, ack) => {
-                        events.push(event);
+                        events.push(*event);
                         receipts.push(ack);
                     }
                     Command::Shutdown(ack) => {
@@ -151,7 +152,7 @@ mod tests {
             store
                 .tx
                 .try_send(Command::Record(
-                    AuditEvent::auth_success("operator", "bearer"),
+                    Box::new(AuditEvent::auth_success("operator", "bearer")),
                     ack,
                 ))
                 .unwrap();

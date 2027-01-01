@@ -380,26 +380,26 @@ mod tests {
                 arkret::DidCoreId::new(
                     "ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG",
                 )
-                .unwrap(),
-                arkret::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+                .expect("actor DID"),
+                arkret::DidCoreId::new("ak:did_core:web:station.example").expect("station DID"),
             ),
             thread_root_id: None,
             sidecar_exchange: None,
         };
-        let prior = build_message_create_event(&request).unwrap();
+        let prior = build_message_create_event(&request).expect("build prior event");
         let mut trigger = prior.clone();
         trigger.event_id = id(41);
         let mut later = prior.clone();
         later.event_id = id(42);
         let cut = CommittedEventRef {
             event_id: trigger.event_id.clone(),
-            stream_ref: trigger.stream_ref().unwrap(),
+            stream_ref: trigger.stream_ref().expect("trigger stream"),
             stream_position: 1,
             commit_id: arkret::StreamCommitId::from_digest([1; 32]),
         };
         let rows = [prior.clone(), trigger.clone(), later.clone()];
         assert_eq!(
-            select_history(&cut, &request.strand_id, &rows).unwrap(),
+            select_history(&cut, &request.strand_id, &rows).expect("select history"),
             vec![prior.clone()]
         );
         assert!(select_history(&cut, "another", &rows).is_err());
@@ -411,7 +411,7 @@ mod tests {
         )]);
         assert!(
             select_history(&cut, &request.strand_id, &[prior, trigger, later])
-                .unwrap()
+                .expect("apply history cut")
                 .is_empty()
         );
     }

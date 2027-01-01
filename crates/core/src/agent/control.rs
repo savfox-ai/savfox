@@ -772,7 +772,7 @@ mod tests {
         };
         assert_eq!(seen_max_sessions, max_sessions);
 
-        let _ = control
+        control
             .shutdown_agent(first_agent_id)
             .await
             .expect("shutdown agent");
@@ -797,7 +797,7 @@ mod tests {
             .spawn_agent(config.clone(), "hello".to_owned(), None)
             .await
             .expect("spawn_agent should succeed");
-        let _ = control
+        control
             .shutdown_agent(first_agent_id)
             .await
             .expect("shutdown agent");
@@ -806,7 +806,7 @@ mod tests {
             .spawn_agent(config.clone(), "hello again".to_owned(), None)
             .await
             .expect("spawn_agent should succeed after shutdown");
-        let _ = control
+        control
             .shutdown_agent(second_agent_id)
             .await
             .expect("shutdown agent");
@@ -842,7 +842,7 @@ mod tests {
         };
         assert_eq!(max_sessions, 1);
 
-        let _ = control
+        control
             .shutdown_agent(first_agent_id)
             .await
             .expect("shutdown agent");

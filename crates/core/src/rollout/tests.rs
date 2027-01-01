@@ -707,7 +707,6 @@ async fn test_updated_at_uses_file_mtime() -> Result<()> {
         .updated_at
         .as_deref()
         .and_then(|s| s.parse::<arkret_canonical::Timestamp>().ok())
-        .map(|dt| dt)
         .expect("updated_at set from file mtime");
     let now = arkret_canonical::Timestamp::now();
     let age = now - updated;

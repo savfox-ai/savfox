@@ -387,42 +387,52 @@ mod tests {
 
     #[tokio::test]
     async fn blocked_callback_does_not_delay_responses_or_reorder_events() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock CDP server");
+        let addr = listener.local_addr().expect("read listener address");
         let (started, mut wait) = tokio::sync::mpsc::unbounded_channel();
         let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut ws = accept_async(socket).await.unwrap();
-            let frame = ws.next().await.unwrap().unwrap().into_text().unwrap();
-            let request: serde_json::Value = serde_json::from_str(&frame).unwrap();
+            let (socket, _) = listener.accept().await.expect("accept client");
+            let mut ws = accept_async(socket).await.expect("upgrade WebSocket");
+            let frame = ws
+                .next()
+                .await
+                .expect("request frame")
+                .expect("receive request")
+                .into_text()
+                .expect("text frame");
+            let request: serde_json::Value = serde_json::from_str(&frame).expect("parse request");
             for number in [1, 2] {
                 ws.send(WsMessage::Text(
                     json!({"method":"slow", "params":number}).to_string().into(),
                 ))
                 .await
-                .unwrap();
+                .expect("send event");
             }
-            wait.recv().await.unwrap();
+            wait.recv().await.expect("callback started");
             ws.send(WsMessage::Text(
                 json!({"id":request["id"],"result":true}).to_string().into(),
             ))
             .await
-            .unwrap();
+            .expect("send response");
         });
-        let client = CdpClient::connect(&format!("ws://{addr}")).await.unwrap();
+        let client = CdpClient::connect(&format!("ws://{addr}"))
+            .await
+            .expect("connect client");
         let (release, gate) = std::sync::mpsc::channel();
         let gate = StdMutex::new(gate);
         let (done, mut received) = tokio::sync::mpsc::unbounded_channel();
         client
             .on_event("slow", move |number| {
                 if number == 1 {
-                    started.send(()).unwrap();
+                    started.send(()).expect("signal callback start");
                     gate.lock()
-                        .unwrap()
+                        .expect("callback gate poisoned")
                         .recv_timeout(Duration::from_secs(5))
-                        .unwrap();
+                        .expect("release callback in time");
                 }
-                done.send(number).unwrap();
+                done.send(number).expect("deliver event");
             })
             .await;
         let result = tokio::time::timeout(
@@ -430,17 +440,22 @@ mod tests {
             client.send_request("test", json!({})),
         )
         .await;
-        release.send(()).unwrap();
-        assert_eq!(result.unwrap().unwrap(), json!(true));
+        release.send(()).expect("open gate");
+        assert_eq!(
+            result
+                .expect("timely response")
+                .expect("successful request"),
+            json!(true)
+        );
         for expected in [1, 2] {
             assert_eq!(
                 tokio::time::timeout(Duration::from_secs(2), received.recv())
                     .await
-                    .unwrap(),
+                    .expect("receive event in time"),
                 Some(json!(expected))
             );
         }
-        server.await.unwrap();
+        server.await.expect("mock server joined");
         assert!(
             client
                 .pending

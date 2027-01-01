@@ -237,7 +237,7 @@ impl ManagedClient {
 
 #[derive(Clone)]
 struct AsyncManagedClient {
-    restart: Option<Arc<dyn Fn() -> AsyncManagedClient + Send + Sync>>,
+    restart: Option<Arc<dyn Fn() -> Self + Send + Sync>>,
     cancel: CancellationToken,
     failures: u32,
     client: Shared<BoxFuture<'static, Result<ManagedClient, StartupOutcomeError>>>,

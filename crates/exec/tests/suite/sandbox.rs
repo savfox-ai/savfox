@@ -81,17 +81,20 @@ async fn python_multiprocessing_lock_works_under_sandbox() {
     };
 
     let python_code = r#"import multiprocessing
-from multiprocessing import Lock, Process
+# Python 3.14 defaults to forkserver on Linux. A -c callback cannot be
+# imported by a fresh interpreter. Exercise the lock with a forked child.
+ctx = multiprocessing.get_context("fork")
 
 def f(lock):
     with lock:
         print("Lock acquired in child process")
 
 if __name__ == '__main__':
-    lock = Lock()
-    p = Process(target=f, args=(lock,))
+    lock = ctx.Lock()
+    p = ctx.Process(target=f, args=(lock,))
     p.start()
     p.join()
+    raise SystemExit(p.exitcode)
 "#;
 
     let command_cwd = std::env::current_dir().expect("should be able to get current dir");

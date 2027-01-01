@@ -1132,7 +1132,7 @@ fn normalize_agent_model_config(config: &mut Value) {
     if !config.get("native").is_some_and(Value::is_object) {
         let model = "default";
         config["native"] = json!({
-            "provider": provider_for_model(&model),
+            "provider": provider_for_model(model),
             "model": model,
         });
     }

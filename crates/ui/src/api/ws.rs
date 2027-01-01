@@ -347,15 +347,12 @@ impl WsRpc {
                 if frame.get("id").is_some() {
                     if let Some((numeric_id, result)) = response(frame)
                         && let Some(tx) = inner.pending.borrow_mut().remove(&numeric_id)
+                        && tx.send(result).is_err()
                     {
-                        if tx.send(result).is_err() {
-                            web_sys::console::warn_1(
-                                &format!(
-                                    "WsRpc: response for id {numeric_id} dropped (caller gone)"
-                                )
+                        web_sys::console::warn_1(
+                            &format!("WsRpc: response for id {numeric_id} dropped (caller gone)")
                                 .into(),
-                            );
-                        }
+                        );
                     }
                 } else if let Some((method, params)) = notification(frame) {
                     // Server-push notification (has `method` but no `id`).

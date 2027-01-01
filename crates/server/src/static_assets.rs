@@ -11,20 +11,22 @@ struct StaticAssets;
 pub(crate) async fn spa_handler(req: &mut Request, res: &mut Response) {
     let path = req.uri().path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
-    let (path, file) = match StaticAssets::get(path) {
-        Some(file) => (path, file),
-        None => {
-            let Some(index) = StaticAssets::get("index.html") else {
-                res.status_code(StatusCode::NOT_FOUND);
-                return;
-            };
-            ("index.html", index)
-        }
+    let (path, file) = if let Some(file) = StaticAssets::get(path) {
+        (path, file)
+    } else {
+        let Some(index) = StaticAssets::get("index.html") else {
+            res.status_code(StatusCode::NOT_FOUND);
+            return;
+        };
+        ("index.html", index)
     };
     let etag = format!("\"{}\"", hex::encode(file.metadata.sha256_hash()));
+    res.headers_mut().insert(
+        "cache-control",
+        salvo::http::header::HeaderValue::from_static("no-cache"),
+    );
     res.headers_mut()
-        .insert("cache-control", "no-cache".parse().unwrap());
-    res.headers_mut().insert("etag", etag.parse().unwrap());
+        .insert("etag", etag.parse().expect("quoted hexadecimal ETag"));
     if req
         .headers()
         .get_all("if-none-match")
@@ -38,8 +40,10 @@ pub(crate) async fn spa_handler(req: &mut Request, res: &mut Response) {
         return;
     }
     let mime = mime_guess::from_path(path).first_or_octet_stream();
-    res.headers_mut()
-        .insert("content-type", mime.as_ref().parse().unwrap());
+    res.headers_mut().insert(
+        "content-type",
+        mime.as_ref().parse().expect("valid MIME header"),
+    );
     match file.data {
         std::borrow::Cow::Borrowed(bytes) => res.write_body(bytes),
         std::borrow::Cow::Owned(bytes) => res.write_body(bytes),

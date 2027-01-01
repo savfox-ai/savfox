@@ -43,7 +43,7 @@ pub(crate) async fn resolve_skill_dependencies_for_turn(
         }
         match env::var(&name) {
             Ok(value) => {
-                loaded_values.insert(name.clone(), value);
+                loaded_values.insert(name, value);
                 continue;
             }
             Err(env::VarError::NotPresent) => {}

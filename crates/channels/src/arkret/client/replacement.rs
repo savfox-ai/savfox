@@ -165,8 +165,8 @@ mod tests {
     fn inventory() -> ContentRecoveryInventory {
         let actor = arkret::ActorId::account(arkret::AccountId::new(
             DidCoreId::new("ak:did_core:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG")
-                .unwrap(),
-            DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+                .expect("actor DID"),
+            DidCoreId::new("ak:did_core:web:station.example").expect("station DID"),
         ));
         let event_id = EventId::from_digest(arkret::DigestSuite::Sha256, [19; 32]);
         let replacement = arkret_models_crypto::ContentEndpoint {
@@ -175,7 +175,7 @@ mod tests {
                 verification_method: DidUrl::new(
                     "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
                 )
-                .unwrap(),
+                .expect("verification method"),
             },
             signature_key_base64url: arkret::base64url_encode(
                 SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes(),
@@ -202,34 +202,42 @@ mod tests {
     #[test]
     fn agent_empty_recovery_ready_is_signed_once_and_binds_the_exact_episode() {
         let inv = inventory();
-        let cleanup = empty_cleanup(&inv).unwrap();
-        let checkpoint = ready_checkpoint(&inv, &cleanup).unwrap();
+        let cleanup = empty_cleanup(&inv).expect("initial cleanup");
+        let checkpoint = ready_checkpoint(&inv, &cleanup).expect("ready checkpoint");
         let key = super::super::tests::key_ref();
         let event = ready_event(checkpoint.clone(), &key, None)
-            .unwrap()
+            .expect("create ready event")
             .into_event();
         assert!(event.producer_proof.is_some());
-        assert_eq!(event.as_mls_history_recovery().unwrap(), checkpoint);
-        let restored =
-            serde_json::from_slice(&arkret::canonical::canonical_json_bytes(&event).unwrap())
-                .unwrap();
+        assert_eq!(
+            event
+                .as_mls_history_recovery()
+                .expect("recovery checkpoint"),
+            checkpoint
+        );
+        let restored = serde_json::from_slice(
+            &arkret::canonical::canonical_json_bytes(&event).expect("encode event"),
+        )
+        .expect("restore event");
         assert_eq!(
             ready_event(checkpoint, &key, Some(&restored))
-                .unwrap()
+                .expect("rebuild event")
                 .into_event(),
             event
         );
         let mut other = inv;
         other.pcr_cut.stream_position += 1;
         assert!(ready_checkpoint(&other, &cleanup).is_err());
-        let alternate = ready_checkpoint(&other, &empty_cleanup(&other).unwrap()).unwrap();
+        let alternate =
+            ready_checkpoint(&other, &empty_cleanup(&other).expect("alternate cleanup"))
+                .expect("alternate checkpoint");
         assert!(ready_event(alternate, &key, Some(&restored)).is_err());
     }
 
     #[test]
     fn agent_empty_recovery_refuses_noncanonical_cleanup_and_nonempty_census() {
         let mut inv = inventory();
-        let mut bytes = empty_cleanup(&inv).unwrap();
+        let mut bytes = empty_cleanup(&inv).expect("initial cleanup");
         bytes.push(b' ');
         assert!(ready_checkpoint(&inv, &bytes).is_err());
         inv.entries

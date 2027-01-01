@@ -1536,7 +1536,7 @@ impl ArkretExecutionBindingStore {
         if let Some(owner_route) = owner_route {
             scope.push_str(owner_route);
         }
-        if mode.request_scoped(&conversation) {
+        if mode.request_scoped(conversation) {
             scope.push_str(&format!(":request:{request_id}"));
         }
         Ok(scope)

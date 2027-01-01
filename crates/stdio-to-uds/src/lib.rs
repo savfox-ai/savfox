@@ -116,7 +116,7 @@ fn forward_input(
             Ok((Ok(0), _)) => return shutdown_write(stream),
             Ok((Ok(count), buffer)) => stream.write_all(&buffer[..count])?,
             Ok((Err(error), _)) => return Err(error),
-            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(io::Error::other("stdin reader stopped"));
             }

@@ -840,7 +840,7 @@ impl ChatComposer {
                 let search_terms = vec![name.clone(), connector.id.clone(), slug.clone()];
                 let connector_id = connector.id.as_str();
                 mentions.push(MentionItem {
-                    name: name.clone(),
+                    name,
                     description,
                     insert_text: format!("${slug}"),
                     search_terms,

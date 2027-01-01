@@ -2366,7 +2366,7 @@ pub(crate) async fn handle_channels_account_update(
         .get("enabled")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
-    if !crate::channel_runtime::platform_enabled(&platform) {
+    if !crate::channel_runtime::platform_enabled(platform) {
         return Err((
             INVALID_REQUEST,
             "channel platform unavailable in this build".into(),

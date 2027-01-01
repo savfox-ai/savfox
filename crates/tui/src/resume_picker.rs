@@ -805,7 +805,7 @@ fn paths_match(a: &Path, b: &Path) -> bool {
 }
 
 fn parse_timestamp_str(ts: &str) -> Option<Timestamp> {
-    ts.parse::<arkret_canonical::Timestamp>().map(|dt| dt).ok()
+    ts.parse::<arkret_canonical::Timestamp>().ok()
 }
 
 fn extract_timestamp(value: &serde_json::Value) -> Option<Timestamp> {
@@ -813,7 +813,6 @@ fn extract_timestamp(value: &serde_json::Value) -> Option<Timestamp> {
         .get("timestamp")
         .and_then(|v| v.as_str())
         .and_then(|t| t.parse::<arkret_canonical::Timestamp>().ok())
-        .map(|dt| dt)
 }
 
 fn preview_from_head(head: &[serde_json::Value]) -> Option<String> {

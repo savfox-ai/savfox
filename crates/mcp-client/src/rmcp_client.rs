@@ -36,7 +36,7 @@ use crate::utils::{
 use crate::{load_oauth_tokens, program_resolver};
 
 enum PendingTransport {
-    ChildProcess(TokioChildProcess),
+    ChildProcess(Box<TokioChildProcess>),
     StreamableHttp {
         transport: StreamableHttpClientTransport<reqwest::Client>,
     },
@@ -125,7 +125,9 @@ impl RmcpClient {
             });
         }
 
-        Ok(PendingClient(PendingTransport::ChildProcess(transport)))
+        Ok(PendingClient(PendingTransport::ChildProcess(Box::new(
+            transport,
+        ))))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -197,7 +199,7 @@ impl PendingClient {
 
         let (transport, oauth_persistor) = match self.0 {
             PendingTransport::ChildProcess(transport) => (
-                service::serve_client(client_handler, transport).boxed(),
+                service::serve_client(client_handler, *transport).boxed(),
                 None,
             ),
             PendingTransport::StreamableHttp { transport } => (

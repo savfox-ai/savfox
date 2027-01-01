@@ -321,35 +321,48 @@ mod receipt_tests {
     use super::*;
 
     async fn receipt(status: &str, body: &str, truncated: bool) -> anyhow::Result<i64> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/private-token", listener.local_addr().unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind receipt server");
+        let url = format!(
+            "http://{}/private-token",
+            listener.local_addr().expect("listener address")
+        );
         let length = body.len() + usize::from(truncated);
         let reply = format!(
             "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
         );
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = listener.accept().await.expect("accept request");
             let mut buf = [0; 1024];
-            let _ = stream.read(&mut buf).await.unwrap();
-            stream.write_all(reply.as_bytes()).await.unwrap();
+            let _ = stream.read(&mut buf).await.expect("read request");
+            stream
+                .write_all(reply.as_bytes())
+                .await
+                .expect("send reply");
         });
         let response = reqwest::Client::builder()
             .no_proxy()
             .build()
-            .unwrap()
+            .expect("build test client")
             .get(url)
             .send()
             .await
-            .unwrap();
+            .expect("fetch receipt");
         let result = read_receipt(response).await;
-        server.await.unwrap();
+        server.await.expect("server joined");
         result
     }
 
     #[tokio::test]
     async fn unknown_delivery_is_distinct_from_rejection_and_does_not_expose_content() {
         let valid = r#"{"ok":true,"result":{"message_id":42}}"#;
-        assert_eq!(receipt("200 OK", valid, false).await.unwrap(), 42);
+        assert_eq!(
+            receipt("200 OK", valid, false)
+                .await
+                .expect("valid receipt"),
+            42
+        );
         for (body, truncated, expected) in [
             (valid, true, DeliveryUnknown::Interrupted),
             ("sensitive", false, DeliveryUnknown::InvalidJson),
@@ -360,7 +373,9 @@ mod receipt_tests {
                 DeliveryUnknown::MissingMessageId,
             ),
         ] {
-            let err = receipt("200 OK", body, truncated).await.unwrap_err();
+            let err = receipt("200 OK", body, truncated)
+                .await
+                .expect_err("invalid receipt");
             assert_eq!(err.downcast_ref::<DeliveryUnknown>(), Some(&expected));
             assert!(!err.to_string().contains("sensitive"));
             assert!(!err.to_string().contains("private-token"));
@@ -369,7 +384,9 @@ mod receipt_tests {
             ("400 Bad Request", "sensitive"),
             ("200 OK", r#"{"ok":false}"#),
         ] {
-            let err = receipt(status, body, false).await.unwrap_err();
+            let err = receipt(status, body, false)
+                .await
+                .expect_err("HTTP failure");
             assert!(!err.is::<DeliveryUnknown>());
             assert!(!err.to_string().contains("sensitive"));
         }

@@ -667,7 +667,7 @@ fn map_git_info(git_info: &CoreGitInfo) -> ConversationGitInfo {
 }
 
 fn parse_datetime(timestamp: Option<&str>) -> Option<Timestamp> {
-    timestamp.and_then(|ts| ts.parse::<arkret_canonical::Timestamp>().ok().map(|dt| dt))
+    timestamp.and_then(|ts| ts.parse::<arkret_canonical::Timestamp>().ok())
 }
 
 async fn read_updated_at(path: &Path, created_at: Option<&str>) -> Option<String> {

@@ -268,7 +268,7 @@ impl PluginLoader {
                         .to_owned();
 
                     let info = PluginInfo {
-                        id: id.clone(),
+                        id,
                         name: manifest.name,
                         version: manifest.version,
                         description: manifest.description.unwrap_or_default(),

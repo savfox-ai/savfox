@@ -624,6 +624,7 @@ fn push_like_filters(builder: &mut QueryBuilder<Sqlite>, column: &str, filters: 
     builder.push(")");
 }
 
+#[must_use]
 pub fn extract_dynamic_tools(items: &[RolloutItem]) -> Option<&[DynamicToolSpec]> {
     items
         .iter()
@@ -760,7 +761,7 @@ mod tests {
             state
                 .finish_replay(ticket, &outcome)
                 .await
-                .unwrap_err()
+                .expect_err("second tool must fail")
                 .to_string()
                 .contains("second tool")
         );

@@ -465,7 +465,7 @@ mod tests {
         let scope = app.scope();
         let source = scope.cage(serde_json::json!({"lines":[{"meta":{"name":"Écho"}}, "other"]}));
         let filter = scope.cage(String::new());
-        let rows = searchable_rows(&scope, source, &["entries", "lines"], filter);
+        let rows = searchable_rows(scope, source, &["entries", "lines"], filter);
         let initial = rows.get_untracked();
         assert_eq!(initial.len(), 2);
         ui::set(filter, "ÉCH".to_owned());

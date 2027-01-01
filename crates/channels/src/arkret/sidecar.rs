@@ -215,7 +215,7 @@ impl SidecarExchangeStore {
     pub(super) fn for_scope(gateway: &Path, scope_id: &str) -> Self {
         let path = gateway.join("arkret-account-state").join(format!(
             "{}-sidecar-exchange-audit-v1.json",
-            safe_file_stem(&scope_id)
+            safe_file_stem(scope_id)
         ));
         Self { path }
     }
@@ -277,6 +277,10 @@ impl SidecarExchangeStore {
 
     /// The caller supplies a reference from its verified, continuous Commit
     /// delivery, never from a raw Event query or an unverified receipt.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "preserve the public admission API and its explicit binding inputs"
+    )]
     pub fn record_request_identity(
         &self,
         controller_account_id: &AccountId,
@@ -971,8 +975,10 @@ mod tests {
     }
 
     fn metadata_plaintext_with_binding(binding: &SidecarEventExchangeBinding) -> Value {
-        let mut metadata = MessageMetadata::default();
-        metadata.sidecar_exchange_binding = Some(binding.clone());
+        let metadata = MessageMetadata {
+            sidecar_exchange_binding: Some(binding.clone()),
+            ..Default::default()
+        };
         serde_json::to_value(&metadata).unwrap()
     }
 
@@ -1826,8 +1832,10 @@ mod tests {
             assert!(sidecar_binding_from_metadata_plaintext(&plaintext).is_some());
             plaintext["sidecar_exchange_binding"]["exchange_handle"] = json!(&identity);
             binding.exchange_handle = identity;
-            let mut malformed = MessageMetadata::default();
-            malformed.sidecar_exchange_binding = Some(binding.clone());
+            let malformed = MessageMetadata {
+                sidecar_exchange_binding: Some(binding.clone()),
+                ..Default::default()
+            };
             assert!(serde_json::to_value(&malformed).is_err());
             assert!(sidecar_binding_from_metadata_plaintext(&plaintext).is_none());
             assert_eq!(

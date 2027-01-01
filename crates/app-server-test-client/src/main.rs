@@ -650,7 +650,7 @@ impl SavfoxClient {
         }
     }
 
-    fn read_jsonrpc_message(&mut self, deadline: Instant) -> Result<JsonRpcMessage> {
+    fn read_jsonrpc_message(&self, deadline: Instant) -> Result<JsonRpcMessage> {
         loop {
             let response_line = receive_line(&self.stdout, deadline)?;
             let trimmed = response_line.trim();

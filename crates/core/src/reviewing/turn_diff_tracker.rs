@@ -97,8 +97,7 @@ impl TurnDiffTracker {
                 };
 
                 if let Some(baseline_file_info) = baseline_file_info {
-                    self.baseline_file_info
-                        .insert(internal.clone(), baseline_file_info);
+                    self.baseline_file_info.insert(internal, baseline_file_info);
                 }
             }
 
