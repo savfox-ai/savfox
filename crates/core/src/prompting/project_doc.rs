@@ -12,10 +12,10 @@
 //!    directory (inclusive) and concatenate their contents in that order.
 //! 3. We do **not** walk past the Git root.
 
+use std::io::Read;
 use std::path::PathBuf;
 
 use dunce::canonicalize as normalize_path;
-use std::io::Read;
 use tracing::error;
 
 use crate::config::Config;

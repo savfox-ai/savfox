@@ -43,8 +43,6 @@ jobs:
           filters: |
             rust:
               - 'scripts/check-crate-boundaries.cjs'
-              - 'scripts/prepare-arkret.sh'
-              - 'scripts/arkret-sources.txt'
               - 'crates/**'
               - '.config/nextest.toml'
               - '.github/workflows/ci.yml'
@@ -52,8 +50,6 @@ jobs:
               - 'Cargo.lock'
             workspace:
               - 'scripts/check-crate-boundaries.cjs'
-              - 'scripts/prepare-arkret.sh'
-              - 'scripts/arkret-sources.txt'
               - '.config/nextest.toml'
               - '.github/workflows/ci.yml'
               - 'Cargo.toml'
@@ -120,9 +116,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
@@ -145,23 +138,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
       - run: node --test scripts/channel-docs.test.cjs scripts/check-crate-boundaries.test.cjs scripts/ui-sources.test.cjs scripts/install.test.cjs scripts/npm-wrapper.test.cjs scripts/verify-web-bundle.test.cjs scripts/check-ci-test-matrix.test.cjs scripts/gateway-browser-response.test.cjs scripts/cargo-target.test.cjs scripts/release-packaging.test.cjs
       - run: node scripts/check-ci-test-matrix.cjs
-      - run: node scripts/sync-arkret-sources.cjs --check
 
   fmt:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - id: rustfmt-toolchain
         uses: dtolnay/rust-toolchain@master
@@ -178,9 +164,6 @@ jobs:
     if: needs.changes.outputs.rust == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -189,6 +172,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+      - name: Install Linux desktop dependencies for all-feature Clippy
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
   # ─── Tests ─────────────────────────────────────────────────────────
@@ -199,9 +184,6 @@ jobs:
     if: needs.changes.outputs.workspace == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -254,9 +236,6 @@ jobs:
         run: |
           swift package dump-package > /dev/null
           swift test
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -290,9 +269,6 @@ jobs:
     if: always() && (needs.web.result == 'success' || needs.web.result == 'skipped') && (needs.changes.outputs.rust == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -382,9 +358,6 @@ jobs:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.extended_checks)
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -436,9 +409,6 @@ jobs:
     if: needs.changes.outputs.rust == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -466,9 +436,6 @@ jobs:
     if: needs.changes.outputs.rust == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -490,9 +457,6 @@ jobs:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.extended_checks)
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -515,9 +479,6 @@ jobs:
     if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.gateway == 'true' || needs.changes.outputs.channels == 'true' || needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:

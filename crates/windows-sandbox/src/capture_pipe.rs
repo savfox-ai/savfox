@@ -46,6 +46,7 @@ pub(super) fn spawn(
 ) -> std::thread::JoinHandle<Vec<u8>> {
     use std::io::Read;
     use std::os::windows::io::AsRawHandle;
+
     use windows_sys::Win32::System::Pipes::PeekNamedPipe;
     std::thread::spawn(move || {
         drain(&deadline, 16 * 1024 * 1024, |chunk| {
@@ -76,8 +77,9 @@ pub(super) fn spawn(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::io::Read;
+
+    use super::*;
 
     #[test]
     fn clean_eof_and_overflow_both_drain_all_bytes() {
@@ -112,6 +114,7 @@ mod tests {
         use std::os::windows::io::FromRawHandle;
         use std::ptr::null_mut;
         use std::sync::Arc;
+
         use windows_sys::Win32::System::Pipes::CreatePipe;
 
         let (mut reader, mut writer) = (null_mut(), null_mut());

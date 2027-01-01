@@ -6,9 +6,9 @@ use anyhow::{Context, Result, ensure};
 use reqwest::StatusCode;
 use semver::Version;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use super::{install, platform};
-use sha2::{Digest, Sha256};
 
 pub(super) const API: &str = "https://api.github.com/repos/savfox-ai/savfox/releases/latest";
 const LIMIT: u64 = 1024 * 1024 * 1024;

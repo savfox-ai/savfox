@@ -2,12 +2,7 @@
 # ---------------------------------------------------------------------------
 # Stage 1: Build the Glory + Sapid web UI (WASM)
 # ---------------------------------------------------------------------------
-FROM rust:bookworm AS sources
-WORKDIR /work/savfox-ai/savfox
-COPY scripts/prepare-arkret.sh scripts/arkret-sources.txt scripts/
-RUN bash scripts/prepare-arkret.sh
-
-FROM sources AS web-builder
+FROM rust:bookworm AS web-builder
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
@@ -32,7 +27,7 @@ RUN node scripts/build-web.cjs --release
 # ---------------------------------------------------------------------------
 # Stage 2: Build the Rust binary
 # ---------------------------------------------------------------------------
-FROM sources AS builder
+FROM rust:bookworm AS builder
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \

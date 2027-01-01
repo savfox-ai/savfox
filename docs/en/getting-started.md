@@ -10,12 +10,11 @@
 
 ### From Source
 
-From an empty directory, prepare the [sibling source trees](../../CONTRIBUTING.md#setup) with Bash and Git. Existing checkouts are never overwritten.
+Cargo fetches the Arkret SDK, Garth and Bridges from GitHub using the commits in `Cargo.lock`. See [dependency updates](../../CONTRIBUTING.md#setup).
 
 ```bash
 git clone https://github.com/savfox-ai/savfox.git savfox-ai/savfox
 cd savfox-ai/savfox
-bash scripts/prepare-arkret.sh
 cargo install --locked --path crates/savfox-cli
 ```
 

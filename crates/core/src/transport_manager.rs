@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
 use tokio::time::Instant;
 
 const COOLDOWN: Duration = Duration::from_secs(300);

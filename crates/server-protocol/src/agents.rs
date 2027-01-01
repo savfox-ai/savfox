@@ -8,10 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
 pub use savfox_common::agent_boundary::*;
 use savfox_common::open_string_enum as string_enum;
+use serde::{Deserialize, Serialize};
 
 string_enum!(TerminalProfile {
     Codex => "codex",

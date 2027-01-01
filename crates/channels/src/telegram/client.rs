@@ -316,8 +316,9 @@ pub async fn delete_message(
 
 #[cfg(test)]
 mod receipt_tests {
-    use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
 
     async fn receipt(status: &str, body: &str, truncated: bool) -> anyhow::Result<i64> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

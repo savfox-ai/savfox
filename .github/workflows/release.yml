@@ -15,9 +15,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/build-release-web
 
   # ─── Generate changelog from conventional commits ─────────────────
@@ -93,9 +90,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
 
       - name: Install Rust toolchain

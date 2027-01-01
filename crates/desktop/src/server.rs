@@ -1,19 +1,20 @@
 //! The background process owns the Gateway pipe. Desktop only owns a controller.
-use crate::data_dir;
-use anyhow::{Result, bail, ensure};
-use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
+use anyhow::{Result, bail, ensure};
 pub(crate) use manager::spawn_user;
 #[cfg(windows)]
 use manager::windows;
 use savfox_server_manager::{
     self as manager, Machine, Settings, machine, machine_dir, occupied, write_json,
 };
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::data_dir;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

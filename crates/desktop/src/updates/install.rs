@@ -2,8 +2,6 @@
 //! and the managed user server has stopped. All renames stay on the install volume.
 mod archive;
 mod setup;
-use setup::Scope;
-
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -11,6 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
+use setup::Scope;
 use tempfile::TempDir;
 
 use super::{Package, download};

@@ -199,42 +199,33 @@ for (const propagated of [true, false]) {
   });
 }
 
-test('release entry point checks sibling revisions before changing any Cargo file', t => {
-  if (process.platform === 'win32') return t.skip('Unix executable and shell entry point');
-  const base = temporary(t);
-  const root = path.join(base, 'savfox-ai', 'savfox');
-  const scripts = path.join(root, 'scripts');
-  const sibling = path.join(base, 'arkret-org', 'garth');
-  fs.mkdirSync(scripts, { recursive: true });
-  fs.mkdirSync(sibling, { recursive: true });
-  const git = (cwd, ...args) => {
-    const result = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
-      '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout.trim();
-  };
-  for (const dir of [sibling, root]) {
-    git(dir, 'init', '-q');
-    fs.writeFileSync(path.join(dir, 'Cargo.toml'), '[workspace]\n');
-  }
-  git(sibling, 'add', '.');
-  git(sibling, 'commit', '-qm', 'fixture');
-  const revision = git(sibling, 'rev-parse', 'HEAD');
-  fs.writeFileSync(path.join(scripts, 'arkret-sources.txt'), `garth ${revision}\n`);
-  for (const file of ['release.sh', 'prepare-arkret.sh', 'prepare-release.py']) {
-    fs.copyFileSync(path.join(repo, 'scripts', file), path.join(scripts, file));
-  }
-  git(root, 'add', '.');
-  git(root, 'commit', '-qm', 'fixture');
-  fs.appendFileSync(path.join(sibling, 'Cargo.toml'), '# local work\n');
-  const result = spawnSync(path.join(scripts, 'release.sh'), ['patch'], {
-    cwd: root, encoding: 'utf8', env: { ...process.env, PYTHON: python },
+test('Arkret packages resolve to a single locked main commit per GitHub repository', () => {
+  const result = spawnSync('cargo', ['metadata', '--locked', '--format-version', '1', '--no-deps'], {
+    cwd: repo, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
   });
-  assert.ifError(result.error);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /Local changes in .*garth/);
-  assert.equal(git(root, 'status', '--porcelain'), '');
-  assert.equal(fs.readFileSync(path.join(sibling, 'Cargo.toml'), 'utf8'), '[workspace]\n# local work\n');
+  assert.equal(result.status, 0, result.stderr);
+  const sourceFor = name => {
+    const project = name === 'garth' ? 'garth' : name.startsWith('arkret-bridge-') ? 'bridges' : 'arkret-rust-sdk';
+    return 'git+https://github.com/arkret-org/' + project + '?branch=main';
+  };
+  const isArkret = name => name === 'garth' || name === 'arkret' || name.startsWith('arkret-');
+  for (const dep of JSON.parse(result.stdout).packages.flatMap(pkg => pkg.dependencies)) {
+    if (isArkret(dep.name)) assert.equal(dep.source, sourceFor(dep.name), dep.name);
+  }
+  const commits = new Map();
+  const lock = fs.readFileSync(path.join(repo, 'Cargo.lock'), 'utf8');
+  for (const entry of lock.split('[[package]]')) {
+    const name = entry.match(/^name = "([^"]+)"/m)?.[1];
+    if (!name || !isArkret(name)) continue;
+    const source = entry.match(/^source = "([^"]+)"/m)?.[1];
+    assert.ok(source, name);
+    const [url, commit] = source.split('#');
+    assert.equal(url, sourceFor(name), name);
+    assert.match(commit, /^[0-9a-f]{40}$/);
+    if (commits.has(url)) assert.equal(commit, commits.get(url));
+    commits.set(url, commit);
+  }
+  assert.equal(commits.size, 3);
 });
 
 test('Windows setup installs the standalone server from a clean build', () => {

@@ -4,14 +4,15 @@
 pub mod commands;
 #[cfg(feature = "commands")]
 mod daemon;
-use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 #[cfg(windows)]
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 #[cfg(windows)]
 pub mod windows;

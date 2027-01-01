@@ -343,25 +343,25 @@ scraper = "0.29.0"
 feishu-sdk = { version = "0.1.2", features = ["websocket"] }
 dingtalk-sdk = { version = "0.1.2", git = "https://github.com/palpo-im/dingtalk-sdk", rev = "14ba4f9d784e1dd2e8830108529a1c968be7f3b7" }
 
-# Use the same local Arkret SDK as Garth and the bridge runtime.
-arkret = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/sdk", default-features = false, features = [
+# Cargo.lock records the exact commits selected from the three main branches.
+arkret = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main", default-features = false, features = [
     "client",
     "tls-rustls",
     "mls",
     "signer",
 ] }
-arkret-canonical = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/canonical", default-features = false }
-arkret-schema = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/schema", default-features = false }
-arkret-crypto = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/crypto", default-features = false }
-arkret-models-collaboration = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/models-collaboration", default-features = false }
-arkret-models-kernel = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/models-kernel", default-features = false }
-arkret-models-crypto = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/models-crypto", default-features = false }
-arkret-signatures = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/signatures", default-features = false, features = ["collaboration"] }
-arkret-wire = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/wire", default-features = false }
-garth = { version = "0.3.0", path = "../../arkret-org/garth", default-features = false, features = ["native", "public-mls-history"] }
-arkret-bridge-runtime = { version = "0.3.0", path = "../../arkret-org/bridges/crates/runtime", default-features = false, features = ["edge", "managed-authoring", "web"] }
+arkret-canonical = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main", default-features = false }
+arkret-schema = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main", default-features = false }
+arkret-crypto = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main", default-features = false }
+arkret-models-collaboration = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main", default-features = false }
+arkret-models-kernel = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main", default-features = false }
+arkret-models-crypto = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main", default-features = false }
+arkret-signatures = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main", default-features = false, features = ["collaboration"] }
+arkret-wire = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main", default-features = false }
+garth = { version = "0.3.0", git = "https://github.com/arkret-org/garth", branch = "main", default-features = false, features = ["native", "public-mls-history"] }
+arkret-bridge-runtime = { version = "0.3.0", git = "https://github.com/arkret-org/bridges", branch = "main", default-features = false, features = ["edge", "managed-authoring", "web"] }
 
-arkret-test-kit = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/test-kit" }
+arkret-test-kit = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
 
 # Browser UI: use exact crates.io releases with checksums pinned in Cargo.lock.
 glory = { version = "=0.15.0", default-features = false, features = ["web"] }
@@ -428,6 +428,43 @@ use_self = "warn"
 broken_intra_doc_links = "warn"
 
 # ── Dependency source patches ───────────────────────────────────────────────
+# Garth and Bridges use sibling paths upstream. Redirect those Git-source
+# dependencies to the same SDK and Garth commits as the workspace.
+[patch."https://github.com/arkret-org/garth"]
+arkret-canonical = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-crypto = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-event-draft = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-http-client = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-identifiers = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-identity = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-keystore = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-mls = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-models-applet = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-models-collaboration = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-models-crypto = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-models-discovery = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-models-identity = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-models-kernel = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-retry = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-schema = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-signatures = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-wire = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+
+[patch."https://github.com/arkret-org/bridges"]
+arkret = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-canonical = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-event-draft = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-identifiers = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-models-applet = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-models-collaboration = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-models-crypto = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-models-discovery = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-models-kernel = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-retry = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-signatures = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+arkret-wire = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
+garth = { git = "https://github.com/arkret-org/garth", branch = "main" }
+
 # Keep Ratatui and the TUI on one input reader with typed OSC color reports.
 [patch.crates-io]
 crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "dba8a0c326f197ff20ad2653cbecd736eb8374d0" }

@@ -3,11 +3,10 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
 /// Default gateway listen port.
 pub use savfox_server_manager::DEFAULT_PORT;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 /// Gateway-specific configuration that can be set via config.toml `[server]` or CLI flags.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

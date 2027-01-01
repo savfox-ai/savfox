@@ -10,12 +10,11 @@
 
 ### 从源码构建
 
-从空目录开始，用 Bash 和 Git 准备[相邻源码仓库](../../CONTRIBUTING.md#setup)。脚本不会覆盖已有检出。
+Cargo 会从 GitHub 获取 Arkret SDK、Garth 和 Bridges，使用 `Cargo.lock` 锁定的提交。更新方法见[贡献指南](../../CONTRIBUTING.md#setup)。
 
 ```bash
 git clone https://github.com/savfox-ai/savfox.git savfox-ai/savfox
 cd savfox-ai/savfox
-bash scripts/prepare-arkret.sh
 cargo install --locked --path crates/savfox-cli
 ```
 

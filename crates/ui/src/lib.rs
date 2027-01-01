@@ -1,4 +1,5 @@
-//! Shared Savfox browser and Desktop interface built from Glory semantic widgets and Sapid controls.
+//! Shared Savfox browser and Desktop interface built from Glory semantic widgets and Sapid
+//! controls.
 pub mod api;
 pub mod chat;
 pub mod components;

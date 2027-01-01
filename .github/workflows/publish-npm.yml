@@ -20,9 +20,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/build-release-web
 
   build-linux:
@@ -30,9 +27,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
 
       - name: Install Rust
@@ -71,9 +65,6 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
 
       - name: Install Rust
@@ -112,9 +103,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Prepare pinned Arkret sources
-        shell: bash
-        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
 
       - name: Install Rust

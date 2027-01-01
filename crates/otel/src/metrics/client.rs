@@ -381,8 +381,9 @@ fn build_otlp_metric_exporter(
 
 #[cfg(test)]
 mod shutdown_tests {
-    use super::*;
     use opentelemetry_sdk::error::OTelSdkError;
+
+    use super::*;
 
     #[test]
     fn always_attempts_shutdown_and_reports_both_failures() {

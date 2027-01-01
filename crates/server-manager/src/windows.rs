@@ -1,16 +1,16 @@
-use super::*;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use std::os::windows::process::CommandExt;
-use windows_service::{
-    define_windows_service,
-    service::{
-        ServiceAccess, ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState,
-        ServiceStatus, ServiceType,
-    },
-    service_control_handler::{self, ServiceControlHandlerResult},
-    service_dispatcher,
-    service_manager::{ServiceManager, ServiceManagerAccess},
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use windows_service::service::{
+    ServiceAccess, ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState,
+    ServiceStatus, ServiceType,
 };
+use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+use windows_service::{define_windows_service, service_dispatcher};
+
+use super::*;
 
 const NAME: &str = "SavfoxServer";
 define_windows_service!(entry, run);

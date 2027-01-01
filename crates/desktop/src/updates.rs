@@ -5,9 +5,10 @@ mod download;
 pub(crate) mod install;
 use download as platform;
 mod release;
+use std::time::Duration;
+
 pub(crate) use release::Package;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 #[derive(Clone, Copy, Deserialize, Serialize, Debug)]

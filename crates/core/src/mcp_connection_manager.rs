@@ -1253,7 +1253,8 @@ mod tests {
     #[tokio::test]
     async fn http_startup_recovers_once_and_discovers_tools() {
         use serde_json::json;
-        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(503))

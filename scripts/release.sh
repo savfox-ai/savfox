@@ -33,8 +33,6 @@ if [[ -z "${PYTHON:-}" ]] || ! "$PYTHON" -I -c 'import tomllib' 2>/dev/null; the
     exit 1
 fi
 
-# Verify the same sibling inputs used by CI before modifying Cargo files.
-bash scripts/prepare-arkret.sh
 NEW_VERSION=$("$PYTHON" scripts/prepare-release.py "$BUMP_TYPE")
 git check-ref-format "refs/tags/v${NEW_VERSION}"
 if git rev-parse --verify "refs/tags/v${NEW_VERSION}" >/dev/null 2>&1; then

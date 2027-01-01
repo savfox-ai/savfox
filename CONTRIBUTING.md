@@ -12,38 +12,24 @@ Thank you for your interest in contributing to Savfox! This document provides gu
 
 ### Setup
 
-Cargo reads the SDK, Garth, and bridge runtime directly from local source.
-Place the three checkouts under `../../arkret-org/` relative to the Savfox
-repository root. Local edits take effect on the next build, even before commit.
-
-```text
-arkret-org/
-  arkret-rust-sdk/
-  bridges/
-  garth/
-savfox-ai/
-  savfox/
-```
-
-For a fresh build, start in an empty directory. Git and Bash prepare the exact
-revisions listed in `scripts/arkret-sources.txt`. CI and both Docker build stages
-use the same inputs. The script refuses to overwrite a dirty or mismatched
-checkout. Skip the script when intentionally developing against local edits.
+Cargo fetches the Arkret SDK, Garth and Bridges from the `main` branches of
+their GitHub repositories. `Cargo.lock` records the commits used by local,
+CI and Docker builds. The workspace patches Garth and Bridges so their
+cross-repository dependencies resolve to the same Git sources.
 
 ```bash
 git clone https://github.com/savfox-ai/savfox.git savfox-ai/savfox
 cd savfox-ai/savfox
-bash scripts/prepare-arkret.sh
 cargo build --locked
 node scripts/check-crate-boundaries.cjs
 ```
 
-If a local dependency changes its manifest, review `git diff -- Cargo.lock`
-after building. The boundary check uses `--locked`.
+To refresh all three repositories, run `cargo update -p arkret -p garth -p arkret-bridge-runtime`.
+Review `git diff -- Cargo.lock` and run `node scripts/check-crate-boundaries.cjs`.
 
 Release preparation requires Python 3.11 or later with tomllib. The release script
 checks versioned interpreters on PATH. Set `PYTHON` to choose a specific one. Only workspace path
-dependencies are bumped. Pinned sibling packages keep their own versions.
+dependencies are bumped. Git dependencies keep their own versions.
 
 ### Install Git Hooks
 
@@ -203,8 +189,7 @@ The minimal recipe (see [`docs/en/providers/custom.md`](docs/en/providers/custom
 ## Preparing a release
 
 From a clean working tree, run `scripts/release.sh patch` (or `minor` / `major`).
-The script prepares missing sibling repositories and rejects dirty or mismatched
-revisions before editing Cargo files. Preparation updates the workspace
+Preparation updates the workspace
 version, internal path dependency requirements and Cargo.lock together, then
 runs `cargo check --locked --workspace --all-targets` before creating a commit
 and tag. A failed version/lock resolution restores the original manifest and

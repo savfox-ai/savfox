@@ -157,8 +157,9 @@ mod tests {
 
     #[test]
     fn stream_retry_delay_honors_hints_and_provider_limit() {
-        use crate::error::SavfoxError;
         use pretty_assertions::assert_eq;
+
+        use crate::error::SavfoxError;
         let mut remaining = savfox_http_client::MAX_RETRY_WAIT;
         let delay = Duration::from_secs(12);
         let stream = SavfoxError::Stream("retry".into(), Some(delay));

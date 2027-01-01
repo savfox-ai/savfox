@@ -3,10 +3,11 @@
 //! Each preset maps to a complete [`PermissionPolicy`] that captures sandbox,
 //! approval, and tool access settings in a single value.
 
-use crate::agent_boundary::{AgentApprovalMode, AgentSandboxMode, agent_preset_boundary};
 use savfox_protocol::protocol::{
     AskForApproval, PermissionPolicy, SandboxPolicy, ToolAccessPolicy,
 };
+
+use crate::agent_boundary::{AgentApprovalMode, AgentSandboxMode, agent_preset_boundary};
 
 /// A named permission preset pairing a display label with a full policy.
 #[derive(Debug, Clone)]

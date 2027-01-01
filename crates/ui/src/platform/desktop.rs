@@ -1,9 +1,10 @@
 //! Native IPC is available only in authenticated Desktop views.
+use glory::prelude::*;
+use serde_json::{Value, json};
+
 #[cfg(target_arch = "wasm32")]
 use crate::ui;
 use crate::ui::AppContext;
-use glory::prelude::*;
-use serde_json::{Value, json};
 
 #[cfg(target_arch = "wasm32")]
 fn snapshot() -> Option<Value> {
@@ -67,7 +68,8 @@ pub(crate) fn send(value: Value) {
 pub(crate) fn observe(ctx: &AppContext) -> Cage<Value> {
     #[cfg(target_arch = "wasm32")]
     {
-        use wasm_bindgen::{JsCast, closure::Closure};
+        use wasm_bindgen::JsCast;
+        use wasm_bindgen::closure::Closure;
         let state = ctx.scope.cage(snapshot().unwrap_or_default());
         if let Some(window) = web_sys::window() {
             let listener = Closure::wrap(Box::new(move || {

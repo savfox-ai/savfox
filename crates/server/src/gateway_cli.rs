@@ -1,11 +1,12 @@
 #![allow(clippy::print_stderr)]
 
-use crate::config::{ApprovalsAction, DevicesAction, GatewaySubcommand};
 use savfox_server_manager::commands::{
     build_client, get_json, print_json, run_install, run_logs, run_restart, run_start, run_status,
     run_stop, run_uninstall,
 };
 use serde_json::Value;
+
+use crate::config::{ApprovalsAction, DevicesAction, GatewaySubcommand};
 
 /// Execute a gateway CLI subcommand by querying a running gateway.
 pub async fn run_subcommand(subcommand: GatewaySubcommand) -> std::io::Result<()> {

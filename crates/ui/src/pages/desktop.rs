@@ -3,10 +3,9 @@ use glory::prelude::*;
 use serde_json::json;
 
 use super::common::*;
-use crate::ui::AppContext;
-
 pub(crate) use crate::platform::desktop::{available, manage, watch_connection};
 use crate::platform::desktop::{observe, send};
+use crate::ui::AppContext;
 
 pub(super) fn render(ctx: &AppContext) -> Box<dyn Widget> {
     let zh = ctx.locale.get_untracked() == crate::i18n::Locale::ZhCn;
