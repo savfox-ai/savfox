@@ -162,6 +162,13 @@ pub(super) fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
     let busy = config.busy;
     let error = config.error;
     let context = ctx.clone();
+    let changed = ctx
+        .scope
+        .bond(move || {
+            draft.with(|d| baseline.with(|b| d != b))
+                || browser_draft.with(|d| browser_baseline.with(|b| d != b))
+        })
+        .with_partial_eq();
     let save = sapid::button()
         .class("btn btn--primary")
         .label(ui::label_for(locale, "Save configuration"))
@@ -170,9 +177,8 @@ pub(super) fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
             initialized.get()
                 && !busy.get()
                 && errors.get().is_empty()
-                && super::browser::validation_error(&browser_draft.get()).is_none()
-                && (draft.get() != baseline.get()
-                    || browser_draft.get() != browser_baseline.get()
+                && browser_draft.with(super::browser::validation_error).is_none()
+                && (changed.get()
                     || source.get()["removed_fields"]
                         .as_array()
                         .is_some_and(|v| !v.is_empty()))
@@ -237,9 +243,7 @@ pub(super) fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
     let reload = config.clone();
     let reload_context = ctx.clone();
     let refresh = ui::action(ui::label_for(locale, "Reload configuration"), move || {
-        let dirty = draft.get() != baseline.get()
-            || browser_draft.get() != browser_baseline.get()
-            || !errors.get().is_empty();
+        let dirty = changed.get() || !errors.get().is_empty();
         let reload = reload.clone();
         let reset = move || {
             ui::set(initialized, false);
@@ -353,19 +357,27 @@ pub(super) fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
     }
     let view_context = ctx.clone();
     let schema_value = schema.value;
+    // Keep immutable snapshots per response. Typing only clones the handles.
+    let schema_snapshot = schema_value.map(move |payload| {
+        (
+            schema_value.try_version().unwrap_or_default(),
+            std::rc::Rc::new(payload["schema"].clone()),
+        )
+    });
+    let model_snapshot = models.map(move |data| {
+        (
+            models.try_version().unwrap_or_default(),
+            std::rc::Rc::new(data.clone()),
+        )
+    });
     let content = each(ctx.scope.bond(move || {
-        vec![(selected.get(), search.get().to_lowercase(), schema_value.get(), locale.get(), initialized.get(), models.get())]
+        vec![(selected.get(), search.get().to_lowercase(), schema_snapshot.get(), locale.get(), initialized.get(), model_snapshot.get())]
     }))
     .key(|(section, search, schema, locale, ready, models)| {
-        use std::hash::{Hash, Hasher};
-        let mut hash = std::hash::DefaultHasher::new();
-        schema.to_string().hash(&mut hash);
-        models.to_string().hash(&mut hash);
-        format!("{section}-{search}-{}-{}-{ready}",hash.finish(),locale.code())
+        format!("{section}-{search}-{}-{}-{}-{ready}",schema.0,models.0,locale.code())
     })
     .children(move |each_row| {
-        let (section, search, payload, _, ready, models) = each_row.value.get_untracked();
-        let root = payload["schema"].clone();
+        let (section, search, (_, root), _, ready, (_, models)) = each_row.value.get_untracked();
         let context = view_context.clone();
         widget(move |scope| {
             let context = context.with_scope(scope);
@@ -375,7 +387,7 @@ pub(super) fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
                 card(ui::label_for(locale,"Advanced configuration"), vec![
                     nav(&context,"Diagnostics and manual RPC","/config/diagnostics"),
                     paragraph(ui::label_for(locale,"Edit the system configuration document. Accounts, channels, speech and scheduled jobs are managed on their own pages. This is not a complete backup.")),
-                    json_editor(&context,draft,Vec::new(),root.clone(),errors,ui::label_for(locale,"System configuration JSON")),
+                    json_editor(&context,draft,Vec::new(),root.as_ref().clone(),errors,ui::label_for(locale,"System configuration JSON")),
                 ])
             } else if section == "overview" && search.is_empty() {
                 overview(&context,source)
@@ -452,7 +464,7 @@ pub(super) fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
                             .content(ctx.scope.bond(move || {
                                 ui::translate(
                                     locale.get(),
-                                    if draft.get() != baseline.get() || browser_draft.get() != browser_baseline.get() {
+                                    if changed.get() {
                                         "Unsaved configuration changes"
                                     } else {
                                         "No unsaved changes"
@@ -460,37 +472,19 @@ pub(super) fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
                                 )
                             })),
                         content,
-                        ui::details(
-                            "config-review",
-                            ui::label_for(locale, "Review changes"),
-                            Box::new(text().class("json-output").content(ctx.scope.bond(
-                                move || {
-                                    let original = baseline
-                                        .get()
-                                        .as_object()
-                                        .cloned()
-                                        .unwrap_or_default()
-                                        .into_iter()
-                                        .collect();
-                                    let current = draft
-                                        .get()
-                                        .as_object()
-                                        .cloned()
-                                        .unwrap_or_default()
-                                        .into_iter()
-                                        .collect();
-                                    let mut diff = compute_deep_diff(&original, &current);
-                                    let original_browser = browser_baseline.get().as_object().cloned().unwrap_or_default().into_iter().collect();
-                                    let current_browser = browser_draft.get().as_object().cloned().unwrap_or_default().into_iter().collect();
-                                    diff.extend(compute_deep_diff(&original_browser, &current_browser));
-                                    diff
-                                        .iter()
-                                        .map(|e| format!("{:?}: {}", e.kind, e.path))
-                                        .collect::<Vec<_>>()
-                                        .join("\n")
-                                },
-                            ))),
-                        ),
+                        sapid::collapsible("config-review")
+                            .label(ui::label_for(locale, "Review changes"))
+                            .content_policy(sapid::ContentPolicy::Unmount)
+                            .content(move || widget(move |scope| {
+                                let review = scope.bond(move || {
+                                    let mut lines = review_changes(baseline, draft);
+                                    lines.extend(review_changes(browser_baseline, browser_draft));
+                                    lines.join("\n")
+                                });
+                                let mut output = text().class("json-output").content(review);
+                                output.build(scope)?;
+                                scope.retain(output)
+                            })),
                     )),
                 )),
             )),
@@ -543,24 +537,29 @@ fn overview(ctx: &AppContext, source: Cage<Value>) -> Box<dyn Widget> {
 }
 
 fn set_error(errors: Errors, path: &str, message: Option<String>) {
-    let mut entries = errors.get();
-    if let Some(message) = message {
-        entries.insert(path.into(), message);
-    } else {
-        entries.remove(path);
+    if errors.with_untracked(|entries| entries.get(path) == message.as_ref()) {
+        return;
     }
-    ui::set(errors, entries);
+    errors.revise(|entries| {
+        if let Some(message) = message {
+            entries.insert(path.into(), message);
+        } else {
+            entries.remove(path);
+        }
+    });
+    ui::flush();
 }
 
 fn unset(draft: Cage<Value>, path: &[String]) {
-    let mut document = draft.get();
-    if let Some(parent) = document
-        .pointer_mut(&pointer(&path[..path.len() - 1]))
-        .and_then(Value::as_object_mut)
-    {
-        parent.remove(path.last().expect("field path"));
-    }
-    ui::set(draft, document);
+    draft.revise(|document| {
+        if let Some(parent) = document
+            .pointer_mut(&pointer(&path[..path.len() - 1]))
+            .and_then(Value::as_object_mut)
+        {
+            parent.remove(path.last().expect("field path"));
+        }
+    });
+    ui::flush();
 }
 
 pub(super) fn field(
@@ -574,12 +573,9 @@ pub(super) fn field(
 ) -> Box<dyn Widget> {
     let nullable = schema_is_nullable(schema);
     let ptr = pointer(&path);
-    let current = draft
-        .get_untracked()
-        .pointer(&ptr)
-        .cloned()
-        .unwrap_or(Value::Null);
-    let schema = resolve(schema, root, &current);
+    let schema = draft.with_untracked(|document| {
+        resolve(schema, root, document.pointer(&ptr).unwrap_or(&Value::Null))
+    });
     let title = name(
         path.last().map(String::as_str).unwrap_or("Configuration"),
         &schema,
@@ -617,14 +613,18 @@ pub(super) fn field(
         Box::new(
             crate::ui::select_control(select_key(&format!("config-{ptr}")))
                 .label(ui::label(ctx, title.clone()))
-                .value(draft.map(move |v| {
-                    Some(
-                        v.pointer(&key)
-                            .and_then(Value::as_bool)
-                            .map(|v| v.to_string())
-                            .unwrap_or_else(|| "inherit".into()),
-                    )
-                }))
+                .value(
+                    draft
+                        .map(move |v| {
+                            Some(
+                                v.pointer(&key)
+                                    .and_then(Value::as_bool)
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "inherit".into()),
+                            )
+                        })
+                        .with_partial_eq(),
+                )
                 .options(
                     [
                         ("inherit", "Use default"),
@@ -649,7 +649,9 @@ pub(super) fn field(
             sapid::checkbox()
                 .label(ui::label(ctx, title.clone()))
                 .checked(
-                    draft.map(move |v| v.pointer(&key).and_then(Value::as_bool).unwrap_or(default)),
+                    draft
+                        .map(move |v| v.pointer(&key).and_then(Value::as_bool).unwrap_or(default))
+                        .with_partial_eq(),
                 )
                 .on_checked_change(move |value| update(draft, &path, json!(value))),
         )
@@ -685,12 +687,16 @@ pub(super) fn field(
         Box::new(
             crate::ui::select_control(select_key(&format!("config-{ptr}")))
                 .label(ui::label(ctx, title.clone()))
-                .value(draft.map(move |v| {
-                    v.pointer(&key)
-                        .and_then(|v| read.iter().position(|option| option == v))
-                        .map(|i| format!("option-{i}"))
-                        .or_else(|| nullable.then(|| "inherit".to_owned()))
-                }))
+                .value(
+                    draft
+                        .map(move |v| {
+                            v.pointer(&key)
+                                .and_then(|v| read.iter().position(|option| option == v))
+                                .map(|i| format!("option-{i}"))
+                                .or_else(|| nullable.then(|| "inherit".to_owned()))
+                        })
+                        .with_partial_eq(),
+                )
                 .options(choices)
                 .on_value_change(move |key| {
                     if key.as_deref() == Some("inherit") {
@@ -722,24 +728,19 @@ pub(super) fn field(
                 )
             })
             .unwrap_or_else(|| ui::translate(ctx.locale.get(), "Use default"));
-        let value = draft.map(move |v| match v.pointer(&key) {
-            Some(Value::String(s)) => s.clone(),
-            None | Some(Value::Null) => String::new(),
-            Some(v) => v.to_string(),
-        });
+        let value = draft
+            .map(move |v| match v.pointer(&key) {
+                Some(Value::String(s)) => s.clone(),
+                None | Some(Value::Null) => String::new(),
+                Some(v) => v.to_string(),
+            })
+            .with_partial_eq();
         let error_key = ptr.clone();
         let check = schema.clone();
         let secret = path_is_secret(&ptr);
         let change = move |text: String| {
             if text.is_empty() {
-                let mut document = draft.get();
-                if let Some(parent) = document
-                    .pointer_mut(&pointer(&path[..path.len() - 1]))
-                    .and_then(Value::as_object_mut)
-                {
-                    parent.remove(path.last().unwrap());
-                }
-                ui::set(draft, document);
+                unset(draft, &path);
                 set_error(errors, &error_key, None);
                 return;
             }
@@ -787,8 +788,8 @@ pub(super) fn field(
         }
     };
     let error_key = ptr;
-    Box::new(col().class("form-group form-field").fill(
-        (
+    Box::new(
+        col().class("form-group form-field").fill((
             text().class("form-label").content(if checkbox {
                 String::new().into()
             } else {
@@ -800,10 +801,12 @@ pub(super) fn field(
                 schema["description"].as_str().unwrap_or_default(),
             )),
             text().class("error-message").content(
-                errors.map(move |errors| errors.get(&error_key).cloned().unwrap_or_default()),
+                errors
+                    .map(move |errors| errors.get(&error_key).cloned().unwrap_or_default())
+                    .with_partial_eq(),
             ),
-        ),
-    ))
+        )),
+    )
 }
 
 fn path_is_secret(path: &str) -> bool {
@@ -826,26 +829,22 @@ fn json_editor(
     } else {
         json!({})
     };
-    let current = draft
-        .get_untracked()
-        .pointer(&ptr)
-        .cloned()
-        .unwrap_or_else(|| empty.clone());
-    let raw = ctx
-        .scope
-        .cage(serde_json::to_string_pretty(&current).unwrap_or_default());
     let observed = ptr.clone();
+    let value = draft
+        .map(move |document| document.pointer(&observed).unwrap_or(&empty).clone())
+        .with_partial_eq();
+    let raw = ctx.scope.cage(String::new());
+    let observed = ptr.clone();
+    let invalid = errors
+        .map(move |entries| entries.contains_key(&observed))
+        .with_partial_eq();
     ctx.scope.effect(move || {
-        let document = draft.get();
-        let value = document
-            .pointer(&observed)
-            .cloned()
-            .unwrap_or_else(|| empty.clone());
-        if !errors.get_untracked().contains_key(&observed) {
-            ui::set(
-                raw,
-                serde_json::to_string_pretty(&value).unwrap_or_default(),
-            );
+        if !invalid.get() {
+            let formatted =
+                value.with(|data| serde_json::to_string_pretty(data).unwrap_or_default());
+            if raw.with_untracked(|text| *text != formatted) {
+                ui::set(raw, formatted);
+            }
         }
     });
     let error_key = ptr.clone();
@@ -887,7 +886,9 @@ fn json_editor(
                     }
                 }),
             text().class("error-message").content(
-                errors.map(move |errors| errors.get(&error_key).cloned().unwrap_or_default()),
+                errors
+                    .map(move |errors| errors.get(&error_key).cloned().unwrap_or_default())
+                    .with_partial_eq(),
             ),
         )),
     )

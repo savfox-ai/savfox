@@ -1,4 +1,6 @@
 //! Shared owner-scoped resources and semantic controls for gateway pages.
+use std::rc::Rc;
+
 use glory::prelude::*;
 use serde_json::Value;
 
@@ -313,6 +315,32 @@ pub fn array(value: &Value, keys: &[&str]) -> Vec<Value> {
         .find_map(|key| value[*key].as_array().cloned())
         .unwrap_or_default()
 }
+/// Preserve substring matching across JSON keys and nested values. Rebuild
+/// the index only when the response changes, and share rows across queries.
+pub(super) fn searchable_rows(
+    scope: &Scope,
+    source: Cage<Value>,
+    keys: &'static [&'static str],
+    filter: Cage<String>,
+) -> Bond<Vec<Rc<Value>>> {
+    let index = source.map(move |data| {
+        array(data, keys)
+            .into_iter()
+            .map(|row| (row.to_string().to_lowercase(), Rc::new(row)))
+            .collect::<Vec<_>>()
+    });
+    scope.bond(move || {
+        let search = filter.with(|s| s.to_lowercase());
+        index.with(|items| {
+            items
+                .iter()
+                .filter(|(text, _)| text.contains(&search))
+                .map(|(_, row)| Rc::clone(row))
+                .collect()
+        })
+    })
+}
+
 pub fn records(
     ctx: &AppContext,
     query: &Query,
@@ -429,6 +457,25 @@ mod tests {
             renderer
         });
         (app, output.expect("created SSR renderer"))
+    }
+
+    #[test]
+    fn search_shares_rows_until_the_response_changes() {
+        let (app, _) = snapshot_app();
+        let scope = app.scope();
+        let source = scope.cage(serde_json::json!({"lines":[{"meta":{"name":"Écho"}}, "other"]}));
+        let filter = scope.cage(String::new());
+        let rows = searchable_rows(&scope, source, &["entries", "lines"], filter);
+        let initial = rows.get_untracked();
+        assert_eq!(initial.len(), 2);
+        ui::set(filter, "ÉCH".to_owned());
+        let matches = rows.get_untracked();
+        assert_eq!(matches.len(), 1);
+        assert!(Rc::ptr_eq(&matches[0], &initial[0]));
+        ui::set(source, serde_json::json!(["new"]));
+        assert!(rows.get_untracked().is_empty());
+        ui::set(filter, String::new());
+        assert_eq!(*rows.get_untracked()[0], "new");
     }
 
     #[test]

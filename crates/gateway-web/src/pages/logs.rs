@@ -8,25 +8,33 @@ pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
     let state = query(ctx, "logs.tail", None);
     let filter = ctx.scope.cage(String::new());
     let level = ctx.scope.cage(String::new());
-    let value = state.value;
+    let rows = searchable_rows(
+        &ctx.scope,
+        state.value,
+        &["entries", "logs", "lines"],
+        filter,
+    );
     let filtered = ctx.scope.bond(move || {
-        let filter = filter.get().to_lowercase();
         let level = level.get();
-        array(&value.get(), &["entries", "logs", "lines"])
-            .into_iter()
-            .filter(|entry| {
-                (level.is_empty()
-                    || entry["level"]
-                        .as_str()
-                        .is_some_and(|v| v.eq_ignore_ascii_case(&level)))
-                    && (filter.is_empty() || entry.to_string().to_lowercase().contains(&filter))
-            })
-            .collect::<Vec<_>>()
+        rows.with(|rows| {
+            rows.iter()
+                .filter(|entry| {
+                    level.is_empty()
+                        || entry["level"]
+                            .as_str()
+                            .is_some_and(|v| v.eq_ignore_ascii_case(&level))
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        })
     });
     let export = ui::action(ui::label_for(locale, "Export filtered logs"), move || {
         crate::utils::download::trigger_download(
             "savfox-logs.json",
-            &serde_json::to_string_pretty(&filtered.get()).unwrap_or_default(),
+            &filtered.with_untracked(|rows| {
+                serde_json::to_string_pretty(&rows.iter().map(|r| r.as_ref()).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            }),
             "application/json",
         );
     });
@@ -67,7 +75,7 @@ pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
                         sapid::badge()
                             .unstyled()
                             .class("logs-count-badge")
-                            .content(ctx.scope.bond(move || filtered.get().len().to_string())),
+                            .content(ctx.scope.bond(move || filtered.with(Vec::len).to_string())),
                     )),
                     row()
                         .class("logs-toolbar__actions")
@@ -93,34 +101,39 @@ pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
             ),
             col()
                 .class("logs-list")
-                .fill(each(filtered).key(record_key).children(move |each_row| {
-                    let item = each_row.value;
-                    let entry = item.get_untracked();
-                    let severity = string(&entry, &["level"]).to_lowercase();
-                    let timestamp = string(&entry, &["timestamp", "time"]);
-                    let time = timestamp
-                        .split('T')
-                        .nth(1)
-                        .unwrap_or(&timestamp)
-                        .split('.')
-                        .next()
-                        .unwrap_or("")
-                        .to_owned();
-                    row()
-                        .class(format!("logs-entry logs-entry--{severity}"))
-                        .fill((
-                            text().class("logs-entry__time").content(time),
-                            text()
-                                .class(format!("logs-entry__level logs-entry__level--{severity}"))
-                                .content(severity.to_uppercase()),
-                            text().class("logs-entry__message").content(
-                                entry
-                                    .as_str()
-                                    .map(str::to_owned)
-                                    .unwrap_or_else(|| string(&entry, &["message", "text"])),
-                            ),
-                        ))
-                })),
+                .fill(
+                    each(filtered)
+                        .key(|row| record_key(row))
+                        .children(move |each_row| {
+                            let item = each_row.value;
+                            let entry = item.get_untracked();
+                            let severity = string(&entry, &["level"]).to_lowercase();
+                            let timestamp = string(&entry, &["timestamp", "time"]);
+                            let time = timestamp
+                                .split('T')
+                                .nth(1)
+                                .unwrap_or(&timestamp)
+                                .split('.')
+                                .next()
+                                .unwrap_or("")
+                                .to_owned();
+                            row()
+                                .class(format!("logs-entry logs-entry--{severity}"))
+                                .fill((
+                                    text().class("logs-entry__time").content(time),
+                                    text()
+                                        .class(format!(
+                                            "logs-entry__level logs-entry__level--{severity}"
+                                        ))
+                                        .content(severity.to_uppercase()),
+                                    text().class("logs-entry__message").content(
+                                        entry.as_str().map(str::to_owned).unwrap_or_else(|| {
+                                            string(&entry, &["message", "text"])
+                                        }),
+                                    ),
+                                ))
+                        }),
+                ),
         )),
     )
 }

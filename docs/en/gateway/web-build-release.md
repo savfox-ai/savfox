@@ -9,7 +9,7 @@ The gateway serves the SPA shell, JavaScript and WASM at stable URLs. Keep the E
 
 ## Dependencies and storage
 
-The workspace requires Glory `0.14.2`, Kartis `0.14.1` and Sapid `0.14.0` from crates.io.
+The workspace requires Glory `0.15.0`, Kartis `0.15.0` and Sapid `0.15.1` from crates.io.
 `Cargo.toml` requires these exact versions, and `Cargo.lock` pins their registry
 sources and checksums for reproducible local, CI and Docker builds.
 Sibling checkouts are not build inputs. No Git or local path overrides are used

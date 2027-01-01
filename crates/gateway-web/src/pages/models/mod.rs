@@ -20,14 +20,11 @@ pub fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
     let filter = ctx.scope.cage(String::new());
     let result = ctx.scope.cage(String::new());
     let preferences = ctx.scope.cage(load_model_preferences());
-    let value = state.value;
+    let rows = searchable_rows(&ctx.scope, state.value, &["models"], filter);
     let groups = ctx.scope.bond(move || {
-        let search = filter.get().to_lowercase();
-        let mut groups = std::collections::BTreeMap::<String, Vec<Value>>::new();
-        for model in array(&value.get(), &["models"]) {
-            if !model.to_string().to_lowercase().contains(&search) {
-                continue;
-            }
+        use std::hash::{Hash, Hasher};
+        let mut groups = std::collections::BTreeMap::<String, Vec<_>>::new();
+        for model in rows.get() {
             let id = string(&model, &["id"]);
             let account = id.split('/').next().unwrap_or("other").to_owned();
             groups.entry(account).or_default().push(model);
@@ -35,11 +32,9 @@ pub fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
         groups
             .into_iter()
             .map(|(account, models)| {
-                (
-                    format!("{account}-{}", record_key(&json!(models))),
-                    account,
-                    models,
-                )
+                let mut hash = std::hash::DefaultHasher::new();
+                models.hash(&mut hash);
+                (format!("{account}-{:x}", hash.finish()), account, models)
             })
             .collect::<Vec<_>>()
     });
@@ -47,7 +42,7 @@ pub fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
     let state_rows = state.clone();
     let sections = each(groups).key(|(key, ..)| key.clone()).children(move |each_row| { let group = each_row.value;
             let (_, account, models) = group.get_untracked();
-            let first = models.first().cloned().unwrap_or(Value::Null);
+            let first = models.first().cloned().unwrap_or_default();
             let provider = string(&first, &["provider_name", "provider"]);
             let account_name = string(&first, &["account_name"]);
             let title = if account_name.is_empty() {

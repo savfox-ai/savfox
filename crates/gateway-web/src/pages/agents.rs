@@ -1279,13 +1279,7 @@ pub fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
         .unwrap_or("")
         .to_owned();
     let selected_key = selected.clone();
-    let rows = ctx.scope.bond(move || {
-        let filter = search.get().to_lowercase();
-        array(&source.get(), &["agents"])
-            .into_iter()
-            .filter(|agent| agent.to_string().to_lowercase().contains(&filter))
-            .collect::<Vec<_>>()
-    });
+    let rows = searchable_rows(&ctx.scope, source, &["agents"], search);
     let context = ctx.clone();
     let row_state = state.clone();
     let list = col().class("split-view__list agent-list-pane").fill((
@@ -1307,67 +1301,85 @@ pub fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
         status(ctx, &state),
         col()
             .class("agent-list-scroll")
-            .fill(each(rows).key(record_key).children(move |each_row| {
-                let item = each_row.value;
-                let agent = item.get_untracked();
-                let id = string(&agent, &["id", "name"]);
-                let target = id.clone();
-                let selected = selected_key == id;
-                let open_context = context.clone();
-                let default_context = context.clone();
-                let delete_context = context.clone();
-                let default_state = row_state.clone();
-                let delete_state = row_state.clone();
-                let default_id = id.clone();
-                let delete_id = id.clone();
-                let name = string(&agent, &["name", "id"]);
-                let subtitle = if agent["kind"].as_str() == Some("terminal") {
-                    string(&agent["terminal"], &["runtime", "command"])
-                } else {
-                    let native = &agent["native"];
-                    {
-                        let provider = string(native, &["provider"]);
-                        let model = string(native, &["model"]);
-                        if provider.is_empty() || model.starts_with(&format!("{provider}/")) {
-                            model
+            .fill(
+                each(rows)
+                    .key(|row| record_key(row))
+                    .children(move |each_row| {
+                        let item = each_row.value;
+                        let agent = item.get_untracked();
+                        let id = string(&agent, &["id", "name"]);
+                        let target = id.clone();
+                        let selected = selected_key == id;
+                        let open_context = context.clone();
+                        let default_context = context.clone();
+                        let delete_context = context.clone();
+                        let default_state = row_state.clone();
+                        let delete_state = row_state.clone();
+                        let default_id = id.clone();
+                        let delete_id = id.clone();
+                        let name = string(&agent, &["name", "id"]);
+                        let subtitle = if agent["kind"].as_str() == Some("terminal") {
+                            string(&agent["terminal"], &["runtime", "command"])
                         } else {
-                            format!("{provider}/{model}")
-                        }
-                    }
-                };
-                col()
-                    .class(if selected {
-                        "list-item list-item--active agent-list-item"
-                    } else {
-                        "list-item agent-list-item"
-                    })
-                    .fill((
-                        sapid::button()
-                            .unstyled()
-                            .class("btn-plain agent-select")
-                            .label(name)
-                            .on_press(move || open_context.navigate(&format!("/agents/{target}"))),
-                        text().class("list-item__subtitle").content(subtitle),
-                        row().class("list-item__actions").fill((
-                            ui::action(ui::label_for(locale, "Use as default agent"), move || {
-                                mutate(
-                                    &default_context,
-                                    &default_state,
-                                    "agents.update",
-                                    json!({"id":default_id,"is_default":true}),
-                                )
-                            }),
-                            ui::action(ui::label_for(locale, "Delete"), move || {
-                                let context = delete_context.clone();
-                                let state = delete_state.clone();
-                                let id = delete_id.clone();
-                                delete_context.confirm_action("Delete this agent?", move || {
-                                    mutate(&context, &state, "agents.delete", json!({"id":id}));
-                                });
-                            }),
-                        )),
-                    ))
-            })),
+                            let native = &agent["native"];
+                            {
+                                let provider = string(native, &["provider"]);
+                                let model = string(native, &["model"]);
+                                if provider.is_empty() || model.starts_with(&format!("{provider}/"))
+                                {
+                                    model
+                                } else {
+                                    format!("{provider}/{model}")
+                                }
+                            }
+                        };
+                        col()
+                            .class(if selected {
+                                "list-item list-item--active agent-list-item"
+                            } else {
+                                "list-item agent-list-item"
+                            })
+                            .fill((
+                                sapid::button()
+                                    .unstyled()
+                                    .class("btn-plain agent-select")
+                                    .label(name)
+                                    .on_press(move || {
+                                        open_context.navigate(&format!("/agents/{target}"))
+                                    }),
+                                text().class("list-item__subtitle").content(subtitle),
+                                row().class("list-item__actions").fill((
+                                    ui::action(
+                                        ui::label_for(locale, "Use as default agent"),
+                                        move || {
+                                            mutate(
+                                                &default_context,
+                                                &default_state,
+                                                "agents.update",
+                                                json!({"id":default_id,"is_default":true}),
+                                            )
+                                        },
+                                    ),
+                                    ui::action(ui::label_for(locale, "Delete"), move || {
+                                        let context = delete_context.clone();
+                                        let state = delete_state.clone();
+                                        let id = delete_id.clone();
+                                        delete_context.confirm_action(
+                                            "Delete this agent?",
+                                            move || {
+                                                mutate(
+                                                    &context,
+                                                    &state,
+                                                    "agents.delete",
+                                                    json!({"id":id}),
+                                                );
+                                            },
+                                        );
+                                    }),
+                                )),
+                            ))
+                    }),
+            ),
     ));
     let detail: Box<dyn Widget> = if selected == "new" {
         agent_form(ctx, Value::Null, true)

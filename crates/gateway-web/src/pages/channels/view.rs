@@ -14,9 +14,8 @@ struct Dashboard {
 }
 
 fn update(values: FormValues, change: impl FnOnce(&mut HashMap<String, String>)) {
-    if let Ok(mut snapshot) = values.try_get() {
-        change(&mut snapshot);
-        ui::set(values, snapshot);
+    if values.try_revise(change).is_ok() {
+        ui::flush();
     }
 }
 
@@ -29,7 +28,9 @@ fn form_text(
     multiline: bool,
 ) -> Box<dyn Widget> {
     let read_key = key.clone();
-    let value = scope.bond(move || values.get().get(&read_key).cloned().unwrap_or_default());
+    let value = scope
+        .bond(move || values.with(|data| data.get(&read_key).cloned().unwrap_or_default()))
+        .with_partial_eq();
     let control: Box<dyn Widget> = if secret {
         Box::new(
             sapid::password_input()
@@ -76,13 +77,16 @@ fn form_select(
             .collect::<Vec<_>>(),
     );
     let read_options = option_values.clone();
-    let selected = scope.bond(move || {
-        let snapshot = values.get();
-        let current = snapshot.get(&read_key).or_else(|| read_options.first());
-        current
-            .and_then(|current| read_options.iter().position(|value| value == current))
-            .map(|index| format!("option-{index}"))
-    });
+    let selected = scope
+        .bond(move || {
+            values.with(|snapshot| {
+                let current = snapshot.get(&read_key).or_else(|| read_options.first());
+                current
+                    .and_then(|current| read_options.iter().position(|value| value == current))
+                    .map(|index| format!("option-{index}"))
+            })
+        })
+        .with_partial_eq();
     Box::new(
         col().class("form-group form-field").fill((
             text().class("form-label").content(label.to_owned()),
@@ -1261,49 +1265,59 @@ fn channel_form(
             }
         });
     }
+    // Only the platform, mode and advanced switch affect the field list.
+    let layout = ctx
+        .scope
+        .bond(move || {
+            let platform = kind.get();
+            let (mode, advanced) = values.with(|data| match platform.as_str() {
+                "arkret" => (
+                    current_arkret_mode(&platform, data),
+                    arkret_advanced_enabled(&platform, data),
+                ),
+                "matrix" => (current_matrix_mode(&platform, data), false),
+                _ => (String::new(), false),
+            });
+            (platform, mode, advanced)
+        })
+        .with_partial_eq();
     let visible = ctx.scope.bond(move || {
-        let platform = kind.get();
-        let snapshot = values.get();
-        get_channel_types()
-            .iter()
-            .find(|descriptor| descriptor.id == platform)
-            .map(|descriptor| {
-                descriptor
-                    .config_fields
-                    .iter()
-                    .filter(|field| field_is_visible(&platform, field, &snapshot))
-                    .cloned()
-                    .map(|field| (platform.clone(), field))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
+        let (platform, mode, _) = layout.get();
+        values.with_untracked(|snapshot| {
+            get_channel_types()
+                .iter()
+                .find(|descriptor| descriptor.id == platform)
+                .map(|descriptor| {
+                    descriptor
+                        .config_fields
+                        .iter()
+                        .filter(|field| field_is_visible(&platform, field, snapshot))
+                        .cloned()
+                        .map(|field| (platform.clone(), mode.clone(), field))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
     });
     let field_ctx = ctx.clone();
     let fields_view = each(visible)
-        .key(move |(kind, field)| {
-            let snapshot = values.get();
-            let mode = match kind.as_str() {
-                "arkret" => current_arkret_mode(kind, &snapshot),
-                "matrix" => current_matrix_mode(kind, &snapshot),
-                _ => String::new(),
-            };
-            format!("{kind}.{mode}.{}", field.key)
-        })
+        .key(|(kind, mode, field)| format!("{kind}.{mode}.{}", field.key))
         .children(move |each_row| {
-            let entry = each_row.value;
-            let (kind, descriptor) = entry.get_untracked();
-            let snapshot = values.get();
-            let label = field_display_label(&kind, &descriptor, &snapshot);
+            let (kind, _, descriptor) = each_row.value.get_untracked();
+            let (label, help, placeholder) = values.with_untracked(|snapshot| {
+                (
+                    field_display_label(&kind, &descriptor, snapshot),
+                    field_display_help(&kind, &descriptor, snapshot),
+                    field_display_placeholder(&kind, &descriptor, snapshot),
+                )
+            });
             let field_key = field_value_key(&kind, &descriptor.key);
             let read_key = field_key.clone();
             let control: Box<dyn Widget> = match descriptor.field_type.clone() {
                 FieldType::Toggle => {
-                    let checked = field_ctx.scope.bond(move || {
-                        values
-                            .get()
-                            .get(&read_key)
-                            .is_some_and(|value| value == "true")
-                    });
+                    let checked = values
+                        .map(move |data| data.get(&read_key).is_some_and(|value| value == "true"))
+                        .with_partial_eq();
                     Box::new(
                         sapid::checkbox()
                             .label(label)
@@ -1347,23 +1361,17 @@ fn channel_form(
             };
             col().class("form-field").fill((
                 control,
-                text().class("field-help").content(field_display_help(
-                    &kind,
-                    &descriptor,
-                    &snapshot,
-                )),
-                text()
-                    .class("field-help")
-                    .content(field_display_placeholder(&kind, &descriptor, &snapshot)),
+                text().class("field-help").content(help),
+                text().class("field-help").content(placeholder),
             ))
         });
-    let name = ctx.scope.bond(move || {
-        values
-            .get()
-            .get(&channel_name_key(&kind.get()))
-            .cloned()
-            .unwrap_or_default()
-    });
+    let name = ctx
+        .scope
+        .bond(move || {
+            let key = channel_name_key(&kind.get());
+            values.with(|data| data.get(&key).cloned().unwrap_or_default())
+        })
+        .with_partial_eq();
     let name_control = col().class("form-group form-field").fill((
         text().class("form-label").content("Channel name"),
         sapid::text_field()
@@ -1417,7 +1425,8 @@ fn channel_form(
     });
     let save_ctx = ctx.clone();
     let can_export = ctx.scope.bond(move || {
-        kind.get() == "matrix" && current_matrix_mode("matrix", &values.get()) == "appservice"
+        let (platform, mode, _) = layout.get();
+        platform == "matrix" && mode == "appservice"
     });
     let export_registration = when(can_export, move || {
         ui::action("Export appservice registration YAML", move || {
@@ -1659,33 +1668,36 @@ fn arkret_pairing(
     busy: Cage<bool>,
     generation: std::rc::Rc<std::cell::Cell<u64>>,
 ) -> Box<dyn Widget> {
-    let status = ctx.scope.bond(move || {
-        let snapshot = values.get();
-        let mut lines = Vec::new();
-        if let Some(agent) = snapshot
-            .get(&field_value_key("arkret", "agentId"))
-            .map(|value| value.trim())
-            .filter(|value| !value.is_empty())
-        {
-            let station = snapshot
-                .get(&field_value_key("arkret", "serviceId"))
+    let status = values
+        .map(move |snapshot| {
+            let mut lines = Vec::new();
+            if let Some(agent) = snapshot
+                .get(&field_value_key("arkret", "agentId"))
                 .map(|value| value.trim())
-                .unwrap_or_default();
-            lines.push(format!("Agent: {agent}\nStation: {station}"));
-        }
-        if let Some(status) = snapshot.get("arkret.__pairing_message") {
-            lines.push(status.clone());
-        }
-        lines.join("\n")
-    });
+                .filter(|value| !value.is_empty())
+            {
+                let station = snapshot
+                    .get(&field_value_key("arkret", "serviceId"))
+                    .map(|value| value.trim())
+                    .unwrap_or_default();
+                lines.push(format!("Agent: {agent}\nStation: {station}"));
+            }
+            if let Some(status) = snapshot.get("arkret.__pairing_message") {
+                lines.push(status.clone());
+            }
+            lines.join("\n")
+        })
+        .with_partial_eq();
     let sign_ctx = ctx.clone();
     let sign_generation = generation.clone();
     let sign_enrollment = sapid::button()
         .label("Generate key & sign AgentRuntimeEnrollmentPackage")
         .enabled(ctx.scope.bond(move || {
             !busy.get()
-                && !arkret_agent_is_bound("arkret", &values.get())
-                && arkret_runtime_enrollment_can_sign("arkret", &values.get())
+                && values.with(|data| {
+                    !arkret_agent_is_bound("arkret", data)
+                        && arkret_runtime_enrollment_can_sign("arkret", data)
+                })
         }))
         .on_press(move || {
             let ctx = sign_ctx.clone();
@@ -1713,8 +1725,10 @@ fn arkret_pairing(
             .label("Verify runtime-self & Save")
             .enabled(ctx.scope.bond(move || {
                 !busy.get()
-                    && !arkret_agent_is_bound("arkret", &values.get())
-                    && arkret_runtime_self_can_verify("arkret", &values.get())
+                    && values.with(|data| {
+                        !arkret_agent_is_bound("arkret", data)
+                            && arkret_runtime_self_can_verify("arkret", data)
+                    })
             }))
             .on_press(move || {
                 let ctx = verify_ctx.clone();

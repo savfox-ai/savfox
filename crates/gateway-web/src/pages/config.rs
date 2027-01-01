@@ -5,110 +5,35 @@ use serde_json::{Value, json};
 
 use super::common::*;
 use crate::ui::{self, AppContext};
-#[derive(Clone, Debug, PartialEq)]
-struct DiffEntry {
-    path: String,
-    kind: DiffKind,
-    old_value: Option<serde_json::Value>,
-    new_value: Option<serde_json::Value>,
+
+// Review only displays paths. Never copy configuration values (including secrets)
+// into the list of changes.
+fn review_changes(baseline: Cage<Value>, draft: Cage<Value>) -> Vec<String> {
+    let mut changes = Vec::new();
+    baseline.with(|before| draft.with(|after| diff_values("", before, after, &mut changes)));
+    changes
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum DiffKind {
-    Added,
-    Removed,
-    Changed,
-}
-
-fn compute_deep_diff(
-    original: &HashMap<String, serde_json::Value>,
-    current: &HashMap<String, serde_json::Value>,
-) -> Vec<DiffEntry> {
-    let mut entries = Vec::new();
-    let mut all_keys: Vec<&String> = original.keys().chain(current.keys()).collect();
-    all_keys.sort();
-    all_keys.dedup();
-
-    for key in all_keys {
-        let orig = original.get(key);
-        let curr = current.get(key);
-        match (orig, curr) {
-            (Some(o), Some(c)) => {
-                if o != c {
-                    diff_values(key, o, c, &mut entries);
-                }
-            }
-            (Some(o), None) => {
-                entries.push(DiffEntry {
-                    path: key.clone(),
-                    kind: DiffKind::Removed,
-                    old_value: Some(o.clone()),
-                    new_value: None,
-                });
-            }
-            (None, Some(c)) => {
-                entries.push(DiffEntry {
-                    path: key.clone(),
-                    kind: DiffKind::Added,
-                    old_value: None,
-                    new_value: Some(c.clone()),
-                });
-            }
-            (None, None) => {}
-        }
-    }
-    entries
-}
-
-fn diff_values(
-    prefix: &str,
-    old: &serde_json::Value,
-    new: &serde_json::Value,
-    entries: &mut Vec<DiffEntry>,
-) {
-    if old == new {
-        return;
-    }
-    match (old, new) {
-        (serde_json::Value::Object(old_map), serde_json::Value::Object(new_map)) => {
-            let mut all_keys: Vec<&String> = old_map.keys().chain(new_map.keys()).collect();
-            all_keys.sort();
-            all_keys.dedup();
-
-            for key in all_keys {
-                let child_path = format!("{}.{}", prefix, key);
-                match (old_map.get(key), new_map.get(key)) {
-                    (Some(ov), Some(nv)) => {
-                        diff_values(&child_path, ov, nv, entries);
-                    }
-                    (Some(ov), None) => {
-                        entries.push(DiffEntry {
-                            path: child_path,
-                            kind: DiffKind::Removed,
-                            old_value: Some(ov.clone()),
-                            new_value: None,
-                        });
-                    }
-                    (None, Some(nv)) => {
-                        entries.push(DiffEntry {
-                            path: child_path,
-                            kind: DiffKind::Added,
-                            old_value: None,
-                            new_value: Some(nv.clone()),
-                        });
-                    }
-                    (None, None) => {}
-                }
+fn diff_values(prefix: &str, old: &Value, new: &Value, changes: &mut Vec<String>) {
+    if let (Some(before), Some(after)) = (old.as_object(), new.as_object()) {
+        let mut keys: Vec<_> = before.keys().chain(after.keys()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        for key in keys {
+            let path = if prefix.is_empty() {
+                key.clone()
+            } else {
+                format!("{prefix}.{key}")
+            };
+            match (before.get(key), after.get(key)) {
+                (Some(a), Some(b)) => diff_values(&path, a, b, changes),
+                (Some(_), None) => changes.push(format!("Removed: {path}")),
+                (None, Some(_)) => changes.push(format!("Added: {path}")),
+                (None, None) => unreachable!(),
             }
         }
-        _ => {
-            entries.push(DiffEntry {
-                path: prefix.to_string(),
-                kind: DiffKind::Changed,
-                old_value: Some(old.clone()),
-                new_value: Some(new.clone()),
-            });
-        }
+    } else if old != new {
+        changes.push(format!("Changed: {prefix}"));
     }
 }
 
@@ -277,13 +202,50 @@ fn write_path(document: &mut Value, path: &[String], value: Value) {
     }
 }
 fn update(draft: Cage<Value>, path: &[String], value: Value) {
-    let mut document = draft.get();
-    write_path(&mut document, path, value);
-    ui::set(draft, document);
+    draft.revise(|document| write_path(document, path, value));
+    ui::flush();
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_lists_only_changed_paths_in_order() {
+        let mut lines = Vec::new();
+        diff_values(
+            "",
+            &json!({"z":1,"a":{"token":"secret","b":1},"same":[1]}),
+            &json!({"a":{"token":"new","c":true},"same":[1]}),
+            &mut lines,
+        );
+        assert_eq!(
+            lines,
+            [
+                "Removed: a.b",
+                "Added: a.c",
+                "Changed: a.token",
+                "Removed: z"
+            ]
+        );
+    }
+
+    #[test]
+    fn json_editor_renders_initial_nested_value() {
+        let html = glory::ssr::render_with(|scope| {
+            let context = AppContext::new(scope);
+            editor::field(
+                &context,
+                scope.cage(json!({"names":["initial-name"]})),
+                vec!["names".to_owned()],
+                &json!({"type":"array"}),
+                &json!({}),
+                scope.cage(HashMap::new()),
+                0,
+            )
+        })
+        .expect("array editor");
+        assert!(html.contains("initial-name"));
+    }
+
     #[test]
     fn nested_writes_preserve_sibling_settings() {
         let mut value = json!({"gateway":{"port":18881,"host":"localhost"},"model":"kept"});
