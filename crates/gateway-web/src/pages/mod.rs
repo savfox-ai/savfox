@@ -6,6 +6,7 @@ pub(crate) mod common;
 pub mod config;
 pub mod cron;
 pub mod debug;
+pub(crate) mod desktop;
 pub mod device_pair;
 mod hubs;
 pub mod instances;
@@ -32,6 +33,7 @@ pub fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
         p if p == "/agents" || p.starts_with("/agents/") => agents::render(ctx, path),
         p if p == "/channels" || p.starts_with("/channels/") => channels::render(ctx, path),
         p if p == "/models" || p.starts_with("/models/") => models::render(ctx, path),
+        "/config/updates" if desktop::available() => desktop::render(ctx),
         "/config/diagnostics" => debug::render(ctx),
         p if p == "/config" || p.starts_with("/config/") => config::render(ctx, path),
         p if p == "/cron" || p.starts_with("/cron/") => cron::render(ctx, path),

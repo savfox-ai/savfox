@@ -677,6 +677,17 @@ pub(crate) async fn start_server(
     let acceptor = TcpListener::new(bind_addr).bind().await;
     let server = Server::new(acceptor);
     let shutdown_handle = server.handle();
+    if config.cli_overrides.contains("desktop") {
+        // The parent must know *its own* gateway bound the port before it
+        // navigates the authenticated webview. A TCP probe cannot prove this.
+        use std::io::{Read, Write};
+        writeln!(std::io::stdout().lock(), "savfox-ready {}", config.port)?;
+        let parent_shutdown = server.handle();
+        std::thread::spawn(move || {
+            let _ = std::io::stdin().read(&mut [0]);
+            parent_shutdown.stop_graceful(std::time::Duration::from_secs(3));
+        });
+    }
     let shutdown_runtime = claude_runtime.clone();
     tokio::spawn(async move {
         let signal = async {

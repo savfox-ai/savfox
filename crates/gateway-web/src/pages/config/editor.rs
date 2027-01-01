@@ -300,12 +300,22 @@ pub(super) fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
                 .class("configuration-action-list")
                 .fill(secondary_actions.take().unwrap_or_default())
         });
+    let mobile_navigation = ctx.clone();
     let mobile_section = each(locale.map(|locale| vec![*locale]))
         .key(|locale| locale.code().to_owned())
         .children(move |entry| {
+            let mobile_navigation = mobile_navigation.clone();
             let section_options = std::iter::once(("overview", "Configuration overview"))
                 .chain(GROUPS.iter().map(|(id, label, _)| (*id, *label)))
                 .chain(std::iter::once(("advanced", "Advanced configuration")))
+                .chain(crate::pages::desktop::available().then_some((
+                    "updates",
+                    if entry.value.get_untracked() == crate::i18n::Locale::ZhCn {
+                        "桌面应用更新"
+                    } else {
+                        "Desktop updates"
+                    },
+                )))
                 .map(|(id, label)| {
                     sapid::select_option(id, ui::translate(entry.value.get_untracked(), label))
                 });
@@ -317,6 +327,10 @@ pub(super) fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
                     let Some(value) = value else {
                         return;
                     };
+                    if value == "updates" {
+                        mobile_navigation.navigate("/config/updates");
+                        return;
+                    }
                     let target = if value == "overview" {
                         "/config".to_owned()
                     } else {
@@ -353,6 +367,22 @@ pub(super) fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
                     ui::set(search, String::new());
                     crate::utils::deep_link::replace_url(&target);
                 }),
+        ));
+    }
+    if crate::pages::desktop::available() {
+        let navigation = ctx.clone();
+        links.push(Box::new(
+            sapid::button()
+                .unstyled()
+                .class("btn-plain config-nav-item")
+                .label(locale.map(|locale| {
+                    if *locale == crate::i18n::Locale::ZhCn {
+                        "桌面应用更新".to_owned()
+                    } else {
+                        "Desktop updates".to_owned()
+                    }
+                }))
+                .on_press(move || navigation.navigate("/config/updates")),
         ));
     }
     let view_context = ctx.clone();

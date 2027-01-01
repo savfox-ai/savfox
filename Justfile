@@ -12,6 +12,12 @@ port  := "18881"
 dev_backend_port := "18881"
 frontend_port := "18080"
 
+# Native window and a private loopback gateway, packaged together for releases.
+desktop:
+    pwsh -NoProfile -File scripts/build-web.ps1
+    cargo build --locked -p savfox-gateway-server --bin savfox-gateway --no-default-features --features arkret
+    cargo run --locked -p savfox-desktop --features desktop
+
 # ── Gateway ─────────────────────────────────────────────────────────────────
 
 # Build web frontend if needed + run gateway server (debug)

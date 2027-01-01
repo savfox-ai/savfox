@@ -13,7 +13,15 @@ fn main() -> anyhow::Result<()> {
         if let Some(subcommand) = command.subcommand {
             savfox_gateway_server::gateway_cli::run_subcommand(subcommand).await?;
         } else {
-            savfox_gateway_server::run_main(command.into_config()).await?;
+            let mut config = command.into_config();
+            if config.host.is_loopback()
+                && config.token.is_some()
+                && std::env::var("SAVFOX_DESKTOP_PORT").ok().as_deref()
+                    == Some(&config.port.to_string())
+            {
+                config.cli_overrides.insert("desktop");
+            }
+            savfox_gateway_server::run_main(config).await?;
         }
         Ok(())
     })
