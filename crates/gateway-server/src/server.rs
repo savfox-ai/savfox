@@ -722,7 +722,22 @@ pub(crate) async fn start_server(
 
 /// `GET /health`  - Simple health check.
 #[handler]
-async fn health_handler(res: &mut Response) {
+async fn health_handler(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if req
+        .remote_addr()
+        .clone()
+        .into_std()
+        .is_some_and(|a| a.ip().is_loopback())
+        && let Some(nonce) = req
+            .headers()
+            .get("x-savfox-desktop")
+            .and_then(|v| v.to_str().ok())
+        && let Ok(auth) = depot.get_typed::<Arc<GatewayAuth>>()
+        && let Some(proof) = auth.desktop_proof(nonce).await
+        && let Ok(value) = proof.parse()
+    {
+        res.headers_mut().insert("x-savfox-proof", value);
+    }
     res.headers_mut().insert(
         CONTENT_TYPE,
         "application/json"

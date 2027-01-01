@@ -40,6 +40,10 @@ pub(crate) fn watch_connection(ctx: &AppContext) {
     let _ = ctx;
 }
 
+pub(crate) fn manage() {
+    send(json!("Manage"));
+}
+
 fn send(value: Value) {
     #[cfg(target_arch = "wasm32")]
     {

@@ -1,9 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod server;
 mod updates;
 
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -16,65 +17,13 @@ use uuid::Uuid;
 use wry::WebViewBuilder;
 
 fn data_dir() -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os("SAVFOX_DESKTOP_TEST_DIR") {
+        return PathBuf::from(path);
+    }
     dirs::data_local_dir()
         .expect("local application data directory")
         .join("Savfox Desktop")
-}
-
-struct Gateway(Child, std::sync::mpsc::Receiver<()>);
-
-impl Drop for Gateway {
-    fn drop(&mut self) {
-        drop(self.0.stdin.take());
-        for _ in 0..40 {
-            if matches!(self.0.try_wait(), Ok(Some(_))) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn launch(port: u16, token: &str) -> Result<Gateway> {
-    let binary = std::env::current_exe()?
-        .with_file_name(format!("savfox-gateway{}", std::env::consts::EXE_SUFFIX));
-    let mut cmd = Command::new(binary);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child = cmd
-        .args([
-            "gateway",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &port.to_string(),
-        ])
-        .env("SAVFOX_GATEWAY_TOKEN", token)
-        .env("SAVFOX_DESKTOP_PORT", port.to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .context("Cannot start the bundled savfox-gateway")?;
-    let stdout = child.stdout.take().context("Gateway readiness pipe")?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        use std::io::{BufRead, BufReader};
-        let ready = format!("savfox-ready {port}");
-        for line in BufReader::new(stdout)
-            .lines()
-            .map_while(std::result::Result::ok)
-        {
-            if line == ready {
-                let _ = tx.send(());
-            }
-        }
-    });
-    Ok(Gateway(child, rx))
 }
 
 fn snapshot(updates: &Updates, save_failed: bool) -> String {
@@ -111,6 +60,13 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
+    if mode == "--background" {
+        return server::background();
+    }
+    #[cfg(windows)]
+    if mode == "--windows-service" {
+        return server::dispatch();
+    }
     let rollback = mode == "--rolled-back";
     let mut receipt = if rollback || mode == "--updated" {
         args.next()
@@ -121,21 +77,6 @@ fn main() -> Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     let _guard = runtime.enter();
     std::fs::create_dir_all(data_dir())?;
-    // Reuse the origin so WebView storage (theme, language, drafts) survives restarts.
-    let port_file = data_dir().join("port");
-    let preferred = std::fs::read_to_string(&port_file)
-        .ok()
-        .and_then(|s| s.trim().parse::<u16>().ok())
-        .filter(|p| *p >= 1024)
-        .unwrap_or(0);
-    let port = std::net::TcpListener::bind(("127.0.0.1", preferred))
-        .or_else(|_| std::net::TcpListener::bind(("127.0.0.1", 0)))?
-        .local_addr()?
-        .port();
-    std::fs::write(port_file, port.to_string())?;
-    let origin = format!("http://127.0.0.1:{port}");
-    let token = Uuid::new_v4().simple().to_string();
-    let key = Uuid::new_v4();
     let events = EventLoopBuilder::<String>::with_user_event().build();
     let logo = image::load_from_memory(include_bytes!("../../../assets/savfox.png"))?
         .thumbnail(64, 64)
@@ -150,74 +91,51 @@ fn main() -> Result<()> {
         .build(&events)?;
     let proxy = events.create_proxy();
     let updates = Updates::start();
-    let initial = snapshot(&updates, false);
-    // Only the bundled top-level client receives the per-launch IPC capability.
-    let init = format!(
-        r#"
-        if (window === top && location.origin === '{origin}') {{
-            window.savfoxDesktop = message => window.ipc.postMessage('{key}' + message);
-            window.savfoxUpdateFailed = {rollback};
-            window.savfoxDesktopToken = '{token}';
-            window.savfoxUpdate = JSON.stringify({initial});
-            window.addEventListener('DOMContentLoaded', () => window.savfoxDesktop('Status'));
-        }}"#
-    );
-    let prefix = format!("{origin}/");
     let mut profile = wry::WebContext::new(Some(data_dir().join("webview")));
-    let builder = WebViewBuilder::new_with_web_context(&mut profile)
-        .with_html(include_str!("startup.html"))
-        .with_initialization_script(init)
-        .with_navigation_handler(move |url| {
-            url.starts_with(&prefix) || url == "about:blank" || url.starts_with("data:text/html")
-        })
-        .with_new_window_req_handler(|url, _| {
-            if url.starts_with("https://") || url.starts_with("http://") {
-                let _ = opener::open_browser(url);
-            }
-            wry::NewWindowResponse::Deny
-        })
-        .with_ipc_handler(move |request| {
-            if request.body().len() < 512
-                && let Some(payload) = request.body().strip_prefix(&key.to_string())
-            {
-                let _ = proxy.send_event(payload.to_owned());
-            }
-        });
-    #[cfg(target_os = "linux")]
-    let web = {
-        use tao::platform::unix::WindowExtUnix;
-        use wry::WebViewBuilderExtUnix;
-        builder.build_gtk(window.default_vbox().context("Missing GTK container")?)?
-    };
-    #[cfg(not(target_os = "linux"))]
-    let web = builder.build(&window)?;
-    let mut view = Some(web);
-    let mut gateway = launch(port, &token).ok();
-    let started = Instant::now();
-    let mut loaded = false;
-    let mut failed = false;
+    let (commands, screens) = server::controller();
+    let mut view = Some(build_view(
+        &window,
+        &mut profile,
+        proxy.clone(),
+        None,
+        "null",
+        rollback,
+    )?);
+    let resume = receipt.is_some() && std::env::var_os("SAVFOX_RESUME_BACKGROUND").is_some();
+    commands.send(server::Action::Launch {
+        update: receipt.is_some(),
+        resume,
+    })?;
+    let mut trusted = false;
+    let mut panel = false;
     let mut last = String::new();
     let mut save_failed = false;
+    let mut closing = false;
     let mut tick = Instant::now();
-    let failure = include_str!("startup.html").replace(
-        "Starting your workspace…",
-        "Gateway unavailable. Check the bundled savfox-gateway and your Savfox configuration, then restart.",
-    );
-    events.run(move |event, _, flow| {
-        let _keep_alive = (&window, &profile);
+    let mut run = move |event: Event<'_, String>, flow: &mut ControlFlow| {
         match event {
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                drop(view.take());
-                drop(gateway.take());
-                *flow = ControlFlow::Exit;
-                return;
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                closing = true;
+                window.set_visible(false);
+                let _ = commands.send(server::Action::Close);
             }
-            Event::UserEvent(message) if message == "Connected" => {
-                if let Some(id) = receipt.take().and_then(|s| s.into_string().ok()) {
-                    let _ = install::acknowledge(&id,rollback);
+            Event::UserEvent(message) if message == "Manage" || message == r#""Manage""# => {
+                let _ = commands.send(server::Action::Refresh);
+            }
+            Event::UserEvent(message) if panel && message.starts_with("server:") => {
+                if let Ok(action) = serde_json::from_str::<server::Action>(&message[7..]) {
+                    let _ = commands.send(action);
                 }
             }
-            Event::UserEvent(message) => {
+            Event::UserEvent(message) if trusted && message == "Connected" => {
+                if let Some(id) = receipt.take().and_then(|s| s.into_string().ok()) {
+                    let _ = install::acknowledge(&id, rollback);
+                }
+            }
+            Event::UserEvent(message) if trusted || panel => {
                 if let Ok(cmd) = serde_json::from_str::<updates::Command>(&message) {
                     let _ = updates.commands.try_send(cmd);
                 } else if let Ok(prefs) = serde_json::from_str(&message) {
@@ -230,40 +148,149 @@ fn main() -> Result<()> {
         }
         if let Ok(pending) = updates.restart.try_recv() {
             drop(view.take());
-            drop(gateway.take());
             if pending.commit().is_err() {
                 let _ = Command::new(std::env::current_exe().expect("desktop executable")).spawn();
             }
             *flow = ControlFlow::Exit;
             return;
         }
-        if let Some(web) = view.as_ref() && Instant::now() >= tick && !failed {
-            if !matches!(gateway.as_mut().map(|g|g.0.try_wait()), Some(Ok(None))) ||
-                (!loaded && started.elapsed() > Duration::from_secs(90)) {
-                failed = true;
-                let _ = web.load_html(&failure);
-                window.set_title("Savfox Desktop — Gateway unavailable");
-            } else if !loaded {
-                if gateway.as_ref().is_some_and(|g| g.1.try_recv().is_ok()) {
-                    loaded = web.load_url(&format!("{origin}/")).is_ok();
-                }
-            } else {
-                let next = snapshot(&updates,save_failed);
-                if next != last {
-                    let script = format!(
-                        "window.savfoxUpdate=JSON.stringify({next});window.dispatchEvent(new Event('savfox:update'))"
+        if Instant::now() >= tick {
+            let next = snapshot(&updates, save_failed);
+            match screens.try_recv() {
+                Ok(screen) if !closing => {
+                    trusted = matches!(&screen, server::Screen::Workspace(_, Some(_)));
+                    panel = matches!(&screen, server::Screen::Panel(_));
+                    if !trusted
+                        && (!resume || !panel || rollback)
+                        && let Some(id) = receipt.take().and_then(|s| s.into_string().ok())
+                    {
+                        let _ = install::acknowledge(&id, rollback);
+                    }
+                    drop(view.take());
+                    view = Some(
+                        build_view(
+                            &window,
+                            &mut profile,
+                            proxy.clone(),
+                            Some(screen),
+                            &next,
+                            rollback,
+                        )
+                        .expect("Cannot open Desktop view"),
                     );
-                    let _ = web.evaluate_script(&script);
-                    window.set_title(match updates.status.borrow().phase {
-                        updates::Phase::Available => "Savfox Desktop — Update available",
-                        updates::Phase::Ready => "Savfox Desktop — Update ready",
-                        _ => "Savfox Desktop",
-                    });
-                    last = next;
+                    last.clear();
                 }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    *flow = ControlFlow::Exit;
+                    return;
+                }
+                _ => {}
             }
-            tick = Instant::now() + Duration::from_millis(if loaded { 300 } else { 120 });
+            if let Some(web) = view.as_ref()
+                && (trusted || panel)
+                && next != last
+            {
+                let script = format!(
+                    "window.savfoxUpdate=JSON.stringify({next});window.dispatchEvent(new Event('savfox:update'))"
+                );
+                let _ = web.evaluate_script(&script);
+                window.set_title(match updates.status.borrow().phase {
+                    updates::Phase::Available => "Savfox Desktop — Update available",
+                    updates::Phase::Ready => "Savfox Desktop — Update ready",
+                    _ => "Savfox Desktop",
+                });
+                last = next;
+            }
+            tick = Instant::now() + Duration::from_millis(200);
         }
-        *flow = if failed { ControlFlow::Wait } else { ControlFlow::WaitUntil(tick) };
-    });
+        *flow = ControlFlow::WaitUntil(tick);
+    };
+    events.run(move |event, _, flow| run(event, flow));
+}
+
+fn build_view(
+    window: &tao::window::Window,
+    profile: &mut wry::WebContext,
+    proxy: tao::event_loop::EventLoopProxy<String>,
+    screen: Option<server::Screen>,
+    initial: &str,
+    rollback: bool,
+) -> Result<wry::WebView> {
+    let key = Uuid::new_v4().to_string();
+    let mut builder = WebViewBuilder::new_with_web_context(profile);
+    match screen {
+        None => builder = builder.with_html(include_str!("startup.html")),
+        Some(server::Screen::Panel(state)) => {
+            let state = state.replace('<', "\\u003c");
+            builder = builder
+                .with_html(
+                    include_str!("server.html")
+                        .replace("__KEY__", &key)
+                        .replace("__UPDATE__", initial)
+                        .replace("__STATE__", &state),
+                )
+                .with_navigation_handler(|url| {
+                    url == "about:blank" || url.starts_with("data:text/html")
+                });
+        }
+        Some(server::Screen::Workspace(origin, token)) => {
+            let prefix = format!("{origin}/");
+            let init = if let Some(token) = token {
+                format!(
+                    r#"if(window===top && location.origin==='{origin}'){{
+                    window.savfoxDesktop=message=>window.ipc.postMessage('{key}'+message);
+                    window.savfoxUpdateFailed={rollback};
+                    window.savfoxDesktopToken='{token}';
+                    window.savfoxUpdate=JSON.stringify({initial});
+                    window.addEventListener('DOMContentLoaded',()=>window.savfoxDesktop('Status'));
+                }}"#
+                )
+            } else {
+                r#"if(window===top) addEventListener('DOMContentLoaded',()=>{
+                    const b=document.createElement('button');
+                    b.textContent='Savfox Desktop · Server';
+                    b.style='position:fixed;right:14px;bottom:10px;z-index:2147483647';
+                    b.onclick=()=>window.ipc.postMessage('Manage');
+                    document.body.appendChild(b);
+                })"#
+                .to_owned()
+            };
+            builder = builder
+                .with_url(&prefix)
+                .with_initialization_script(init)
+                .with_initialization_script(
+                    r#"addEventListener('keydown',e=>{
+                    if ((e.ctrlKey||e.metaKey) && e.key===','){
+                        e.preventDefault();
+                        window.ipc.postMessage('Manage')
+                    }
+                })"#,
+                )
+                .with_navigation_handler(move |url| url.starts_with(&prefix));
+        }
+    }
+    let builder = builder
+        .with_new_window_req_handler(|url, _| {
+            if url.starts_with("https://") || url.starts_with("http://") {
+                let _ = opener::open_browser(url);
+            }
+            wry::NewWindowResponse::Deny
+        })
+        .with_ipc_handler(move |request| {
+            if request.body() == "Manage" {
+                let _ = proxy.send_event("Manage".into());
+            } else if request.body().len() < 2048
+                && let Some(payload) = request.body().strip_prefix(&key)
+            {
+                let _ = proxy.send_event(payload.to_owned());
+            }
+        });
+    #[cfg(target_os = "linux")]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        Ok(builder.build_gtk(window.default_vbox().context("Missing GTK container")?)?)
+    }
+    #[cfg(not(target_os = "linux"))]
+    Ok(builder.build(window)?)
 }

@@ -102,6 +102,21 @@ pub struct GatewayAuth {
 }
 
 impl GatewayAuth {
+    /// Prove possession of a generated local token without receiving it over HTTP.
+    pub(crate) async fn desktop_proof(&self, nonce: &str) -> Option<String> {
+        if nonce.len() != 32 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let tokens = self.tokens.read().await;
+        let (token, _) = tokens.iter().find(|(key, info)| {
+            info.label == "default" && key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
+        })?;
+        let mut mac = HmacSha256::new_from_slice(token.as_bytes()).ok()?;
+        mac.update(b"savfox-desktop-v1:");
+        mac.update(nonce.as_bytes());
+        Some(hex::encode(mac.finalize().into_bytes()))
+    }
+
     /// Create a new auth manager with the given initial tokens.
     #[must_use]
     pub fn new(tokens: HashMap<String, TokenInfo>) -> Self {
@@ -616,6 +631,24 @@ mod hex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn desktop_proof_requires_a_generated_token_and_is_not_a_ws_signature() {
+        let auth = GatewayAuth::single_token(GatewayAuth::generate_token());
+        let nonce = "a".repeat(32);
+        let proof = auth
+            .desktop_proof(&nonce)
+            .await
+            .expect("generated token proof");
+        assert!(
+            auth.validate_challenge_response(&proof, &nonce)
+                .await
+                .is_none()
+        );
+        assert!(auth.desktop_proof("short").await.is_none());
+        let custom = GatewayAuth::single_token("custom".to_owned());
+        assert!(custom.desktop_proof(&nonce).await.is_none());
+    }
 
     fn token_info(scopes: Vec<TokenScope>) -> TokenInfo {
         TokenInfo {

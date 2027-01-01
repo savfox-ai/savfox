@@ -309,6 +309,14 @@ pub(super) fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
                 .chain(GROUPS.iter().map(|(id, label, _)| (*id, *label)))
                 .chain(std::iter::once(("advanced", "Advanced configuration")))
                 .chain(crate::pages::desktop::available().then_some((
+                    "server",
+                    if entry.value.get_untracked() == crate::i18n::Locale::ZhCn {
+                        "本地服务"
+                    } else {
+                        "Local server"
+                    },
+                )))
+                .chain(crate::pages::desktop::available().then_some((
                     "updates",
                     if entry.value.get_untracked() == crate::i18n::Locale::ZhCn {
                         "桌面应用更新"
@@ -327,6 +335,10 @@ pub(super) fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
                     let Some(value) = value else {
                         return;
                     };
+                    if value == "server" {
+                        crate::pages::desktop::manage();
+                        return;
+                    }
                     if value == "updates" {
                         mobile_navigation.navigate("/config/updates");
                         return;
@@ -370,6 +382,19 @@ pub(super) fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
         ));
     }
     if crate::pages::desktop::available() {
+        links.push(Box::new(
+            sapid::button()
+                .unstyled()
+                .class("btn-plain config-nav-item")
+                .label(locale.map(|locale| {
+                    if *locale == crate::i18n::Locale::ZhCn {
+                        "本地服务".to_owned()
+                    } else {
+                        "Local server".to_owned()
+                    }
+                }))
+                .on_press(crate::pages::desktop::manage),
+        ));
         let navigation = ctx.clone();
         links.push(Box::new(
             sapid::button()

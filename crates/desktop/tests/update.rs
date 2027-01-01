@@ -17,6 +17,7 @@ fn main(){
     match args[0].as_str(){
         "--check-version"=>assert_eq!(args[1],"v9000.0.0"),
         "--updated"=>{
+            assert_eq!(env::var_os("SAVFOX_RESUME_BACKGROUND").is_some(),env::var("FIXTURE_SCOPE").unwrap()!="/CURRENTUSER");
             assert_eq!(fs::read(root.join("savfox-gateway.exe")).unwrap(),b"new gateway");
             if root.join(&args[1]).is_dir(){
                 fs::write(root.join(&args[1]).join("healthy"),"v9000.0.0").unwrap();
@@ -78,6 +79,9 @@ fn helper_waits_then_restarts_portable_and_installed_desktops() -> Result<()> {
             .prefix(".savfox-update-")
             .rand_bytes(16)
             .tempdir_in(if portable { root } else { cache.as_path() })?;
+        if scope != "/CURRENTUSER" {
+            fs::write(stage.path().join("resume-background"), [])?;
+        }
         let helper = stage.path().join("updater.exe");
         let target = root.join("savfox-desktop.exe");
         fs::copy(app, &helper)?;
