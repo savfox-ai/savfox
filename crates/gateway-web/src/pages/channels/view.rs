@@ -304,18 +304,26 @@ fn dashboard(ctx: &AppContext) -> Box<dyn Widget> {
     let refresh_ctx = ctx.clone();
     let refresh_state = state.clone();
     let add_ctx = ctx.clone();
-    let alive = std::rc::Rc::new(std::cell::Cell::new(true));
-    let cleanup = alive.clone();
-    let _ = ctx.scope.on_cleanup(move || cleanup.set(false));
     let auto_ctx = ctx.clone();
     let auto_state = state.clone();
-    ctx.spawn(async move {
-        while alive.get() {
-            crate::utils::sleep_ms(30_000).await;
-            if alive.get() && auto.try_get().unwrap_or(false) {
-                reload(&auto_ctx, &auto_state);
-            }
+    ctx.watch_task(move || {
+        if !auto.get() || !auto_ctx.connected.get() {
+            return None;
         }
+        let ctx = auto_ctx.clone();
+        let state = auto_state.clone();
+        Some(async move {
+            loop {
+                crate::utils::sleep_ms(30_000).await;
+                if !state.busy.get_untracked()
+                    && web_sys::window()
+                        .and_then(|w| w.document())
+                        .is_some_and(|doc| !doc.hidden())
+                {
+                    reload(&ctx, &state);
+                }
+            }
+        })
     });
     let locale = ctx.locale;
     let active = ctx.scope.bond(move || {

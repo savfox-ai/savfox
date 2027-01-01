@@ -298,15 +298,6 @@ pub(super) fn build_openai_chat_message_payload(
     }
 }
 
-async fn sleep_ms(ms: u32) {
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        if let Some(win) = web_sys::window() {
-            let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms as i32);
-        }
-    });
-    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;

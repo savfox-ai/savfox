@@ -210,24 +210,43 @@ fn terminal_output(value: &Value, since: u64) -> (String, u64) {
         }
     }
     // This is a text transcript, rather than a terminal emulator.
-    if let Ok(ansi) = regex_lite::Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]") {
-        output = ansi.replace_all(&output, "").into_owned();
+    static ANSI: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+        regex_lite::Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").expect("valid ANSI pattern")
+    });
+    if output.contains('\x1b') {
+        output = ANSI.replace_all(&output, "").into_owned();
     }
     (output, sequence)
 }
 
+fn append_transcript(transcript: &mut String, output: &str) {
+    transcript.push_str(output);
+    const LIMIT: usize = 65_536;
+    if transcript.len() > LIMIT
+        && let Some((start, _)) = transcript.char_indices().rev().nth(LIMIT - 1)
+    {
+        transcript.drain(..start);
+    }
+}
+
 fn accept_terminal(terminal: Terminal, value: &Value) {
-    if let Some(metadata) = value.get("metadata") {
+    let since = terminal.sequence.get_untracked();
+    let (output, sequence) = terminal_output(value, since);
+    if !output.is_empty() {
+        terminal
+            .output
+            .revise(|text| append_transcript(text, &output));
+    }
+    if sequence != since {
+        set(terminal.sequence, sequence);
+    }
+    if let Some(metadata) = value.get("metadata")
+        && terminal
+            .metadata
+            .with_untracked(|current| current != metadata)
+    {
         set(terminal.metadata, metadata.clone());
     }
-    let (output, sequence) = terminal_output(value, terminal.sequence.get_untracked());
-    if !output.is_empty() {
-        let mut transcript = terminal.output.get_untracked();
-        transcript.push_str(&output);
-        let tail: String = transcript.chars().rev().take(65_536).collect();
-        set(terminal.output, tail.chars().rev().collect());
-    }
-    set(terminal.sequence, sequence);
 }
 
 fn terminal(ctx: &AppContext, state: &Conversation, agents: Cage<Value>) -> Box<dyn Widget> {
@@ -263,7 +282,6 @@ fn terminal(ctx: &AppContext, state: &Conversation, agents: Cage<Value>) -> Box<
         let selected_agent = agent.get_untracked();
         let task = context.clone();
         context.spawn(async move {
-            let params = json!({"agent":selected_agent,"session_id":selected_session});
             let response = task
                 .rpc
                 .call::<Value>("agent.terminal.pty.list", None)
@@ -287,40 +305,37 @@ fn terminal(ctx: &AppContext, state: &Conversation, agents: Cage<Value>) -> Box<
                 Err(message) => set(terminal.error, message),
             }
             set(terminal.busy, false);
+        });
+    });
+    let rpc = ctx.rpc.clone();
+    ctx.watch_task(move || {
+        if !allowed.get() || terminal.busy.get() || !terminal.metadata.with(terminal_running) {
+            return None;
+        }
+        let generation = terminal.generation.get();
+        let revision = terminal.revision.get();
+        let rpc = rpc.clone();
+        let mut read = json!({"agent":agent.get(),"session_id":session.get()});
+        Some(async move {
             loop {
-                if terminal.generation.get() != generation
-                    || session.get() != selected_session
-                    || agent.get() != selected_agent
-                {
+                crate::utils::sleep_ms(1000).await;
+                read["since_sequence"] = json!(terminal.sequence.get_untracked());
+                let response = rpc
+                    .call::<Value>("agent.terminal.pty.read", Some(read.clone()))
+                    .await;
+                if terminal.generation.get() != generation || terminal.revision.get() != revision {
                     break;
                 }
-                if connected.get()
-                    && !terminal.busy.get()
-                    && terminal_running(&terminal.metadata.get())
-                {
-                    let revision = terminal.revision.get_untracked();
-                    let mut read = params.clone();
-                    read["since_sequence"] = json!(terminal.sequence.get_untracked());
-                    let response = task
-                        .rpc
-                        .call::<Value>("agent.terminal.pty.read", Some(read))
-                        .await;
-                    if terminal.generation.get() != generation
-                        || terminal.revision.get() != revision
-                    {
-                        continue;
-                    }
-                    match response {
-                        Ok(value) => accept_terminal(terminal, &value),
-                        Err(message) => {
-                            set(terminal.error, message);
-                            set(terminal.metadata, Value::Null);
-                        }
+                match response {
+                    Ok(value) => accept_terminal(terminal, &value),
+                    Err(message) => {
+                        set(terminal.error, message);
+                        set(terminal.metadata, Value::Null);
+                        break;
                     }
                 }
-                crate::utils::sleep_ms(1000).await;
             }
-        });
+        })
     });
     let mut actions = Vec::new();
     for (en, zh, method, kind) in [
@@ -705,6 +720,15 @@ mod tests {
         assert!(reasoning_visible("on", false, true));
         assert!(reasoning_visible("on", true, false));
         assert!(!reasoning_visible("off", false, false));
+    }
+
+    #[test]
+    fn transcript_limit_preserves_unicode_boundaries() {
+        let mut text = "a".repeat(65_535);
+        append_transcript(&mut text, "界");
+        assert_eq!(text.chars().count(), 65_536);
+        append_transcript(&mut text, "b");
+        assert_eq!(text, format!("{}界b", "a".repeat(65_534)));
     }
 
     #[test]

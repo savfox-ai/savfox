@@ -111,6 +111,39 @@ impl AppContext {
             .on_cleanup(move || rpc.unsubscribe(&method, subscription));
     }
 
+    /// Keep one task alive while its reactive prerequisites hold. Replacing
+    /// the task cancels its pending sleep without adding page cleanup hooks.
+    pub fn watch_task<F: Future<Output = ()> + 'static>(
+        &self,
+        mut task: impl FnMut() -> Option<F> + 'static,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            use futures::future::{AbortHandle, Abortable};
+            let active = std::rc::Rc::new(std::cell::Cell::new(None::<AbortHandle>));
+            let cleanup = active.clone();
+            let _ = self.scope.on_cleanup(move || {
+                if let Some(handle) = cleanup.take() {
+                    handle.abort();
+                }
+            });
+            self.scope.effect(move || {
+                if let Some(handle) = active.take() {
+                    handle.abort();
+                }
+                if let Some(future) = task() {
+                    let (handle, registration) = AbortHandle::new_pair();
+                    active.set(Some(handle));
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let _ = Abortable::new(future, registration).await;
+                    });
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = &mut task;
+    }
+
     /// Browser work is cancelled when its page owner retires. This also makes
     /// late transport completions harmless after navigation.
     pub fn spawn(&self, future: impl Future<Output = ()> + 'static) {

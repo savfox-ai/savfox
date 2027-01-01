@@ -78,6 +78,7 @@ const PROTOCOL_VERSION: u32 = 1;
 struct WsRpcInner {
     ws: RefCell<Option<WebSocket>>,
     authenticated: Cell<bool>,
+    connect_waiters: RefCell<Vec<oneshot::Sender<()>>>,
     next_id: Cell<u64>,
     next_subscription: Cell<u64>,
     pending: RefCell<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
@@ -87,6 +88,15 @@ struct WsRpcInner {
     reconnect_scheduled: Cell<bool>,
     manual_disconnect: Cell<bool>,
     closures: RefCell<Vec<JsValue>>,
+}
+
+impl WsRpcInner {
+    fn mark_connected(&self) {
+        self.authenticated.set(true);
+        for waiter in self.connect_waiters.take() {
+            let _ = waiter.send(());
+        }
+    }
 }
 
 /// Retiring a page cancels its awaiting task. Remove the corresponding sender
@@ -109,6 +119,7 @@ impl WsRpc {
             inner: Rc::new(WsRpcInner {
                 ws: RefCell::new(None),
                 authenticated: Cell::new(false),
+                connect_waiters: RefCell::default(),
                 next_id: Cell::new(1),
                 next_subscription: Cell::new(1),
                 pending: RefCell::new(HashMap::new()),
@@ -161,20 +172,21 @@ impl WsRpc {
                 .unwrap_or(false)
     }
 
-    /// Wait for the WebSocket connection to be established, polling up to ~5 seconds.
+    /// Wait across transient reconnects, up to the original five-second limit.
     pub async fn wait_connected(&self) {
-        for _ in 0..50 {
-            if self.connected() {
-                return;
-            }
-            let promise = js_sys::Promise::new(&mut |resolve, _| {
-                if let Some(win) = web_sys::window() {
-                    let _ =
-                        win.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 100);
-                }
-            });
-            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+        if self.connected() || self.inner.manual_disconnect.get() {
+            return;
         }
+        let ready = self.connection_waiter();
+        let _ = futures::future::select(ready, Box::pin(crate::utils::sleep_ms(5000))).await;
+    }
+
+    fn connection_waiter(&self) -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        let mut waiters = self.inner.connect_waiters.borrow_mut();
+        waiters.retain(|sender| !sender.is_canceled());
+        waiters.push(tx);
+        rx
     }
 
     fn schedule_reconnect(&self, connected_signal: Cage<bool>, reconnect_epoch: Cage<u64>) {
@@ -336,7 +348,7 @@ impl WsRpc {
                             return;
                         }
                         "connected" => {
-                            inner.authenticated.set(true);
+                            inner.mark_connected();
                             inner.reconnect_delay.set(1000);
                             inner.reconnect_attempts.set(0);
                             inner.reconnect_scheduled.set(false);
@@ -446,6 +458,7 @@ impl WsRpc {
 
     pub fn disconnect(&self) {
         self.inner.manual_disconnect.set(true);
+        self.inner.connect_waiters.borrow_mut().clear();
         self.inner.reconnect_scheduled.set(false);
         self.inner.authenticated.set(false);
         for (_, sender) in self.inner.pending.borrow_mut().drain() {
@@ -593,6 +606,22 @@ mod tests {
             Some(("agent.stream".into(), json!({"delta":"hello"})))
         );
         assert!(super::notification(&json!({"id":1,"method":"request"})).is_none());
+    }
+
+    #[test]
+    fn authentication_wakes_all_live_waiters_and_disconnect_cancels_them() {
+        let rpc = super::WsRpc::new();
+        drop(rpc.connection_waiter());
+        let mut first = rpc.connection_waiter();
+        let mut second = rpc.connection_waiter();
+        assert_eq!(rpc.inner.connect_waiters.borrow().len(), 2);
+        rpc.inner.mark_connected();
+        assert_eq!(first.try_recv(), Ok(Some(())));
+        assert_eq!(second.try_recv(), Ok(Some(())));
+        assert!(rpc.inner.connect_waiters.borrow().is_empty());
+        let mut next = rpc.connection_waiter();
+        rpc.disconnect();
+        assert!(next.try_recv().is_err());
     }
 
     #[test]
