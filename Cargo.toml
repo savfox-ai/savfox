@@ -465,9 +465,11 @@ arkret-signatures = { git = "https://github.com/arkret-org/arkret-rust-sdk", bra
 arkret-wire = { git = "https://github.com/arkret-org/arkret-rust-sdk", branch = "main" }
 garth = { git = "https://github.com/arkret-org/garth", branch = "main" }
 
-# Keep Ratatui and the TUI on one input reader with typed OSC color reports.
 [patch.crates-io]
+# Keep Ratatui and the TUI on one input reader with typed OSC color reports.
 crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "dba8a0c326f197ff20ad2653cbecd736eb8374d0" }
+# Remove when pagable disables postcard's default heapless 0.7 integration.
+postcard = { path = "patches/postcard" }
 
 # ── Build profiles ──────────────────────────────────────────────────────────
 

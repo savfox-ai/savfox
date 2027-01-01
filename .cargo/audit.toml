@@ -3,6 +3,9 @@
 # suppress security vulnerabilities: the upgraded lockfile has no outstanding
 # RustSec vulnerabilities when audited without this configuration.
 ignore = [
+    # chrono 0.4 is retained by rmcp's oauth2 and multiple channel SDKs.
+    # This maintenance notice has no patched release. Keep vulnerability checks enabled.
+    "RUSTSEC-2026-0543",
     # Starlark 0.13 / starlark_map still use fxhash 0.2.1. The Starlark 0.14
     # upgrade is blocked by its blake3 pin conflicting with the Arkret SDK.
     "RUSTSEC-2025-0057",

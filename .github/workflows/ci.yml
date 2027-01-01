@@ -42,6 +42,8 @@ jobs:
           predicate-quantifier: some-with-excludes
           filters: |
             rust:
+              - 'patches/**'
+              - '.cargo/audit.toml'
               - 'scripts/check-crate-boundaries.cjs'
               - 'crates/**'
               - '.config/nextest.toml'
@@ -49,6 +51,7 @@ jobs:
               - 'Cargo.toml'
               - 'Cargo.lock'
             workspace:
+              - 'patches/**'
               - 'scripts/check-crate-boundaries.cjs'
               - '.config/nextest.toml'
               - '.github/workflows/ci.yml'

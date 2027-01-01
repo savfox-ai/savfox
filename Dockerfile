@@ -14,6 +14,7 @@ RUN rustup target add wasm32-unknown-unknown
 WORKDIR /work/savfox-ai/savfox
 COPY .cargo/ .cargo/
 COPY Cargo.toml Cargo.lock ./
+COPY patches/ patches/
 COPY crates/ crates/
 COPY scripts/ scripts/
 

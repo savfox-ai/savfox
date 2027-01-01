@@ -1,0 +1,15 @@
+[package]
+name = "postcard"
+version = "1.2.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+# pagable only uses the standard library and CRC features. Use the exact
+# upstream 1.2.0 release without its default heapless 0.7 implementation.
+[dependencies]
+upstream = { package = "postcard", git = "https://github.com/jamesmunns/postcard", rev = "f02e1047fb7fcab023000aa63ffca06fea44836e", default-features = false }
+
+[features]
+use-crc = ["upstream/use-crc"]
+use-std = ["upstream/use-std"]
