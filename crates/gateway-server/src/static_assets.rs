@@ -5,63 +5,46 @@ use salvo::prelude::*;
 #[folder = "static"]
 struct StaticAssets;
 
-/// SPA handler: serve static files from the embedded `gateway-web/dist/` directory.
-///
-/// 1. Try to match the request path to an exact embedded file.
-/// 2. If not found, fall back to `index.html` (for client-side routing).
+/// Bundle URLs are stable across releases. Revalidate even the SPA fallback
+/// so clients never mix a cached JS loader with a new WASM module.
 #[handler]
 pub(crate) async fn spa_handler(req: &mut Request, res: &mut Response) {
     let path = req.uri().path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
-
-    if let Some(file) = StaticAssets::get(path) {
-        let mime = mime_guess::from_path(path).first_or_octet_stream();
-
-        // Set cache headers for hashed assets.
-        if path.contains("/assets/") {
-            res.headers_mut().insert(
-                "cache-control",
-                "public, max-age=31536000, immutable"
-                    .parse()
-                    .expect("static cache-control header should parse"),
-            );
-        } else {
-            res.headers_mut().insert(
-                "cache-control",
-                "no-cache"
-                    .parse()
-                    .expect("static cache-control header should parse"),
-            );
+    let (path, file) = match StaticAssets::get(path) {
+        Some(file) => (path, file),
+        None => {
+            let Some(index) = StaticAssets::get("index.html") else {
+                res.status_code(StatusCode::NOT_FOUND);
+                return;
+            };
+            ("index.html", index)
         }
-
-        res.headers_mut().insert(
-            "content-type",
-            mime.as_ref()
-                .parse()
-                .expect("guessed content-type header should parse"),
-        );
-
-        res.write_body(file.data.to_vec()).ok();
-    } else {
-        // SPA fallback  - serve index.html for all non-file routes.
-        if let Some(index) = StaticAssets::get("index.html") {
-            res.headers_mut().insert(
-                "content-type",
-                "text/html; charset=utf-8"
-                    .parse()
-                    .expect("html content-type header should parse"),
-            );
-            res.headers_mut().insert(
-                "cache-control",
-                "no-cache"
-                    .parse()
-                    .expect("static cache-control header should parse"),
-            );
-            res.write_body(index.data.to_vec()).ok();
-        } else {
-            res.status_code(StatusCode::NOT_FOUND);
-        }
+    };
+    let etag = format!("\"{}\"", hex::encode(file.metadata.sha256_hash()));
+    res.headers_mut()
+        .insert("cache-control", "no-cache".parse().unwrap());
+    res.headers_mut().insert("etag", etag.parse().unwrap());
+    if req
+        .headers()
+        .get_all("if-none-match")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
+    {
+        res.status_code(StatusCode::NOT_MODIFIED);
+        return;
     }
+    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    res.headers_mut()
+        .insert("content-type", mime.as_ref().parse().unwrap());
+    match file.data {
+        std::borrow::Cow::Borrowed(bytes) => res.write_body(bytes),
+        std::borrow::Cow::Owned(bytes) => res.write_body(bytes),
+    }
+    .ok();
 }
 
 #[cfg(test)]
@@ -109,6 +92,24 @@ mod tests {
             };
             assert_eq!(body.as_ref(), expected.as_slice());
             assert!(response.headers().contains_key("content-type"));
+            assert_eq!(response.headers()["cache-control"], "no-cache");
+            let tag = response.headers()["etag"].to_str().unwrap();
+            request.headers_mut().insert(
+                "if-none-match",
+                format!("\"old\", W/{tag}").parse().unwrap(),
+            );
+            let mut cached = Response::new();
+            spa_handler
+                .handle(
+                    &mut request,
+                    &mut Depot::new(),
+                    &mut cached,
+                    &mut FlowCtrl::new(Vec::new()),
+                )
+                .await;
+            assert_eq!(cached.status_code, Some(StatusCode::NOT_MODIFIED));
+            assert_eq!(cached.headers()["etag"], tag);
+            assert!(matches!(cached.take_body(), salvo::http::ResBody::None));
         }
     }
 }

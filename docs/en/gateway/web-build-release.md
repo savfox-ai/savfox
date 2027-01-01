@@ -5,6 +5,8 @@ The browser application uses Glory's semantic UI and Sapid widgets. It lives in
 `crates/gateway-shared`. Authentication and the existing HTTP/WebSocket protocol
 remain owned by the gateway.
 
+The gateway serves the SPA shell, JavaScript and WASM at stable URLs. Keep the ETag and If-None-Match headers intact at reverse proxies so unchanged files can return HTTP 304 after revalidation.
+
 ## Dependencies and storage
 
 The workspace requires Glory `0.14.2`, Kartis `0.14.1` and Sapid `0.14.0` from crates.io.

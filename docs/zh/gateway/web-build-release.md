@@ -4,6 +4,8 @@
 `crates/gateway-web`。前后端共享模型继续位于 `crates/gateway-shared`；
 认证、HTTP 与 WebSocket 协议仍由 gateway 负责。
 
+网关使用固定地址提供 SPA 入口、JavaScript 和 WASM。反向代理应保留 ETag 和 If-None-Match 请求与响应头，以便内容未变时返回 HTTP 304。
+
 ## 依赖与存储位置
 
 工作区使用 crates.io 发布的 Glory `0.14.2`、Kartis `0.14.1` 与 Sapid `0.14.0`。
