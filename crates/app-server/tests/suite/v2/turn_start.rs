@@ -1077,6 +1077,7 @@ async fn finish_patch(
     item: &str,
 ) -> Result<SessionItem> {
     let mut retried = false;
+    let mut saw_output = false;
     loop {
         match mcp.read_next_message().await? {
             JsonRpcMessage::Request(request) => {
@@ -1102,11 +1103,21 @@ async fn finish_patch(
                 )
                 .await?;
             }
+            JsonRpcMessage::Notification(n) if n.method == "item/fileChange/outputDelta" => {
+                let delta: FileChangeOutputDeltaNotification =
+                    serde_json::from_value(n.params.expect("output delta params"))?;
+                assert_eq!(delta.session_id, session);
+                assert_eq!(delta.turn_id, turn);
+                assert_eq!(delta.item_id, item);
+                assert!(!delta.delta.is_empty());
+                saw_output = true;
+            }
             JsonRpcMessage::Notification(n) if n.method == "item/completed" => {
                 let completed: ItemCompletedNotification =
                     serde_json::from_value(n.params.expect("item/completed params"))?;
                 if let SessionItem::FileChange { id, status, .. } = &completed.item {
                     assert_eq!(id, item);
+                    assert!(saw_output, "missing patch output");
                     assert_eq!(*status, PatchApplyStatus::Completed);
                     return Ok(completed.item);
                 }
@@ -1232,26 +1243,6 @@ async fn turn_start_file_change_approval_v2() -> Result<()> {
         })?,
     )
     .await?;
-
-    let output_delta_notif = timeout(
-        DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_notification_message("item/fileChange/outputDelta"),
-    )
-    .await??;
-    let output_delta: FileChangeOutputDeltaNotification = serde_json::from_value(
-        output_delta_notif
-            .params
-            .clone()
-            .expect("item/fileChange/outputDelta params"),
-    )?;
-    assert_eq!(output_delta.session_id, session.id);
-    assert_eq!(output_delta.turn_id, turn.id);
-    assert_eq!(output_delta.item_id, "patch-call");
-    assert!(
-        !output_delta.delta.is_empty(),
-        "expected delta to be non-empty, got: {}",
-        output_delta.delta
-    );
 
     let completed_file_change = timeout(
         DEFAULT_READ_TIMEOUT,
@@ -1391,11 +1382,6 @@ async fn turn_start_file_change_approval_accept_for_session_persists_v2() -> Res
 
     timeout(
         DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_notification_message("item/fileChange/outputDelta"),
-    )
-    .await??;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
         finish_patch(&mut mcp, &session.id, &turn_1.id, "patch-call-1"),
     )
     .await??;
@@ -1448,11 +1434,6 @@ async fn turn_start_file_change_approval_accept_for_session_persists_v2() -> Res
     assert_eq!(status, PatchApplyStatus::InProgress);
 
     // finish_patch checks any buffered approval requests as well.
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_notification_message("item/fileChange/outputDelta"),
-    )
-    .await??;
     timeout(
         DEFAULT_READ_TIMEOUT,
         finish_patch(&mut mcp, &session.id, &turn_2.id, "patch-call-2"),

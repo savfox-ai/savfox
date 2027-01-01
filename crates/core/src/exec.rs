@@ -543,6 +543,9 @@ pub(crate) fn is_likely_sandbox_denied(
     .into_iter()
     .any(|section| {
         let lower = section.to_lowercase();
+        if sandbox_type == SandboxType::WindowsRestrictedToken && lower.contains("(os error 5)") {
+            return true;
+        }
         SANDBOX_DENIED_KEYWORDS
             .iter()
             .any(|needle| lower.contains(needle))
@@ -953,6 +956,25 @@ mod tests {
     fn sandbox_detection_identifies_keyword_in_stderr() {
         let output = make_exec_output(1, "", "Operation not permitted", "");
         assert!(is_likely_sandbox_denied(SandboxType::LinuxSeccomp, &output));
+    }
+
+    #[test]
+    fn sandbox_detection_recognizes_windows_access_denied() {
+        let output = make_exec_output(
+            1,
+            "",
+            "Failed to stage README.md: Access is denied. (os error 5)",
+            "",
+        );
+        assert!(is_likely_sandbox_denied(
+            SandboxType::WindowsRestrictedToken,
+            &output
+        ));
+        assert!(!is_likely_sandbox_denied(SandboxType::None, &output));
+        assert!(!is_likely_sandbox_denied(
+            SandboxType::LinuxSeccomp,
+            &output
+        ));
     }
 
     #[test]
