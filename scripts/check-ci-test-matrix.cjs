@@ -29,7 +29,7 @@ function missingFeatureChecks(workflow, packages) {
     ? [] : ['workspace Clippy (--all-targets --all-features)'];
   const targeted = workflow.match(/^  test-targeted:[\s\S]*?(?=^  [a-z][\w-]*:|(?![\s\S]))/m)?.[0] ?? '';
   const testCommands = [...targeted.matchAll(/\bcargo\s+(?:nextest\s+run|test)\b[^\r\n]*/g)].map(match => match[0]);
-  for (const name of ['savfox-gateway-server', 'savfox-gateway-shared', 'savfox-channels']) {
+  for (const name of ['savfox-server', 'savfox-server-protocol', 'savfox-channels', 'savfox-channel-contract']) {
     const pkg = packages.find(pkg => pkg.name === name);
     if (pkg?.features?.arkret && !testCommands.some(command => new RegExp(`\\s-p\\s+${name}(?:\\s|$)`).test(command) && command.includes('--all-features'))) {
       missing.push(`${name} (--all-features)`);
@@ -57,14 +57,31 @@ function missingGatewayChecks(workflow) {
     ['web tests', /- name: Web native unit tests\s+if: (.*)/],
   ];
   const missing = [];
-  for (const dir of ['gateway-shared', 'gateway-web', 'gateway-server']) {
+  for (const dir of ['server-protocol', 'ui', 'server', 'server-manager', 'channel-contract']) {
     const scopes = groups.filter(([, , paths]) => paths.includes("'crates/" + dir + "/**'"))
       .map(([, scope]) => scope);
     for (const [name, pattern] of jobs) {
       const condition = workflow.match(pattern)?.[1] ?? '';
       const selected = scopes.some(scope => condition.split(' || ').includes("needs.changes.outputs." + scope + " == 'true'"));
-      const expected = name !== 'web tests' || dir !== 'gateway-server';
+      const expected = name !== 'web tests' || !['server', 'server-manager'].includes(dir);
       if (selected !== expected) missing.push(dir + ' -> ' + name + (expected ? ' missing' : ' unexpected'));
+    }
+  }
+  return missing;
+}
+
+function missingArkretChecks(workflow, release) {
+  const missing = [];
+  const cross = workflow.match(/^  test-cross-platform:[\s\S]*?(?=^  [a-z][\w-]*:|(?![\s\S]))/m)?.[0] ?? '';
+  const commands = cross.match(/^\s*(?:- )?run: cargo nextest run [^\r\n]+/gm) ?? [];
+  if (!commands.some(command => command.includes('--workspace') &&
+      command.includes('--features savfox-server/arkret,savfox-channels/arkret'))) {
+    missing.push('cross-platform Arkret tests');
+  }
+  for (const [name, contents] of [['ci', workflow], ['release', release]]) {
+    const builds = contents.match(/^\s*(?:- )?run: cargo build [^\r\n]+/gm) ?? [];
+    if (!builds.some(line => ['--locked', '--release', '--bin savfox', '--features savfox-cli/arkret'].every(flag => line.includes(flag)))) {
+      missing.push(name + ' Arkret binary');
     }
   }
   return missing;
@@ -74,8 +91,9 @@ if (require.main === module) {
   const root = path.resolve(__dirname, '..');
   const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1'], { cwd: root, encoding: 'utf8' }));
   const workflow = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
-  const missing = [...missingTargetedPackages(workflow, metadata.packages, root), ...missingFeatureChecks(workflow, metadata.packages), ...missingAuditCheck(workflow), ...missingGatewayChecks(workflow)];
+  const release = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+  const missing = [...missingArkretChecks(workflow, release), ...missingTargetedPackages(workflow, metadata.packages, root), ...missingFeatureChecks(workflow, metadata.packages), ...missingAuditCheck(workflow), ...missingGatewayChecks(workflow)];
   if (missing.length) throw new Error(`CI regression coverage missing: ${missing.join(', ')}`);
   console.log('Targeted package tests, Gateway/Web path triggers, optional Gateway features, all-feature Clippy, and strict advisory audit are covered');
 }
-module.exports = { missingTargetedPackages, missingFeatureChecks, missingAuditCheck, missingGatewayChecks };
+module.exports = { missingArkretChecks, missingTargetedPackages, missingFeatureChecks, missingAuditCheck, missingGatewayChecks };

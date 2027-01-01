@@ -145,6 +145,12 @@ pub(super) fn render_device_code_login(
     let mut lines = vec![spans.into(), "".into()];
 
     if let Some(device_code) = &state.device_code {
+        let remaining = device_code.remaining_seconds();
+        if !widget.animations_enabled && remaining > 0 {
+            widget
+                .request_frame
+                .schedule_frame_in(std::time::Duration::from_secs(1));
+        }
         lines.push("  1. Open this link in your browser and sign in".into());
         lines.push("".into());
         lines.push(Line::from(vec![
@@ -153,7 +159,10 @@ pub(super) fn render_device_code_login(
         ]));
         lines.push("".into());
         lines.push(
-            "  2. Enter this one-time code after you are signed in (expires in 15 minutes)".into(),
+            format!(
+                "  2. Enter this one-time code after you are signed in (expires in {remaining}s)"
+            )
+            .into(),
         );
         lines.push("".into());
         lines.push(Line::from(vec![

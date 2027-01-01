@@ -216,7 +216,7 @@ pub enum Op {
 
     /// Approve a command execution
     ExecApproval {
-        /// The id of the submission we are approving
+        /// Echo the request event ID for this specific approval.
         id: String,
         /// The user's decision in response to the request.
         decision: ReviewDecision,
@@ -224,7 +224,7 @@ pub enum Op {
 
     /// Approve a code patch
     PatchApproval {
-        /// The id of the submission we are approving
+        /// Echo the request event ID for this specific approval.
         id: String,
         /// The user's decision in response to the request.
         decision: ReviewDecision,
@@ -243,7 +243,7 @@ pub enum Op {
     /// Resolve a request_user_input tool call.
     #[serde(rename = "user_input_answer", alias = "request_user_input_response")]
     UserInputAnswer {
-        /// Turn id for the in-flight request.
+        /// Echo the request event ID for this specific prompt.
         id: String,
         /// User-provided answers.
         response: RequestUserInputResponse,
@@ -830,6 +830,7 @@ fn resolve_gitdir_from_file(dot_git: &AbsolutePathBuf) -> Option<AbsolutePathBuf
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Event {
     /// Submission `id` that this event is correlated with.
+    /// For approvals and user questions, echo this opaque ID in the reply.
     pub id: String,
     /// Payload
     pub msg: EventMsg,

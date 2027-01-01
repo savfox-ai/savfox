@@ -9,5 +9,5 @@ The tool stages each replacement in the destination directory and checks the ori
 ## If the command exits with an error
 
 - A validation failure leaves the working tree unchanged. Fix the reported hunk and retry.
-- A `Patch partially applied` error lists applied paths, pending paths and any new directories left behind. Inspect these paths and regenerate the patch against the current files. The tool leaves completed changes in place.
+- A `Patch partially applied` error lists applied paths, pending paths and any new directories left behind. Inspect these paths and regenerate the patch against the current files. The tool leaves completed changes in place. Savfox suppresses automatic retries, including retries with additional permissions.
 - If the process stops unexpectedly, inspect the working tree and destination directories for staged files before retrying. The tool has no persistent recovery log or cross-file atomicity guarantee.

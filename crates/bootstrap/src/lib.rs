@@ -39,6 +39,9 @@ pub fn initialize() -> Option<TempDir> {
             let mut stderr = std::io::stderr();
             match savfox_apply_patch::apply_patch(&patch_arg, &mut stdout, &mut stderr) {
                 Ok(()) => 0,
+                Err(savfox_apply_patch::ApplyPatchError::PartialApplication { .. }) => {
+                    savfox_apply_patch::PARTIAL_APPLICATION_EXIT_CODE
+                }
                 Err(_) => 1,
             }
         } else {
@@ -147,24 +150,84 @@ const ILLEGAL_ENV_VAR_PREFIX: &str = "SAVFOX_";
 /// Security: Do not allow `.env` files to create or modify any variables
 /// with names starting with `SAVFOX_`.
 fn load_dotenv() {
-    if let Ok(savfox_home) = savfox_utils::home_dir::find_savfox_home()
-        && let Ok(iter) = dotenvy::from_path_iter(savfox_home.join(".env"))
-    {
-        set_filtered(iter);
+    if let Ok(home) = savfox_utils::home_dir::find_savfox_home() {
+        read_dotenv(
+            &home.join(".env"),
+            |key, value| {
+                // SAFETY: Startup runs before the process creates worker threads.
+                unsafe { std::env::set_var(key, value) };
+            },
+            |warning| eprintln!("WARNING: {warning}"),
+        );
     }
 }
 
-/// Helper to set vars from a dotenvy iterator while filtering out `SAVFOX_` keys.
-fn set_filtered<I>(iter: I)
-where
-    I: IntoIterator<Item = Result<(String, String), dotenvy::Error>>,
-{
-    for (key, value) in iter.into_iter().flatten() {
-        if !key.to_ascii_uppercase().starts_with(ILLEGAL_ENV_VAR_PREFIX) {
-            // It is safe to call set_var() because our process is
-            // single-sessioned at this point in its execution.
-            unsafe { std::env::set_var(&key, &value) };
+fn read_dotenv(path: &Path, mut set: impl FnMut(String, String), mut warn: impl FnMut(String)) {
+    let iter = match dotenvy::from_path_iter(path) {
+        Ok(iter) => iter,
+        Err(dotenvy::Error::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Err(_) => {
+            warn(format!("could not open {}", path.display()));
+            return;
         }
+    };
+    for (index, item) in iter.enumerate() {
+        match item {
+            Ok((key, value)) => {
+                if !key.to_ascii_uppercase().starts_with(ILLEGAL_ENV_VAR_PREFIX) {
+                    set(key, value);
+                }
+            }
+            // dotenvy parse errors contain the raw line, which may include secrets.
+            Err(dotenvy::Error::Io(_)) => {
+                warn(format!(
+                    "could not read {} at record {}",
+                    path.display(),
+                    index + 1
+                ));
+                break;
+            }
+            Err(_) => warn(format!(
+                "invalid record {} in {}",
+                index + 1,
+                path.display()
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod dotenv_tests {
+    use super::*;
+    #[test]
+    fn warns_without_leaking_values_and_keeps_valid_variables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        let mut warnings = Vec::new();
+        read_dotenv(
+            &path,
+            |_, _| panic!("no file"),
+            |warning| warnings.push(warning),
+        );
+        assert!(warnings.is_empty());
+        std::fs::write(
+            &path,
+            "FIRST=1\n!invalid=secret\nsavfox_Home=secret\nLAST=2\n",
+        )
+        .unwrap();
+        let mut vars = Vec::new();
+        read_dotenv(
+            &path,
+            |k, v| vars.push((k, v)),
+            |warning| warnings.push(warning),
+        );
+        assert_eq!(
+            vars,
+            [("FIRST".into(), "1".into()), ("LAST".into(), "2".into())]
+        );
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("record 2"));
+        assert!(!warnings[0].contains("secret"));
     }
 }
 

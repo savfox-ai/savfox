@@ -533,19 +533,30 @@ fn parse_result(item: &Value) -> CommandResult {
     }
 }
 
+async fn next_approval(test: &TestSavfox) -> savfox_core::protocol::Event {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let event = test.savfox.next_event().await.expect("event stream");
+            if matches!(
+                event.msg,
+                EventMsg::ExecApprovalRequest(_)
+                    | EventMsg::ApplyPatchApprovalRequest(_)
+                    | EventMsg::TurnComplete(_)
+            ) {
+                break event;
+            }
+        }
+    })
+    .await
+    .expect("approval request")
+}
+
 async fn expect_exec_approval(
     test: &TestSavfox,
     expected_command: &str,
-) -> ExecApprovalRequestEvent {
-    let event = wait_for_event(&test.savfox, |event| {
-        matches!(
-            event,
-            EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
-        )
-    })
-    .await;
-
-    match event {
+) -> (String, ExecApprovalRequestEvent) {
+    let event = next_approval(test).await;
+    match event.msg {
         EventMsg::ExecApprovalRequest(approval) => {
             let last_arg = approval
                 .command
@@ -553,7 +564,7 @@ async fn expect_exec_approval(
                 .map(std::string::String::as_str)
                 .unwrap_or_default();
             assert_eq!(last_arg, expected_command);
-            approval
+            (event.id, approval)
         }
         EventMsg::TurnComplete(_) => panic!("expected approval request before completion"),
         other => panic!("unexpected event: {other:?}"),
@@ -563,19 +574,12 @@ async fn expect_exec_approval(
 async fn expect_patch_approval(
     test: &TestSavfox,
     expected_call_id: &str,
-) -> ApplyPatchApprovalRequestEvent {
-    let event = wait_for_event(&test.savfox, |event| {
-        matches!(
-            event,
-            EventMsg::ApplyPatchApprovalRequest(_) | EventMsg::TurnComplete(_)
-        )
-    })
-    .await;
-
-    match event {
+) -> (String, ApplyPatchApprovalRequestEvent) {
+    let event = next_approval(test).await;
+    match event.msg {
         EventMsg::ApplyPatchApprovalRequest(approval) => {
             assert_eq!(approval.call_id, expected_call_id);
-            approval
+            (event.id, approval)
         }
         EventMsg::TurnComplete(_) => panic!("expected patch approval request before completion"),
         other => panic!("unexpected event: {other:?}"),
@@ -583,21 +587,45 @@ async fn expect_patch_approval(
 }
 
 async fn wait_for_completion_without_approval(test: &TestSavfox) {
-    let event = wait_for_event(&test.savfox, |event| {
-        matches!(
-            event,
-            EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
-        )
-    })
-    .await;
-
-    match event {
+    match next_approval(test).await.msg {
         EventMsg::TurnComplete(_) => {}
-        EventMsg::ExecApprovalRequest(event) => {
-            panic!("unexpected approval request: {:?}", event.command)
-        }
-        other => panic!("unexpected event: {other:?}"),
+        other => panic!("unexpected approval request: {other:?}"),
     }
+}
+
+async fn approve_sandbox_retry(test: &TestSavfox, call_id: &str, patch: bool) -> Result<String> {
+    let event = next_approval(test).await;
+    assert!(
+        event.id.starts_with("retry-"),
+        "expected a fresh sandbox retry for {call_id}, got {event:?}"
+    );
+    let reason = Some("command failed; retry without sandbox?");
+    let id = event.id;
+    let decision = ReviewDecision::Approved;
+    let op = match event.msg {
+        EventMsg::ApplyPatchApprovalRequest(request) if patch => {
+            assert_eq!(request.call_id, call_id);
+            assert_eq!(request.reason.as_deref(), reason);
+            Op::PatchApproval {
+                id: id.clone(),
+                decision,
+            }
+        }
+        EventMsg::ExecApprovalRequest(request) if !patch => {
+            assert_eq!(request.call_id, call_id);
+            assert_eq!(request.reason.as_deref(), reason);
+            assert!(request.proposed_execpolicy_amendment.is_none());
+            Op::ExecApproval {
+                id: id.clone(),
+                decision,
+            }
+        }
+        other => panic!("expected a sandbox retry for {call_id}, got {other:?}"),
+    };
+    assert!(!test.savfox.maybe_submit_textual_approval("+").await?);
+    test.savfox.submit(op).await?;
+    wait_for_completion_without_approval(test).await;
+    Ok(id)
 }
 
 async fn wait_for_completion(test: &TestSavfox) {
@@ -1558,11 +1586,11 @@ async fn structured_approve_reply_resolves_pending_exec_approval() -> Result<()>
     let command = expected_command
         .as_deref()
         .expect("write file scenario should produce a shell command");
-    let approval = expect_exec_approval(&test, command).await;
+    let (request_id, _) = expect_exec_approval(&test, command).await;
 
     assert!(
         test.savfox
-            .maybe_submit_textual_approval(&format!("approve:{}", approval.turn_id))
+            .maybe_submit_textual_approval(&format!("approve:{request_id}"))
             .await?
     );
     wait_for_completion(&test).await;
@@ -1636,7 +1664,7 @@ async fn run_scenario(scenario: &ScenarioSpec) -> Result<()> {
             let command = expected_command
                 .as_deref()
                 .expect("exec approval requires shell command");
-            let approval = expect_exec_approval(&test, command).await;
+            let (request_id, approval) = expect_exec_approval(&test, command).await;
             if let Some(expected_reason) = expected_reason {
                 assert_eq!(
                     approval.reason.as_deref(),
@@ -1647,17 +1675,50 @@ async fn run_scenario(scenario: &ScenarioSpec) -> Result<()> {
             }
             test.savfox
                 .submit(Op::ExecApproval {
-                    id: "0".into(),
+                    id: request_id.clone(),
                     decision: decision.clone(),
                 })
                 .await?;
-            wait_for_completion(&test).await;
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                loop {
+                    let event = test.savfox.next_event().await.expect("next event");
+                    match event.msg {
+                        EventMsg::TurnComplete(_) => break,
+                        EventMsg::ExecApprovalRequest(retry) => {
+                            assert_eq!(retry.call_id, approval.call_id);
+                            assert_ne!(event.id, request_id);
+                            assert_eq!(
+                                retry.reason.as_deref(),
+                                Some("command failed; retry without sandbox?")
+                            );
+                            assert!(retry.proposed_execpolicy_amendment.is_none());
+                            assert!(
+                                !test
+                                    .savfox
+                                    .maybe_submit_textual_approval("+")
+                                    .await
+                                    .unwrap()
+                            );
+                            test.savfox
+                                .submit(Op::ExecApproval {
+                                    id: event.id,
+                                    decision: decision.clone(),
+                                })
+                                .await
+                                .unwrap();
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .expect("completion after approval");
         }
         Outcome::PatchApproval {
             decision,
             expected_reason,
         } => {
-            let approval = expect_patch_approval(&test, call_id).await;
+            let (request_id, approval) = expect_patch_approval(&test, call_id).await;
             if let Some(expected_reason) = expected_reason {
                 assert_eq!(
                     approval.reason.as_deref(),
@@ -1668,11 +1729,15 @@ async fn run_scenario(scenario: &ScenarioSpec) -> Result<()> {
             }
             test.savfox
                 .submit(Op::PatchApproval {
-                    id: "0".into(),
+                    id: request_id,
                     decision: decision.clone(),
                 })
                 .await?;
-            wait_for_completion(&test).await;
+            if matches!(decision, ReviewDecision::Approved) {
+                approve_sandbox_retry(&test, call_id, true).await?;
+            } else {
+                wait_for_completion_without_approval(&test).await;
+            }
         }
     }
 
@@ -1685,7 +1750,7 @@ async fn run_scenario(scenario: &ScenarioSpec) -> Result<()> {
 
 #[tokio::test(flavor = "current_thread")]
 #[cfg(unix)]
-async fn approving_apply_patch_for_session_skips_future_prompts_for_same_file() -> Result<()> {
+async fn patch_session_grants_do_not_cover_sandbox_retries() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
@@ -1743,14 +1808,14 @@ async fn approving_apply_patch_for_session_skips_future_prompts_for_same_file() 
         sandbox_policy.clone(),
     )
     .await?;
-    let _ = expect_patch_approval(&test, call_id_1).await;
+    let (request_id, _) = expect_patch_approval(&test, call_id_1).await;
     test.savfox
         .submit(Op::PatchApproval {
-            id: "0".into(),
+            id: request_id,
             decision: ReviewDecision::ApprovedForSession,
         })
         .await?;
-    wait_for_completion(&test).await;
+    let first_retry = approve_sandbox_retry(&test, call_id_1, true).await?;
     assert!(fs::read_to_string(&path)?.contains("before"));
 
     let _ = mount_sse_once(
@@ -1779,21 +1844,8 @@ async fn approving_apply_patch_for_session_skips_future_prompts_for_same_file() 
     )
     .await?;
 
-    let event = wait_for_event(&test.savfox, |event| {
-        matches!(
-            event,
-            EventMsg::ApplyPatchApprovalRequest(_) | EventMsg::TurnComplete(_)
-        )
-    })
-    .await;
-    match event {
-        EventMsg::TurnComplete(_) => {}
-        EventMsg::ApplyPatchApprovalRequest(event) => {
-            panic!("unexpected patch approval request: {:?}", event.call_id)
-        }
-        other => panic!("unexpected event: {other:?}"),
-    }
-
+    let second_retry = approve_sandbox_retry(&test, call_id_2, true).await?;
+    assert_ne!(first_retry, second_retry);
     assert!(fs::read_to_string(&path)?.contains("after"));
     let _ = fs::remove_file(path);
 
@@ -1857,7 +1909,7 @@ async fn approving_execpolicy_amendment_persists_policy_and_skips_future_prompts
     )
     .await?;
 
-    let approval = expect_exec_approval(&test, expected_command.as_str()).await;
+    let (request_id, approval) = expect_exec_approval(&test, expected_command.as_str()).await;
     assert_eq!(
         approval.proposed_execpolicy_amendment,
         Some(expected_execpolicy_amendment.clone())
@@ -1865,13 +1917,13 @@ async fn approving_execpolicy_amendment_persists_policy_and_skips_future_prompts
 
     test.savfox
         .submit(Op::ExecApproval {
-            id: "0".into(),
+            id: request_id,
             decision: ReviewDecision::ApprovedExecpolicyAmendment {
                 proposed_execpolicy_amendment: expected_execpolicy_amendment.clone(),
             },
         })
         .await?;
-    wait_for_completion(&test).await;
+    approve_sandbox_retry(&test, call_id_first, false).await?;
 
     let developer_messages = first_results
         .single_request()

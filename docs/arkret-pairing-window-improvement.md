@@ -196,11 +196,11 @@ Arkret Agent 配置目前把协议输入、异步配对、普通配置保存和�
 - `cargo test -p savfox-config channel_store`：10 项 Channel Store 测试全部通过。
 - `cargo test -p savfox-channels --features arkret --all-targets`：195 项库测试与
   4 项 Arkret guard 测试全部通过。
-- `cargo test -p savfox-gateway-server --features arkret --all-targets`：全部通过
+- `cargo test -p savfox-server --features arkret --all-targets`：全部通过
   （412 项库测试及各集成测试目标）。
 - `cargo clippy -p savfox-gateway-dioxus --all-targets --no-deps -- -D warnings`：通过。
 - `cargo clippy -p savfox-channels --features arkret --lib --no-deps -- -D warnings`：通过。
-- `cargo clippy -p savfox-gateway-server --features arkret --lib --no-deps -- -D warnings`：通过。
+- `cargo clippy -p savfox-server --features arkret --lib --no-deps -- -D warnings`：通过。
 - `cargo fmt --all -- --check`：通过。
-- `scripts/build-web.ps1`：Web 客户端构建成功，并同步到 `gateway-dioxus/dist` 与 `gateway-server/static`。
+- `scripts/build-web.ps1`：Web 客户端构建成功，并同步到 `gateway-dioxus/dist` 与 `server/static`。
 - Dioxus CLI 仍报告既有的版本提示（`dx 0.8.0-alpha.0` 与 `dioxus 0.7.4`），但构建和打包成功。

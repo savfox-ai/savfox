@@ -297,22 +297,21 @@ async fn handle_exec_approval(
     event: ExecApprovalRequestEvent,
     cancel_token: &CancellationToken,
 ) {
-    // Race approval with cancellation and timeout to avoid hangs.
-    let approval_fut = parent_session.request_command_approval(
+    // Dropping the receiver withdraws only this prompt.
+    let approval = parent_session.request_command_approval(
         parent_ctx,
-        parent_ctx.sub_id.clone(),
+        event.call_id,
         event.command,
         event.cwd,
         event.reason,
         event.proposed_execpolicy_amendment,
+        id.starts_with("retry-"),
     );
-    let decision = await_approval_with_cancel(
-        approval_fut,
-        parent_session,
-        &parent_ctx.sub_id,
-        cancel_token,
-    )
-    .await;
+    let decision = tokio::select! {
+        biased;
+        _ = cancel_token.cancelled() => savfox_protocol::protocol::ReviewDecision::Abort,
+        decision = approval => decision,
+    };
 
     let _ = handle.submit(Op::ExecApproval { id, decision }).await;
 }
@@ -326,22 +325,19 @@ async fn handle_patch_approval(
     event: ApplyPatchApprovalRequestEvent,
     cancel_token: &CancellationToken,
 ) {
-    let decision_rx = parent_session
-        .request_patch_approval(
-            parent_ctx,
-            parent_ctx.sub_id.clone(),
-            event.changes,
-            event.reason,
-            event.grant_root,
-        )
-        .await;
-    let decision = await_approval_with_cancel(
-        async move { decision_rx.await.unwrap_or_default() },
-        parent_session,
-        &parent_ctx.sub_id,
-        cancel_token,
-    )
-    .await;
+    let approval = parent_session.request_patch_approval(
+        parent_ctx,
+        event.call_id,
+        event.changes,
+        event.reason,
+        event.grant_root,
+        id.starts_with("retry-"),
+    );
+    let decision = tokio::select! {
+        biased;
+        _ = cancel_token.cancelled() => savfox_protocol::protocol::ReviewDecision::Abort,
+        decision = approval => decision,
+    };
     let _ = handle.submit(Op::PatchApproval { id, decision }).await;
 }
 
@@ -356,66 +352,15 @@ async fn handle_request_user_input(
     let args = RequestUserInputArgs {
         questions: event.questions,
     };
-    let response_fut =
-        parent_session.request_user_input(parent_ctx, parent_ctx.sub_id.clone(), args);
-    let response = await_user_input_with_cancel(
-        response_fut,
-        parent_session,
-        &parent_ctx.sub_id,
-        cancel_token,
-    )
-    .await;
+    let response = tokio::select! {
+        biased;
+        _ = cancel_token.cancelled() => None,
+        response = parent_session.request_user_input(parent_ctx, event.call_id, args) => response,
+    }
+    .unwrap_or_else(|| RequestUserInputResponse {
+        answers: HashMap::new(),
+    });
     let _ = handle.submit(Op::UserInputAnswer { id, response }).await;
-}
-
-async fn await_user_input_with_cancel<F>(
-    fut: F,
-    parent_session: &Session,
-    sub_id: &str,
-    cancel_token: &CancellationToken,
-) -> RequestUserInputResponse
-where
-    F: core::future::Future<Output = Option<RequestUserInputResponse>>,
-{
-    tokio::select! {
-        biased;
-        _ = cancel_token.cancelled() => {
-            let empty = RequestUserInputResponse {
-                answers: HashMap::new(),
-            };
-            parent_session
-                .notify_user_input_response(sub_id, empty.clone())
-                .await;
-            empty
-        }
-        response = fut => response.unwrap_or_else(|| RequestUserInputResponse {
-            answers: HashMap::new(),
-        }),
-    }
-}
-
-/// Await an approval decision, aborting on cancellation.
-async fn await_approval_with_cancel<F>(
-    fut: F,
-    parent_session: &Session,
-    sub_id: &str,
-    cancel_token: &CancellationToken,
-) -> savfox_protocol::protocol::ReviewDecision
-where
-    F: core::future::Future<Output = savfox_protocol::protocol::ReviewDecision>,
-{
-    tokio::select! {
-        biased;
-        _ = cancel_token.cancelled() => {
-            parent_session
-                .notify_approval(sub_id, savfox_protocol::protocol::ReviewDecision::Abort)
-                .await;
-            savfox_protocol::protocol::ReviewDecision::Abort
-        }
-        decision = fut => {
-            decision
-        }
-    }
 }
 
 #[cfg(test)]

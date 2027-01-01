@@ -1,5 +1,3 @@
-#![cfg(not(target_os = "windows"))]
-
 use core_test_support::responses::{mount_function_call_agent_response, start_mock_server};
 use core_test_support::skip_if_no_network;
 use core_test_support::test_savfox::test_savfox;
@@ -7,12 +5,14 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "disabled until we enable list_dir tool"]
 async fn list_dir_tool_returns_entries() -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    let test = test_savfox().build(&server).await?;
+    let test = test_savfox()
+        .with_model("test-gpt-5.1-savfox")
+        .build(&server)
+        .await?;
 
     let dir_path = test.cwd.path().join("sample_dir");
     std::fs::create_dir(&dir_path)?;
@@ -35,18 +35,23 @@ async fn list_dir_tool_returns_entries() -> anyhow::Result<()> {
         .function_call_output_content_and_success(call_id)
         .expect("function_call_output present");
     let output = content_opt.expect("output content present in tool output");
-    assert_eq!(output, "E1: [file] alpha.txt\nE2: [dir] nested");
+    assert_eq!(
+        output,
+        format!("Absolute path: {dir_path}\nalpha.txt\nnested/")
+    );
 
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "disabled until we enable list_dir tool"]
 async fn list_dir_tool_depth_one_omits_children() -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    let test = test_savfox().build(&server).await?;
+    let test = test_savfox()
+        .with_model("test-gpt-5.1-savfox")
+        .build(&server)
+        .await?;
 
     let dir_path = test.cwd.path().join("depth_one");
     std::fs::create_dir(&dir_path)?;
@@ -72,18 +77,23 @@ async fn list_dir_tool_depth_one_omits_children() -> anyhow::Result<()> {
         .function_call_output_content_and_success(call_id)
         .expect("function_call_output present");
     let output = content_opt.expect("output content present in tool output");
-    assert_eq!(output, "E1: [file] alpha.txt\nE2: [dir] nested");
+    assert_eq!(
+        output,
+        format!("Absolute path: {dir_path}\nalpha.txt\nnested/")
+    );
 
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "disabled until we enable list_dir tool"]
 async fn list_dir_tool_depth_two_includes_children_only() -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    let test = test_savfox().build(&server).await?;
+    let test = test_savfox()
+        .with_model("test-gpt-5.1-savfox")
+        .build(&server)
+        .await?;
 
     let dir_path = test.cwd.path().join("depth_two");
     std::fs::create_dir(&dir_path)?;
@@ -115,19 +125,21 @@ async fn list_dir_tool_depth_two_includes_children_only() -> anyhow::Result<()> 
     let output = content_opt.expect("output content present in tool output");
     assert_eq!(
         output,
-        "E1: [file] alpha.txt\nE2: [dir] nested\nE3: [file] nested/beta.txt\nE4: [dir] nested/grand"
+        format!("Absolute path: {dir_path_string}\nalpha.txt\nnested/\n  beta.txt\n  grand/")
     );
 
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "disabled until we enable list_dir tool"]
 async fn list_dir_tool_depth_three_includes_grandchildren() -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    let test = test_savfox().build(&server).await?;
+    let test = test_savfox()
+        .with_model("test-gpt-5.1-savfox")
+        .build(&server)
+        .await?;
 
     let dir_path = test.cwd.path().join("depth_three");
     std::fs::create_dir(&dir_path)?;
@@ -159,7 +171,9 @@ async fn list_dir_tool_depth_three_includes_grandchildren() -> anyhow::Result<()
     let output = content_opt.expect("output content present in tool output");
     assert_eq!(
         output,
-        "E1: [file] alpha.txt\nE2: [dir] nested\nE3: [file] nested/beta.txt\nE4: [dir] nested/grand\nE5: [file] nested/grand/gamma.txt"
+        format!(
+            "Absolute path: {dir_path_string}\nalpha.txt\nnested/\n  beta.txt\n  grand/\n    gamma.txt"
+        )
     );
 
     Ok(())

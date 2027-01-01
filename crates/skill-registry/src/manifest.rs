@@ -133,28 +133,21 @@ pub enum ManifestError {
 
 /// Split raw file content into (yaml_str, markdown_body).
 fn split_frontmatter(content: &str) -> Result<(&str, &str), ManifestError> {
-    let trimmed = content.trim_start();
-
-    // Must start with `---`
-    let rest = trimmed
-        .strip_prefix("---")
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let (opening, rest) = content
+        .split_once('\n')
         .ok_or(ManifestError::MissingFrontmatter)?;
-
-    // Find the closing `---`
-    let closing = rest
-        .find("\n---")
-        .ok_or(ManifestError::MissingFrontmatter)?;
-
-    let yaml = &rest[..closing];
-    let after_closing = &rest[closing + 4..]; // skip "\n---"
-
-    // Skip the rest of the closing delimiter line (could be "\n" or "\r\n")
-    let body = after_closing
-        .strip_prefix('\n')
-        .or_else(|| after_closing.strip_prefix("\r\n"))
-        .unwrap_or(after_closing);
-
-    Ok((yaml, body))
+    if opening.trim() != "---" {
+        return Err(ManifestError::MissingFrontmatter);
+    }
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim() == "---" {
+            return Ok((&rest[..offset], &rest[offset + line.len()..]));
+        }
+        offset += line.len();
+    }
+    Err(ManifestError::MissingFrontmatter)
 }
 
 /// Load and parse a `SKILL.md` file from `path`.
@@ -221,6 +214,34 @@ metadata:
 
 Use the `gh` CLI to interact with GitHub.
 "#;
+
+    #[test]
+    fn bundled_skills_have_valid_metadata_and_instructions() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let mut names = std::collections::HashSet::new();
+        for dir in std::fs::read_dir(root).unwrap() {
+            let dir = dir.unwrap();
+            if dir.file_type().unwrap().is_dir() {
+                let path = dir.path().join("SKILL.md");
+                assert!(std::fs::read_to_string(&path).unwrap().starts_with("---"));
+                let skill = load_skill_manifest(&path).unwrap();
+                assert!(!skill.description.trim().is_empty());
+                assert!(!skill.instructions.trim().is_empty());
+                assert!(names.insert(skill.name));
+            }
+        }
+        assert!(!names.is_empty());
+    }
+
+    #[test]
+    fn tolerates_a_single_leading_bom_and_preserves_body_bytes() {
+        let input = "\u{feff}---\r\nname: demo\r\n---\r\n\u{feff}body\r\n";
+        let parsed = parse_skill_manifest(input).unwrap();
+        assert_eq!(parsed.instructions, "\u{feff}body\r\n");
+        assert!(parse_skill_manifest(&format!("\u{feff}{input}")).is_err());
+        assert!(parse_skill_manifest("---\nname: demo\n---extra").is_err());
+        assert!(parse_skill_manifest("---\nname: [\n---\n").is_err());
+    }
 
     #[test]
     fn parse_sample_manifest() {

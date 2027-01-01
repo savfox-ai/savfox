@@ -159,3 +159,7 @@ Exact vector search streams IDs and embeddings through a blocking worker, keepin
 The `.qmd` store recognizes YAML frontmatter only between complete `---` lines, with LF or CRLF line endings. The closing delimiter may end at EOF. Loading a document or updating only its metadata preserves the body's whitespace, line endings, and Markdown dividers without accumulating blank lines. A document without an opening delimiter is preserved as plain content; `---word` is not a delimiter. An opening delimiter without a complete closing line is reported as missing frontmatter.
 
 Hybrid and vector searches reuse the same cached query embedding. A zero result limit skips embedding requests. Hybrid search uses the existing FTS5 ranking for keyword candidates.
+
+## Long prompts
+
+Before sending a turn, Savfox adds an estimate of the new text to the recorded context usage. If the combined size reaches the automatic compaction threshold, Savfox summarizes earlier history first. The new prompt and messages queued during compaction follow the summary in order.

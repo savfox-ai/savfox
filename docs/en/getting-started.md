@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- **Rust 1.99.0+** (if building from source; this repository selects 1.99.0 via `rust-toolchain.toml`)
+- **Rust 1.100.0+** (if building from source; this repository selects 1.100.0 via `rust-toolchain.toml`)
 - A supported LLM provider account (OpenAI, or a local provider like Ollama / LM Studio)
 - Git (for session diffs and patch application)
 
@@ -10,19 +10,18 @@
 
 ### From Source
 
-```bash
-git clone https://github.com/savfox-ai/savfox.git
-cd savfox
-cargo install --path crates/savfox-cli
-```
+From an empty directory, prepare the [sibling source trees](../../CONTRIBUTING.md#setup) with Bash and Git. Existing checkouts are never overwritten.
 
-Cargo fetches the pinned Arkret SDK, Garth, and bridge Git dependencies itself;
-source builds do not require sibling repository checkouts. For local Arkret
-co-development, see the overrides in [CONTRIBUTING.md](../../CONTRIBUTING.md).
+```bash
+git clone https://github.com/savfox-ai/savfox.git savfox-ai/savfox
+cd savfox-ai/savfox
+bash scripts/prepare-arkret.sh
+cargo install --locked --path crates/savfox-cli
+```
 
 ### Release installer
 
-Run `bash install.sh` from the repository root to install the CLI and gateway. Start the gateway with `savfox gateway --port 18881`.
+Run `bash install.sh` from the repository root to install the CLI and gateway. Start the gateway with `savfox server --port 18881`.
 
 Set `SAVFOX_DIR` to choose the installation directory. For Bash, Zsh and Fish, the installer quotes this path in the shell startup file and prints the same command for use in the current shell.
 

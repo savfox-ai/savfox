@@ -1,4 +1,4 @@
-﻿---
+---
 name: email
 description: Send and manage emails using command-line tools.
 version: "1.0.0"

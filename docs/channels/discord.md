@@ -32,7 +32,7 @@ slash commands and interaction callbacks.
 Add the Discord channel configuration to your `config.toml`:
 
 ```toml
-[gateway.channels.discord]
+[server.channels.discord]
 enabled = true
 bot_token = "YOUR_DISCORD_BOT_TOKEN"
 mode = "stream" # default; use "webhook" to disable the Discord Gateway stream

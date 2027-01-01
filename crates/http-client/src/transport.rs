@@ -306,6 +306,17 @@ mod tests {
     #[test]
     fn sensitive_payload_is_delivered_but_absent_from_trace_and_debug()
     -> Result<(), Box<dyn std::error::Error>> {
+        // Callsite interest is shared process-wide. Isolate this subscriber from
+        // concurrent requests that first register the same callsite.
+        const CHILD: &str = "SAVFOX_HTTP_REDACTION_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .env(CHILD, "1")
+                .arg("sensitive_payload_is_delivered_but_absent_from_trace_and_debug")
+                .status()?;
+            assert!(status.success());
+            return Ok(());
+        }
         let mut output = tempfile::tempfile()?;
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)

@@ -101,7 +101,7 @@ child.on("error", (err) => {
 });
 
 const forwardSignal = (signal) => {
-  if (child.killed) {
+  if (child.exitCode !== null || child.signalCode !== null) {
     return;
   }
   try {
@@ -111,9 +111,10 @@ const forwardSignal = (signal) => {
   }
 };
 
-["SIGINT", "SIGTERM", "SIGHUP"].forEach((sig) => {
-  process.on(sig, () => forwardSignal(sig));
-});
+const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+for (const signal of signals) {
+  process.on(signal, forwardSignal);
+}
 
 const childResult = await new Promise((resolve) => {
   child.on("exit", (code, signal) => {
@@ -125,7 +126,13 @@ const childResult = await new Promise((resolve) => {
   });
 });
 
+// Restore Node's default termination behavior before propagating the exit.
+for (const signal of signals) {
+  process.off(signal, forwardSignal);
+}
+
 if (childResult.type === "signal") {
+  process.exitCode = 1;
   process.kill(process.pid, childResult.signal);
 } else {
   process.exit(childResult.exitCode);

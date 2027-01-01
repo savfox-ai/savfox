@@ -13,6 +13,7 @@ use savfox_protocol::protocol::{AskForApproval, FileChange, ReviewDecision};
 use savfox_utils::absolute_path::AbsolutePathBuf;
 
 use crate::SAVFOX_APPLY_PATCH_ARG1;
+use crate::error::{SandboxErr, SavfoxError};
 use crate::exec::ExecToolCallOutput;
 use crate::sandboxing::{CommandSpec, SandboxPermissions, execute_env};
 use crate::tools::sandboxing::{
@@ -97,10 +98,16 @@ impl Approvable<ApplyPatchRequest> for ApplyPatchRuntime {
         let changes = req.changes.clone();
         Box::pin(async move {
             if let Some(reason) = retry_reason {
-                let rx_approve = session
-                    .request_patch_approval(turn, call_id, changes.clone(), Some(reason), None)
+                return session
+                    .request_patch_approval(
+                        turn,
+                        call_id,
+                        changes,
+                        Some(reason),
+                        None,
+                        ctx.escalation,
+                    )
                     .await;
-                return rx_approve.await.unwrap_or_default();
             }
 
             with_cached_approval(
@@ -108,10 +115,9 @@ impl Approvable<ApplyPatchRequest> for ApplyPatchRuntime {
                 "apply_patch",
                 approval_keys,
                 || async move {
-                    let rx_approve = session
-                        .request_patch_approval(turn, call_id, changes, None, None)
-                        .await;
-                    rx_approve.await.unwrap_or_default()
+                    session
+                        .request_patch_approval(turn, call_id, changes, None, None, false)
+                        .await
                 },
             )
             .await
@@ -145,9 +151,59 @@ impl ToolRuntime<ApplyPatchRequest, ExecToolCallOutput> for ApplyPatchRuntime {
         let env = attempt
             .env_for(spec)
             .map_err(|err| ToolError::Savfox(err.into()))?;
-        let out = execute_env(env, attempt.policy, Self::stdout_stream(ctx))
-            .await
-            .map_err(ToolError::Savfox)?;
-        Ok(out)
+        classify_patch_result(execute_env(env, attempt.policy, Self::stdout_stream(ctx)).await)
+    }
+}
+
+fn classify_patch_result(
+    result: crate::error::Result<ExecToolCallOutput>,
+) -> Result<ExecToolCallOutput, ToolError> {
+    match result {
+        // The general shell heuristic recognizes permission errors in stderr.
+        // A partially committed patch must never be replayed on escalation.
+        // ToolEmitter surfaces the nonzero exit and preserves the path lists.
+        Err(SavfoxError::Sandbox(SandboxErr::Denied { output }))
+            if output.exit_code == savfox_apply_patch::PARTIAL_APPLICATION_EXIT_CODE =>
+        {
+            Ok(*output)
+        }
+        other => other.map_err(ToolError::Savfox),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn denied(exit_code: i32) -> SavfoxError {
+        let mut output = ExecToolCallOutput {
+            exit_code,
+            ..Default::default()
+        };
+        output.stderr.text = "permission denied. Applied: [a]. Not applied: [b]".into();
+        SavfoxError::Sandbox(SandboxErr::Denied {
+            output: Box::new(output),
+        })
+    }
+
+    #[test]
+    fn partial_patch_preserves_failure_without_triggering_escalation() {
+        let code = savfox_apply_patch::PARTIAL_APPLICATION_EXIT_CODE;
+        let Ok(output) = classify_patch_result(Err(denied(code))) else {
+            panic!("partial application should pass through as a failed command");
+        };
+        assert_eq!(output.exit_code, code);
+        assert!(
+            output
+                .stderr
+                .text
+                .contains("Applied: [a]. Not applied: [b]")
+        );
+        assert!(matches!(
+            classify_patch_result(Err(denied(1))),
+            Err(ToolError::Savfox(SavfoxError::Sandbox(
+                SandboxErr::Denied { .. }
+            )))
+        ));
     }
 }

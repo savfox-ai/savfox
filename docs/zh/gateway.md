@@ -1,4 +1,22 @@
-# 网关服务器
+# Savfox Server
+
+独立发行包 `savfox-server-<版本>-<平台>` 包含内嵌 UI 的服务程序。也可以运行 `savfox server`。配置写入 `[server]` 节。服务令牌使用 `SAVFOX_SERVER_TOKEN`，支持远程地址的 CLI 命令可用 `SAVFOX_SERVER_URL`。显式命令行参数优先。
+
+
+默认网关和 CLI 包含 Arkret。无头部署可以执行
+`cargo build --locked -p savfox-server --bin savfox-server`，随后用
+`savfox-server --host 127.0.0.1 --port 18881` 启动。参数、启动流程和沙箱初始化与
+`savfox server` 一致。网关在本地审计日志中记录 Bearer 鉴权结果，成功时只记录令牌标签，不写入凭据。
+轮转的日志保留在本地。受管策略冲突会阻止执行。
+
+仅启用 Arkret 渠道时执行
+`cargo build --locked -p savfox-server --bin savfox-server --no-default-features --features arkret`。
+默认构建包含 `external-channels`。关闭此特性会移除 Discord、Telegram、钉钉、飞书和 Matrix 的 SDK，
+停用外部渠道监听、Webhook 和发送入口，已有配置保留在磁盘上。
+
+受保护的 HTTP 请求会等待审计批次同步到磁盘。写入失败时，已通过鉴权的请求返回 HTTP 503。
+正常关闭会等待已入队记录落盘。共享 Arkret 对话按请求隔离执行记录，引用历史前重新核对可见流和已接纳原件。
+流不完整或读取时发生变化，本轮省略历史引用。
 
 网关服务器提供 HTTP/WebSocket 远程访问能力，支持 Web 客户端、聊天平台集成和多设备使用。
 
@@ -49,10 +67,10 @@ Web 首页 `/` 默认进入对话，没有已接入模型时提供连接入口�
 ## 启动网关
 
 ```bash
-savfox gateway
-savfox gateway --port 8080
-savfox gateway --port 8080 --token my-secret-token
-savfox gateway --host 0.0.0.0 --port 443 --tls-cert cert.pem --tls-key key.pem
+savfox server
+savfox server --port 8080
+savfox server --port 8080 --token my-secret-token
+savfox server --host 0.0.0.0 --port 443 --tls-cert cert.pem --tls-key key.pem
 ```
 
 **服务器选项：**
@@ -61,7 +79,7 @@ savfox gateway --host 0.0.0.0 --port 443 --tls-cert cert.pem --tls-key key.pem
 |------|--------|------|
 | `--host <ADDR>` | `127.0.0.1` | 绑定地址 |
 | `--port <PORT>` | `18881` | 监听端口 |
-| `--token <TOKEN>` | `SAVFOX_GATEWAY_TOKEN` | 命令行优先于环境变量，之后读取网关配置。两份 Compose 文件均要求提供非空的 `SAVFOX_TOKEN` 并将其映射到容器内的 `SAVFOX_GATEWAY_TOKEN`。 |
+| `--token <TOKEN>` | `SAVFOX_SERVER_TOKEN` | 命令行优先于环境变量，之后读取网关配置。两份 Compose 文件均要求提供非空的 `SAVFOX_TOKEN` 并将其映射到容器内的 `SAVFOX_SERVER_TOKEN`。 |
 | `--tls-cert <PATH>` | — | HTTPS/WSS 所需的 TLS 证书 |
 | `--tls-key <PATH>` | — | TLS 私钥 |
 
@@ -152,42 +170,50 @@ ws://localhost:18881/ws
 - **Models** — `models.list`
 - **System** — `connect`、`health`、`status`、`wake`、`send`
 
+### 分批搜索会话历史
+
+给 `chat.history` 传入 `search` 可按可见消息文本做不区分大小写的子串匹配。沿用会话权限和渠道过滤。省略 `search` 时返回原有历史格式。
+
+`{"session_id":"s1","limit":20,"search":{"query_id":"q1","text":"构建失败"}}`
+
+响应回传 `query_id`。把 `next_before_index` 传给下一次的 `search.before_index` 即可向前翻页。单页为空也可继续，直到游标为 null。每页最多检查 256 条候选，读取量达到 1 MiB 时读完当前记录即停止，也会在达到匹配条数上限后停止。`limit` 可取 1 至 128。首次建索引可能读取整个文件。页内按时间正序排列。取消时停止翻页并忽略旧查询 ID 的迟到响应。若会话历史已改写，请重新查询。
+
 ## 管理子命令
 
 ### 状态
 
 ```bash
-savfox gateway status
+savfox server status
 ```
 
 ### 日志
 
 ```bash
-savfox gateway logs              # 查看最近日志
-savfox gateway logs --follow     # 实时跟踪日志
-savfox gateway logs --lines 100  # 最近 100 行
+savfox server logs              # 查看最近日志
+savfox server logs --follow     # 实时跟踪日志
+savfox server logs --lines 100  # 最近 100 行
 ```
 
 ### 模型
 
 ```bash
-savfox gateway models
+savfox server models
 ```
 
 ### 审批
 
 ```bash
-savfox gateway approvals list
-savfox gateway approvals approve <ID>
-savfox gateway approvals deny <ID> --reason "不安全"
+savfox server approvals list
+savfox server approvals approve <ID>
+savfox server approvals deny <ID> --reason "不安全"
 ```
 
 ### 设备
 
 ```bash
-savfox gateway devices list
-savfox gateway devices pair --name "我的手机"
-savfox gateway devices revoke <ID>
+savfox server devices list
+savfox server devices pair --name "我的手机"
+savfox server devices revoke <ID>
 ```
 
 ### 通道
@@ -195,7 +221,7 @@ savfox gateway devices revoke <ID>
 管理聊天桥接通道集成：
 
 ```bash
-savfox gateway channels
+savfox server channels
 ```
 
 渠道配置 RPC 使用不可变的实例 ID，例如 `matrix-support`。调用 `channels.config.save` 时，`channel` 传平台，`id` 传完整实例 ID，新建也一样。调用 `channels.config.get`、`channels.config.delete` 和 `channels.arkret.unbind` 时，`channel` 传完整实例 ID。用 `channels.config.list` 查看实例，不能仅凭平台名选中配置。`channels/` 目录的文件必须命名为 `<id>.json`，且与文件内的小写 ID 一致。升级前请先核对并更正不匹配的文件名。
@@ -209,7 +235,7 @@ savfox gateway channels
 管理多节点配置中的已连接节点：
 
 ```bash
-savfox gateway nodes
+savfox server nodes
 ```
 
 ## 聊天平台桥接
@@ -217,21 +243,21 @@ savfox gateway nodes
 网关可以将对话桥接到外部聊天平台。在 `config.toml` 中配置桥接：
 
 ```toml
-[gateway.bridges.discord]
+[server.bridges.discord]
 enabled = true
 bot_token = "your-discord-bot-token"
 
-[gateway.bridges.telegram]
+[server.bridges.telegram]
 enabled = true
 bot_token = "your-telegram-bot-token"
 webhook_secret_token = "可选的 telegram secret token"
 
-[gateway.bridges.slack]
+[server.bridges.slack]
 enabled = true
 bot_token = "xoxb-your-slack-bot-token"
 signing_secret = "your-signing-secret"
 
-[gateway.bridges.webhook]
+[server.bridges.webhook]
 enabled = true
 secret = "通用 webhook 的 HMAC 共享密钥"
 ```

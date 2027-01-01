@@ -78,7 +78,11 @@ impl Approvable<ShellRequest> for ShellRuntime {
         req: &'a ShellRequest,
         ctx: ApprovalCtx<'a>,
     ) -> BoxFuture<'a, ReviewDecision> {
-        let keys = self.approval_keys(req);
+        let keys = if ctx.escalation {
+            Vec::new()
+        } else {
+            self.approval_keys(req)
+        };
         let command = req.command.clone();
         let cwd = req.cwd.clone();
         let reason = ctx
@@ -97,9 +101,14 @@ impl Approvable<ShellRequest> for ShellRuntime {
                         command,
                         cwd,
                         reason,
-                        req.exec_approval_requirement
-                            .proposed_execpolicy_amendment()
-                            .cloned(),
+                        if ctx.escalation {
+                            None
+                        } else {
+                            req.exec_approval_requirement
+                                .proposed_execpolicy_amendment()
+                                .cloned()
+                        },
+                        ctx.escalation,
                     )
                     .await
             })

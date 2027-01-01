@@ -1,9 +1,12 @@
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 use arkret::{AccountId, ActorId, DeviceId, DidCoreId};
-use garth::{CursorScope, FileStore};
+#[cfg(test)]
+use garth::CursorScope;
+use garth::FileStore;
 
-use crate::arkret::account_scope_id;
+use super::crypto_state::account_scope_id;
 
 pub fn open_account_store(
     savfox_home: &Path,
@@ -46,7 +49,8 @@ pub fn delete_account_store(
     }
 }
 
-pub fn device_messages_scope(
+#[cfg(test)]
+fn device_messages_scope(
     service_id: Option<&str>,
     account_id: &AccountId,
     device_id: &str,

@@ -8,23 +8,22 @@
 //! `ak.session.grant`, then presents that grant with a fresh DPoP proof on
 //! every protected self-surface call.
 
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
+#[cfg(test)]
+use arkret::KeyPackagesClaimServiceBinding;
 use arkret::http_client::{Auth, Client, ClientBuilder, DpopAuth};
-use arkret::sync::{AccountSubscribeFrame, AccountSubscribeParameters};
+use arkret::sync::AccountSubscribeParameters;
 use arkret::{
     AgentSessionGrantRefreshRequestBody, AgentSessionGrantSigningInput, AgentSessionGrantTarget,
     AgentSessionRefreshProof, AgentSessionRefreshProofContext, AuthoredEvent,
     AuthoritySubmitRequestBody, AuthoritySubmitResponseBody, Base64UrlString, DidCoreId, DidUrl,
     EventAdmissionSubmission, EventId, KeyPackagesClaimRequestBody, KeyPackagesClaimResponseBody,
-    KeyPackagesClaimServiceBinding, NonEmptyString, PeerKeyPackageClaimPurpose,
-    PeerKeyPackageRequesterAuthorization, RealmId, ServiceDescribe, SessionGrantRefreshRequestBody,
-    StrandId, UnsignedAgentSessionRefreshProof,
+    NonEmptyString, PeerKeyPackageClaimPurpose, PeerKeyPackageRequesterAuthorization, RealmId,
+    ServiceDescribe, SessionGrantRefreshRequestBody, StrandId, UnsignedAgentSessionRefreshProof,
 };
 use ed25519_dalek::{Signer as _, SigningKey};
-use futures_util::Stream;
 use garth::session::BoxSessionFuture;
 use garth::{
     AuthenticatedTransportFactory, NoopSessionGrantStore, SessionEngine, SessionGrantState,
@@ -33,7 +32,6 @@ use garth::{
 use url::Url;
 
 use super::config::ArkretAccountConfig;
-use super::session::ArkretSession;
 use super::signer::{ArkretKeyRef, load_ed25519_signing_key};
 mod history;
 mod replacement;
@@ -42,22 +40,35 @@ mod replacement;
 #[allow(clippy::unwrap_used)]
 mod mls_claim_tests;
 
+#[derive(Debug, Clone, Copy)]
+pub enum InventoryStage {
+    Preparation,
+    Inventory,
+    Save,
+}
+
+impl std::fmt::Display for InventoryStage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Preparation => "read preparation",
+            Self::Inventory => "read inventory",
+            Self::Save => "save recovery state",
+        })
+    }
+}
+
 const SESSION_GRANT_PATH: &str = "/_arkret/gate/account/session-grants";
 
 #[derive(Clone)]
 #[allow(missing_debug_implementations)]
 pub struct ArkretHttpClient {
+    sidecar_sources: Arc<std::collections::BTreeMap<RealmId, RealmId>>,
     private_exchanges: Option<super::sidecar::SidecarExchangeStore>,
     pub(super) inner: Client,
     own_station: Option<arkret::http_client::own_station_results::OwnStationStateClient>,
     session_provider: Option<ArkretAgentSessionProvider>,
     station_binding: Option<arkret::StationConnectionBinding>,
 }
-
-/// Stream of account-level subscribe frames yielded by
-/// [`ArkretHttpClient::account_subscribe_stream`].
-pub type ArkretAccountFrameStream =
-    Pin<Box<dyn Stream<Item = Result<AccountSubscribeFrame, anyhow::Error>> + Send>>;
 
 #[derive(Clone)]
 #[allow(missing_debug_implementations)]
@@ -100,7 +111,7 @@ impl AgentSessionGrantTransport {
         )?;
         if outcome.device_id.is_some()
             || outcome.previous_session_grant_id.is_some()
-            || !savfox_gateway_shared::arkret::session_scope_matches_request(
+            || !savfox_channel_contract::arkret::session_scope_matches_request(
                 &request.requested_scope,
                 &outcome.granted_scope,
             )
@@ -322,6 +333,8 @@ struct PendingContentSession {
 
 #[derive(Default)]
 struct AgentContentSessions {
+    private_writers:
+        Mutex<std::collections::BTreeMap<RealmId, Arc<tokio::sync::Mutex<PendingContentSession>>>>,
     replies: Mutex<
         std::collections::BTreeMap<
             (RealmId, StrandId),
@@ -343,15 +356,31 @@ fn content_actions_cover(actions: &[String], reply_strand: Option<&StrandId>) ->
     }
 }
 
+fn history_actions_cover(actions: &[String]) -> bool {
+    content_actions_cover(actions, None)
+        && actions
+            .iter()
+            .any(|op| op == arkret::ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1)
+}
+
+fn private_submission_actions_cover(actions: &[String]) -> bool {
+    content_actions_cover(actions, None)
+        && actions
+            .iter()
+            .any(|a| a == arkret_wire::CapabilityActionId::SIDECAR_WRITE)
+        && actions
+            .iter()
+            .any(|a| a == arkret::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1)
+}
+
 fn reply_selector<'a>(
     scope: &arkret::ScopeRef,
     realm: &RealmId,
     strand: &'a StrandId,
     realm_actions: &[String],
 ) -> Option<&'a StrandId> {
-    // A narrower resource may have an independent grant. Never widen or
-    // refresh the Realm reader into a writer, or reuse it for private replies.
-    (scope.realm_id() != Some(realm) || !content_actions_cover(realm_actions, Some(strand)))
+    // Strand selectors are only valid on the public project route.
+    (scope.realm_id() == Some(realm) && !content_actions_cover(realm_actions, Some(strand)))
         .then_some(strand)
 }
 
@@ -554,13 +583,38 @@ impl AgentAuthenticatedTransportFactory {
         realm: &RealmId,
         strand: Option<&StrandId>,
     ) -> anyhow::Result<ArkretAgentSessionProvider> {
+        self.issue_content(realm, strand, false).await
+    }
+
+    async fn issue_content(
+        &self,
+        realm: &RealmId,
+        strand: Option<&StrandId>,
+        private: bool,
+    ) -> anyhow::Result<ArkretAgentSessionProvider> {
         anyhow::ensure!((self.runtime_fence)(), "Agent runtime was replaced");
         self.require_runtime_resource(realm, strand)?;
+        if private {
+            anyhow::ensure!(
+                strand.is_none()
+                    && self
+                        .requested_scope
+                        .iter()
+                        .any(|a| a == arkret_wire::CapabilityActionId::SIDECAR_WRITE),
+                "private replies require explicit runtime approval"
+            );
+        }
         let sessions = self
             .content_sessions
             .as_ref()
             .context("Agent content issuer is unavailable")?;
-        let entry = if let Some(strand) = strand {
+        let entry = if private {
+            let mut writers = sessions
+                .private_writers
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Agent private session lock poisoned"))?;
+            Arc::clone(writers.entry(realm.clone()).or_default())
+        } else if let Some(strand) = strand {
             let mut replies = sessions
                 .replies
                 .lock()
@@ -589,6 +643,11 @@ impl AgentAuthenticatedTransportFactory {
                 (state.expires_at > arkret_canonical::Timestamp::now()
                     || state.pending_refresh.is_some())
                     && content_actions_cover(&state.granted_scope, strand)
+                    && (!private
+                        || state
+                            .granted_scope
+                            .iter()
+                            .any(|a| a == arkret_wire::CapabilityActionId::SIDECAR_WRITE))
             }) {
                 return Ok(SessionTransportProvider::new(
                     engine.clone(),
@@ -648,7 +707,7 @@ impl AuthenticatedTransportFactory for AgentAuthenticatedTransportFactory {
             || state.account_id != self.account_id
             || state.audience_id != self.account_id.station_id
             || state.expires_at <= arkret_canonical::Timestamp::now()
-            || !savfox_gateway_shared::arkret::session_scope_matches_request(
+            || !savfox_channel_contract::arkret::session_scope_matches_request(
                 &self.requested_scope,
                 &state.granted_scope,
             )
@@ -735,7 +794,8 @@ pub type ArkretAgentSessionProvider = SessionTransportProvider<
 /// Original private authority for a Human admission, or an independently authorized
 /// endpoint or purpose (for example, an enrolled Agent runtime).
 #[derive(Debug, Clone)]
-pub enum ArkretMlsClaimEvidence {
+#[cfg(test)]
+enum ArkretMlsClaimEvidence {
     LeafAllocation(Box<arkret_wire::MlsLeafAllocation>),
     Independent,
 }
@@ -761,7 +821,7 @@ fn validate_mls_claim_request(request: &KeyPackagesClaimRequestBody) -> anyhow::
     } = &request.requester_authorization
     {
         anyhow::ensure!(
-            savfox_gateway_shared::arkret::agent_verification_method_matches_core_id(
+            savfox_channel_contract::arkret::agent_verification_method_matches_core_id(
                 request
                     .requester_account_id
                     .as_ref()
@@ -779,7 +839,7 @@ fn validate_mls_claim_request(request: &KeyPackagesClaimRequestBody) -> anyhow::
     ) {
         anyhow::ensure!(
             target.station_id == request.service_binding.destination_id
-                && savfox_gateway_shared::arkret::agent_verification_method_matches_core_id(
+                && savfox_channel_contract::arkret::agent_verification_method_matches_core_id(
                     target.principal_id.as_str(),
                     method.as_str()
                 ),
@@ -804,7 +864,8 @@ fn validate_mls_claim_request(request: &KeyPackagesClaimRequestBody) -> anyhow::
 
 /// Sign a claim after binding its exact target, current membership generation,
 /// private original and Station pair. Independent claims retain their native selectors.
-pub fn build_mls_key_packages_claim_request(
+#[cfg(test)]
+fn build_mls_key_packages_claim_request(
     fields: arkret::PeerKeyPackagesClaimFields,
     evidence: ArkretMlsClaimEvidence,
     service_binding: KeyPackagesClaimServiceBinding,
@@ -839,6 +900,7 @@ pub fn build_mls_key_packages_claim_request(
         last_resort_allowed: fields.last_resort_allowed,
         service_binding,
         requester_authorization,
+        sidecar_device_allocation: None,
         leaf_allocation: allocation,
     };
     validate_mls_claim_request(&request)?;
@@ -996,6 +1058,7 @@ impl ArkretHttpClient {
     pub fn from_inner(inner: Client) -> Self {
         Self {
             inner,
+            sidecar_sources: Arc::default(),
             private_exchanges: None,
             own_station: None,
             session_provider: None,
@@ -1035,7 +1098,7 @@ impl ArkretHttpClient {
         let prep = client
             .self_mls_content_recovery(&authorization)
             .await
-            .context("read preparation")?;
+            .context(InventoryStage::Preparation)?;
         source.check_session()?;
         prep.validate_for_authorization(&authorization)?;
         let expected_method = account
@@ -1070,11 +1133,11 @@ impl ArkretHttpClient {
             let (_, inventory) =
                 garth::own_station_results::read_prepared_recovery_inventory(source, &prep)
                     .await
-                    .context("read inventory")?;
+                    .context(InventoryStage::Inventory)?;
             source.check_session()?;
             state.replacement_inventory = Some(inventory);
             state.replacement_ready_submission = None;
-            store.save(&mut state).context("save recovery state")?;
+            store.save(&mut state).context(InventoryStage::Save)?;
         }
         let inventory = state
             .replacement_inventory
@@ -1107,11 +1170,12 @@ impl ArkretHttpClient {
 
     /// Check the accepted issuer outcome and original signed resource intent.
     /// The Station still checks action-time authority on Event submission.
-    pub fn require_message_session(
+    fn checked_content_grant(
         &self,
         realm: &RealmId,
         account: &ArkretAccountConfig,
-    ) -> anyhow::Result<()> {
+        require_realm: bool,
+    ) -> anyhow::Result<SessionGrantState> {
         self.own_station()?.check_session()?;
         let provider = self
             .session_provider
@@ -1136,10 +1200,39 @@ impl ArkretHttpClient {
         )?;
         anyhow::ensure!(
             factory.content_realm.as_ref() == Some(realm)
-                && state
-                    .granted_scope
-                    .iter()
-                    .any(|action| action == "ak.message.create")
+                && (!require_realm || factory.reply_strand.is_none()),
+            "content grant has another resource"
+        );
+        Ok(state)
+    }
+
+    pub fn require_history_session(
+        &self,
+        realm: &RealmId,
+        account: &ArkretAccountConfig,
+    ) -> anyhow::Result<()> {
+        let state = self.checked_content_grant(realm, account, true)?;
+        anyhow::ensure!(
+            history_actions_cover(&state.granted_scope),
+            "content grant does not cover history reads"
+        );
+        Ok(())
+    }
+
+    pub fn require_message_session(
+        &self,
+        realm: &RealmId,
+        account: &ArkretAccountConfig,
+        private: bool,
+    ) -> anyhow::Result<()> {
+        let state = self.checked_content_grant(realm, account, private)?;
+        anyhow::ensure!(
+            state.granted_scope.iter().any(|action| action
+                == if private {
+                    arkret_wire::CapabilityActionId::SIDECAR_WRITE
+                } else {
+                    "ak.message.create"
+                })
                 && state
                     .granted_scope
                     .iter()
@@ -1149,28 +1242,18 @@ impl ArkretHttpClient {
         Ok(())
     }
 
-    /// Match the opaque issuer outcome to the Strand in our own signed intent.
-    pub fn require_reply_strand(&self, strand: &StrandId) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.session_provider
-                .as_ref()
-                .is_some_and(|provider| provider.factory().reply_strand.as_ref() == Some(strand)),
-            "Agent reply session has another Strand"
-        );
-        Ok(())
-    }
-
     pub async fn from_provider(
         provider: &ArkretAgentSessionProvider,
         store: &super::crypto_state::FileArkretCryptoStore,
     ) -> garth::Result<Self> {
-        let binding = store
-            .accepted_station_binding()
+        let (binding, sources) = store
+            .station_and_sidecar_sources()
             .map_err(|error| garth::Error::Protocol(error.to_string()))?;
         let inner = garth::TransportProvider::provide(provider).await?;
         let own_station = provider.own_station_result_client(inner.clone(), binding.clone())?;
         Ok(Self {
             inner,
+            sidecar_sources: Arc::new(sources),
             private_exchanges: store.private_exchange_store(),
             own_station: Some(own_station),
             session_provider: Some(provider.clone()),
@@ -1210,6 +1293,17 @@ impl ArkretHttpClient {
             let source = self.sidecar_creation(stream).await?.1.source_realm_id;
             anyhow::ensure!(&source == project, "private stream has another project");
             return Ok(source);
+        }
+        // The persisted genesis selects a candidate only. A fresh session-bound
+        // read still has to prove this private stream belongs to that project.
+        if let Some(source) = self.sidecar_sources.get(realm_id) {
+            let content = self.for_realm(source).await?;
+            let (_, creation) = content.sidecar_creation(stream).await?;
+            anyhow::ensure!(
+                &creation.source_realm_id == source,
+                "Sidecar source changed"
+            );
+            return Ok(creation.source_realm_id);
         }
         let joined = self.joined_realm_locators().await?;
         if joined.contains(realm_id) {
@@ -1331,23 +1425,84 @@ impl ArkretHttpClient {
         Ok((owner.clone(), payload, full.event.clone()))
     }
 
-    pub async fn require_private_reply_authority(
+    /// Resolve the original addressed exchange before constructing a new Event.
+    /// Check the source route and the actual private message Strand separately.
+    pub async fn for_private_reply(
         &self,
-        event: &arkret::Event,
-    ) -> anyhow::Result<()> {
-        let (route, request, controller) = self
+        account: &ArkretAccountConfig,
+        context: &super::sidecar::SidecarExchangeContext,
+        route: &super::sidecar::SidecarReplyRoute,
+        private_strand: &StrandId,
+    ) -> anyhow::Result<(Self, arkret::AccountId, arkret::CommittedEventRef)> {
+        let exchanges = self
             .private_exchanges
             .as_ref()
-            .context("private exchange evidence unavailable")?
+            .context("private exchange evidence unavailable")?;
+        let current = || {
+            exchanges.open_reply_request(
+                &account.controller_account_id,
+                &account.principal_id,
+                context,
+                route,
+                private_strand,
+            )
+        };
+        let request = current()?;
+        let (writer, owner) = self
+            .private_reply_writer(
+                route,
+                &request,
+                &account.controller_account_id.canonical_key()?,
+            )
+            .await?;
+        anyhow::ensure!(current()? == request, "private reply request changed");
+        writer.own_station()?.check_session()?;
+        Ok((writer, owner, request))
+    }
+
+    /// Recheck the local exchange after a deposit or checkpoint wait. Neither a
+    /// newly authored Event nor a retained one may switch the verified request.
+    pub fn require_private_reply_binding(
+        &self,
+        account: &ArkretAccountConfig,
+        context: &super::sidecar::SidecarExchangeContext,
+        route: &super::sidecar::SidecarReplyRoute,
+        request: &arkret::CommittedEventRef,
+        event: &arkret::Event,
+    ) -> anyhow::Result<()> {
+        self.require_message_session(&route.realm_id, account, true)?;
+        let exchanges = self
+            .private_exchanges
+            .as_ref()
+            .context("private exchange evidence unavailable")?;
+        let (current_route, current_request, owner) = exchanges
             .response_source(event)?
             .context("private request is no longer open")?;
-        let reader = self.for_realm(&route.realm_id).await?;
-        let (owner, creation, _) = reader
-            .sidecar_protection(&event.stream_ref()?, Some(&request))
-            .await?;
         anyhow::ensure!(
-            owner.canonical_key()? == controller && creation.source_realm_id == route.realm_id,
-            "private reply authority or protection changed"
+            event.kind == "ak.message.create"
+                && event.actor_id == arkret::ActorId::account(account.actor_account_id.clone())
+                && current_route == *route
+                && current_request == *request
+                && owner == account.controller_account_id.canonical_key()?
+                && std::iter::once(&context.request_event_id)
+                    .chain(context.coordinator_assignment_event_id.iter())
+                    .all(|parent| event
+                        .semantic_refs
+                        .iter()
+                        .any(|r| r.critical && r.role == "after" && &r.id == parent)),
+            "private reply differs from the authorized source"
+        );
+        use arkret::EventPayloadExt as _;
+        let message = event.as_message_create()?;
+        anyhow::ensure!(
+            exchanges.open_reply_request(
+                &account.controller_account_id,
+                &account.principal_id,
+                context,
+                route,
+                &message.strand_id,
+            )? == *request,
+            "private reply request changed"
         );
         Ok(())
     }
@@ -1379,10 +1534,97 @@ impl ArkretHttpClient {
             .session()
             .current_state()
             .context("Agent Realm session is unavailable")?;
+        if scope.realm_id() != Some(realm) {
+            return reader.private_writer(realm).await;
+        }
         match reply_selector(scope, realm, strand, &state.granted_scope) {
             Some(target) => self.for_content(realm, Some(target)).await,
             None => Ok(reader),
         }
+    }
+
+    async fn private_writer(&self, project: &RealmId) -> anyhow::Result<Self> {
+        // Eligibility can first become true after Welcome consumption.
+        // The private writer has its own issue ledger, never a reader refresh.
+        let provider = self
+            .session_provider
+            .as_ref()
+            .context("missing Agent provider")?
+            .factory()
+            .issue_content(project, None, true)
+            .await?;
+        let writer = self.with_content_provider(provider).await?;
+        let issued = writer
+            .session_provider
+            .as_ref()
+            .and_then(|p| p.session().current_state())
+            .context("private reply issue has no current grant")?;
+        anyhow::ensure!(
+            private_submission_actions_cover(&issued.granted_scope),
+            "private reply is not currently authorized"
+        );
+        Ok(writer)
+    }
+
+    async fn private_reply_writer(
+        &self,
+        route: &super::sidecar::SidecarReplyRoute,
+        request: &arkret::CommittedEventRef,
+        controller: &str,
+    ) -> anyhow::Result<(Self, arkret::AccountId)> {
+        anyhow::ensure!(
+            matches!(&request.stream_ref, arkret::StreamRef::Realm { realm_id } if realm_id != &route.realm_id),
+            "private request requires a distinct Realm"
+        );
+        let writer = self.private_writer(&route.realm_id).await?;
+        let (owner, creation, _) = writer
+            .sidecar_protection(&request.stream_ref, Some(request))
+            .await?;
+        anyhow::ensure!(
+            owner.canonical_key()? == controller && creation.source_realm_id == route.realm_id,
+            "private reply authority or protection changed"
+        );
+        Ok((writer, owner))
+    }
+
+    /// Revalidate the original independently at queue dispatch and transport.
+    /// The local request selects P only. One request-bound read on the current
+    /// writer checks both the creation and the visible history of S.
+    pub async fn for_private_submission(
+        &self,
+        event: &arkret::Event,
+    ) -> anyhow::Result<(Self, arkret::AccountId, super::sidecar::SidecarReplyRoute)> {
+        let exchanges = self
+            .private_exchanges
+            .as_ref()
+            .context("private exchange evidence unavailable")?;
+        let source = exchanges
+            .response_source(event)?
+            .context("private request is no longer open")?;
+        let (route, request, controller) = &source;
+        anyhow::ensure!(
+            event.kind == "ak.message.create"
+                && matches!(&event.scope_ref, arkret::ScopeRef::Realm { realm_id } if realm_id != &route.realm_id)
+                && event
+                    .semantic_refs
+                    .iter()
+                    .any(|r| r.critical && r.role == "after" && r.id == request.event_id.as_str())
+                && event.payload.contains_key("encrypted_content")
+                && event.payload.contains_key("encrypted_metadata")
+                && !event.payload.contains_key("content")
+                && !event.payload.contains_key("metadata"),
+            "private submission must be encrypted and extend the original request"
+        );
+        anyhow::ensure!(event.stream_ref()? == request.stream_ref);
+        let (writer, owner) = self
+            .private_reply_writer(route, request, controller)
+            .await?;
+        anyhow::ensure!(
+            exchanges.response_source(event)?.as_ref() == Some(&source),
+            "private reply authority or request changed"
+        );
+        writer.own_station()?.check_session()?;
+        Ok((writer, owner, source.0))
     }
 
     async fn for_content(
@@ -1402,6 +1644,13 @@ impl ArkretHttpClient {
         } else {
             factory.content_provider(realm, strand).await?
         };
+        self.with_content_provider(provider).await
+    }
+
+    async fn with_content_provider(
+        &self,
+        provider: ArkretAgentSessionProvider,
+    ) -> anyhow::Result<Self> {
         let inner = garth::TransportProvider::provide(&provider).await?;
         let binding = self
             .station_binding
@@ -1410,6 +1659,7 @@ impl ArkretHttpClient {
         let own_station = provider.own_station_result_client(inner.clone(), binding.clone())?;
         Ok(Self {
             inner,
+            sidecar_sources: Arc::clone(&self.sidecar_sources),
             private_exchanges: self.private_exchanges.clone(),
             own_station: Some(own_station),
             session_provider: Some(provider),
@@ -1429,6 +1679,7 @@ impl ArkretHttpClient {
         let own_station = provider.own_station_result_client(inner.clone(), binding.clone())?;
         Ok(Self {
             inner,
+            sidecar_sources: Arc::clone(&self.sidecar_sources),
             private_exchanges: self.private_exchanges.clone(),
             own_station: Some(own_station),
             session_provider: Some(provider.clone()),
@@ -1473,20 +1724,31 @@ impl ArkretHttpClient {
             .accepted_response_route(event)
     }
 
+    /// Resolve the final writer before the queue records a possible submission.
+    /// A private request must still have the same owner and route as at dispatch.
+    pub async fn prepare_queued_message(
+        &self,
+        event: &arkret::Event,
+        private: Option<(&arkret::AccountId, &super::sidecar::SidecarReplyRoute)>,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            event.kind == "ak.message.create",
+            "expected a queued message"
+        );
+        if let Some((owner, route)) = private {
+            let (writer, current_owner, current_route) = self.for_private_submission(event).await?;
+            anyhow::ensure!(
+                &current_owner == owner && &current_route == route,
+                "private reply binding changed before submission"
+            );
+            return Ok(writer);
+        }
+        self.for_event_submission(event).await
+    }
+
     async fn for_event_submission(&self, event: &arkret::Event) -> anyhow::Result<Self> {
         if event.kind == "ak.message.create" && self.open_response_route(event)?.is_some() {
-            let route = self.private_response_route(event)?;
-            let scoped = self
-                .for_message_route(&event.scope_ref, &route.realm_id, &route.strand_id)
-                .await?;
-            scoped.require_private_reply_authority(event).await?;
-            anyhow::ensure!(
-                event.payload.contains_key("encrypted_content")
-                    && event.payload.contains_key("encrypted_metadata")
-                    && !event.payload.contains_key("content")
-                    && !event.payload.contains_key("metadata"),
-                "private submission requires encrypted content and metadata"
-            );
+            let (scoped, ..) = self.for_private_submission(event).await?;
             return Ok(scoped);
         }
         let scoped = self.for_stream(&event.stream_ref()?).await?;
@@ -1610,12 +1872,8 @@ impl ArkretHttpClient {
         requested_scope: Vec<String>,
         audience: &str,
         realm_id: Option<&str>,
-    ) -> anyhow::Result<(
-        ArkretAgentSessionProvider,
-        ArkretSession,
-        ArkretNativeCredentialSource,
-    )> {
-        savfox_gateway_shared::arkret::validate_agent_runtime_scope(&requested_scope)
+    ) -> anyhow::Result<(ArkretAgentSessionProvider, ArkretNativeCredentialSource)> {
+        savfox_channel_contract::arkret::validate_agent_runtime_scope(&requested_scope)
             .map_err(anyhow::Error::msg)?;
         let principal_did = account_id.principal_id.clone();
         let expected_scope = requested_scope.clone();
@@ -1706,7 +1964,7 @@ impl ArkretHttpClient {
             canonical_target_uri: grant_htu,
         };
         let unsigned_request = AgentSessionGrantSigningInput::new(
-            principal_did.clone(),
+            account_id.clone(),
             requested_scope,
             agent_key_authorization_ref.clone(),
             agent_scope_request,
@@ -1768,7 +2026,6 @@ impl ArkretHttpClient {
             SessionTransportProvider::new(session_engine, factory.clone(), refresh_options);
         Ok((
             provider.clone(),
-            arkret_session_from_state(&state),
             ArkretNativeCredentialSource { provider, factory },
         ))
     }
@@ -1780,42 +2037,6 @@ impl ArkretHttpClient {
             .describe_for_role(arkret::ServiceKind::Station)
             .await
             .map_err(|err| anyhow::anyhow!(err.to_string()))
-    }
-
-    /// `GET /_arkret/self/account/subscribe` — returns a user-scoped account
-    /// stream. Agent runtimes consume this instead of binding the
-    /// listener to a configured Realm.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn account_subscribe_stream(
-        &self,
-        after: Option<&str>,
-    ) -> anyhow::Result<ArkretAccountFrameStream> {
-        let request = AccountSubscribeParameters {
-            include_authority_signatures: Some(true),
-            after: after.map(str::to_owned),
-            catchup: None,
-            filter: None,
-            realm_list_parameters: None,
-            replace_filter: None,
-        };
-        let stream = self
-            .inner
-            .account_subscribe_frames(&request)
-            .await
-            .map_err(|err| anyhow::anyhow!("arkret account_subscribe: {err}"))?;
-        Ok(Box::pin(futures_util::stream::unfold(
-            stream,
-            |mut stream| async move {
-                match stream.next_frame().await {
-                    Ok(Some(frame)) => Some((Ok(frame), stream)),
-                    Ok(None) => None,
-                    Err(err) => Some((
-                        Err(anyhow::anyhow!("arkret account_subscribe: {err}")),
-                        stream,
-                    )),
-                }
-            },
-        )))
     }
 
     /// Freeze an exact signed producer Event for current authority admission.
@@ -2107,7 +2328,8 @@ pub fn agent_session_exchange_reason(error: &anyhow::Error) -> Option<&str> {
 /// permanently unclaimable. A paused Agent is deliberately excluded because
 /// resuming can make the same authorization usable again.
 #[must_use]
-pub fn agent_session_reason_is_irreversibly_terminal(reason: &str) -> bool {
+#[cfg(test)]
+fn agent_session_reason_is_irreversibly_terminal(reason: &str) -> bool {
     matches!(
         reason,
         "agent_deactivated"
@@ -2117,16 +2339,22 @@ pub fn agent_session_reason_is_irreversibly_terminal(reason: &str) -> bool {
     )
 }
 
-fn agent_session_exchange_error(error: garth::Error) -> anyhow::Error {
-    let reason = match &error {
+pub fn transport_service_reason(error: &garth::Error) -> Option<&str> {
+    match error {
         garth::Error::Api { error, .. } => error
             .extensions
             .get("reason_code")
             .and_then(serde_json::Value::as_str)
-            .or_else(|| reason_code_from_message(&error.detail))
-            .unwrap_or_else(|| error.code()),
+            .or_else(|| reason_code_from_message(&error.detail)),
+        _ => None,
+    }
+}
+
+fn agent_session_exchange_error(error: garth::Error) -> anyhow::Error {
+    let reason = transport_service_reason(&error).unwrap_or_else(|| match &error {
+        garth::Error::Api { error, .. } => error.code(),
         _ => "unknown",
-    };
+    });
     let action = match reason {
         "agent_key_authorization_expired" => "the controller must re-authorize this runtime key",
         "agent_paused" => "the controller must resume this agent",
@@ -2153,7 +2381,7 @@ fn agent_session_exchange_error(error: garth::Error) -> anyhow::Error {
 /// Accept that wire-compatible representation as well as the preferred
 /// structured extension so callers never have to parse the rendered `anyhow`
 /// chain.
-fn reason_code_from_message(message: &str) -> Option<&str> {
+pub fn reason_code_from_message(message: &str) -> Option<&str> {
     const MARKER: &str = "reason_code=";
     let value = message.split_once(MARKER)?.1;
     let end = value
@@ -2170,16 +2398,6 @@ fn validate_agent_key_ref(key_ref: &ArkretKeyRef) -> anyhow::Result<()> {
         Ok(())
     } else {
         anyhow::bail!("Arkret Agent session keys must use key_ref kind=keyring")
-    }
-}
-
-fn arkret_session_from_state(state: &SessionGrantState) -> ArkretSession {
-    ArkretSession {
-        grant_ref: state.grant_ref.clone(),
-        session_grant: state.session_grant.clone(),
-        expires_at: state.expires_at,
-        principal_did: state.account_id.principal_id.clone(),
-        device_id: state.device_id.clone(),
     }
 }
 
@@ -2392,7 +2610,7 @@ fn agent_client_builder(base_url: Url) -> anyhow::Result<ClientBuilder> {
     let builder = match savfox_http_client::custom_ca::configured_root_certificates()
         .context("load Arkret Agent CA certificates")?
     {
-        Some(roots) => builder.tls_certs_merge(roots),
+        Some(roots) => builder.tls_certs_merge(roots.into_iter().map(Into::into).collect()),
         None => builder,
     };
     #[cfg(feature = "arkret-conformance")]
@@ -2427,6 +2645,24 @@ mod tests {
         assert!(verify_agent_service_audience(&current, &current).is_ok());
     }
 
+    #[test]
+    fn private_submission_rejects_a_narrowed_writer_even_with_public_send() {
+        let mut actions = vec![
+            "ak.event.read".to_owned(),
+            arkret_wire::CapabilityActionId::SIDECAR_WRITE.to_owned(),
+            arkret::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1.to_owned(),
+            "ak.message.create".to_owned(),
+        ];
+        assert!(private_submission_actions_cover(&actions));
+        for index in 0..3 {
+            let removed = actions.remove(index);
+            assert!(!private_submission_actions_cover(&actions));
+            actions.insert(index, removed);
+        }
+        actions.pop();
+        assert!(private_submission_actions_cover(&actions));
+    }
+
     fn signing_key() -> SigningKey {
         SigningKey::from_bytes(&[7_u8; 32])
     }
@@ -2450,7 +2686,7 @@ mod tests {
                 );
                 let jwk = arkret_models_identity_fixture_jwk(public);
                 let mut granted_scope =
-                    savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap();
+                    savfox_channel_contract::arkret::default_agent_runtime_scope().unwrap();
                 granted_scope.sort();
                 let issuer = DidCoreId::new("ak:did_core:web:station.example").unwrap();
                 SessionGrantState {
@@ -2502,7 +2738,7 @@ mod tests {
         let at = arkret_canonical::Timestamp::now();
         let input = AgentSessionGrantSigningInput::new(
             state.account_id.clone(),
-            savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap(),
+            savfox_channel_contract::arkret::default_agent_runtime_scope().unwrap(),
             authorization_event(),
             arkret::RequestedAgentSessionGrantScope {
                 realm_ids: realms,
@@ -2598,7 +2834,7 @@ mod tests {
     #[test]
     fn agent_scope_transport_factory_checks_every_initial_or_refreshed_grant() {
         let mut requested_scope =
-            savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap();
+            savfox_channel_contract::arkret::default_agent_runtime_scope().unwrap();
         requested_scope.sort();
         let factory = AgentAuthenticatedTransportFactory {
             base_url: Url::parse("https://arkret.example.org").unwrap(),
@@ -2728,9 +2964,6 @@ mod tests {
             .await
             .unwrap();
         assert!(client.participation_observation().unwrap().is_none());
-        let public_session = arkret_session_from_state(&state);
-        assert_eq!(public_session.grant_ref, state.grant_ref);
-        assert_eq!(public_session.session_grant, state.session_grant);
         let mut changed = state.clone();
         changed.session_grant = arkret::SessionGrantSecret::from_bytes([18; 32]);
         assert!(provider.factory().build(&changed).is_err());
@@ -2969,7 +3202,7 @@ mod tests {
         let issued_at = arkret_canonical::Timestamp::now();
         let unsigned = AgentSessionGrantSigningInput::new(
             state.account_id.clone(),
-            savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap(),
+            savfox_channel_contract::arkret::default_agent_runtime_scope().unwrap(),
             authorization_event(),
             arkret::RequestedAgentSessionGrantScope {
                 realm_ids: Vec::new(),
@@ -3039,7 +3272,8 @@ mod tests {
                 "did:key:z6MksUjeM2FVUnipsFW6Q4p9TZe6eXooex5LBzAWe988QSPG#runtime-1",
             )
             .unwrap(),
-            requested_scope: savfox_gateway_shared::arkret::default_agent_runtime_scope().unwrap(),
+            requested_scope: savfox_channel_contract::arkret::default_agent_runtime_scope()
+                .unwrap(),
             session_transport: test_session_transport(),
             content_realm: None,
             reply_strand: None,
@@ -3092,6 +3326,16 @@ mod tests {
         other.account_id.principal_id = DidCoreId::new("ak:did_core:web:other.example").unwrap();
         assert!(factory.refresh_options(&other, &fallback).is_err());
         assert!(factory.build(&other).is_err());
+    }
+
+    #[test]
+    fn history_requires_read_and_scan_in_the_actual_grant() {
+        let mut granted = vec!["ak.event.read".to_owned()];
+        assert!(!history_actions_cover(&granted));
+        granted.push(arkret::ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1.to_owned());
+        assert!(history_actions_cover(&granted));
+        granted.remove(0);
+        assert!(!history_actions_cover(&granted));
     }
 
     #[test]
@@ -3195,7 +3439,7 @@ mod tests {
         .with_single_cert(vec![identity.cert.der().clone()], key.into())
         .unwrap();
         let tls = TlsAcceptor::from(Arc::new(config));
-        let root = reqwest::Certificate::from_der(identity.cert.der()).unwrap();
+        let root = identity.cert.der().clone();
         for state_kind in [
             "fresh",
             "strand_reply",
@@ -3599,6 +3843,7 @@ mod tests {
             .unwrap();
         let client = ArkretHttpClient {
             inner,
+            sidecar_sources: Arc::default(),
             private_exchanges: None,
             own_station: Some(own),
             session_provider: Some(provider),
@@ -3850,7 +4095,7 @@ mod tests {
             let actual = agent_session_exchange_reason(&error).unwrap();
             assert_eq!(actual, reason);
             assert_eq!(
-                savfox_gateway_shared::arkret::agent_scope_recovery(actual),
+                savfox_channel_contract::arkret::agent_scope_recovery(actual),
                 Some(recovery)
             );
         }

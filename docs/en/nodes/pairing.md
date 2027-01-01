@@ -1,103 +1,36 @@
-﻿# Device Pairing
+# Device pairing
 
-Nodes must complete a pairing flow before they can interact with the gateway.
+## Pair a device in the gateway
 
-## Pairing Flow
+1. Open **Devices → Pair device** (`/devices/pair`) with pairing permission. Enter the node ID and device ID from the device, then select **Generate pairing code**.
+2. Check the IDs shown alongside the verification code. Creating a request leaves it pending. Keep the code private.
+3. Open **Nodes → Device pairing requests**. Check the node, device and request time before accepting. Reject unfamiliar requests.
+4. Select an approved node to rotate or revoke its token. Token controls require both the device ID and the current pairing request ID. Renaming a node changes its display name without changing its pairing status or IDs.
 
-### 1. Discovery
+## WebSocket methods
 
-The node discovers the gateway via:
-- **mDNS/Bonjour**: Automatic discovery on local network
-- **Manual URL**: User enters the gateway address
-- **QR Code**: Scan from the gateway web UI
-
-### 2. Pairing Request
-
-The node sends a pairing request:
-```json
-{
-  "method": "devices.pair.request",
-  "params": {
-    "name": "My iPhone",
-    "platform": "ios",
-    "capabilities": ["camera", "microphone", "location"]
-  }
-}
-```
-
-### 3. Operator Approval
-
-The gateway notifies connected operators:
-```json
-{
-  "method": "devices.pair.pending",
-  "params": {
-    "device_id": "abc123",
-    "name": "My iPhone",
-    "platform": "ios"
-  }
-}
-```
-
-The operator approves or denies:
-```json
-{
-  "method": "devices.pair.approve",
-  "params": {
-    "device_id": "abc123"
-  }
-}
-```
-
-### 4. Token Issued
-
-On approval, the gateway issues a device token:
-```json
-{
-  "result": {
-    "token": "dev_abc123...",
-    "device_id": "abc123",
-    "expires_at": "2026-03-13T00:00:00Z"
-  }
-}
-```
-
-### 5. Connection
-
-The node reconnects using its device token for all future sessions.
-
-## Managing Paired Devices
-
-### List Devices
-
-```bash
-savfox gateway devices
-```
-
-### Revoke a Device
-
-```bash
-savfox gateway devices revoke <device-id>
-```
-
-### Via WS-RPC
+The pairing methods and `node.rename` require Pairing scope. These examples use placeholder IDs.
 
 ```json
-{"method": "devices.revoke", "params": {"device_id": "abc123"}, "id": 1}
+{"jsonrpc":"2.0","id":1,"method":"node.pair.request","params":{"node_id":"laptop","device_id":"device-1","device_name":"Office laptop"}}
 ```
 
-## Security Considerations
+The result includes `request.requestId` and `request.verificationCode`. To check a code, call `node.pair.verify` with `{"code":"ABCD1234"}`. A valid code alone does not indicate approval. Check the returned status.
 
-- Device tokens are scoped to the specific capabilities granted during pairing
-- Tokens expire and must be refreshed
-- Revoking a device immediately disconnects it
-- Pairing requests from unknown networks should be treated with caution
-
-## QR Code Pairing
-
-The gateway web UI displays a QR code containing:
-```
-savfox://pair?host=192.168.1.100&port=18881&code=ABCD1234
+```json
+{"jsonrpc":"2.0","id":2,"method":"node.pair.list","params":{"pending_only":true}}
 ```
 
-The node app scans this code to initiate pairing without manual URL entry.
+Each entry in `requests` contains `requestId`, `nodeId`, `deviceId`, `deviceName`, `status` and `createdAt` (Unix milliseconds). This view omits credentials. Use the exact request ID for approval or rejection.
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"node.pair.approve","params":{"request_id":"request-1"}}
+```
+
+Approval returns the device token in `result.request.token`. Keep it out of logs. To reject, use `node.pair.reject` with the same parameter shape.
+
+## Manage nodes and tokens
+
+- `node.list` accepts `{"compact":true}` to omit the capability catalog. `node.describe` takes `node_id` for the selected node.
+- `node.rename` takes `{"node_id":"laptop","name":"Studio laptop"}` and updates the latest pairing record.
+- `device.pair.list` returns approved and revoked devices. Use `device.token.rotate` or `device.token.revoke` with `{"device_id":"device-1","request_id":"request-1"}`. Use the `request_id` from `node.list` to guard against changes since the page loaded.

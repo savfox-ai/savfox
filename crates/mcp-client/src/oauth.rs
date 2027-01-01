@@ -266,6 +266,7 @@ struct OAuthPersistorInner {
     authorization_manager: Arc<Mutex<AuthorizationManager>>,
     store_mode: OAuthCredentialsStoreMode,
     last_credentials: Mutex<Option<StoredOAuthTokens>>,
+    maintenance: Arc<Mutex<()>>,
 }
 
 impl OAuthPersistor {
@@ -283,13 +284,35 @@ impl OAuthPersistor {
                 authorization_manager,
                 store_mode,
                 last_credentials: Mutex::new(initial_credentials),
+                maintenance: Arc::default(),
             }),
         }
     }
 
+    /// A timed-out waiter may leave one in-flight rotation or write. Acquire
+    /// the slot before spawning so further cancelled waiters never accumulate
+    /// background tasks or race to save older credentials.
+    pub(crate) async fn maintain(&self, refresh: bool) -> Result<()> {
+        let permit = self.inner.maintenance.clone().lock_owned().await;
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let result = if refresh {
+                runtime.refresh_if_needed().await
+            } else {
+                runtime.persist_if_needed().await
+            };
+            if let Err(error) = result {
+                warn!(refresh, "OAuth maintenance failed: {error}");
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
     /// Persists the latest stored credentials if they have changed.
     /// Deletes the credentials if they are no longer present.
-    pub(crate) async fn persist_if_needed(&self) -> Result<()> {
+    async fn persist_if_needed(&self) -> Result<()> {
         let (client_id, maybe_credentials) = {
             let manager = self.inner.authorization_manager.clone();
             let guard = manager.lock().await;
@@ -316,29 +339,30 @@ impl OAuthPersistor {
                 expires_at,
             };
             if last_credentials.as_ref() != Some(&stored) {
-                save_oauth_tokens(&self.inner.server_name, &stored, self.inner.store_mode)?;
-                *last_credentials = Some(stored);
+                let inner = self.inner.clone();
+                let saved = tokio::task::spawn_blocking(move || -> Result<_> {
+                    save_oauth_tokens(&inner.server_name, &stored, inner.store_mode)?;
+                    Ok(stored)
+                })
+                .await??;
+                *last_credentials = Some(saved);
             }
         } else {
             let mut last_serialized = self.inner.last_credentials.lock().await;
-            if last_serialized.take().is_some()
-                && let Err(error) = delete_oauth_tokens(
-                    &self.inner.server_name,
-                    &self.inner.url,
-                    self.inner.store_mode,
-                )
-            {
-                warn!(
-                    "failed to remove OAuth tokens for server {}: {error}",
-                    self.inner.server_name
-                );
+            if last_serialized.is_some() {
+                let inner = self.inner.clone();
+                tokio::task::spawn_blocking(move || {
+                    delete_oauth_tokens(&inner.server_name, &inner.url, inner.store_mode)
+                })
+                .await??;
+                *last_serialized = None;
             }
         }
 
         Ok(())
     }
 
-    pub(crate) async fn refresh_if_needed(&self) -> Result<()> {
+    async fn refresh_if_needed(&self) -> Result<()> {
         let expires_at = {
             let guard = self.inner.last_credentials.lock().await;
             guard.as_ref().and_then(|tokens| tokens.expires_at)

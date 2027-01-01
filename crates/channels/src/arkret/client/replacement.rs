@@ -1,12 +1,13 @@
 //! A new runtime can close an unused endpoint only after verifying both
 //! private canonical documents. A nonempty inventory needs per-scope evidence.
-use super::*;
-use crate::arkret::crypto_state::FileArkretCryptoStore;
 use arkret::EventPayloadExt as _;
 use arkret_models_crypto::{
     ContentCleanupInventory, ContentRecoveryCheckpoint, ContentRecoveryInventory,
     ContentRecoveryState, HistoryRecoveryProgress,
 };
+
+use super::*;
+use crate::arkret::crypto_state::FileArkretCryptoStore;
 
 fn empty_cleanup(inventory: &ContentRecoveryInventory) -> anyhow::Result<Vec<u8>> {
     anyhow::ensure!(
@@ -108,7 +109,8 @@ impl ArkretHttpClient {
         anyhow::ensure!(
             state.replacement_inventory.as_ref() == Some(inventory)
                 && account.authority_commit_id.as_ref() == Some(&inventory.pcr_cut.commit_id)
-                && inventory.replacement.actor_id.as_account_id() == Some(&account.actor_account_id),
+                && inventory.replacement.actor_id.as_account_id()
+                    == Some(&account.actor_account_id),
             "recovery cut differs from the current runtime authorization"
         );
         let ready = ready_event(
@@ -136,7 +138,7 @@ impl ArkretHttpClient {
         let submission = self.prepare_submission(&ready, &context)?;
         if state.replacement_ready_submission.is_none() {
             state.replacement_ready_submission = Some(ready.into_event());
-            store.save(&mut state).context("save recovery state")?;
+            store.save(&mut state).context(InventoryStage::Save)?;
         }
         // Agent PCR progress belongs to the own-Station session, not to a
         // project or a private discussion grant.

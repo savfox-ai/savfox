@@ -2,6 +2,24 @@
 
 use super::*;
 
+/// Estimate all text together so splitting a prompt does not round each fragment up.
+/// A summary can only make room by shrinking history that already exists.
+fn pre_turn_compaction_needed(used: i64, limit: i64, input: &[UserInput]) -> bool {
+    if used >= limit {
+        return true;
+    }
+    if used <= 0 || limit == i64::MAX {
+        return false;
+    }
+    let bytes = input.iter().fold(0usize, |sum, item| match item {
+        UserInput::Text { text, .. } => sum.saturating_add(text.len()),
+        _ => sum,
+    });
+    let incoming =
+        i64::try_from(crate::truncate::approx_tokens_from_byte_count(bytes)).unwrap_or(i64::MAX);
+    used.saturating_add(incoming) >= limit
+}
+
 /// Takes a user message as input and runs a loop where, at each sampling request, the model
 /// replies with either:
 ///
@@ -34,8 +52,13 @@ pub(crate) async fn run_turn(
         collaboration_mode_kind: turn_context.collaboration_mode.mode,
     });
     sess.send_event(&turn_context, event).await;
-    if total_usage_tokens >= auto_compact_limit {
-        run_auto_compact(&sess, &turn_context).await;
+    // Compact only previous history. The prompt is recorded below, followed
+    // by messages queued while either compaction path was running.
+    if pre_turn_compaction_needed(total_usage_tokens, auto_compact_limit, &input) {
+        run_auto_compact(&sess, &turn_context, &cancellation_token).await;
+        if cancellation_token.is_cancelled() {
+            return None;
+        }
     }
 
     let skills_outcome = Some(
@@ -114,10 +137,8 @@ pub(crate) async fn run_turn(
             .await;
     }
 
-    let initial_input_for_turn: ResponseInputItem = crate::input::prepare_user_input(input.clone());
-    let response_item: ResponseItem = initial_input_for_turn.clone().into();
-    sess.record_user_prompt_and_emit_turn_item(turn_context.as_ref(), &input, response_item)
-        .await;
+    sess.record_turn_input(&turn_context, true).await?;
+    sess.emit_user_turn_item(&turn_context, &input).await;
 
     if !skill_items.is_empty() {
         sess.record_conversation_items(&turn_context, &skill_items)
@@ -139,19 +160,8 @@ pub(crate) async fn run_turn(
         // Note that pending_input would be something like a message the user
         // submitted through the UI while the model was running. Though the UI
         // may support this, the model might not.
-        let pending_input = sess
-            .get_pending_input()
-            .await
-            .into_iter()
-            .map(ResponseItem::from)
-            .collect::<Vec<ResponseItem>>();
-
-        // Construct the input that we will send to the model.
-        let sampling_request_input: Vec<ResponseItem> = {
-            sess.record_conversation_items(&turn_context, &pending_input)
-                .await;
-            sess.clone_history().await.for_prompt()
-        };
+        sess.record_turn_input(&turn_context, false).await?;
+        let sampling_request_input = sess.clone_history().await.for_prompt();
 
         let sampling_request_input_messages = sampling_request_input
             .iter()
@@ -200,7 +210,10 @@ pub(crate) async fn run_turn(
                 // as long as compaction works well in getting us way below the token limit, we
                 // shouldn't worry about being in an infinite loop.
                 if token_limit_reached && needs_follow_up {
-                    run_auto_compact(&sess, &turn_context).await;
+                    run_auto_compact(&sess, &turn_context, &cancellation_token).await;
+                    if cancellation_token.is_cancelled() {
+                        return None;
+                    }
                     continue;
                 }
 
@@ -220,6 +233,13 @@ pub(crate) async fn run_turn(
             }
             Err(SavfoxError::TurnAborted) => {
                 // Aborted turn is reported via a different event.
+                break;
+            }
+            Err(SavfoxError::ContextWindowExceeded) => {
+                let error = SavfoxError::ContextWindowExceeded.to_error_event(Some(
+                    "The request exceeds the model context window. Shorten the message or remove attachments before retrying.".to_owned(),
+                ));
+                sess.send_event(&turn_context, EventMsg::Error(error)).await;
                 break;
             }
             Err(SavfoxError::InvalidImageRequest()) => {
@@ -251,11 +271,20 @@ pub(crate) async fn run_turn(
     last_agent_message
 }
 
-async fn run_auto_compact(sess: &Arc<Session>, turn_context: &Arc<TurnContext>) {
+async fn run_auto_compact(
+    sess: &Arc<Session>,
+    turn_context: &Arc<TurnContext>,
+    cancellation_token: &CancellationToken,
+) {
     if should_use_remote_compact_task(sess.as_ref(), &turn_context.client.get_provider()) {
         run_inline_remote_auto_compact_task(Arc::clone(sess), Arc::clone(turn_context)).await;
     } else {
-        run_inline_auto_compact_task(Arc::clone(sess), Arc::clone(turn_context)).await;
+        run_inline_auto_compact_task(
+            Arc::clone(sess),
+            Arc::clone(turn_context),
+            cancellation_token,
+        )
+        .await;
     }
 }
 
@@ -428,8 +457,13 @@ async fn run_sampling_request(
         output_schema: turn_context.final_output_json_schema.clone(),
     };
 
+    client_session.begin_sampling_request();
     let mut retries = 0;
+    let mut remaining_wait = savfox_http_client::MAX_RETRY_WAIT;
     loop {
+        if cancellation_token.is_cancelled() {
+            return Err(SavfoxError::TurnAborted);
+        }
         let err = match try_run_sampling_request(
             Arc::clone(&router),
             Arc::clone(&sess),
@@ -464,7 +498,10 @@ async fn run_sampling_request(
 
         // Use the configured provider-specific stream retry budget.
         let max_retries = turn_context.client.get_provider().stream_max_retries();
-        if retries >= max_retries && client_session.try_switch_fallback_transport() {
+        if retries >= max_retries && client_session.try_switch_fallback_transport(&err) {
+            let Some(delay) = crate::util::stream_fallback_delay(&err, &mut remaining_wait) else {
+                return Err(err);
+            };
             sess.send_event(
                 &turn_context,
                 EventMsg::Warning(WarningEvent {
@@ -472,17 +509,12 @@ async fn run_sampling_request(
                 }),
             )
             .await;
+            crate::util::wait_for_stream_retry(delay, &cancellation_token).await?;
             retries = 0;
             continue;
         }
-        if retries < max_retries {
+        if let Some(delay) = stream_retry_delay(&err, retries, max_retries, &mut remaining_wait) {
             retries += 1;
-            let delay = match &err {
-                SavfoxError::Stream(_, requested_delay) => {
-                    requested_delay.unwrap_or_else(|| backoff(retries))
-                }
-                _ => backoff(retries),
-            };
             warn!(
                 "stream disconnected - retrying sampling request ({retries}/{max_retries} in {delay:?})...",
             );
@@ -497,7 +529,7 @@ async fn run_sampling_request(
             )
             .await;
 
-            tokio::time::sleep(delay).await;
+            crate::util::wait_for_stream_retry(delay, &cancellation_token).await?;
         } else {
             return Err(err);
         }
@@ -1194,4 +1226,30 @@ pub(crate) fn get_last_assistant_message_from_turn(responses: &[ResponseItem]) -
             None
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pre_turn_compaction_counts_text_once_and_skips_empty_history() {
+        let text = |value: &str| UserInput::Text {
+            text: value.to_owned(),
+            text_elements: Vec::new(),
+        };
+        let input = [
+            text("a"),
+            text("bcd"),
+            UserInput::Image {
+                image_url: "data:unpriced".into(),
+            },
+        ];
+        assert!(!pre_turn_compaction_needed(8, 10, &input));
+        assert!(pre_turn_compaction_needed(9, 10, &input));
+        assert!(pre_turn_compaction_needed(8, 10, &[text("hello")]));
+        assert!(pre_turn_compaction_needed(10, 10, &[]));
+        assert!(!pre_turn_compaction_needed(0, 1, &[text("hello")]));
+        assert!(!pre_turn_compaction_needed(9, i64::MAX, &input));
+    }
 }

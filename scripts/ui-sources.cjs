@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const registry = 'registry+https://github.com/rust-lang/crates.io-index';
-const versions = { glory: '0.13.1', kartis: '0.13.0', sapid: '0.13.1' };
+const versions = { glory: '0.15.0', kartis: '0.15.0', sapid: '0.15.1' };
 
 function lockedUiSources(lockfile) {
   const sources = {};
@@ -36,7 +36,35 @@ function resolvedUiSources(metadata, lockfile) {
 }
 
 
-module.exports = { lockedUiSources, resolvedUiSources };
+// Include build dependencies, registry checksums and resolved features, but
+// exclude unrelated workspace members and development-only edges.
+function webDependencyGraph(metadata, lockfile) {
+  const nodes = new Map(metadata.resolve.nodes.map(node => [node.id, node]));
+  const packages = new Map(metadata.packages.map(pkg => [pkg.id, pkg]));
+  const checksums = new Map();
+  for (const block of lockfile.split(/^\[\[package\]\]\r?$/m)) {
+    const field = name => block.match(new RegExp('^' + name + ' = "([^"]+)"\\r?$', 'm'))?.[1];
+    if (field('checksum')) checksums.set([field('source'), field('name'), field('version')].join(' '), field('checksum'));
+  }
+  const entry = metadata.packages.find(pkg => pkg.name === 'savfox-ui');
+  if (!entry) throw new Error('Missing gateway web workspace package');
+  const reached = new Map();
+  function visit(id) {
+    if (reached.has(id)) return;
+    const node = nodes.get(id);
+    const pkg = packages.get(id);
+    if (!node || !pkg) throw new Error('Missing resolved web dependency ' + id);
+    const checksum = checksums.get([pkg.source, pkg.name, pkg.version].join(' '));
+    if (pkg.source?.startsWith('registry+') && !checksum) throw new Error('Missing checksum for ' + id);
+    const edges = node.deps.filter(dep => dep.dep_kinds.some(edge => edge.kind !== 'dev')).map(dep => dep.pkg).sort();
+    reached.set(id, [id, checksum, [...node.features].sort(), edges]);
+    edges.forEach(visit);
+  }
+  visit(entry.id);
+  return JSON.stringify([...reached.keys()].sort().map(id => reached.get(id)));
+}
+
+module.exports = { lockedUiSources, resolvedUiSources, webDependencyGraph };
 
 if (require.main === module) {
   const root = path.resolve(__dirname, '..');

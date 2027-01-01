@@ -9,18 +9,27 @@ use syn::{
 #[proc_macro_derive(ExperimentalApi, attributes(experimental))]
 pub fn derive_experimental_api(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
+    expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
+    reject_unsupported(&input.attrs)?;
     match &input.data {
-        Data::Struct(data) => derive_for_struct(&input, data),
-        Data::Enum(data) => derive_for_enum(&input, data),
-        Data::Union(_) => {
-            syn::Error::new_spanned(&input.ident, "ExperimentalApi does not support unions")
-                .to_compile_error()
-                .into()
-        }
+        Data::Struct(data) => derive_for_struct(input, data),
+        Data::Enum(data) => derive_for_enum(input, data),
+        Data::Union(_) => Err(syn::Error::new_spanned(
+            &input.ident,
+            "ExperimentalApi does not support unions",
+        )),
     }
 }
 
-fn derive_for_struct(input: &DeriveInput, data: &DataStruct) -> TokenStream {
+fn derive_for_struct(
+    input: &DeriveInput,
+    data: &DataStruct,
+) -> syn::Result<proc_macro2::TokenStream> {
     let name = &input.ident;
     let type_name_lit = LitStr::new(&name.to_string(), Span::call_site());
 
@@ -30,7 +39,7 @@ fn derive_for_struct(input: &DeriveInput, data: &DataStruct) -> TokenStream {
             let mut experimental_fields = Vec::new();
             let mut registrations = Vec::new();
             for field in &named.named {
-                let reason = experimental_reason(&field.attrs);
+                let reason = experimental_reason(&field.attrs)?;
                 if let Some(reason) = reason {
                     let expr = experimental_presence_expr(field, false);
                     checks.push(quote! {
@@ -39,8 +48,8 @@ fn derive_for_struct(input: &DeriveInput, data: &DataStruct) -> TokenStream {
                         }
                     });
 
-                    if let Some(field_name) = field_serialized_name(field) {
-                        let field_name_lit = LitStr::new(&field_name, Span::call_site());
+                    {
+                        let field_name_lit = field_serialized_name(input, field)?;
                         experimental_fields.push(quote! {
                             crate::experimental_api::ExperimentalField {
                                 type_name: #type_name_lit,
@@ -67,7 +76,7 @@ fn derive_for_struct(input: &DeriveInput, data: &DataStruct) -> TokenStream {
             let mut experimental_fields = Vec::new();
             let mut registrations = Vec::new();
             for (index, field) in unnamed.unnamed.iter().enumerate() {
-                let reason = experimental_reason(&field.attrs);
+                let reason = experimental_reason(&field.attrs)?;
                 if let Some(reason) = reason {
                     let expr = index_presence_expr(index, &field.ty);
                     checks.push(quote! {
@@ -129,21 +138,24 @@ fn derive_for_struct(input: &DeriveInput, data: &DataStruct) -> TokenStream {
             }
         }
     };
-    expanded.into()
+    Ok(expanded)
 }
 
-fn derive_for_enum(input: &DeriveInput, data: &DataEnum) -> TokenStream {
+fn derive_for_enum(input: &DeriveInput, data: &DataEnum) -> syn::Result<proc_macro2::TokenStream> {
     let name = &input.ident;
     let mut match_arms = Vec::new();
 
     for variant in &data.variants {
+        for field in &variant.fields {
+            reject_unsupported(&field.attrs)?;
+        }
         let variant_name = &variant.ident;
         let pattern = match &variant.fields {
             Fields::Named(_) => quote!(Self::#variant_name { .. }),
             Fields::Unnamed(_) => quote!(Self::#variant_name ( .. )),
             Fields::Unit => quote!(Self::#variant_name),
         };
-        let reason = experimental_reason(&variant.attrs);
+        let reason = experimental_reason(&variant.attrs)?;
         if let Some(reason) = reason {
             match_arms.push(quote! {
                 #pattern => Some(#reason),
@@ -164,20 +176,99 @@ fn derive_for_enum(input: &DeriveInput, data: &DataEnum) -> TokenStream {
             }
         }
     };
-    expanded.into()
+    Ok(expanded)
 }
 
-fn experimental_reason(attrs: &[Attribute]) -> Option<LitStr> {
-    let attr = attrs
+fn reject_unsupported(attrs: &[Attribute]) -> syn::Result<()> {
+    if let Some(reason) = experimental_reason(attrs)? {
+        return Err(syn::Error::new_spanned(
+            reason,
+            "expected experimental on a struct field or enum variant",
+        ));
+    }
+    Ok(())
+}
+
+fn experimental_reason(attrs: &[Attribute]) -> syn::Result<Option<LitStr>> {
+    let mut reason = None;
+    for attr in attrs
         .iter()
-        .find(|attr| attr.path().is_ident("experimental"))?;
-    attr.parse_args::<LitStr>().ok()
+        .filter(|attr| attr.path().is_ident("experimental"))
+    {
+        if reason.is_some() {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "duplicate experimental annotation",
+            ));
+        }
+        let literal = attr.parse_args::<LitStr>()?;
+        if literal.value().trim().is_empty() {
+            return Err(syn::Error::new_spanned(
+                literal,
+                "expected a non-empty experimental reason",
+            ));
+        }
+        reason = Some(literal);
+    }
+    Ok(reason)
 }
 
-fn field_serialized_name(field: &Field) -> Option<String> {
-    let ident = field.ident.as_ref()?;
-    let name = ident.to_string();
-    Some(snake_to_camel(&name))
+// Match serde's serialization direction, ignoring deserialize-only renames.
+fn serialization_name(attrs: &[Attribute], key: &str) -> syn::Result<Option<LitStr>> {
+    use syn::punctuated::Punctuated;
+    use syn::{Meta, Token};
+    let parse = Punctuated::<Meta, Token![,]>::parse_terminated;
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
+        for meta in attr.parse_args_with(parse)? {
+            if !meta.path().is_ident(key) {
+                continue;
+            }
+            let item = match meta {
+                Meta::List(list) => {
+                    let Some(item) = list
+                        .parse_args_with(parse)?
+                        .into_iter()
+                        .find(|arg| arg.path().is_ident("serialize"))
+                    else {
+                        continue;
+                    };
+                    item
+                }
+                item => item,
+            };
+            let Meta::NameValue(pair) = item else {
+                return Err(syn::Error::new_spanned(item, "expected serde name"));
+            };
+            let expr = pair.value;
+            return syn::parse2(quote!(#expr)).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+fn field_serialized_name(input: &DeriveInput, field: &Field) -> syn::Result<LitStr> {
+    use syn::ext::IdentExt;
+    if let Some(rename) = serialization_name(&field.attrs, "rename")? {
+        return Ok(rename);
+    }
+    let ident = field
+        .ident
+        .as_ref()
+        .ok_or_else(|| syn::Error::new_spanned(field, "expected a named field"))?;
+    let mut name = ident.unraw().to_string();
+    if let Some(rule) = serialization_name(&input.attrs, "rename_all")? {
+        match rule.value().as_str() {
+            "camelCase" => name = snake_to_camel(&name),
+            "snake_case" | "lowercase" => {}
+            _ => {
+                return Err(syn::Error::new_spanned(
+                    rule,
+                    "add an explicit serde rename to the experimental field for this rename_all rule",
+                ));
+            }
+        }
+    }
+    Ok(LitStr::new(&name, ident.span()))
 }
 
 fn snake_to_camel(s: &str) -> String {
@@ -283,4 +374,61 @@ fn type_last_ident(ty: &Type) -> Option<Ident> {
         return None;
     };
     type_path.path.segments.last().map(|seg| seg.ident.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_experimental_attributes_produce_compile_errors() {
+        for input in [
+            syn::parse_quote!(
+                struct S {
+                    #[experimental(42)]
+                    field: bool,
+                }
+            ),
+            syn::parse_quote!(
+                struct S(#[experimental()] bool);
+            ),
+            syn::parse_quote!(
+                enum E {
+                    #[experimental(" ")]
+                    V,
+                }
+            ),
+            syn::parse_quote!(
+                enum E {
+                    #[experimental("x")]
+                    #[experimental("y")]
+                    V,
+                }
+            ),
+            syn::parse_quote!(
+                enum E {
+                    V(#[experimental("x")] bool),
+                }
+            ),
+        ] {
+            assert!(expand(&input).is_err());
+        }
+    }
+
+    #[test]
+    fn registration_uses_serde_serialization_names() -> syn::Result<()> {
+        let input = syn::parse_quote! {
+            #[serde(rename_all = "camelCase")]
+            struct S {
+                #[experimental("a")] first_field: bool,
+                #[experimental("b")] #[serde(rename = "second")] second_field: bool,
+                #[experimental("c")] #[serde(rename(serialize = "third", deserialize = "ignore"))] third_field: bool,
+            }
+        };
+        let tokens = expand(&input)?.to_string();
+        for name in ["firstField", "second", "third"] {
+            assert_eq!(tokens.matches(&format!("\"{name}\"")).count(), 2);
+        }
+        Ok(())
+    }
 }

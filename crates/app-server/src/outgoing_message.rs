@@ -85,24 +85,24 @@ impl OutgoingMessageSender {
         request: ServerRequestPayload,
     ) -> (RequestId, oneshot::Receiver<Result>) {
         let id = RequestId::Integer(self.next_request_id.fetch_add(1, Ordering::Relaxed));
-        let outgoing_message_id = id.clone();
-        let (tx_approve, rx_approve) = oneshot::channel();
-        {
-            let mut request_id_to_callback = self.request_id_to_callback.lock().await;
-            if self.closed.load(Ordering::Acquire) {
-                return (outgoing_message_id, rx_approve);
+        let (tx, rx) = oneshot::channel();
+        // Cancellation while waiting for capacity must not leave a callback
+        // for a request that the client never receives.
+        let permit = tokio::select! {
+            _ = self.cancellation.cancelled() => return (id, rx),
+            result = self.sender.reserve() => match result {
+                Ok(permit) => permit,
+                Err(_) => return (id, rx),
             }
-            request_id_to_callback.insert(id, tx_approve);
+        };
+        let mut callbacks = self.request_id_to_callback.lock().await;
+        if !self.closed.load(Ordering::Acquire) && !self.sender.is_closed() {
+            callbacks.insert(id.clone(), tx);
+            permit.send(OutgoingMessage::Request(
+                request.request_with_id(id.clone()),
+            ));
         }
-
-        let outgoing_message =
-            OutgoingMessage::Request(request.request_with_id(outgoing_message_id.clone()));
-        if let Err(err) = self.sender.send(outgoing_message).await {
-            warn!("failed to send request {outgoing_message_id:?} to client: {err:?}");
-            let mut request_id_to_callback = self.request_id_to_callback.lock().await;
-            request_id_to_callback.remove(&outgoing_message_id);
-        }
-        (outgoing_message_id, rx_approve)
+        (id, rx)
     }
 
     pub(crate) async fn notify_client_response(&self, id: RequestId, result: Result) {
@@ -252,6 +252,41 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+
+    #[tokio::test]
+    async fn cancelling_while_queue_is_full_leaves_no_callback() {
+        use savfox_app_server_protocol::{
+            ChatgptAuthTokensRefreshParams, ChatgptAuthTokensRefreshReason,
+        };
+        let (tx, mut transport) = mpsc::channel(1);
+        let outgoing = OutgoingMessageSender::new(tx);
+        outgoing.send_response(RequestId::Integer(7), ()).await;
+        let request = || {
+            ServerRequestPayload::ChatgptAuthTokensRefresh(ChatgptAuthTokensRefreshParams {
+                reason: ChatgptAuthTokensRefreshReason::Unauthorized,
+                previous_account_id: None,
+            })
+        };
+        tokio::select! {
+            biased;
+            _ = outgoing.send_request(request()) => panic!("full queue"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert!(outgoing.request_id_to_callback.lock().await.is_empty());
+        outgoing.shutdown().await;
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            outgoing.send_request(request()),
+        )
+        .await
+        .expect("shutdown wakes blocked sender");
+        assert!(reply.await.is_err());
+        assert!(matches!(
+            transport.recv().await,
+            Some(OutgoingMessage::Response(_))
+        ));
+        assert!(transport.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn shutdown_cancels_callbacks_and_joins_connection_tasks() {

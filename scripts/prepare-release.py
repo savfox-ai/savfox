@@ -21,6 +21,22 @@ def prepare(root: Path, bump: str) -> str:
     parts[index] += 1
     parts[index + 1:] = [0] * (2 - index)
     version = ".".join(map(str, parts))
+    # Path dependencies can be independent checkouts. Compare canonical manifest
+    # paths, not dependency aliases or version numbers, to determine membership.
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=root
+    ))
+    members = {
+        Path(package["manifest_path"]).resolve()
+        for package in metadata["packages"]
+        if package["id"] in metadata["workspace_members"]
+    }
+    internal = {
+        name for name, dep in data["workspace"]["dependencies"].items()
+        if isinstance(dep, dict) and "path" in dep and "version" in dep
+        and (root / dep["path"] / "Cargo.toml").resolve() in members
+    }
+
     # Select keys using parsed TOML, then edit only their version literals.
     lines = original.splitlines(keepends=True)
     section = ""
@@ -32,16 +48,14 @@ def prepare(root: Path, bump: str) -> str:
             lines[i] = re.sub(r'("[^"]+")', json.dumps(version), line, count=1)
         elif section == "workspace.dependencies":
             key = re.match(r"^([\w-]+)\s*=", line)
-            if key:
-                dep = data["workspace"]["dependencies"].get(key[1])
-                if isinstance(dep, dict) and "path" in dep and "version" in dep:
-                    lines[i] = re.sub(r'version\s*=\s*"[^"]+"', f'version = "{version}"', line, count=1)
+            if key and key[1] in internal:
+                lines[i] = re.sub(r'version\s*=\s*"[^"]+"', f'version = "{version}"', line, count=1)
     updated = "".join(lines)
     parsed = tomllib.loads(updated)
     if parsed["workspace"]["package"]["version"] != version:
         raise ValueError("workspace version was not updated")
     for name, dep in parsed["workspace"]["dependencies"].items():
-        if isinstance(dep, dict) and "path" in dep and "version" in dep and dep["version"] != version:
+        if name in internal and dep["version"] != version:
             raise ValueError(f"internal dependency version was not updated: {name}")
     lock = root / "Cargo.lock"
     previous_lock = lock.read_bytes() if lock.exists() else None

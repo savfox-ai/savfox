@@ -18,3 +18,9 @@ Unfortunately, the Rust standard library does not provide support for UNIX domai
 https://github.com/rust-lang/rust/issues/56533
 
 As a workaround, this crate leverages https://crates.io/crates/uds_windows as a dependency on Windows.
+
+When stdin reaches EOF the adapter closes only the socket write half and
+drains the remaining reply to stdout. A disconnected peer ends the adapter
+even when the parent keeps stdin open. Unix also supports peers that shut
+down only their write half and continue reading. Windows treats socket
+output EOF as the end of the session.

@@ -169,11 +169,10 @@ struct ConfiguredCaBundle {
 }
 
 /// Load the configured CA bundle for clients whose SDK owns its transport.
-pub fn configured_root_certificates()
--> Result<Option<Vec<reqwest::Certificate>>, BuildCustomCaTransportError> {
+pub fn configured_root_certificates() -> Result<Option<Vec<Vec<u8>>>, BuildCustomCaTransportError> {
     ProcessEnv
         .configured_ca_bundle()
-        .map(|bundle| bundle.reqwest_certificates())
+        .map(|bundle| bundle.load_certificates())
         .transpose()
 }
 

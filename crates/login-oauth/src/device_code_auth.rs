@@ -11,6 +11,7 @@ use tokio::time::{Instant, sleep_until, timeout_at};
 use crate::pkce::PkceCodes;
 use crate::server::ServerOptions;
 
+const MAX_DEVICE_CODE_SECS: u64 = 15 * 60;
 const ANSI_BLUE: &str = "\x1b[94m";
 const ANSI_GRAY: &str = "\x1b[90m";
 const ANSI_RESET: &str = "\x1b[0m";
@@ -21,6 +22,7 @@ pub struct DeviceCode {
     pub user_code: String,
     device_auth_id: String,
     interval: u64,
+    deadline: Instant,
 }
 
 #[derive(Deserialize)]
@@ -28,8 +30,10 @@ struct UserCodeResp {
     device_auth_id: String,
     #[serde(alias = "user_code", alias = "usercode")]
     user_code: String,
-    #[serde(default, deserialize_with = "deserialize_interval")]
+    #[serde(default, deserialize_with = "deserialize_seconds")]
     interval: u64,
+    #[serde(default = "default_validity", deserialize_with = "deserialize_seconds")]
+    expires_in: u64,
 }
 
 #[derive(Serialize)]
@@ -43,14 +47,24 @@ struct TokenPollReq {
     user_code: String,
 }
 
-fn deserialize_interval<'de, D>(deserializer: D) -> Result<u64, D::Error>
+fn default_validity() -> u64 {
+    MAX_DEVICE_CODE_SECS
+}
+
+fn deserialize_seconds<'de, D>(deserializer: D) -> Result<u64, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let s = String::deserialize(deserializer)?;
-    s.trim()
-        .parse::<u64>()
-        .map_err(|e| de::Error::custom(format!("invalid u64 string: {e}")))
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Seconds {
+        Number(u64),
+        Text(String),
+    }
+    match Seconds::deserialize(deserializer)? {
+        Seconds::Number(seconds) => Ok(seconds),
+        Seconds::Text(value) => value.trim().parse().map_err(de::Error::custom),
+    }
 }
 
 #[derive(Deserialize)]
@@ -101,38 +115,30 @@ async fn request_user_code(
 async fn poll_for_token(
     client: &reqwest::Client,
     auth_base_url: &str,
-    device_auth_id: &str,
-    user_code: &str,
-    interval: u64,
+    code: &DeviceCode,
 ) -> std::io::Result<CodeSuccessResp> {
     let url = format!("{auth_base_url}/deviceauth/token");
     let body = serde_json::to_string(&TokenPollReq {
-        device_auth_id: device_auth_id.to_owned(),
-        user_code: user_code.to_owned(),
+        device_auth_id: code.device_auth_id.clone(),
+        user_code: code.user_code.clone(),
     })
     .map_err(io::Error::other)?;
-    poll_until(
-        Instant::now() + Duration::from_secs(15 * 60),
-        interval,
-        || async {
-            let resp = client
-                .post(&url)
-                .header("Content-Type", "application/json")
-                .body(body.clone())
-                .send()
-                .await
-                .map_err(io::Error::other)?;
-            match resp.status() {
-                status if status.is_success() => {
-                    resp.json().await.map(Some).map_err(io::Error::other)
-                }
-                StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Ok(None),
-                status => Err(io::Error::other(format!(
-                    "device auth failed with status {status}"
-                ))),
-            }
-        },
-    )
+    poll_until(code.deadline, code.interval, || async {
+        let resp = client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .body(body.clone())
+            .send()
+            .await
+            .map_err(io::Error::other)?;
+        match resp.status() {
+            status if status.is_success() => resp.json().await.map(Some).map_err(io::Error::other),
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Ok(None),
+            status => Err(io::Error::other(format!(
+                "device auth failed with status {status}"
+            ))),
+        }
+    })
     .await
 }
 
@@ -159,17 +165,26 @@ async fn poll_until<F: Future<Output = io::Result<Option<CodeSuccessResp>>>>(
     }
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
-        "device auth timed out after 15 minutes",
+        "device code expired before authorization completed",
     ))
 }
 
-fn print_device_code_prompt(verification_url: &str, code: &str) {
+impl DeviceCode {
+    /// The remaining polling budget is shared by all copies of this code.
+    #[must_use]
+    pub fn remaining_seconds(&self) -> u64 {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0)
+    }
+}
+
+fn print_device_code_prompt(verification_url: &str, code: &str, seconds: u64) {
     let version = env!("CARGO_PKG_VERSION");
     println!(
         "\nWelcome to Savfox [v{ANSI_GRAY}{version}{ANSI_RESET}]\n{ANSI_GRAY} command-line coding agent{ANSI_RESET}\n\
 \nFollow these steps to sign in with ChatGPT using device code authorization:\n\
 \n1. Open this link in your browser and sign in to your account\n   {ANSI_BLUE}{verification_url}{ANSI_RESET}\n\
-\n2. Enter this one-time code {ANSI_GRAY}(expires in 15 minutes){ANSI_RESET}\n   {ANSI_BLUE}{code}{ANSI_RESET}\n\
+\n2. Enter this one-time code {ANSI_GRAY}(expires in {seconds}s){ANSI_RESET}\n   {ANSI_BLUE}{code}{ANSI_RESET}\n\
 \n{ANSI_GRAY}Device codes are a common phishing target. Never share this code.{ANSI_RESET}\n",
     );
 }
@@ -178,14 +193,19 @@ pub async fn request_device_code(opts: &ServerOptions) -> std::io::Result<Device
     let client = savfox_core::default_client::try_build_reqwest_client()?;
     let base_url = opts.issuer.trim_end_matches('/');
     let api_base_url = format!("{base_url}/api/accounts");
+    let started = Instant::now();
     let uc = request_user_code(&client, &api_base_url, &opts.client_id).await?;
+    Ok(issued_code(base_url, started, uc))
+}
 
-    Ok(DeviceCode {
+fn issued_code(base_url: &str, started: Instant, uc: UserCodeResp) -> DeviceCode {
+    DeviceCode {
         verification_url: format!("{base_url}/codex/device"),
         user_code: uc.user_code,
         device_auth_id: uc.device_auth_id,
         interval: uc.interval,
-    })
+        deadline: started + Duration::from_secs(uc.expires_in.min(MAX_DEVICE_CODE_SECS)),
+    }
 }
 
 pub async fn complete_device_code_login(
@@ -196,14 +216,7 @@ pub async fn complete_device_code_login(
     let base_url = opts.issuer.trim_end_matches('/');
     let api_base_url = format!("{base_url}/api/accounts");
 
-    let code_resp = poll_for_token(
-        &client,
-        &api_base_url,
-        &device_code.device_auth_id,
-        &device_code.user_code,
-        device_code.interval,
-    )
-    .await?;
+    let code_resp = poll_for_token(&client, &api_base_url, &device_code).await?;
 
     let pkce = PkceCodes {
         code_verifier: code_resp.code_verifier,
@@ -242,13 +255,48 @@ pub async fn complete_device_code_login(
 /// Full device code login flow.
 pub async fn run_device_code_login(opts: ServerOptions) -> std::io::Result<()> {
     let device_code = request_device_code(&opts).await?;
-    print_device_code_prompt(&device_code.verification_url, &device_code.user_code);
+    print_device_code_prompt(
+        &device_code.verification_url,
+        &device_code.user_code,
+        device_code.remaining_seconds(),
+    );
     complete_device_code_login(opts, device_code).await
 }
 
 #[cfg(test)]
 mod deadline_tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn server_lifetime_bounds_the_original_deadline_even_if_the_body_was_delayed() {
+        for (expires_in, expected) in [
+            (Some(serde_json::json!("7")), 5),
+            (Some(serde_json::json!(7)), 5),
+            (Some(serde_json::json!(0)), 0),
+            (Some(serde_json::json!(u64::MAX)), 898),
+            (None, 898),
+        ] {
+            let mut response =
+                serde_json::json!({"device_auth_id":"test", "user_code":"test", "interval":1});
+            if let Some(ttl) = expires_in {
+                response["expires_in"] = ttl;
+            }
+            let started = Instant::now();
+            tokio::time::advance(Duration::from_secs(2)).await;
+            let code = issued_code(
+                "test",
+                started,
+                serde_json::from_value(response).expect("device response"),
+            );
+            assert_eq!(code.remaining_seconds(), expected);
+            tokio::time::advance(Duration::from_secs(expected)).await;
+            let result = poll_until(code.deadline, code.interval, || async {
+                panic!("expired code must not be polled")
+            })
+            .await;
+            assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::TimedOut));
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn clamps_zero_and_does_not_poll_at_expiry() {
@@ -279,5 +327,28 @@ mod deadline_tests {
             assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::TimedOut));
             assert_eq!(Instant::now(), deadline);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn caller_delay_consumes_device_code_lifetime() {
+        let code = DeviceCode {
+            verification_url: String::new(),
+            user_code: String::new(),
+            device_auth_id: String::new(),
+            interval: 60,
+            deadline: Instant::now() + Duration::from_secs(900),
+        };
+        tokio::time::advance(Duration::from_secs(600)).await;
+        let mut calls = 0;
+        let result = poll_until(code.deadline, code.interval, || {
+            calls += 1;
+            std::future::ready(Ok(None))
+        })
+        .await;
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::TimedOut));
+        assert_eq!(calls, 5);
+        assert_eq!(Instant::now(), code.deadline);
+        let result = poll_for_token(&reqwest::Client::new(), "invalid", &code).await;
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::TimedOut));
     }
 }

@@ -106,7 +106,7 @@ read_files() {
 
     if [ -z "$log_file" ]; then
         echo "No log files found in ${LOG_DIR}"
-        echo "Is the gateway running? Try: savfox gateway --port 18881"
+        echo "Is the gateway running? Try: savfox server --port 18881"
         exit 1
     fi
 

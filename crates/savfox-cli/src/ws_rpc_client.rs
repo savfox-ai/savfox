@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
@@ -69,12 +69,7 @@ pub async fn rpc_call(
 
     let id = REQUEST_ID.fetch_add(1, Ordering::Relaxed);
 
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": method,
-        "params": params,
-    });
+    let request = savfox_server_protocol::rpc_request(Some(id), method, Some(params));
 
     ws.send(Message::Text(request.to_string().into()))
         .await

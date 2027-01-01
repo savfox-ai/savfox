@@ -61,12 +61,12 @@ terminal-agent slice.
 
 ## Verification
 
-- [x] `cargo test -p savfox-gateway-shared`
-- [x] `cargo test -p savfox-gateway-server terminal_agent`
-- [x] `cargo test -p savfox-gateway-server agent_terminal_delegate`
-- [x] `cargo test -p savfox-gateway-server terminal_pty`
+- [x] `cargo test -p savfox-server-protocol`
+- [x] `cargo test -p savfox-server terminal_agent`
+- [x] `cargo test -p savfox-server agent_terminal_delegate`
+- [x] `cargo test -p savfox-server terminal_pty`
 - [x] `cargo test -p savfox-gateway-dioxus terminal`
-- [x] `cargo check -p savfox-gateway-server --lib`
+- [x] `cargo check -p savfox-server --lib`
 - [x] `cargo check -p savfox-gateway-dioxus`
-- [x] `cargo fmt -p savfox-gateway-server -p savfox-gateway-dioxus -p savfox-gateway-shared -- --check`
+- [x] `cargo fmt -p savfox-server -p savfox-gateway-dioxus -p savfox-server-protocol -- --check`
 - [x] `git diff --check`

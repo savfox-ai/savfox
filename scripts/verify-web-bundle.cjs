@@ -3,7 +3,7 @@ const path = require('node:path');
 
 const requiredFiles = [
   'index.html', 'assets/main.css', 'assets/sapid.css',
-  'wasm/savfox_gateway_glory.js', 'wasm/savfox_gateway_glory_bg.wasm',
+  'wasm/savfox_ui.js', 'wasm/savfox_ui_bg.wasm',
 ];
 
 function verifyWebBundle(directory) {
@@ -14,8 +14,8 @@ function verifyWebBundle(directory) {
     }
   }
   const html = fs.readFileSync(path.join(directory, 'index.html'), 'utf8');
-  if (!html.includes('/wasm/savfox_gateway_glory.js')) throw new Error('Gateway index does not load the Web entrypoint');
-  const wasm = fs.readFileSync(path.join(directory, 'wasm/savfox_gateway_glory_bg.wasm'));
+  if (!html.includes('/wasm/savfox_ui.js')) throw new Error('Gateway index does not load the Web entrypoint');
+  const wasm = fs.readFileSync(path.join(directory, 'wasm/savfox_ui_bg.wasm'));
   if (!wasm.subarray(0, 8).equals(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]))) {
     throw new Error('Gateway WebAssembly is not a version 1 WASM module');
   }
@@ -29,7 +29,7 @@ function verifyWebBundle(directory) {
 }
 
 if (require.main === module) {
-  verifyWebBundle(path.resolve(process.argv[2] || path.join(__dirname, '../crates/gateway-server/static')));
+  verifyWebBundle(path.resolve(process.argv[2] || path.join(__dirname, '../crates/server/static')));
   console.log('Gateway Web bundle verified');
 }
 module.exports = { requiredFiles, verifyWebBundle };

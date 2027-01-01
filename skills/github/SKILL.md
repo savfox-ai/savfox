@@ -1,4 +1,4 @@
-﻿---
+---
 name: github
 description: "Interact with GitHub repositories, issues, pull requests, and more using the gh CLI"
 version: "1.0.0"

@@ -8,7 +8,7 @@ Savfox uses three protocol layers. They are related but not interchangeable.
 | ----- | ---- | -------------- |
 | `savfox-protocol` | shared domain models used across native surfaces; tool/user-input/config/session primitives | editor-only JSON-RPC wrappers; browser-only view models |
 | `savfox-app-server-protocol` | app-server JSON-RPC requests, notifications, exported TS/schema surface | generic runtime business logic; gateway browser models |
-| `savfox-gateway-shared` | gateway web UI and backend shared serde types | TUI/editor-specific contracts; core-only internal models |
+| `savfox-server-protocol` | HTTP, WebSocket handshake and JSON-RPC contracts for Server, CLI and UI | TUI/editor-specific contracts; core-only internal models |
 
 ## Decision rules
 
@@ -30,9 +30,9 @@ Examples:
 - export tooling must include it
 - it carries app-server protocol versioning concerns
 
-### Put a type in `savfox-gateway-shared` when
+### Put a type in `savfox-server-protocol` when
 
-- the browser frontend and gateway backend share it directly
+- Server and its UI or CLI clients exchange it directly
 - it is specific to gateway REST/WebSocket or web UI behavior
 - wasm/native serde compatibility is the main requirement
 
@@ -64,3 +64,7 @@ A `token_count` event with a new provider usage sample includes `usage_attributi
 ## File search match positions
 
 The optional `indices` array on an app-server `FuzzyFileSearchResult` contains sorted, zero-based extended grapheme cluster positions in the relative `path`. For example, in `e\u0301x` (a decomposed é followed by x), the position of x is 1.
+
+## Interactive replies
+
+Reply to each approval or question with its event ID. The payload turn ID groups activity for display. Requests expire on cancellation or reply. Running a command again outside the sandbox requires a new explicit decision, even after session approval. A bare + or - only answers an unambiguous initial approval.

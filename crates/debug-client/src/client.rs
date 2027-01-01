@@ -129,29 +129,24 @@ impl AppServerClient {
 
     pub fn request_session_start(&self, params: SessionStartParams) -> Result<RequestId> {
         let request_id = self.next_request_id();
-        self.track_pending(request_id.clone(), PendingRequest::Start);
         let request = ClientRequest::SessionStart {
             request_id: request_id.clone(),
             params,
         };
-        self.send(&request)?;
-        Ok(request_id)
+        self.send_tracked(request_id, PendingRequest::Start, &request)
     }
 
     pub fn request_session_resume(&self, params: SessionResumeParams) -> Result<RequestId> {
         let request_id = self.next_request_id();
-        self.track_pending(request_id.clone(), PendingRequest::Resume);
         let request = ClientRequest::SessionResume {
             request_id: request_id.clone(),
             params,
         };
-        self.send(&request)?;
-        Ok(request_id)
+        self.send_tracked(request_id, PendingRequest::Resume, &request)
     }
 
     pub fn request_session_list(&self, cursor: Option<String>) -> Result<RequestId> {
         let request_id = self.next_request_id();
-        self.track_pending(request_id.clone(), PendingRequest::List);
         let request = ClientRequest::SessionList {
             request_id: request_id.clone(),
             params: SessionListParams {
@@ -163,8 +158,7 @@ impl AppServerClient {
                 archived: None,
             },
         };
-        self.send(&request)?;
-        Ok(request_id)
+        self.send_tracked(request_id, PendingRequest::List, &request)
     }
 
     pub fn send_turn(&self, session_id: &str, text: String) -> Result<RequestId> {
@@ -227,9 +221,27 @@ impl AppServerClient {
         stop_server(&mut self.child, &self.stdin, Duration::from_secs(2)).context("stop app server")
     }
 
-    fn track_pending(&self, request_id: RequestId, kind: PendingRequest) {
-        let mut state = self.state.lock().expect("state lock poisoned");
-        state.pending.insert(request_id, kind);
+    fn send_tracked(
+        &self,
+        request_id: RequestId,
+        kind: PendingRequest,
+        request: &ClientRequest,
+    ) -> Result<RequestId> {
+        // Register before writing so even an immediate response can be matched.
+        self.state
+            .lock()
+            .expect("state lock poisoned")
+            .pending
+            .insert(request_id.clone(), kind);
+        if let Err(err) = self.send(request) {
+            self.state
+                .lock()
+                .expect("state lock poisoned")
+                .pending
+                .remove(&request_id);
+            return Err(err);
+        }
+        Ok(request_id)
     }
 
     fn remember_session_locked(&self, state: &mut State) {
@@ -380,6 +392,26 @@ mod shutdown_tests {
             .unwrap();
         let pipe = child.stdin.take();
         (child, Mutex::new(pipe))
+    }
+
+    #[test]
+    fn closed_pipe_does_not_leave_pending_requests() {
+        let (child, pipe) = server("eof");
+        drop(pipe);
+        let client = AppServerClient {
+            child,
+            stdin: Arc::new(Mutex::new(None)),
+            messages: None,
+            next_request_id: AtomicI64::new(1),
+            state: Arc::new(Mutex::new(State::default())),
+            output: Output::new(),
+        };
+        assert!(client.request_session_start(Default::default()).is_err());
+        assert!(client.state.lock().unwrap().pending.is_empty());
+        assert!(client.request_session_resume(Default::default()).is_err());
+        assert!(client.state.lock().unwrap().pending.is_empty());
+        assert!(client.request_session_list(None).is_err());
+        assert!(client.state.lock().unwrap().pending.is_empty());
     }
 
     #[test]

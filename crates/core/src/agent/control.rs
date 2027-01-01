@@ -52,6 +52,17 @@ impl AgentControl {
             .check_reported_token_limit(self.reported_token_limit)
     }
 
+    /// Recheck after the scheduler grants a dispatch slot. Another child may
+    /// have consumed the remaining allowance while this call was queued.
+    pub(crate) fn check_tool_start(&self, name: &str) -> SavfoxResult<()> {
+        match name {
+            "wait" | "close_agent" => Ok(()),
+            _ => self
+                .state
+                .check_reported_token_limit(self.reported_token_limit),
+        }
+    }
+
     pub(crate) fn record_reported_tokens(&self, tokens: i64) {
         if self.reported_token_limit.is_some()
             && let Ok(tokens) = u64::try_from(tokens)
@@ -591,6 +602,29 @@ mod tests {
             .into_iter()
             .find(|entry| *entry == expected);
         assert_eq!(captured, Some(expected));
+    }
+
+    #[test]
+    fn reported_token_limit_is_rechecked_for_queued_tools() {
+        let root = AgentControl::default();
+        let child = root.child_control(Some(2)).expect("child");
+        let sibling = root.child_control(Some(2)).expect("sibling");
+        child.check_tool_start("shell").expect("initial admission");
+        sibling.record_reported_tokens(2);
+        for tool in [
+            "shell",
+            "exec_command",
+            "apply_patch",
+            "mcp/server/tool",
+            "spawn_agent",
+        ] {
+            assert!(child.check_tool_start(tool).is_err(), "{tool}");
+            root.check_tool_start(tool).expect("root remains available");
+        }
+        child.check_tool_start("wait").expect("allow collection");
+        child
+            .check_tool_start("close_agent")
+            .expect("allow cleanup");
     }
 
     #[test]

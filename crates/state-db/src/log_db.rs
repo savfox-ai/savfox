@@ -16,6 +16,8 @@
 //! # }
 //! ```
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::SignedDuration as ChronoDuration;
@@ -33,17 +35,66 @@ const LOG_BATCH_SIZE: usize = 64;
 const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(250);
 const LOG_RETENTION_DAYS: i64 = 90;
 
+/// Counts dropped log entries without recursively emitting tracing events.
+#[derive(Debug, Default)]
+pub struct LogLossCounters {
+    queue_full: AtomicU64,
+    writer_closed: AtomicU64,
+    insert_failed: AtomicU64,
+}
+
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
+pub struct LogLossSnapshot {
+    pub queue_full: u64,
+    pub writer_closed: u64,
+    pub insert_failed: u64,
+}
+
+impl LogLossCounters {
+    #[must_use]
+    pub fn snapshot(&self) -> LogLossSnapshot {
+        LogLossSnapshot {
+            queue_full: self.queue_full.load(Ordering::Relaxed),
+            writer_closed: self.writer_closed.load(Ordering::Relaxed),
+            insert_failed: self.insert_failed.load(Ordering::Relaxed),
+        }
+    }
+}
+
 pub struct LogDbLayer {
     sender: mpsc::Sender<LogEntry>,
+    losses: Arc<LogLossCounters>,
+}
+
+impl LogDbLayer {
+    /// Retain the counters before installing this layer into a subscriber.
+    #[must_use]
+    pub fn losses(&self) -> Arc<LogLossCounters> {
+        Arc::clone(&self.losses)
+    }
+
+    fn enqueue(&self, entry: LogEntry) {
+        let counter = match self.sender.try_send(entry) {
+            Ok(()) => return,
+            Err(mpsc::error::TrySendError::Full(_)) => &self.losses.queue_full,
+            Err(mpsc::error::TrySendError::Closed(_)) => &self.losses.writer_closed,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 #[must_use]
 pub fn start(state_db: std::sync::Arc<StateRuntime>) -> LogDbLayer {
     let (sender, receiver) = mpsc::channel(LOG_QUEUE_CAPACITY);
-    tokio::spawn(run_inserter(std::sync::Arc::clone(&state_db), receiver));
+    let losses = Arc::new(LogLossCounters::default());
+    tokio::spawn(run_inserter(
+        Arc::clone(&state_db),
+        receiver,
+        Arc::clone(&losses),
+    ));
     tokio::spawn(run_retention_cleanup(state_db));
 
-    LogDbLayer { sender }
+    LogDbLayer { sender, losses }
 }
 
 impl<S> Layer<S> for LogDbLayer
@@ -102,7 +153,7 @@ where
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap_or_else(|_| Duration::ZERO);
+            .unwrap_or(Duration::ZERO);
         let entry = LogEntry {
             ts: now.as_secs() as i64,
             ts_nanos: now.subsec_nanos() as i64,
@@ -115,7 +166,7 @@ where
             line: metadata.line().map(|line| line as i64),
         };
 
-        let _ = self.sender.try_send(entry);
+        self.enqueue(entry);
     }
 }
 
@@ -191,6 +242,7 @@ where
 async fn run_inserter(
     state_db: std::sync::Arc<StateRuntime>,
     mut receiver: mpsc::Receiver<LogEntry>,
+    losses: Arc<LogLossCounters>,
 ) {
     let mut buffer = Vec::with_capacity(LOG_BATCH_SIZE);
     let mut ticker = tokio::time::interval(LOG_FLUSH_INTERVAL);
@@ -200,26 +252,30 @@ async fn run_inserter(
                 if let Some(entry) = maybe_entry {
                     buffer.push(entry);
                     if buffer.len() >= LOG_BATCH_SIZE {
-                        flush(&state_db, &mut buffer).await;
+                        flush(&state_db, &mut buffer, &losses).await;
                     }
                 } else {
-                    flush(&state_db, &mut buffer).await;
+                    flush(&state_db, &mut buffer, &losses).await;
                     break;
                 }
             }
             _ = ticker.tick() => {
-                flush(&state_db, &mut buffer).await;
+                flush(&state_db, &mut buffer, &losses).await;
             }
         }
     }
 }
 
-async fn flush(state_db: &std::sync::Arc<StateRuntime>, buffer: &mut Vec<LogEntry>) {
+async fn flush(state_db: &StateRuntime, buffer: &mut Vec<LogEntry>, losses: &LogLossCounters) {
     if buffer.is_empty() {
         return;
     }
-    let entries = buffer.split_off(0);
-    let _ = state_db.insert_logs(entries.as_slice()).await;
+    if state_db.insert_logs(buffer).await.is_err() {
+        losses
+            .insert_failed
+            .fetch_add(buffer.len() as u64, Ordering::Relaxed);
+    }
+    buffer.clear();
 }
 
 async fn run_retention_cleanup(state_db: std::sync::Arc<StateRuntime>) {
@@ -275,5 +331,72 @@ impl Visit for MessageVisitor {
 
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
         self.record_field(field, format!("{value:?}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry() -> LogEntry {
+        LogEntry {
+            ts: 1,
+            ts_nanos: 0,
+            level: "INFO".into(),
+            target: "test".into(),
+            message: None,
+            session_id: None,
+            module_path: None,
+            file: None,
+            line: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn counts_queue_and_batch_losses_without_blocking_or_retrying() -> anyhow::Result<()> {
+        let (sender, receiver) = mpsc::channel(1);
+        let layer = LogDbLayer {
+            sender,
+            losses: Arc::default(),
+        };
+        let losses = layer.losses();
+        layer.enqueue(entry());
+        layer.enqueue(entry());
+        drop(receiver);
+        layer.enqueue(entry());
+
+        let home = tempfile::tempdir()?;
+        let db = StateRuntime::init(home.path().to_owned(), "test".into(), None).await?;
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(home.path().join(crate::runtime::STATE_DB_FILENAME));
+        let pool = sqlx::SqlitePool::connect_with(options).await?;
+        sqlx::query(
+            "CREATE TRIGGER fail_logs BEFORE INSERT ON logs BEGIN SELECT RAISE(ABORT, 'test'); END",
+        )
+        .execute(&pool)
+        .await?;
+        let mut batch = vec![entry(), entry()];
+        flush(&db, &mut batch, &losses).await;
+        assert!(batch.is_empty());
+        sqlx::query("DROP TRIGGER fail_logs").execute(&pool).await?;
+        let (tx, rx) = mpsc::channel(1);
+        tx.try_send(entry())?;
+        drop(tx);
+        run_inserter(db, rx, Arc::clone(&losses)).await;
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM logs")
+                .fetch_one(&pool)
+                .await?,
+            1
+        );
+        assert_eq!(
+            losses.snapshot(),
+            LogLossSnapshot {
+                queue_full: 1,
+                writer_closed: 1,
+                insert_failed: 2
+            }
+        );
+        Ok(())
     }
 }

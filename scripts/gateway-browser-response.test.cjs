@@ -7,7 +7,7 @@ const vm = require('node:vm');
 // Execute the production browser-context request expression. Only Rust's
 // format arguments and doubled format braces are substituted; its response
 // reader and error classification run unchanged against a mocked Fetch API.
-const source = fs.readFileSync(path.join(__dirname, '../crates/gateway-server/src/ws_rpc/handlers/browser.rs'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../crates/server/src/ws_rpc/handlers/browser.rs'), 'utf8');
 const marker = source.indexOf('const targetUrl = {url_json};');
 assert.ok(marker >= 0, 'production request expression exists');
 const start = source.lastIndexOf('r#"', marker) + 3;

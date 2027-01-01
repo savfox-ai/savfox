@@ -246,6 +246,52 @@ impl FileArkretCryptoStore {
         Ok(())
     }
 
+    /// Only reuse an authenticated decryption of this exact accepted original.
+    /// Do not mutate the live group or depend on the delivery ledger for text.
+    pub(crate) fn open_verified_history(
+        &self,
+        reference: &CommittedEventRef,
+        input: &super::super::ArkretEventContent,
+    ) -> anyhow::Result<Option<Value>> {
+        use sha2::Digest as _;
+        anyhow::ensure!(
+            reference.event_id == input.original.event_id
+                && reference.stream_ref == input.original.stream_ref()?,
+            "history reference mismatch"
+        );
+        let state = self.load()?;
+        for (digest, cached) in &state.accepted_decryptions {
+            if &cached.accepted_ref != reference {
+                continue;
+            }
+            let Some(material) = &cached.authenticated_material else {
+                continue;
+            };
+            let payload = input.resolve(material.clone())?;
+            let key = hex::encode(sha2::Sha256::digest(serde_json::to_vec(&(
+                reference, &payload,
+            ))?));
+            if &key == digest {
+                return Ok(Some(cached.content.clone()));
+            }
+        }
+        if let Some(body) = self.decrypt_retained_history(reference, input)? {
+            return Ok(Some(body));
+        }
+        // Epoch AEAD is independently readable for a verified current group.
+        // Open on a disposable copy, including our own confirmed replies.
+        let Some(record) = state.mls_group_states.get(input.group_id.as_str()) else {
+            return Ok(None);
+        };
+        let mut group = ArkretMlsGroup::restore_from_state_record(record)?;
+        if input.epoch != group.epoch() {
+            return Ok(None);
+        }
+        let payload = self.resolve_event_content(input)?;
+        let plaintext = zeroize::Zeroizing::new(group.decrypt_payload(&payload)?);
+        Ok(Some(serde_json::from_slice(&plaintext)?))
+    }
+
     pub(crate) fn decrypt_retained_history(
         &self,
         reference: &CommittedEventRef,

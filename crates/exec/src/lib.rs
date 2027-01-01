@@ -660,12 +660,12 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
         } = envelope;
         if !lifecycle.interrupted {
             let reply = match &event.msg {
-                EventMsg::ExecApprovalRequest(req) => Some(Op::ExecApproval {
-                    id: req.call_id.clone(),
+                EventMsg::ExecApprovalRequest(_) => Some(Op::ExecApproval {
+                    id: event.id.clone(),
                     decision: ReviewDecision::Denied,
                 }),
-                EventMsg::ApplyPatchApprovalRequest(req) => Some(Op::PatchApproval {
-                    id: req.call_id.clone(),
+                EventMsg::ApplyPatchApprovalRequest(_) => Some(Op::PatchApproval {
+                    id: event.id.clone(),
                     decision: ReviewDecision::Denied,
                 }),
                 EventMsg::ElicitationRequest(ev) => Some(Op::ResolveElicitation {
@@ -748,6 +748,9 @@ pub async fn run_main(cli: Cli, savfox_linux_sandbox_exe: Option<PathBuf>) -> an
     last.push_str(&event_processor.final_output());
     let output_result = writer.finish(last, &mut stop_rx).await;
     if lifecycle.interrupted || *stop_rx.borrow() {
+        if let Err(err) = output_result {
+            eprintln!("savfox exec: {err}");
+        }
         std::process::exit(130);
     }
     output_result?;

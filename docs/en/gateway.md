@@ -1,4 +1,27 @@
-# Gateway Server
+# Savfox Server
+
+The standalone `savfox-server-<tag>-<platform>` archive includes the embedded UI. Run `savfox server` from the CLI and configure it in `[server]`. Set `SAVFOX_SERVER_TOKEN` for authentication and `SAVFOX_SERVER_URL` for CLI clients supporting a remote URL. Explicit command-line flags take precedence.
+
+
+The default gateway and CLI include Arkret. For a headless deployment, build with
+`cargo build --locked -p savfox-server --bin savfox-server` and run
+`savfox-server --host 127.0.0.1 --port 18881`. This uses the same
+arguments, startup and sandbox bootstrap as `savfox server`. The gateway writes
+bearer authentication outcomes to the local audit log. It records the token
+label on success and omits the credential. Rotated logs are retained locally.
+Managed policy conflicts block execution.
+
+To build a gateway with only Arkret channels, run
+`cargo build --locked -p savfox-server --bin savfox-server --no-default-features --features arkret`.
+The default build includes `external-channels`. Disabling this feature excludes the
+Discord, Telegram, DingTalk, Feishu and Matrix SDKs and disables external channel
+listeners, webhooks and outbound delivery. Saved configurations remain on disk.
+
+Protected HTTP requests wait for the audit batch to sync. If persistence fails,
+authenticated requests receive HTTP 503. Graceful shutdown drains queued records.
+Shared Arkret turns use separate execution rollouts. Prior messages are quoted
+only after a fresh read of the visible stream and the accepted originals.
+An incomplete or changing stream omits the quotes.
 
 The gateway server provides remote HTTP/WebSocket access to Savfox, enabling web clients, chat platform integrations, and multi-device usage.
 
@@ -55,10 +78,10 @@ The installer lists packages by their full relative name, such as `github.com/or
 ## Starting the Gateway
 
 ```bash
-savfox gateway
-savfox gateway --port 8080
-savfox gateway --port 8080 --token my-secret-token
-savfox gateway --host 0.0.0.0 --port 443 --tls-cert cert.pem --tls-key key.pem
+savfox server
+savfox server --port 8080
+savfox server --port 8080 --token my-secret-token
+savfox server --host 0.0.0.0 --port 443 --tls-cert cert.pem --tls-key key.pem
 ```
 
 **Server options:**
@@ -67,7 +90,7 @@ savfox gateway --host 0.0.0.0 --port 443 --tls-cert cert.pem --tls-key key.pem
 |------|---------|-------------|
 | `--host <ADDR>` | `127.0.0.1` | Bind address |
 | `--port <PORT>` | `18881` | Listen port |
-| `--token <TOKEN>` | `SAVFOX_GATEWAY_TOKEN` | The flag overrides the environment, then gateway settings and stored or generated credentials. Both Compose files require a nonempty `SAVFOX_TOKEN` and pass it as `SAVFOX_GATEWAY_TOKEN`. |
+| `--token <TOKEN>` | `SAVFOX_SERVER_TOKEN` | The flag overrides the environment, then gateway settings and stored or generated credentials. Both Compose files require a nonempty `SAVFOX_TOKEN` and pass it as `SAVFOX_SERVER_TOKEN`. |
 | `--tls-cert <PATH>` | — | TLS certificate for HTTPS/WSS |
 | `--tls-key <PATH>` | — | TLS private key |
 
@@ -162,42 +185,50 @@ Key method groups:
 - **Models** — `models.list`
 - **System** — `connect`, `health`, `status`, `wake`, `send`
 
+### Incremental history search
+
+Pass a search object to `chat.history` to match a case-insensitive substring of visible message text. Existing session permissions and channel filters apply. Omit `search` for the usual history response.
+
+`{"session_id":"s1","limit":20,"search":{"query_id":"q1","text":"build failed"}}`
+
+Results echo `query_id`. Set `search.before_index` to `next_before_index` for the next older window. Continue even after an empty window until the cursor is null. Each window looks at up to 256 indexed candidates, stopping after a record crosses 1 MiB of reads or when the requested number of matches is reached (1–128). Building a cold index may read the full file. Results within each window are chronological. Stop requesting pages to cancel and ignore late replies with a stale query ID. Restart after a history rewrite.
+
 ## Management Subcommands
 
 ### Status
 
 ```bash
-savfox gateway status
+savfox server status
 ```
 
 ### Logs
 
 ```bash
-savfox gateway logs              # recent logs
-savfox gateway logs --follow     # stream logs in real-time
-savfox gateway logs --lines 100  # last 100 lines
+savfox server logs              # recent logs
+savfox server logs --follow     # stream logs in real-time
+savfox server logs --lines 100  # last 100 lines
 ```
 
 ### Models
 
 ```bash
-savfox gateway models
+savfox server models
 ```
 
 ### Approvals
 
 ```bash
-savfox gateway approvals list
-savfox gateway approvals approve <ID>
-savfox gateway approvals deny <ID> --reason "Not safe"
+savfox server approvals list
+savfox server approvals approve <ID>
+savfox server approvals deny <ID> --reason "Not safe"
 ```
 
 ### Devices
 
 ```bash
-savfox gateway devices list
-savfox gateway devices pair --name "My Phone"
-savfox gateway devices revoke <ID>
+savfox server devices list
+savfox server devices pair --name "My Phone"
+savfox server devices revoke <ID>
 ```
 
 ### Channels
@@ -205,7 +236,7 @@ savfox gateway devices revoke <ID>
 Manage chat channel channel integrations:
 
 ```bash
-savfox gateway channels
+savfox server channels
 ```
 
 Channel configuration RPCs use immutable instance IDs such as `matrix-support`. Send the platform in `channel` and the full instance ID in `id` on `channels.config.save`, including creation. For `channels.config.get`, `channels.config.delete` and `channels.arkret.unbind`, send that full ID in `channel`. Use `channels.config.list` to discover instances. A platform name alone cannot select a saved instance. Files in `channels/` must be named `<id>.json` and contain the same lowercase ID. Rename mismatched files before upgrading.
@@ -219,7 +250,7 @@ Channel configuration RPCs use immutable instance IDs such as `matrix-support`. 
 Manage connected nodes in a multi-node setup:
 
 ```bash
-savfox gateway nodes
+savfox server nodes
 ```
 
 ## Chat Platform Bridges
@@ -227,21 +258,21 @@ savfox gateway nodes
 The gateway can channel conversations to external chat platforms. Configure channels in your `config.toml`:
 
 ```toml
-[gateway.channels.discord]
+[server.channels.discord]
 enabled = true
 bot_token = "your-discord-bot-token"
 
-[gateway.channels.telegram]
+[server.channels.telegram]
 enabled = true
 bot_token = "your-telegram-bot-token"
 webhook_secret_token = "optional-telegram-secret-token"
 
-[gateway.channels.slack]
+[server.channels.slack]
 enabled = true
 bot_token = "xoxb-your-slack-bot-token"
 signing_secret = "your-signing-secret"
 
-[gateway.channels.webhook]
+[server.channels.webhook]
 enabled = true
 secret = "shared-webhook-hmac-secret"
 ```

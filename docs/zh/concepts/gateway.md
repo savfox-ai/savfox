@@ -19,7 +19,7 @@ Savfox gateway server 是一个常驻、多协议接入层。它把 Savfox 核�
 
 ## Salvo HTTP 框架
 
-gateway 使用 Salvo 2.0.0-rc.2 处理 HTTP 路由、WebSocket 升级和静态文件服务。
+gateway 使用 Salvo 2.0.0-rc.5 处理 HTTP 路由、WebSocket 升级和静态文件服务。
 可通过 `config.toml` 中的 PEM 证书和私钥路径配置 TLS。
 
 ## 核心职责
@@ -101,6 +101,10 @@ gateway 还负责托管前端静态资源，并向浏览器端提供：
 - sessions / agents 管理
 - gateway 状态查看
 - 渠道配置入口
+
+概览页调用 `sessions.list` 时传入 `summary_only: true`，只获取当前用户可访问的会话数 `total_persistent` 和令牌总数 `total_tokens`。省略该选项时仍返回完整列表。调度器状态和任务数量来自 `cron.status`，无法获取的数据以短横线显示。
+
+用量页每次选择时间范围只请求一次 `usage.cost`。统计范围包括过去 24 小时、7 天、30 天或全部时间内更新过且令牌数大于零的会话。令牌数按入选会话的整个生命周期累计。`hourly_distribution` 的 24 个位置按会话最后更新的 UTC 小时统计会话数。费用缺失时显示短横线。
 
 ## 设计目标
 

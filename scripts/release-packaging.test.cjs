@@ -6,6 +6,13 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const { packageNpm } = require('../nodejs/scripts/package-npm.cjs');
 const repo = path.resolve(__dirname, '..');
+// macOS can put an older system python3 ahead of a versioned Python on PATH.
+// Respect an explicit interpreter, otherwise check the release script's requirement.
+const python = process.env.PYTHON || [
+  process.platform === 'win32' ? 'python' : 'python3',
+  'python3.14', 'python3.13', 'python3.12', 'python3.11',
+].find(command => spawnSync(command, ['-I', '-c', 'import tomllib']).status === 0);
+assert.ok(python, 'Release tests require Python 3.11 or newer. Set PYTHON to its executable.');
 
 function temporary(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'savfox-release-'));
@@ -18,21 +25,28 @@ function temporary(t) {
 
 for (const [bump, version] of [['patch', '0.3.2'], ['minor', '0.4.0'], ['major', '1.0.0']]) {
   test(`release ${bump} keeps local requirements and locked packages consistent`, t => {
-    const root = temporary(t);
-    fs.writeFileSync(path.join(root, 'Cargo.toml'), '[workspace]\nmembers=["a","b"]\nresolver="3"\n[workspace.package]\nversion="0.3.1"\nedition="2024"\n[workspace.dependencies]\na = { path="a", version="0.3.1" }\n');
+    const base = temporary(t);
+    const root = path.join(base, 'workspace');
+    fs.mkdirSync(root);
+    fs.mkdirSync(path.join(base, 'external/src'), { recursive: true });
+    fs.writeFileSync(path.join(base, 'external/src/lib.rs'), '');
+    fs.writeFileSync(path.join(base, 'external/Cargo.toml'), '[package]\nname="external"\nversion="0.3.0"\nedition="2024"\n');
+    fs.writeFileSync(path.join(root, 'Cargo.toml'), '[workspace]\nmembers=["a","b"]\nresolver="3"\n[workspace.package]\nversion="0.3.1"\nedition="2024"\n[workspace.dependencies]\nrenamed = { package="a", path="a", version="0.3.1" }\nexternal = { path="../external", version="0.3.0" }\n');
     for (const name of ['a', 'b']) {
       fs.mkdirSync(path.join(root, name, 'src'), { recursive: true });
       fs.writeFileSync(path.join(root, name, 'src/lib.rs'), 'pub fn fixture() {}\n');
-      fs.writeFileSync(path.join(root, name, 'Cargo.toml'), `[package]\nname="${name}"\nversion.workspace=true\nedition.workspace=true\n${name === 'b' ? '[dependencies]\na.workspace=true\n' : ''}`);
+      fs.writeFileSync(path.join(root, name, 'Cargo.toml'), `[package]\nname="${name}"\nversion.workspace=true\nedition.workspace=true\n${name === 'b' ? '[dependencies]\nrenamed.workspace=true\nexternal.workspace=true\n' : ''}`);
     }
     const lock = spawnSync('cargo', ['generate-lockfile', '--offline'], { cwd: root, encoding: 'utf8' });
     assert.equal(lock.status, 0, lock.stderr);
-    const result = spawnSync('python', [path.join(repo, 'scripts/prepare-release.py'), bump, '--root', root], { encoding: 'utf8' });
+    const result = spawnSync(python, [path.join(repo, 'scripts/prepare-release.py'), bump, '--root', root], { encoding: 'utf8' });
+    assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), version);
     const checked = spawnSync('cargo', ['check', '--locked', '--offline'], { cwd: root, encoding: 'utf8' });
     assert.equal(checked.status, 0, checked.stderr);
     const manifest = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8');
+    assert.match(manifest, /external = .*version="0.3.0"/);
     assert.ok(manifest.includes(`version = "${version}"`));
   });
 }
@@ -123,7 +137,8 @@ test('failed release resolution restores manifest and lock bytes including CRLF'
   const generated = spawnSync('cargo', ['generate-lockfile', '--offline'], { cwd: root, encoding: 'utf8' });
   assert.equal(generated.status, 0, generated.stderr);
   const lock = fs.readFileSync(path.join(root, 'Cargo.lock'));
-  const result = spawnSync('python', [path.join(repo, 'scripts/prepare-release.py'), 'minor', '--root', root], { encoding: 'utf8' });
+  const result = spawnSync(python, [path.join(repo, 'scripts/prepare-release.py'), 'minor', '--root', root], { encoding: 'utf8' });
+  assert.ifError(result.error);
   assert.notEqual(result.status, 0);
   assert.equal(fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8'), original);
   assert.deepEqual(fs.readFileSync(path.join(root, 'Cargo.lock')), lock);
@@ -150,7 +165,7 @@ test('binary builder uses the shared matrix and workspace from an unrelated dire
   assert.equal(result.status, 0, result.stderr);
   const builds = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(builds.map(build => build.target), require('../nodejs/platforms.json').filter(p => p.os !== 'win32').map(p => p.target));
-  assert.ok(builds.every(build => path.resolve(build.cwd) === path.resolve(root)));
+  assert.ok(builds.every(build => fs.realpathSync(build.cwd) === fs.realpathSync(root)));
 });
 
 for (const propagated of [true, false]) {
@@ -183,3 +198,95 @@ for (const propagated of [true, false]) {
     }
   });
 }
+
+test('release entry point checks sibling revisions before changing any Cargo file', t => {
+  if (process.platform === 'win32') return t.skip('Unix executable and shell entry point');
+  const base = temporary(t);
+  const root = path.join(base, 'savfox-ai', 'savfox');
+  const scripts = path.join(root, 'scripts');
+  const sibling = path.join(base, 'arkret-org', 'garth');
+  fs.mkdirSync(scripts, { recursive: true });
+  fs.mkdirSync(sibling, { recursive: true });
+  const git = (cwd, ...args) => {
+    const result = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+      '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  for (const dir of [sibling, root]) {
+    git(dir, 'init', '-q');
+    fs.writeFileSync(path.join(dir, 'Cargo.toml'), '[workspace]\n');
+  }
+  git(sibling, 'add', '.');
+  git(sibling, 'commit', '-qm', 'fixture');
+  const revision = git(sibling, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(scripts, 'arkret-sources.txt'), `garth ${revision}\n`);
+  for (const file of ['release.sh', 'prepare-arkret.sh', 'prepare-release.py']) {
+    fs.copyFileSync(path.join(repo, 'scripts', file), path.join(scripts, file));
+  }
+  git(root, 'add', '.');
+  git(root, 'commit', '-qm', 'fixture');
+  fs.appendFileSync(path.join(sibling, 'Cargo.toml'), '# local work\n');
+  const result = spawnSync(path.join(scripts, 'release.sh'), ['patch'], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, PYTHON: python },
+  });
+  assert.ifError(result.error);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Local changes in .*garth/);
+  assert.equal(git(root, 'status', '--porcelain'), '');
+  assert.equal(fs.readFileSync(path.join(sibling, 'Cargo.toml'), 'utf8'), '[workspace]\n# local work\n');
+});
+
+test('Windows setup installs the standalone server from a clean build', () => {
+  const dir = path.join(repo, 'packaging/windows');
+  const script = fs.readFileSync(path.join(dir, 'savfox.iss'), 'utf8');
+  const staged = new Set(['savfox-desktop.exe', 'savfox-server.exe', 'scope.txt']);
+  for (const [, source] of script.matchAll(/^Source: "([^"]+)"/gm)) {
+    if (source.startsWith('{#Stage}\\')) {
+      assert.ok(staged.has(source.slice(9)), source);
+    } else {
+      assert.ok(fs.statSync(path.resolve(dir, ...source.split('\\'))).isFile(), source);
+    }
+  }
+  assert.match(script, /Source: "\{#Stage\}\\savfox-server\.exe"; DestDir: "\{app\}"; Flags: ignoreversion/);
+});
+
+test('Desktop archives contain only the release pair and license on every platform', t => {
+  const dir = temporary(t);
+  const script = String.raw`
+import hashlib, pathlib, runpy, sys, tarfile, zipfile
+package = runpy.run_path(sys.argv[1])['package']
+stage = pathlib.Path(sys.argv[2])
+license = stage / 'LICENSE-APACHE'
+license.write_bytes(b'license')
+for suffix, ext in [('.exe', '.zip'), ('', '.tar.gz')]:
+    for name in ['savfox-desktop', 'savfox-server']:
+        (stage / (name + suffix)).write_bytes(name.encode())
+    for desktop in [True, False]:
+        archive = stage / ('test' + ext)
+        package(stage, archive, desktop, license)
+        expected = (['savfox-desktop', 'savfox-server'] if desktop else ['savfox-server'])
+        expected = [n + suffix for n in expected] + ['LICENSE-APACHE']
+        server = expected[-2]
+        if suffix:
+            with zipfile.ZipFile(archive) as z:
+                assert z.namelist() == expected
+                assert z.read(server) == b'savfox-server'
+        else:
+            with tarfile.open(archive) as t:
+                assert t.getnames() == expected
+                assert all(f.isfile() for f in t)
+                assert t.extractfile(server).read() == b'savfox-server'
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        assert pathlib.Path(str(archive)+'.sha256').read_text().strip() == digest+'  '+archive.name
+license.write_bytes(bytes(65537))
+try:
+    package(stage, archive, True, license)
+except ValueError as error:
+    assert 'LICENSE-APACHE' in str(error)
+else:
+    raise AssertionError('Oversized license accepted')
+`;
+  const result = spawnSync(python, ['-I', '-c', script, path.join(repo, 'scripts/package-server.py'), dir], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+});

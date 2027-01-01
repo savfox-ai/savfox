@@ -40,6 +40,10 @@ use thiserror::Error;
 
 use crate::invocation::ExtractHeredocError;
 
+/// Exit status for the internal patch subprocess when there is residue on disk.
+/// Its output may mention permission failures but replaying the patch is unsafe.
+pub const PARTIAL_APPLICATION_EXIT_CODE: i32 = 3;
+
 /// Detailed instructions for gpt-4.1 on how to use the `apply_patch` tool.
 pub const APPLY_PATCH_TOOL_INSTRUCTIONS: &str = include_str!("../apply_patch_tool_instructions.md");
 
@@ -54,7 +58,7 @@ pub enum ApplyPatchError {
     ComputeReplacements(String),
     /// A failed commit left changes on disk. No automatic rollback is attempted.
     #[error(
-        "Patch partially applied: {source}. Applied: {applied:?}. Not applied: {pending:?}. New directories: {directories:?}. Inspect these paths before retrying."
+        "Patch partially applied: {source}. Applied: {applied:?}. Not applied: {pending:?}. New directories: {directories:?}. Changes on disk were not rolled back. Do not replay the whole patch. Re-read these paths, check both ends of moves, and build a new patch for the remaining changes only."
     )]
     PartialApplication {
         applied: Vec<PathBuf>,

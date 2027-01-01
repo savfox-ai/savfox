@@ -2,6 +2,10 @@
 
 Savfox can run as an [MCP (Model Context Protocol)](https://modelcontextprotocol.io/) server, exposing its capabilities as tools that other AI agents and applications can use.
 
+## Recovering HTTP servers
+
+A later turn can retry startup after an HTTP 408, 429, 500, 502, 503 or 504 during initialization or tool discovery. Repeated failures back off, respecting longer Retry-After delays. Fix credentials or configuration errors before reconnecting. Recovery never repeats a tool call.
+
 ## What is MCP?
 
 Model Context Protocol is an open standard for connecting AI models to external tools and data sources. By running Savfox as an MCP server, you can integrate it into any MCP-compatible client (Claude Desktop, other AI IDEs, custom agents).

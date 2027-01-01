@@ -22,6 +22,10 @@
 
 ## 子命令
 
+### `plugins install`
+
+运行 `savfox plugins install ./my-plugin/ --force` 可替换已有插件。源目录和目标目录不能重叠，本地插件只支持普通文件和目录。Savfox 逐个暂存并校验插件，再替换旧版本。如果保存锁文件失败，会尝试恢复旧版本。
+
 ### `exec`（别名：`e`）
 
 非交互式执行任务。
@@ -42,7 +46,7 @@ savfox e "解释这个函数的作用"
 
 恢复会话时，exec 默认继承最后记录的工作目录、沙箱和审批策略。可通过 `--sandbox` 或 `--ask-for-approval` 显式覆盖，并继续遵守当前管理策略。历史缺失或无法可靠读取时，默认退回只读沙箱。非交互执行会立即拒绝需要人工确认的请求，诊断写入 stderr。
 
-如果管道下游停止读取标准输出，Ctrl+C 仍会清理会话并以状态码 130 退出。正常读取时，JSONL 事件仍按顺序输出，包括中断事件。
+如果管道下游停止读取标准输出，Ctrl+C 仍会清理会话并以状态码 130 退出。正常读取时，JSONL 事件仍按顺序输出，包括中断事件。中断时，如果输出队列已满导致事件丢失，或最后的输出未在 250 毫秒内写完，程序会向标准错误报告，终态事件可能无法送达。
 
 ### `review`
 
@@ -89,16 +93,18 @@ savfox --oss login # 本地 OSS 提供商登录
 savfox logout      # 移除已存储的凭证
 ```
 
-### `gateway`
+设备码登录从申请时开始计时。服务端指定的有效期和 15 分钟上限以较短者为准，打开浏览器所用的时间也计入其中。
+
+### `server`
 
 启动或管理网关服务器。
 
 ```bash
-savfox gateway                          # 启动服务器
-savfox gateway --port 8080 --token abc  # 自定义端口和令牌
-savfox gateway status                   # 检查服务器状态
-savfox gateway logs --follow            # 实时查看日志
-savfox gateway models                   # 列出可用模型
+savfox server                          # 启动服务器
+savfox server --port 8080 --token abc  # 自定义端口和令牌
+savfox server status                   # 检查服务器状态
+savfox server logs --follow            # 实时查看日志
+savfox server models                   # 列出可用模型
 ```
 
 详见 [网关服务器](gateway.md)。
@@ -120,11 +126,11 @@ savfox gateway models                   # 列出可用模型
 查询需要认证的 Gateway 状态接口。Gateway 不可达、令牌被拒绝或响应数据无效时，命令会以非零状态退出。
 
 ```bash
-savfox status --token "$SAVFOX_GATEWAY_TOKEN"
+savfox status --token "$SAVFOX_SERVER_TOKEN"
 savfox status --format json
 ```
 
-`--token` 默认读取 `SAVFOX_GATEWAY_TOKEN`（兼容回退到旧的 `SAVFOX_TOKEN`）；`--format` 支持 `table` 或 `json`。
+`--token` 默认读取 `SAVFOX_SERVER_TOKEN`（兼容回退到旧的 `SAVFOX_TOKEN`）；`--format` 支持 `table` 或 `json`。
 
 ### `mcp-server`
 
@@ -159,6 +165,11 @@ savfox app-server generate-ts -o ./types           # 生成 TypeScript 类型绑
 savfox app-server generate-json-schema -o ./schema  # 生成 JSON Schema
 ```
 
+`generate-ts` 在输出目录的 `.savfox-typescript.json` 中记录生成文件。
+更新绑定时请保留清单，以便清理已过期的导出。首次升级无清单的旧版 CLI 导出目录时，仅迁移协议目录中同时保留原生成标记和 ts-rs 文件头的绑定。
+生成器在临时目录构建索引并进行格式化，跳过无关文件。
+如果生成路径与手写文件冲突，生成器会停止并保留原文件。
+
 ### `sandbox`
 
 在平台原生沙箱中运行命令。
@@ -183,10 +194,10 @@ savfox features disable <F>  # 禁用特性
 
 ### `config`
 
-`savfox config get gateway.port` 按点分路径读取持久化配置中的字段。
+`savfox config get server.port` 按点分路径读取持久化配置中的字段。
 `savfox config validate` 校验配置文档，不会把网关版本和连接信息作为配置传入。
 
-通过 WS-RPC 管理网关配置。`savfox config set gateway.port 18882` 使用合并补丁，
+通过 WS-RPC 管理网关配置。`savfox config set server.port 18882` 使用合并补丁，
 仅修改指定字段并保留其它配置。设置为 JSON `null` 会删除该字段。
 持久化的配置修改需要重启网关才能生效。
 

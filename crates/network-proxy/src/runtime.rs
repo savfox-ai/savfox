@@ -109,13 +109,71 @@ pub(crate) struct ConfigState {
 #[derive(Clone)]
 pub(crate) struct LayerMtime {
     pub(crate) path: PathBuf,
-    pub(crate) mtime: Option<SystemTime>,
+    revision: Option<LayerRevision>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LayerRevision {
+    modified: Option<SystemTime>,
+    created: Option<SystemTime>,
+    length: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl LayerRevision {
+    fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        let meta = path.metadata().ok().filter(std::fs::Metadata::is_file)?;
+        Some(Self {
+            modified: meta.modified().ok(),
+            created: meta.created().ok(),
+            length: meta.len(),
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
 }
 
 impl LayerMtime {
     pub(crate) fn new(path: PathBuf) -> Self {
-        let mtime = path.metadata().and_then(|m| m.modified()).ok();
-        Self { path, mtime }
+        let revision = LayerRevision::read(&path);
+        Self { path, revision }
+    }
+
+    // A higher-priority format can appear without touching the loaded file.
+    // With no file yet, the loader returns config.toml as a placeholder.
+    pub(crate) fn watch_layer(path: PathBuf) -> Vec<Self> {
+        let names = savfox_config::CONFIG_FILE_NAMES;
+        let Some(selected) = names.iter().position(|name| path.ends_with(name)) else {
+            return vec![Self::new(path)];
+        };
+        let mut watched = Vec::new();
+        for (index, name) in names.into_iter().enumerate() {
+            let candidate = path.with_file_name(name);
+            if index == selected {
+                let current = Self::new(candidate);
+                let present = current.revision.is_some();
+                watched.push(current);
+                if present {
+                    break;
+                }
+            } else {
+                // The loader saw no higher-priority file. If one appeared
+                // while loading, the next check must still notice it.
+                watched.push(Self {
+                    path: candidate,
+                    revision: None,
+                });
+            }
+        }
+        watched
+    }
+
+    fn changed(&self) -> bool {
+        LayerRevision::read(&self.path) != self.revision
     }
 }
 
@@ -436,15 +494,7 @@ impl NetworkProxyState {
     async fn reload_if_needed(&self) -> Result<()> {
         let needs_reload = {
             let guard = self.state.read().await;
-            guard.layer_mtimes.iter().any(|layer| {
-                let metadata = std::fs::metadata(&layer.path).ok();
-                match (metadata.and_then(|m| m.modified().ok()), layer.mtime) {
-                    (Some(new_mtime), Some(old_mtime)) => new_mtime > old_mtime,
-                    (Some(_), None) => true,
-                    (None, Some(_)) => true,
-                    (None, None) => false,
-                }
-            })
+            guard.layer_mtimes.iter().any(LayerMtime::changed)
         };
 
         if !needs_reload {
@@ -590,6 +640,63 @@ mod tests {
     use crate::config::{NetworkPolicy, NetworkProxyConfig, NetworkProxySettings};
     use crate::policy::compile_globset;
     use crate::state::{NetworkProxyConstraints, validate_policy_against_constraints};
+
+    #[test]
+    fn layer_reloads_when_preferred_format_changes() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let toml = dir.path().join("config.toml");
+        let json = dir.path().join("config.json");
+        let yaml = dir.path().join("config.yml");
+        let changed = |layers: &[LayerMtime]| layers.iter().any(LayerMtime::changed);
+        let absent = LayerMtime::watch_layer(toml.clone());
+        std::fs::write(&yaml, "{}")?;
+        assert!(changed(&absent));
+        let initial = LayerMtime::watch_layer(yaml.clone());
+        std::fs::write(&json, "{}")?;
+        assert!(changed(&initial));
+        let active = LayerMtime::watch_layer(json.clone());
+        std::fs::write(&yaml, "ignored: true")?;
+        assert!(!changed(&active));
+        std::fs::write(&toml, "")?;
+        assert!(changed(&active));
+        assert!(changed(&LayerMtime::watch_layer(json.clone())));
+        let newest = LayerMtime::watch_layer(toml.clone());
+        std::fs::remove_file(toml)?;
+        assert!(changed(&newest));
+        let restored = LayerMtime::watch_layer(json.clone());
+        assert_eq!(restored.last().map(|layer| &layer.path), Some(&json));
+        assert!(!changed(&restored));
+        Ok(())
+    }
+
+    #[test]
+    fn layer_detects_restore_replacement_and_removal() -> std::io::Result<()> {
+        use std::fs::File;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        let missing = LayerMtime::new(path.clone());
+        let file = File::create(&path)?;
+        assert!(missing.changed());
+        let initial = LayerMtime::new(path.clone());
+        assert!(!initial.changed());
+        let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        file.set_modified(past)?;
+        drop(file);
+        assert!(initial.changed());
+
+        let restored = LayerMtime::new(path.clone());
+        let replacement = tempfile::NamedTempFile::new_in(dir.path())?;
+        replacement.as_file().set_modified(past)?;
+        replacement.persist(&path)?;
+        // A restored file can have exactly the same mtime and length.
+        #[cfg(unix)]
+        assert!(restored.changed());
+        let current = LayerMtime::new(restored.path);
+        std::fs::remove_file(path)?;
+        assert!(current.changed());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn host_blocked_denied_wins_over_allowed() {

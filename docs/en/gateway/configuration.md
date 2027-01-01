@@ -1,20 +1,20 @@
 # Gateway Configuration Reference
 
 The Savfox gateway server is configured through a combination of CLI flags,
-the `[gateway]` section in `config.toml`, and environment variables for channel
+the `[server]` section in `config.toml`, and environment variables for channel
 credentials.
 
 ## Configuration sources (precedence order)
 
-1. **CLI flags** (highest) -- `savfox gateway --port 8080 --token abc`
-2. **config.toml `[gateway]` section** -- persistent file configuration
+1. **CLI flags** (highest) -- `savfox server --port 8080 --token abc`
+2. **config.toml `[server]` section** -- persistent file configuration
 3. **Environment variables** -- for channel credentials and secrets
 4. **Defaults** (lowest) -- built-in defaults
 
 ## CLI flags
 
 ```
-savfox gateway [OPTIONS] [SUBCOMMAND]
+savfox server [OPTIONS] [SUBCOMMAND]
 ```
 
 | Flag          | Type     | Default        | Description                              |
@@ -30,7 +30,7 @@ Use `--host 0.0.0.0` to listen on all interfaces.
 ## System configuration and management pages
 
 System configuration (`/config`) starts with a configuration overview, followed by
-Gateway and security, Interface and notifications, Execution and tools, Sessions and context, Runtime environment,
+Server and security, Interface and notifications, Execution and tools, Sessions and context, Runtime environment,
 and Advanced configuration. Search matches field names, translated labels and descriptions.
 The schema comes from the runtime's `ConfigToml` and `GatewayConfig` types, not a
 separate list of hypothetical settings. Unsupported old fields are excluded and
@@ -38,11 +38,11 @@ removed on the next save; they are not migrated to a second configuration locati
 
 Models/accounts, agents, channels, skills and scheduled jobs have dedicated management
 pages and service-owned stores. Channel credentials belong in the Channels page and
-`channels/*.json`; the old `[gateway.channels]` and `[gateway.bridges]` inputs are removed.
+`channels/*.json`; the old `[server.channels]` and `[server.bridges]` inputs are removed.
 Speech synthesis and talk/wake settings share `/speech`; nodes, live WebSocket clients
 and pairing share `/devices`. Browser options are grouped within System configuration:
 theme, language and desktop notifications under Interface and notifications, the WebSocket
-address under Gateway and security, and the default model for new chats under Sessions
+address under Server and security, and the default model for new chats under Sessions
 and context. Language and theme controls are available only in Interface and
 notifications (`/config/interface`), not in the top-right header. Save configuration
 to apply these browser preferences; theme supports System, Light and Dark.
@@ -51,7 +51,7 @@ Server logging controls are on the Logs page. Advanced configuration links to ma
 and diagnostics instead of placing another item in the primary navigation.
 
 ```toml
-[gateway]
+[server]
 host = "127.0.0.1"
 port = 18881
 # token is persisted/generated when omitted
@@ -59,12 +59,12 @@ port = 18881
 # tls_key = "/path/to/key.pem"
 trust_x_forwarded_for = false
 
-[gateway.rate_limit]
+[server.rate_limit]
 max_requests = 100
 window_secs = 60
 max_connections_per_ip = 10
 
-[gateway.response_footer]
+[server.response_footer]
 enabled = true
 max_length = 240
 ```
@@ -145,7 +145,7 @@ automatic reconnect after an explicit operator disconnect; reload to connect aga
 To enable HTTPS, provide both a certificate and private key in PEM format:
 
 ```toml
-[gateway]
+[server]
 tls_cert = "/etc/ssl/certs/gateway.pem"
 tls_key = "/etc/ssl/private/gateway-key.pem"
 ```
@@ -153,7 +153,7 @@ tls_key = "/etc/ssl/private/gateway-key.pem"
 Or via CLI:
 
 ```bash
-savfox gateway --tls-cert /path/to/cert.pem --tls-key /path/to/key.pem
+savfox server --tls-cert /path/to/cert.pem --tls-key /path/to/key.pem
 ```
 
 Both fields must be set together. A configuration containing only one is rejected.

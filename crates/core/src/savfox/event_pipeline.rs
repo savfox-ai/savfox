@@ -314,17 +314,63 @@ impl Session {
         }
     }
 
-    pub(crate) async fn record_user_prompt_and_emit_turn_item(
+    // Transfer accepted input to a shared write while the turn still owns it.
+    // Never hold the turn lock across recorder backpressure or event delivery.
+    pub(super) async fn record_turn_input(
+        self: &Arc<Self>,
+        context: &Arc<TurnContext>,
+        opening: bool,
+    ) -> Option<()> {
+        use futures::FutureExt;
+        let (items, write) = {
+            let mut active = self.active_turn.lock().await;
+            let turn = active.as_mut()?;
+            let task = turn.tasks.get_mut(&context.sub_id)?;
+            if !Arc::ptr_eq(&task.turn_context, context) {
+                return None;
+            }
+            let items = if opening {
+                vec![ResponseItem::from(crate::input::prepare_user_input(
+                    task.opening_input.take()?,
+                ))]
+            } else {
+                turn.turn_state
+                    .lock()
+                    .await
+                    .take_pending_input(true)
+                    .into_iter()
+                    .map(ResponseItem::from)
+                    .collect::<Vec<_>>()
+            };
+            if items.is_empty() {
+                return Some(());
+            }
+            let items = Arc::new(items);
+            let batch = items.clone();
+            let session = Arc::downgrade(self);
+            let ctx = context.clone();
+            let write = async move {
+                if let Some(session) = session.upgrade() {
+                    session.record_into_history(&batch, &ctx).await;
+                    session.persist_rollout_response_items(&batch).await;
+                }
+            }
+            .boxed()
+            .shared();
+            task.input_write = Some(write.clone());
+            (items, write)
+        };
+        write.await;
+        self.send_raw_response_items(context, &items).await;
+        Some(())
+    }
+
+    pub(super) async fn emit_user_turn_item(
         &self,
         turn_context: &TurnContext,
         input: &[UserInput],
-        response_item: ResponseItem,
     ) {
-        // Persist the user message to history, but emit the turn item from `UserInput` so
-        // UI-only `text_elements` are preserved. `ResponseItem::Message` does not carry
-        // those spans, and `record_response_item_and_emit_turn_item` would drop them.
-        self.record_conversation_items(turn_context, std::slice::from_ref(&response_item))
-            .await;
+        // Keep UI-only text spans from the original input.
         let turn_item = TurnItem::UserMessage(UserMessageItem::new(input));
         self.emit_turn_item_started(turn_context, &turn_item).await;
         self.emit_turn_item_completed(turn_context, turn_item).await;

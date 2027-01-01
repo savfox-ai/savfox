@@ -24,13 +24,13 @@ background services on behalf of connected clients.
 
 ### Salvo HTTP framework
 
-The gateway uses [Salvo](https://salvo.rs/) v2.0.0-rc.2 for HTTP routing, WebSocket
+The gateway uses [Salvo](https://salvo.rs/) v2.0.0-rc.5 for HTTP routing, WebSocket
 upgrade, and static file serving. TLS is supported via PEM certificate and key
 paths.
 
 ### GatewayChannel
 
-`GatewayChannel` (`crates/gateway-server/src/Channel.rs`) is the central message
+`GatewayChannel` (`crates/server/src/Channel.rs`) is the central message
 router. It owns:
 
 - An `Arc<ThreadManager>` for creating, resuming, and controlling agent threads.
@@ -44,7 +44,7 @@ router. It owns:
 
 ### GatewayAuth
 
-`GatewayAuth` (`crates/gateway-server/src/auth.rs`) manages bearer tokens. Each
+`GatewayAuth` (`crates/server/src/auth.rs`) manages bearer tokens. Each
 token carries a label and a list of `TokenScope` values:
 
 | TokenScope         | Description                                  |
@@ -97,7 +97,7 @@ A "Channel" connects a chat platform to the gateway. Each Channel:
 3. Invokes the agent via `GatewayChannel::invoke_agent_text()`.
 4. Sends the agent's reply back to the originating channel via the platform API.
 
-Channel credentials can be configured via `config.toml` under `[gateway.Channels]`
+Channel credentials can be configured via `config.toml` under `[server.Channels]`
 or set at runtime through the `config.patch` RPC method.
 
 ## Session management
@@ -114,7 +114,7 @@ or set at runtime through the `config.patch` RPC method.
 
 ### Persistent sessions (SessionStore)
 
-`SessionStore` (`crates/gateway-server/src/session_store.rs`) persists session
+`SessionStore` (`crates/server/src/session_store.rs`) persists session
 metadata as JSON at `{savfox_home}/sessions/sessions.json`. Features:
 
 - **TTL cache**: In-memory cache with 45-second TTL, refreshed on file
@@ -140,7 +140,7 @@ Each session can carry per-session overrides for:
 
 ### Cron service
 
-`CronService` (`crates/gateway-server/src/cron_service.rs`) runs scheduled jobs
+`CronService` (`crates/server/src/cron_service.rs`) runs scheduled jobs
 with JSON persistence. Schedule types include fixed time (`at`), interval
 (`every`), and cron expressions (`cron`). Payloads can be `systemEvent` or
 `agentTurn`. Failed jobs use exponential backoff, and run history is stored as
@@ -148,7 +148,7 @@ JSONL.
 
 ### Context compaction
 
-`CompactionService` (`crates/gateway-server/src/compaction.rs`) manages context
+`CompactionService` (`crates/server/src/compaction.rs`) manages context
 window size. When the token count approaches a configurable threshold, older
 messages are summarized while pinned messages and tool results are preserved.
 Modes: `Auto`, `Manual`, `Disabled`.
@@ -194,22 +194,22 @@ through to the SPA handler for client-side routing.
 ### Foreground
 
 ```bash
-savfox gateway --port 18881 --token <token>
+savfox server --port 18881 --token <token>
 ```
 
 ### Daemon
 
 ```bash
-savfox gateway start --port 18881
-savfox gateway stop
-savfox gateway restart --port 18881
+savfox server start --port 18881
+savfox server stop
+savfox server restart --port 18881
 ```
 
 ### System service
 
 ```bash
-savfox gateway install --name savfox-gateway
-savfox gateway uninstall --name savfox-gateway
+savfox server install --name savfox-server
+savfox server uninstall --name savfox-server
 ```
 
 This installs a systemd unit (Linux) or launchd plist (macOS).

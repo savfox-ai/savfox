@@ -21,8 +21,8 @@
 //! use savfox_keyring_store::tests::MockKeyringStore;
 //!
 //! let store = MockKeyringStore::default();
-//! store.save("savfox-gateway", "token", "abc123").unwrap();
-//! let value = store.load("savfox-gateway", "token").unwrap();
+//! store.save("savfox-server", "token", "abc123").unwrap();
+//! let value = store.load("savfox-server", "token").unwrap();
 //! assert_eq!(value.as_deref(), Some("abc123"));
 //! ```
 
@@ -139,56 +139,53 @@ fn native_entry(service: &str, account: &str) -> Result<Entry, CredentialStoreEr
 
 impl KeyringStore for DefaultKeyringStore {
     fn load(&self, service: &str, account: &str) -> Result<Option<String>, CredentialStoreError> {
-        trace!("keyring.load start, service={service}, account={account}");
+        trace!("keyring.load start");
         let entry = native_entry(service, account)?;
         match entry.get_password() {
             Ok(password) => {
-                trace!("keyring.load success, service={service}, account={account}");
+                trace!("keyring.load success");
                 Ok(Some(password))
             }
             Err(keyring::Error::NoEntry) => {
-                trace!("keyring.load no entry, service={service}, account={account}");
+                trace!("keyring.load no entry");
                 Ok(None)
             }
             Err(error) => {
-                trace!("keyring.load error, service={service}, account={account}, error={error}");
+                trace!("keyring.load error");
                 Err(CredentialStoreError::new(error))
             }
         }
     }
 
     fn save(&self, service: &str, account: &str, value: &str) -> Result<(), CredentialStoreError> {
-        trace!(
-            "keyring.save start, service={service}, account={account}, value_len={}",
-            value.len()
-        );
+        trace!("keyring.save start");
         let entry = native_entry(service, account)?;
         match entry.set_password(value) {
             Ok(()) => {
-                trace!("keyring.save success, service={service}, account={account}");
+                trace!("keyring.save success");
                 Ok(())
             }
             Err(error) => {
-                trace!("keyring.save error, service={service}, account={account}, error={error}");
+                trace!("keyring.save error");
                 Err(CredentialStoreError::new(error))
             }
         }
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<bool, CredentialStoreError> {
-        trace!("keyring.delete start, service={service}, account={account}");
+        trace!("keyring.delete start");
         let entry = native_entry(service, account)?;
         match entry.delete_credential() {
             Ok(()) => {
-                trace!("keyring.delete success, service={service}, account={account}");
+                trace!("keyring.delete success");
                 Ok(true)
             }
             Err(keyring::Error::NoEntry) => {
-                trace!("keyring.delete no entry, service={service}, account={account}");
+                trace!("keyring.delete no entry");
                 Ok(false)
             }
             Err(error) => {
-                trace!("keyring.delete error, service={service}, account={account}, error={error}");
+                trace!("keyring.delete error");
                 Err(CredentialStoreError::new(error))
             }
         }

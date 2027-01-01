@@ -14,7 +14,7 @@
 //! Layered like the other channel modules:
 //!
 //! * [`config`] — typed wrapper for the saved `ChannelConfig` JSON, plus
-//!   `load_arkret_channel_configs` + `resolve_arkret_outbound_account_for_config`.
+//!   `load_arkret_channel_configs` + `resolve_arkret_outbound_account_for_binding`.
 //! * [`inbound_adapter`] — adapt Arkret SDK-decoded inbound Events into a savfox
 //!   `ArkretInboundEvent` ready for the agent pipeline. Frame parsing itself lives in the Arkret
 //!   SDK (`AccountSubscribeFrame::from_ndjson_line`).
@@ -35,61 +35,48 @@ mod endpoint_auth;
 pub use endpoint_auth::{
     advance_runtime_owner_pins, reconfirm_offline_runtime, runtime_owner_pins,
 };
-mod grant;
 mod inbound_adapter;
 mod key_store;
 mod mls_leaf_authority;
 mod outbound;
-mod session;
 mod sidecar;
 mod signer;
 
-pub use account_store::{delete_account_store, device_messages_scope, open_account_store};
-pub use applet::{
-    AppletNamespaces, AppletNamespacesExt, ArkretAppletConfig, NamespacePattern,
-    NamespacePatternExt, load_arkret_applet_configs, namespace_pattern_matches,
-};
+pub use account_store::{delete_account_store, open_account_store};
+pub use applet::ArkretAppletConfig;
 pub use crypto_state::UnableToDecryptReason;
 
+#[cfg(test)]
 pub(crate) const DIGEST_SUITE: arkret::canonical::DigestSuite =
     arkret::canonical::DigestSuite::Sha256;
 pub use client::{
-    ArkretAccountFrameStream, ArkretAgentSessionProvider, ArkretHttpClient, ArkretMlsClaimEvidence,
-    ArkretNativeAgentCredentials, ArkretNativeCredentialSource, agent_session_exchange_reason,
-    agent_session_reason_is_irreversibly_terminal, build_mls_key_packages_claim_request,
+    ArkretAgentSessionProvider, ArkretHttpClient, ArkretNativeAgentCredentials,
+    ArkretNativeCredentialSource, InventoryStage, agent_session_exchange_reason,
+    reason_code_from_message, transport_service_reason,
 };
 pub use config::{
     ArkretAccountConfig, ArkretAccountMode, ArkretChannelConfig, VerifiedArkretRuntimeScope,
-    build_arkret_runtime_enrollment,
-    default_agent_runtime_scope, delete_verified_runtime_scope, derive_arkret_device_id,
-    duplicate_requested_scope_actions, load_arkret_channel_configs, load_verified_runtime_scope,
-    missing_required_scope_actions, missing_required_service_operations,
-    resolve_arkret_outbound_account_for_binding, resolve_arkret_outbound_account_for_config,
-    save_verified_runtime_scope, unknown_requested_scope_actions,
+    build_arkret_runtime_enrollment, default_agent_runtime_scope, delete_verified_runtime_scope,
+    load_arkret_channel_configs, load_verified_runtime_scope, missing_required_scope_actions,
+    missing_required_service_operations, resolve_arkret_outbound_account_for_binding,
+    save_verified_runtime_scope,
 };
 pub use crypto_state::{
     ArkretBootstrapRecord, ArkretContentEncryptionFloor, ArkretCryptoStateFile,
     ArkretCryptoStorageFailure, ArkretDecryptDetailedOutcome, ArkretDecryptOutcome,
     ArkretEncryptOutcome, ArkretKeyBackupState, ArkretMlsIdentityStateRecord,
     ArkretMlsRosterMaterial, ArkretMlsWelcomeConsumeBinding, ArkretRealmCryptoPolicy,
-    FileArkretCryptoStore, account_scope_id, applet_scope_id,
-    extract_encrypted_metadata_payload_from_message_content,
-    extract_encrypted_payload_from_message_content, message_content_has_encrypted_carrier,
-    mls_key_package_record_from_claim,
+    FileArkretCryptoStore,
 };
-pub use grant::{ArkretGrant, load_and_verify_grant};
 pub use inbound_adapter::{
-    ArkretInboundEvent, ArkretInboundEventOutcome, ArkretInboundParseResult,
-    ArkretInboundSkipReason, ArkretInboundSkippedEvent, account_allows_event_read,
-    classify_message_event, extract_message_event, parse_delta_frame_for_account,
-    parse_event_values_for_account, should_dispatch_event, structured_mention_account_ids,
+    ArkretInboundEvent, ArkretInboundParseResult, ArkretInboundSkipReason,
+    ArkretInboundSkippedEvent, account_allows_event_read, parse_event_values_for_account,
+    structured_mention_account_ids,
 };
-pub use mls_leaf_authority::{VerifiedMlsLeafAuthority, verified_welcome_leaf_authority};
 pub use outbound::{
     MessageCreateRequest, build_message_create_event, finalize_outbound_event, sign_outbound_event,
     sign_outbound_event_with_key,
 };
-pub use session::ArkretSession;
 pub use sidecar::{
     SidecarExchangeAdmission, SidecarExchangeContext, SidecarExchangeStore, SidecarReplyRoute,
     SidecarRequestGate, SidecarTerminalAdmission, build_user_facing_response_metadata,

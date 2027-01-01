@@ -1,4 +1,4 @@
-﻿---
+---
 name: model-usage
 description: Track and report LLM model usage statistics, token consumption, and costs.
 version: "1.0.0"

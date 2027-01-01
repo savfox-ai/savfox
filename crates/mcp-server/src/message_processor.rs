@@ -45,11 +45,10 @@ impl MessageProcessor {
     /// Create a new `MessageProcessor`, retaining a handle to the outgoing
     /// `Sender` so handlers can enqueue messages to be written to stdout.
     pub(crate) fn new(
-        outgoing: OutgoingMessageSender,
+        outgoing: Arc<OutgoingMessageSender>,
         savfox_linux_sandbox_exe: Option<PathBuf>,
         config: Arc<Config>,
     ) -> Self {
-        let outgoing = Arc::new(outgoing);
         let auth_manager = AuthManager::shared(
             config.savfox_home.clone(),
             false,

@@ -1,6 +1,4 @@
 [workspace]
-# Old web builds can leave ignored dist/ and target/ directories after the rename.
-exclude = ["crates/gateway-glory"]
 members = [
     "crates/*",
     "crates/utils",
@@ -15,7 +13,7 @@ resolver = "3"
 version = "0.3.1"
 authors = ["Chrislearn Young <chris@sonc.ai>"]
 edition = "2024"
-rust-version = "1.99.0"
+rust-version = "1.100.0"
 description = """
 Multi-surface AI coding agent platform with CLI, TUI, gateway, MCP, and editor integrations.
 """
@@ -28,7 +26,10 @@ keywords = ["openai", "async", "openapi", "ai"]
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-arkret-canonical = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881", default-features = false }
+tao = "=0.38.0"
+wry = "=0.58.2"
+opener = "0.9"
+tar = { version = "0.4", default-features = false }
 savfox = { version = "0.3.1", path = "crates/savfox", default-features = true }
 savfox-app-server-protocol = { version = "0.3.1", path = "crates/app-server-protocol", default-features = true }
 savfox-app-server = { version = "0.3.1", path = "crates/app-server", default-features = true }
@@ -52,8 +53,9 @@ savfox-cli = { version = "0.3.1", path = "crates/savfox-cli", default-features =
 savfox-http-client = { version = "0.3.1", path = "crates/http-client", default-features = true }
 savfox-debug-client = { version = "0.3.1", path = "crates/debug-client", default-features = true }
 savfox-shell-exec-server = { version = "0.3.1", path = "crates/shell-exec-server", default-features = true }
-savfox-gateway-server = { version = "0.3.1", path = "crates/gateway-server", default-features = true }
-savfox-gateway-shared = { version = "0.3.1", path = "crates/gateway-shared", default-features = true }
+savfox-server-manager = { version = "0.3.1", path = "crates/server-manager" }
+savfox-server = { version = "0.3.1", path = "crates/server", default-features = true }
+savfox-server-protocol = { version = "0.3.1", path = "crates/server-protocol", default-features = true }
 savfox-model-catalog = { version = "0.3.1", path = "crates/model-catalog", default-features = true }
 savfox-experimental-api-macros = { version = "0.3.1", path = "crates/experimental-api-macros", default-features = true }
 savfox-keyring-store = { version = "0.3.1", path = "crates/keyring-store", default-features = true }
@@ -69,7 +71,7 @@ savfox-skill-registry = { version = "0.3.1", path = "crates/skill-registry", def
 savfox-browser-automation = { version = "0.3.1", path = "crates/browser-automation", default-features = true }
 savfox-memory = { version = "0.3.1", path = "crates/memory", default-features = true }
 savfox-channel-contract = { version = "0.3.1", path = "crates/channel-contract" }
-savfox-channels = { version = "0.3.1", path = "crates/channels", default-features = true }
+savfox-channels = { version = "0.3.1", path = "crates/channels", default-features = false }
 app_test_support = { package = "savfox-app-server-test-support", version = "0.3.1", path = "crates/app-server/tests/common" }
 core_test_support = { package = "savfox-core-test-support", version = "0.3.1", path = "crates/core/tests/common" }
 exec_server_test_support = { package = "savfox-shell-exec-server-test-support", version = "0.3.1", path = "crates/shell-exec-server/tests/common" }
@@ -92,7 +94,7 @@ async-channel = "2.5.0"
 async-session = "3"
 async-stream = "0.3.6"
 async-trait = "0.1"
-salvo = { version = "=2.0.0-rc.3", default-features = false, features = [
+salvo = { version = "=2.0.0-rc.5", default-features = false, features = [
     "server",
     "server-handle",
     "http1",
@@ -212,16 +214,17 @@ percent-encoding = "2"
 pin-project = "1"
 portable-pty = "0.9.0"
 predicates = "3"
-rama-core = { version = "=0.5.0" }
-rama-dns = "0.5.0"
-rama-http = { version = "=0.5.0" }
+# Keep the proxy stack on a single release. Connectors share Rama types across crates.
+rama-core = { version = "=0.4.0" }
+rama-dns = "=0.4.0"
+rama-http = { version = "=0.4.0" }
 rama-http-backend = { version = "=0.4.0" }
 rama-net = { version = "=0.4.0" }
-rama-socks5 = { version = "=0.5.0" }
-rama-tcp = { version = "=0.5.0" }
+rama-socks5 = { version = "=0.4.0" }
+rama-tcp = { version = "=0.4.0" }
 rama-tls-boring = { version = "=0.4.0" }
-rama-tls = { version = "0.4.0" }
-rama-unix = { version = "=0.5.0" }
+rama-tls = { version = "=0.4.0" }
+rama-unix = { version = "=0.4.0" }
 pretty_assertions = "1.4.1"
 proc-macro-crate = { version = ">= 2, <= 4" }
 proc-macro2 = "1"
@@ -278,7 +281,6 @@ smallvec = "1"
 socket2 = "0.6"
 sqlx = { version = "0.9.0", default-features = false, features = [
     "runtime-tokio",
-    "tls-rustls-ring",
     "sqlite",
 ] }
 starlark = "0.14.3"
@@ -328,6 +330,7 @@ webbrowser = "1.2"
 which = "8"
 winapi = "0.3.9"
 windows = "0.101"
+windows-service = "0.8"
 windows-sys = "0.101"
 winres = "0.1"
 winsplit = "0.1"
@@ -340,30 +343,30 @@ scraper = "0.29.0"
 feishu-sdk = { version = "0.1.2", features = ["websocket"] }
 dingtalk-sdk = { version = "0.1.2", git = "https://github.com/palpo-im/dingtalk-sdk", rev = "14ba4f9d784e1dd2e8830108529a1c968be7f3b7" }
 
-# Optional Arkret v1 integration crates pinned for standalone builds and CI.
-# Local co-development overrides are documented in CONTRIBUTING.md.
-arkret = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881", default-features = false, features = [
+# Use the same local Arkret SDK as Garth and the bridge runtime.
+arkret = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/sdk", default-features = false, features = [
     "client",
     "tls-rustls",
     "mls",
     "signer",
 ] }
-arkret-schema = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881", default-features = false }
-arkret-crypto = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881", default-features = false }
-arkret-models-collaboration = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881", default-features = false }
-arkret-models-kernel = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881", default-features = false }
-arkret-models-crypto = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881", default-features = false }
-arkret-signatures = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881", default-features = false, features = ["collaboration"] }
-arkret-wire = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881", default-features = false }
-garth = { version = "0.3.0", git = "https://github.com/arkret-org/garth.git", rev = "67c3e28f11d7bc923f53774c1046c28eeecef564", default-features = false, features = ["native", "public-mls-history"] }
-arkret-bridge-runtime = { version = "0.3.0", git = "https://github.com/arkret-org/bridges.git", rev = "1a9718be3943e258f5c769187e712ae125feeb19", default-features = false, features = ["edge", "managed-authoring", "web"] }
+arkret-canonical = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/canonical", default-features = false }
+arkret-schema = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/schema", default-features = false }
+arkret-crypto = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/crypto", default-features = false }
+arkret-models-collaboration = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/models-collaboration", default-features = false }
+arkret-models-kernel = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/models-kernel", default-features = false }
+arkret-models-crypto = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/models-crypto", default-features = false }
+arkret-signatures = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/signatures", default-features = false, features = ["collaboration"] }
+arkret-wire = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/wire", default-features = false }
+garth = { version = "0.3.0", path = "../../arkret-org/garth", default-features = false, features = ["native", "public-mls-history"] }
+arkret-bridge-runtime = { version = "0.3.0", path = "../../arkret-org/bridges/crates/runtime", default-features = false, features = ["edge", "managed-authoring", "web"] }
 
-arkret-test-kit = { version = "0.3.0", git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
+arkret-test-kit = { version = "0.3.0", path = "../../arkret-org/arkret-rust-sdk/crates/test-kit" }
 
 # Browser UI: use exact crates.io releases with checksums pinned in Cargo.lock.
-glory = { version = "=0.14.0", default-features = false, features = ["web", "ssr"] }
-kartis = "=0.13.0"
-sapid = { version = "=0.13.1", features = ["code", "json", "dates", "files"] }
+glory = { version = "=0.15.0", default-features = false, features = ["web"] }
+kartis = "=0.15.0"
+sapid = { version = "=0.15.1", features = ["code", "files"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = "0.3"
@@ -428,52 +431,6 @@ broken_intra_doc_links = "warn"
 # Keep Ratatui and the TUI on one input reader with typed OSC color reports.
 [patch.crates-io]
 crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "dba8a0c326f197ff20ad2653cbecd736eb8374d0" }
-
-# The Garth and bridge manifests use sibling SDK paths. Redirect their Git
-# source dependencies to the same SDK revision to keep shared types identical.
-[patch."https://github.com/arkret-org/garth.git"]
-arkret-mls = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-models-kernel = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-test-kit = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-crypto = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-canonical={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-event-draft={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-http-client={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-identifiers={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-identity={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-keystore={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-models-collaboration={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-models-crypto={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-models-discovery={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-models-identity={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-models-applet={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-policy={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-retry={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-schema={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-signatures={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-wire={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-
-[patch."https://github.com/arkret-org/bridges.git"]
-arkret-crypto = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-identity = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-models-kernel = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-keystore = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-http-client = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-test-kit = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-models-crypto = { git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-garth = { git = "https://github.com/arkret-org/garth.git", rev = "67c3e28f11d7bc923f53774c1046c28eeecef564" }
-arkret={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-canonical={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-egress-reqwest={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-event-draft={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-identifiers={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-models-collaboration={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-models-discovery={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-models-applet={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-retry={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-signatures={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
-arkret-wire={ git = "https://github.com/arkret-org/arkret-rust-sdk.git", rev = "2246b1a82455872781553446c2698472880e7881" }
 
 # ── Build profiles ──────────────────────────────────────────────────────────
 

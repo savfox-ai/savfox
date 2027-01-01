@@ -2,7 +2,7 @@
 
 ## 前置要求
 
-- **Rust 1.99.0+**（从源码构建时需要；仓库通过 `rust-toolchain.toml` 选择 1.99.0）
+- **Rust 1.100.0+**（从源码构建时需要；仓库通过 `rust-toolchain.toml` 选择 1.100.0）
 - 支持的 LLM 提供商账号（OpenAI，或本地提供商如 Ollama / LM Studio）
 - Git（用于会话 diff 和补丁应用）
 
@@ -10,19 +10,18 @@
 
 ### 从源码构建
 
-```bash
-git clone https://github.com/savfox-ai/savfox.git
-cd savfox
-cargo install --path crates/savfox-cli
-```
+从空目录开始，用 Bash 和 Git 准备[相邻源码仓库](../../CONTRIBUTING.md#setup)。脚本不会覆盖已有检出。
 
-Cargo 会自行获取固定提交的 Arkret SDK、Garth 和桥接 Git 依赖；
-从源码构建无需检出相邻仓库。Arkret 本地协同开发的覆盖配置见
-[CONTRIBUTING.md](../../CONTRIBUTING.md)。
+```bash
+git clone https://github.com/savfox-ai/savfox.git savfox-ai/savfox
+cd savfox-ai/savfox
+bash scripts/prepare-arkret.sh
+cargo install --locked --path crates/savfox-cli
+```
 
 ### 发布安装器
 
-在仓库根目录运行 `bash install.sh` 安装 CLI 和网关。安装后用 `savfox gateway --port 18881` 启动网关。
+在仓库根目录运行 `bash install.sh` 安装 CLI 和网关。安装后用 `savfox server --port 18881` 启动网关。
 
 可用 `SAVFOX_DIR` 指定安装目录。安装器会按 Bash、Zsh 或 Fish 的语法将路径写入启动文件，并打印同一条命令，方便在当前 shell 中立即启用。
 

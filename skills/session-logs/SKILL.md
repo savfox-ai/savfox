@@ -1,4 +1,4 @@
-﻿---
+---
 name: session-logs
 description: Export, search, and analyze conversation session logs.
 version: "1.0.0"

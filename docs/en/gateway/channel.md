@@ -48,8 +48,6 @@ pub trait ChatChannel: Send + Sync {
 | WhatsApp | HTTPS (Business API) | Access Token |
 | Signal | HTTPS (signal-cli-rest) | Phone Number |
 | MS Teams | HTTPS (Bot Framework) | App ID + Secret |
-| Nostr | WebSocket (Relay) | Private Key |
-| Twitch | IRC (TMI) | OAuth Token |
 | Webhook | HTTPS | HMAC Secret |
 
 ## Message Flow
@@ -81,10 +79,10 @@ bot_token = "${DISCORD_BOT_TOKEN}"
 
 ## Adding a New Channel
 
-1. Create `crates/gateway-server/src/Channels/<name>.rs`
+1. Create `crates/server/src/Channels/<name>.rs`
 2. Implement `ChatChannel` trait
-3. Add config struct to `crates/gateway-server/src/config.rs`
-4. Register in `crates/gateway-server/src/Channels/mod.rs`
+3. Add config struct to `crates/server/src/config.rs`
+4. Register in `crates/server/src/Channels/mod.rs`
 5. Add to Channel runtime initialization in `runtime.rs`
 
 ## See Also

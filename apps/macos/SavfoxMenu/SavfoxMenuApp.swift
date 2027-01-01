@@ -27,10 +27,16 @@ struct SavfoxMenuApp: App {
                 TextField("Gateway web address", text: $draft)
                     .onAppear { draft = address }
                 if let url = GatewayWebURL.parse(draft) {
-                    Button("Save") { address = url.absoluteString }
-                        .disabled(address == url.absoluteString)
+                    Button("Save") {
+                        address = url.absoluteString
+                        draft = address
+                    }
+                    .disabled(address == draft)
+                    if address == draft {
+                        Text("Saved").foregroundStyle(.secondary)
+                    }
                 } else {
-                    Text("Enter an HTTP or HTTPS address without credentials, query or fragment.")
+                    Text("Use HTTP or HTTPS without credentials, query or fragment. Encode spaces as %20.")
                         .foregroundStyle(.secondary)
                 }
             }

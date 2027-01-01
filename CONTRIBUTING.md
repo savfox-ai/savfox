@@ -6,37 +6,44 @@ Thank you for your interest in contributing to Savfox! This document provides gu
 
 ### Prerequisites
 
-- **Rust 1.99.0+** (edition 2024; `rust-toolchain.toml` selects 1.99.0)
+- **Rust 1.100.0+** (edition 2024; `rust-toolchain.toml` selects 1.100.0)
 - **Git**
 - **Cargo** (comes with Rust)
 
 ### Setup
 
-```bash
-git clone https://github.com/savfox-ai/savfox.git
-cd savfox
-cargo build
+Cargo reads the SDK, Garth, and bridge runtime directly from local source.
+Place the three checkouts under `../../arkret-org/` relative to the Savfox
+repository root. Local edits take effect on the next build, even before commit.
+
+```text
+arkret-org/
+  arkret-rust-sdk/
+  bridges/
+  garth/
+savfox-ai/
+  savfox/
 ```
 
-Cargo downloads pinned Arkret SDK, Garth, and bridge Git dependencies, so a
-standalone checkout works for contributors, CI, containers, and Dependabot.
-
-Run `node scripts/check-crate-boundaries.cjs` in the pinned checkout. For
-co-development with the sibling workspaces under `../../arkret-org/`, create
-a sibling worktree so Cargo can record path sources in its own lockfile:
+For a fresh build, start in an empty directory. Git and Bash prepare the exact
+revisions listed in `scripts/arkret-sources.txt`. CI and both Docker build stages
+use the same inputs. The script refuses to overwrite a dirty or mismatched
+checkout. Skip the script when intentionally developing against local edits.
 
 ```bash
-git worktree add -b local/arkret ../savfox-arkret HEAD
-cd ../savfox-arkret
-cargo --config .cargo/arkret-local.toml.example tree -p savfox-channels --depth 1
-cargo --config .cargo/arkret-local.toml.example build --locked
-node scripts/check-crate-boundaries.cjs --local-arkret
+git clone https://github.com/savfox-ai/savfox.git savfox-ai/savfox
+cd savfox-ai/savfox
+bash scripts/prepare-arkret.sh
+cargo build --locked
+node scripts/check-crate-boundaries.cjs
 ```
 
-Keep the local SDK, Garth, and bridge lockfile changes out of commits. When
-switching back to the pinned checkout, inspect `git diff -- Cargo.lock` and
-run the boundary check without flags. If Cargo rejects the lockfile, check
-which worktree and overrides you are using before regenerating anything.
+If a local dependency changes its manifest, review `git diff -- Cargo.lock`
+after building. The boundary check uses `--locked`.
+
+Release preparation requires Python 3.11 or later with tomllib. The release script
+checks versioned interpreters on PATH. Set `PYTHON` to choose a specific one. Only workspace path
+dependencies are bumped. Pinned sibling packages keep their own versions.
 
 ### Install Git Hooks
 
@@ -56,7 +63,7 @@ cargo build
 cargo build --release
 
 # Build specific crate
-cargo build -p savfox-gateway-server
+cargo build -p savfox-server
 
 # Build the Glory + Sapid web UI (requires wasm-bindgen-cli)
 pwsh -NoProfile -File scripts/build-web.ps1 -Release
@@ -142,9 +149,11 @@ crates/
 ├── savfox-cli/             # Main binary (CLI dispatcher)
 ├── core/                   # Agent engine, config, tools, memory
 ├── llm-client/             # Multi-provider LLM HTTP client (OpenAI / Anthropic / Responses)
-├── gateway-server/         # HTTP/WebSocket gateway + REST API + Web UI host
-├── gateway-shared/         # Wire types shared between gateway-server and the web UI
-├── gateway-web/         # Glory-based web UI
+├── server/                 # HTTP/WebSocket API and embedded UI host
+├── server-protocol/        # HTTP and WS-RPC contracts shared by Server, UI and CLI
+├── server-manager/         # Process supervision and OS services
+├── ui/                     # Glory/Sapid interface for browsers and Desktop
+├── desktop/                # Native shell, offline controls and updater
 ├── app-server/             # JSON-RPC daemon used by TUI / IDE plugins
 ├── app-server-protocol/    # JSON-RPC v1 wire protocol for the app-server
 ├── protocol/               # Agent ↔ engine protocol (events, sandbox policies)
@@ -167,7 +176,7 @@ Run `ls crates/` for the current full list (48 crates as of this writing).
 |------|-------|-------------|
 | CLI | `savfox-cli` | Command-line interface and dispatch |
 | Core engine | `core` | Agent loop, tools, config, memory |
-| Gateway | `gateway-server` | WebSocket / REST server, channels, web UI host |
+| Gateway | `server` | WebSocket / REST server, channels, web UI host |
 | API client | `llm-client` | LLM provider integrations (OpenAI, Anthropic, Responses) |
 | Channels | `channels` | Slack / Discord / Telegram / Matrix / etc. adapters |
 | Sandbox | `linux-sandbox`, `windows-sandbox`, `exec-policy` | Per-platform sandboxes + the policy DSL |
@@ -177,9 +186,9 @@ Run `ls crates/` for the current full list (48 crates as of this writing).
 The minimal recipe (see [`docs/en/channels/adapter-contract.md`](docs/en/channels/adapter-contract.md) for the full trait surface):
 
 1. Create `crates/channels/src/<platform>/{client.rs,parse.rs,config.rs,mod.rs}` following the existing modules.
-2. Add the platform to `ChannelsConfig` in `crates/gateway-server/src/config/config.rs`.
-3. Wire the webhook route in `crates/gateway-server/src/server.rs::build_router`.
-4. Mirror the config struct in `crates/gateway-shared/src/channels.rs` so the web UI can render the settings page.
+2. Add the platform to `ChannelsConfig` in `crates/server/src/config/config.rs`.
+3. Wire the webhook route in `crates/server/src/server.rs::build_router`.
+4. Mirror the config struct in `crates/server-protocol/src/channels.rs` so the web UI can render the settings page.
 5. Add inbound + outbound parser tests; constant-time HMAC verify (see `crates/channels/src/http.rs::verify_webhook_hmac` for the pattern).
 
 ### Adding a new LLM provider
@@ -194,7 +203,8 @@ The minimal recipe (see [`docs/en/providers/custom.md`](docs/en/providers/custom
 ## Preparing a release
 
 From a clean working tree, run `scripts/release.sh patch` (or `minor` / `major`).
-Python 3.11+ is required for TOML parsing. Preparation updates the workspace
+The script prepares missing sibling repositories and rejects dirty or mismatched
+revisions before editing Cargo files. Preparation updates the workspace
 version, internal path dependency requirements and Cargo.lock together, then
 runs `cargo check --locked --workspace --all-targets` before creating a commit
 and tag. A failed version/lock resolution restores the original manifest and

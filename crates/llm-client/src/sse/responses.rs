@@ -795,10 +795,12 @@ fn retry_after_header(headers: Option<&Value>) -> Option<Duration> {
         .as_object()?
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case("retry-after"))?;
-    value
-        .as_u64()
-        .or_else(|| value.as_str()?.trim().parse().ok())
-        .map(Duration::from_secs)
+    if let Some(seconds) = value.as_u64() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let mut headers = http::HeaderMap::new();
+    headers.insert(http::header::RETRY_AFTER, value.as_str()?.parse().ok()?);
+    savfox_http_client::retry_after(&headers)
 }
 
 fn try_parse_retry_after(err: &Error) -> Option<Duration> {
@@ -1551,6 +1553,19 @@ mod tests {
                 (case.expect_first)(&out[0]),
                 "first event mismatch in case {}",
                 case.name
+            );
+        }
+    }
+
+    #[test]
+    fn retry_after_header_accepts_http_dates_and_numeric_seconds() {
+        let past = json!({"rEtRy-aFtEr": "Wed, 21 Oct 2015 07:28:00 GMT"});
+        assert_eq!(retry_after_header(Some(&past)), Some(Duration::ZERO));
+        for value in [json!(12), json!("12")] {
+            let headers = json!({"Retry-After":value});
+            assert_eq!(
+                retry_after_header(Some(&headers)),
+                Some(Duration::from_secs(12))
             );
         }
     }

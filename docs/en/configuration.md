@@ -35,6 +35,10 @@ Startup auto-detect order is:
 
 If multiple files exist, the highest-priority file above is used.
 
+## MCP tool output
+
+Set `features.mcp_mixed_output = true` to send structured JSON followed by additional content from the same MCP result. Savfox skips duplicate plain JSON fallback text on success and omits accompanying image blocks for text-only models. This option is off by default. Additional content uses context space.
+
 ## YAML Format
 
 Savfox accepts native YAML config files with the same schema as TOML:
@@ -69,18 +73,18 @@ Examples:
 
 ```toml
 model = "${SAVFOX_MODEL:-gpt-4o}"
-gateway_token = "${SAVFOX_GATEWAY_TOKEN:?SAVFOX_GATEWAY_TOKEN is required}"
+gateway_token = "${SAVFOX_SERVER_TOKEN:?SAVFOX_SERVER_TOKEN is required}"
 ```
 
 ```yaml
 model: ${SAVFOX_MODEL:-gpt-4o}
-gateway_token: ${SAVFOX_GATEWAY_TOKEN:?SAVFOX_GATEWAY_TOKEN is required}
+gateway_token: ${SAVFOX_SERVER_TOKEN:?SAVFOX_SERVER_TOKEN is required}
 ```
 
 Supported variables:
 
 - Any environment variable available to the running Savfox process is supported.
-- Common examples in config files: `SAVFOX_MODEL`, `SAVFOX_GATEWAY_TOKEN`, `SAVFOX_HOME`, `PATH`, `HOME`/`USERPROFILE`.
+- Common examples in config files: `SAVFOX_MODEL`, `SAVFOX_SERVER_TOKEN`, `SAVFOX_HOME`, `PATH`, `HOME`/`USERPROFILE`.
 
 ## Config Sections
 
@@ -108,7 +112,7 @@ model = "gpt-4o"
 
 Subagent tools can send input, interrupt, wait for, and close children spawned in the same root session. A child from another root appears unavailable.
 
-Set `agents.max_reported_tokens` to limit new subagent work in a live parent session. For example, a limit of `50000` stops new spawns and model requests from existing children once their providers have reported 50,000 total tokens across those children. The parent can continue and completed results remain available. Zero disables spawning; the default is unlimited.
+Set `agents.max_reported_tokens` to limit new subagent work in a live parent session. For example, a limit of `50000` stops new spawns, model requests and queued tool launches from existing children once their providers have reported 50,000 total tokens across those children. Running tools can finish. Children can still wait for results and close agents. The parent can continue and completed results remain available. Zero disables spawning; the default is unlimited.
 
 Requests already in flight can exceed the threshold. Only completed responses with provider-reported usage count. Estimates, missing usage and parent requests are excluded. Starting or resuming a parent session starts a fresh counter.
 
@@ -122,7 +126,7 @@ mode = "workspace-write"   # "read-only", "workspace-write", "full-access"
 ### Gateway Server
 
 ```toml
-[gateway]
+[server]
 port = 18881
 host = "127.0.0.1"
 token = "my-secret-token"  # omit for auto-generated
@@ -131,15 +135,15 @@ token = "my-secret-token"  # omit for auto-generated
 ### Chat Bridges
 
 ```toml
-[gateway.bridges.discord]
+[server.bridges.discord]
 enabled = true
 bot_token = "..."
 
-[gateway.bridges.telegram]
+[server.bridges.telegram]
 enabled = true
 bot_token = "..."
 
-[gateway.bridges.slack]
+[server.bridges.slack]
 enabled = true
 bot_token = "..."
 signing_secret = "..."
@@ -177,6 +181,10 @@ enabled = true
 # Git-related settings
 ```
 
+## Discovery time limits
+
+Project instructions have a shared ten-second deadline. A timeout stops session setup and reports the working directory. Optional skill discovery allows up to sixty seconds per root including queueing. A timed-out root is skipped for this lookup. Savfox retries incomplete lookups and disables skill loading when it cannot determine the policy in time.
+
 ## CLI Overrides
 
 Override any config value from the command line with `-c`:
@@ -184,7 +192,7 @@ Override any config value from the command line with `-c`:
 ```bash
 savfox -c model.model=gpt-4o exec "Hello"
 savfox -c sandbox.mode=read-only exec "Read this file"
-savfox -c gateway.port=9090 gateway
+savfox -c server.port=9090 server
 ```
 
 Multiple overrides can be stacked:
@@ -230,6 +238,10 @@ Configuration is resolved in this order (later overrides earlier):
 3. **Workspace config** — Project-level `.savfox/config.toml`
 5. **CLI overrides** — `-c key=value` flags
 6. **Cloud requirements** — Enterprise/managed settings (if applicable)
+
+## WebSocket recovery
+
+After a WebSocket failure, the current sampling request stays on HTTP. After five minutes or the server’s longer Retry-After delay, one subsequent request can probe WebSocket availability. HTTP 426 disables probes for the session.
 
 ## JSON Schema
 

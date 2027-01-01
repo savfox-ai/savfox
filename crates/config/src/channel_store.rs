@@ -115,7 +115,7 @@ pub enum AccessPolicyMode {
     Disabled,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChannelAccessPolicy {
     #[serde(default)]
     pub mode: AccessPolicyMode,
@@ -145,7 +145,7 @@ impl ChannelAccessPolicy {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChannelConfig {
     pub id: String,
     #[serde(default)]
@@ -167,7 +167,7 @@ pub struct ChannelConfig {
     pub updated_at: Option<i64>,
 }
 
-fn channels_dir(savfox_home: &PathBuf) -> PathBuf {
+fn channels_dir(savfox_home: &Path) -> PathBuf {
     savfox_home.join(CHANNELS_SUBDIR)
 }
 
@@ -194,7 +194,7 @@ fn resolve_slug(name: &str) -> String {
 }
 
 /// Canonical file key. A platform alone never identifies an instance.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelInstanceId(String);
 
 impl ChannelInstanceId {
@@ -209,6 +209,7 @@ impl ChannelInstanceId {
         Ok(Self(id))
     }
 
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -245,7 +246,7 @@ fn parse_channel_config(content: &str, path: &Path) -> std::io::Result<ChannelCo
     Ok(config)
 }
 
-pub async fn ensure_channels_dir(savfox_home: &PathBuf) -> std::io::Result<()> {
+pub async fn ensure_channels_dir(savfox_home: &Path) -> std::io::Result<()> {
     let dir = channels_dir(savfox_home);
     if !dir.exists() {
         tokio::fs::create_dir_all(&dir).await?;
@@ -318,50 +319,93 @@ pub async fn load_instance(
     }
 }
 
+// Lock a stable sibling because atomic replacement changes the JSON file's inode.
+// The lock, read, edit and commit live in one blocking task. Cancelling an async
+// caller cannot release the lock before a dispatched rename has completed.
+async fn edit_instance<T: Send + 'static>(
+    home: &Path,
+    id: ChannelInstanceId,
+    edit: impl FnOnce(&Path, Option<ChannelConfig>) -> std::io::Result<T> + Send + 'static,
+) -> std::io::Result<T> {
+    ensure_channels_dir(home).await?;
+    let path = id.path(home);
+    tokio::task::spawn_blocking(move || {
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path.with_extension("lock"))?;
+        lock.lock()?;
+        let previous = match std::fs::read_to_string(&path) {
+            Ok(content) => Some(parse_channel_config(&content, &path)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        edit(&path, previous)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+/// Replace a complete instance. Use `merge_channel_config` for partial changes.
 pub async fn save_channel_config(
     savfox_home: &PathBuf,
     config: &ChannelConfig,
 ) -> std::io::Result<()> {
     let id = ChannelInstanceId::parse(&config.id)?;
     id.check_kind(&config.kind)?;
-    if let Some(previous) = load_instance(savfox_home, &id).await?
-        && !previous.kind.eq_ignore_ascii_case(&config.kind)
-    {
+    let mut config = config.clone();
+    config.id = id.as_str().to_owned();
+    edit_instance(savfox_home, id, move |path, previous| {
+        check_previous_kind(previous.as_ref(), &config.kind)?;
+        config.kind.make_ascii_lowercase();
+        config.name = resolve_name(&config.name);
+        config.slug = resolve_slug(&config.name);
+        write_config(path, &config)
+    })
+    .await
+}
+
+fn check_previous_kind(previous: Option<&ChannelConfig>, kind: &str) -> std::io::Result<()> {
+    if previous.is_some_and(|old| !old.kind.eq_ignore_ascii_case(kind)) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "cannot change channel kind",
         ));
     }
-    ensure_channels_dir(savfox_home).await?;
-    let target_path = id.path(savfox_home);
-    let mut normalized = config.clone();
-    normalized.id = id.0;
-    normalized.kind.make_ascii_lowercase();
-    normalized.name = resolve_name(&config.name);
-    normalized.slug = resolve_slug(&normalized.name);
-    let content = serde_json::to_string_pretty(&normalized)
+    Ok(())
+}
+
+fn write_config(target_path: &Path, config: &ChannelConfig) -> std::io::Result<()> {
+    let content = serde_json::to_vec_pretty(config)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
     // Channel configs hold credentials (bot_token / access_token / app_secret /
     // password). Write atomically with owner-only (0600) permissions so they are
     // not world-readable like a plain `fs::write` (default umask) would leave them.
-    savfox_utils::fs::write_atomically_async(&target_path, content.into_bytes(), Some(0o600))
-        .await?;
+    savfox_utils::fs::write_atomically(target_path, &content, Some(0o600))?;
 
     info!("Saved channel config: {}", target_path.display());
     Ok(())
 }
 
 pub async fn delete_channel_config(home: &Path, id: &ChannelInstanceId) -> std::io::Result<bool> {
-    if load_instance(home, id).await?.is_none() {
+    if !home.join(CHANNELS_SUBDIR).try_exists()? {
         return Ok(false);
     }
-    let path = id.path(home);
-    tokio::fs::remove_file(&path).await?;
-    info!("Deleted channel config: {}", path.display());
-    Ok(true)
+    edit_instance(home, id.clone(), |path, previous| {
+        if previous.is_none() {
+            return Ok(false);
+        }
+        std::fs::remove_file(path)?;
+        info!("Deleted channel config: {}", path.display());
+        Ok(true)
+    })
+    .await
 }
 
+/// A non-binding preview. Persist the original patch with `merge_channel_config`.
 pub async fn preview_merged_channel_config(
     savfox_home: &PathBuf,
     channel_kind: &str,
@@ -372,6 +416,17 @@ pub async fn preview_merged_channel_config(
     let id = ChannelInstanceId::parse(patch.get("id").and_then(Value::as_str).unwrap_or_default())?;
     id.check_kind(&kind)?;
     let existing = load_instance(savfox_home, &id).await?;
+    merge_config(existing, id, kind, channel_name, patch)
+}
+
+fn merge_config(
+    existing: Option<ChannelConfig>,
+    id: ChannelInstanceId,
+    kind: String,
+    channel_name: &str,
+    patch: &Value,
+) -> std::io::Result<ChannelConfig> {
+    check_previous_kind(existing.as_ref(), &kind)?;
     let now = arkret_canonical::Timestamp::now().as_second();
 
     let initial_name = resolve_name(channel_name);
@@ -492,10 +547,54 @@ pub async fn merge_channel_config(
     channel_name: &str,
     patch: &Value,
 ) -> std::io::Result<ChannelConfig> {
-    let config =
-        preview_merged_channel_config(savfox_home, channel_kind, channel_name, patch).await?;
-    save_channel_config(savfox_home, &config).await?;
-    Ok(config)
+    merge_channel_config_checked(savfox_home, channel_kind, channel_name, patch, |_| true).await
+}
+
+/// Commit a patch prepared from a particular snapshot. Recheck all fields
+/// under the write lock because updated_at has only second precision.
+/// A missing snapshot means creation must fail if another writer won.
+pub async fn merge_channel_config_if_unchanged(
+    savfox_home: &Path,
+    channel_kind: &str,
+    channel_name: &str,
+    patch: &Value,
+    snapshot: Option<&ChannelConfig>,
+) -> std::io::Result<ChannelConfig> {
+    let expected = snapshot.cloned();
+    merge_channel_config_checked(
+        savfox_home,
+        channel_kind,
+        channel_name,
+        patch,
+        move |current| current == expected.as_ref(),
+    )
+    .await
+}
+
+async fn merge_channel_config_checked(
+    savfox_home: &Path,
+    channel_kind: &str,
+    channel_name: &str,
+    patch: &Value,
+    matches_snapshot: impl FnOnce(Option<&ChannelConfig>) -> bool + Send + 'static,
+) -> std::io::Result<ChannelConfig> {
+    let kind = channel_kind.to_ascii_lowercase();
+    let id = ChannelInstanceId::parse(patch.get("id").and_then(Value::as_str).unwrap_or_default())?;
+    id.check_kind(&kind)?;
+    let patch = patch.clone();
+    let channel_name = channel_name.to_owned();
+    edit_instance(savfox_home, id.clone(), move |path, previous| {
+        if !matches_snapshot(previous.as_ref()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "channel changed while preparing the update. Reload the channel and retry",
+            ));
+        }
+        let config = merge_config(previous, id, kind, &channel_name, &patch)?;
+        write_config(path, &config)?;
+        Ok(config)
+    })
+    .await
 }
 
 #[must_use]
@@ -527,6 +626,70 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    #[tokio::test]
+    async fn snapshot_save_cannot_restore_a_rotated_secret_or_recreate_a_deleted_channel() {
+        let home = std::env::temp_dir().join(format!("savfox-snapshot-{}", uuid::Uuid::new_v4()));
+        let patch = json!({"id":"matrix-a","token":"old"});
+        let initial = merge_channel_config_if_unchanged(&home, "matrix", "Original", &patch, None)
+            .await
+            .unwrap();
+        let mut rotated = initial.clone();
+        rotated.config["token"] = json!("new");
+        save_channel_config(&home, &rotated).await.unwrap();
+
+        for expected in [None, Some(&initial)] {
+            let err =
+                merge_channel_config_if_unchanged(&home, "matrix", "Original", &patch, expected)
+                    .await
+                    .unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        }
+        let current = get_channel_config(&home, "matrix-a")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.config["token"], "new");
+        let change = json!({"id":"matrix-a", "enabled":false});
+        let updated =
+            merge_channel_config_if_unchanged(&home, "matrix", "Original", &change, Some(&current))
+                .await
+                .unwrap();
+        assert!(!updated.enabled);
+        let id = ChannelInstanceId::parse("matrix-a").unwrap();
+        assert!(delete_channel_config(&home, &id).await.unwrap());
+        let err =
+            merge_channel_config_if_unchanged(&home, "matrix", "Original", &patch, Some(&updated))
+                .await
+                .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        assert!(load_instance(&home, &id).await.unwrap().is_none());
+        tokio::fs::remove_dir_all(home).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_changes_keep_disjoint_fields() {
+        let home = std::env::temp_dir().join(format!("savfox-merge-{}", uuid::Uuid::new_v4()));
+        let mut tasks = tokio::task::JoinSet::new();
+        for i in 0..16 {
+            let home = home.clone();
+            tasks.spawn(async move {
+                let patch = json!({"id":"matrix-a", format!("field{i}"): i});
+                merge_channel_config(&home, "matrix", "Original", &patch).await
+            });
+        }
+        while let Some(done) = tasks.join_next().await {
+            done.unwrap().unwrap();
+        }
+        let config = get_channel_config(&home, "matrix-a")
+            .await
+            .unwrap()
+            .unwrap();
+        for i in 0..16 {
+            assert_eq!(config.config[format!("field{i}")], i);
+        }
+        tokio::fs::remove_dir_all(home).await.unwrap();
     }
 
     #[tokio::test]

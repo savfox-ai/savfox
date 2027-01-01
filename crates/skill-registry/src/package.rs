@@ -120,10 +120,17 @@ impl SkillManifest {
     pub fn to_skill_md(&self) -> String {
         let mut md = String::new();
         md.push_str("---\n");
-        md.push_str(&format!("name: {}\n", self.name));
-        md.push_str(&format!("description: {}\n", self.description));
+        // JSON strings are valid YAML scalars and preserve colons, newlines and quotes.
+        md.push_str(&format!("name: {}\n", serde_json::json!(self.name)));
+        md.push_str(&format!(
+            "description: {}\n",
+            serde_json::json!(self.description)
+        ));
         if let Some(ref short) = self.short_description {
-            md.push_str(&format!("short-description: {short}\n"));
+            md.push_str(&format!(
+                "short-description: {}\n",
+                serde_json::json!(short)
+            ));
         }
         md.push_str("---\n\n");
         if let Some(ref readme) = self.readme {

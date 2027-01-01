@@ -32,7 +32,7 @@ channels and chats.
 ## Step 3: Configure the gateway
 
 ```toml
-[gateway.bridges.msteams]
+[server.bridges.msteams]
 enabled = true
 app_id = "YOUR_APPLICATION_CLIENT_ID"
 app_password = "YOUR_CLIENT_SECRET_VALUE"

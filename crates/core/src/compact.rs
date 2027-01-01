@@ -5,6 +5,7 @@ use savfox_protocol::items::{ContextCompactionItem, TurnItem};
 use savfox_protocol::models::{ContentItem, ResponseInputItem, ResponseItem};
 use savfox_protocol::protocol::RolloutItem;
 use savfox_protocol::user_input::UserInput;
+use tokio_util::sync::CancellationToken;
 use tracing::error;
 
 use crate::client_common::ResponseEvent;
@@ -14,7 +15,7 @@ use crate::protocol::{CompactedItem, EventMsg, TurnStartedEvent, WarningEvent};
 use crate::savfox::{Session, TurnContext, get_last_assistant_message_from_turn};
 use crate::session_prefix::TURN_ABORTED_OPEN_TAG;
 use crate::truncate::{TruncationPolicy, approx_token_count, truncate_text};
-use crate::util::backoff;
+use crate::util::stream_retry_delay;
 use crate::{ModelProviderInfo, Prompt};
 
 pub const SUMMARIZATION_PROMPT: &str = include_str!("../templates/compact/prompt.md");
@@ -31,6 +32,7 @@ pub(crate) fn should_use_remote_compact_task(
 pub(crate) async fn run_inline_auto_compact_task(
     sess: Arc<Session>,
     turn_context: Arc<TurnContext>,
+    cancellation_token: &CancellationToken,
 ) {
     let prompt = turn_context.compact_prompt().to_owned();
     let input = vec![UserInput::Text {
@@ -39,26 +41,28 @@ pub(crate) async fn run_inline_auto_compact_task(
         text_elements: Vec::new(),
     }];
 
-    run_compact_task_inner(sess, turn_context, input).await;
+    run_compact_task_inner(sess, turn_context, input, cancellation_token).await;
 }
 
 pub(crate) async fn run_compact_task(
     sess: Arc<Session>,
     turn_context: Arc<TurnContext>,
     input: Vec<UserInput>,
+    cancellation_token: &CancellationToken,
 ) {
     let start_event = EventMsg::TurnStarted(TurnStartedEvent {
         model_context_window: turn_context.client.get_model_context_window(),
         collaboration_mode_kind: turn_context.collaboration_mode.mode,
     });
     sess.send_event(&turn_context, start_event).await;
-    run_compact_task_inner(sess.clone(), turn_context, input).await;
+    run_compact_task_inner(sess, turn_context, input, cancellation_token).await;
 }
 
 async fn run_compact_task_inner(
     sess: Arc<Session>,
     turn_context: Arc<TurnContext>,
     input: Vec<UserInput>,
+    cancellation_token: &CancellationToken,
 ) {
     let compaction_item = TurnItem::ContextCompaction(ContextCompactionItem::new());
     sess.emit_turn_item_started(&turn_context, &compaction_item)
@@ -75,6 +79,7 @@ async fn run_compact_task_inner(
 
     let max_retries = turn_context.client.get_provider().stream_max_retries();
     let mut retries = 0;
+    let mut remaining_wait = savfox_http_client::MAX_RETRY_WAIT;
 
     // TODO: If we need to guarantee the persisted mode always matches the prompt used for this
     // turn, capture it in TurnContext at creation time. Using SessionConfiguration here avoids
@@ -85,6 +90,9 @@ async fn run_compact_task_inner(
     sess.persist_rollout_items(&[rollout_item]).await;
 
     loop {
+        if cancellation_token.is_cancelled() {
+            return;
+        }
         if let Err(err) = sess.services.agent_control.check_model_request() {
             sess.send_event(&turn_context, EventMsg::Error(err.to_error_event(None)))
                 .await;
@@ -126,7 +134,7 @@ async fn run_compact_task_inner(
                     );
                     history.remove_first_item();
                     truncated_count += 1;
-                    retries = 0;
+                    // A shorter prompt must not replenish the transport retry budget.
                     continue;
                 }
                 sess.set_total_tokens_full(turn_context.as_ref()).await;
@@ -135,16 +143,22 @@ async fn run_compact_task_inner(
                 return;
             }
             Err(e) => {
-                if retries < max_retries {
+                if let Some(delay) =
+                    stream_retry_delay(&e, retries, max_retries, &mut remaining_wait)
+                {
                     retries += 1;
-                    let delay = backoff(retries);
                     sess.notify_stream_error(
                         turn_context.as_ref(),
                         format!("Reconnecting... {retries}/{max_retries}"),
                         e,
                     )
                     .await;
-                    tokio::time::sleep(delay).await;
+                    if crate::util::wait_for_stream_retry(delay, cancellation_token)
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
                     continue;
                 } else {
                     let event = EventMsg::Error(e.to_error_event(None));
@@ -323,6 +337,8 @@ async fn drain_to_completed(
         .client
         .new_session(Some(turn_context.cwd.clone()));
     let mut stream = client_session.stream(prompt).await?;
+    // A disconnected attempt must not leave a partial summary in durable history.
+    let mut output = Vec::new();
     loop {
         let maybe_event = stream.next().await;
         let Some(event) = maybe_event else {
@@ -333,8 +349,7 @@ async fn drain_to_completed(
         };
         match event {
             Ok(ResponseEvent::OutputItemDone(item)) => {
-                sess.record_into_history(std::slice::from_ref(&item), turn_context)
-                    .await;
+                output.push(item);
             }
             Ok(ResponseEvent::ServerReasoningIncluded(included)) => {
                 sess.set_server_reasoning_included(included).await;
@@ -343,6 +358,9 @@ async fn drain_to_completed(
                 sess.update_rate_limits(turn_context, snapshot).await;
             }
             Ok(ResponseEvent::Completed { token_usage, .. }) => {
+                if !output.is_empty() {
+                    sess.record_into_history(&output, turn_context).await;
+                }
                 sess.update_token_usage_info(turn_context, token_usage.as_ref())
                     .await;
                 return Ok(());

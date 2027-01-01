@@ -1,4 +1,4 @@
-﻿---
+---
 name: 1password
 description: Securely access 1Password vault items, credentials, and secrets.
 version: "1.0.0"

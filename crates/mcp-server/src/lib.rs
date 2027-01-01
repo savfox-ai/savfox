@@ -6,6 +6,7 @@
 
 use std::io::{ErrorKind, Result as IoResult};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use rmcp::model::{ClientNotification, ClientRequest, JsonRpcMessage};
 use savfox_common::service_runtime::{
@@ -40,7 +41,7 @@ pub async fn run_main(savfox_linux_sandbox_exe: Option<PathBuf>) -> IoResult<()>
 
     // Set up channels.
     let (incoming_tx, mut incoming_rx) = mpsc::channel::<IncomingMessage>(DEFAULT_CHANNEL_CAPACITY);
-    let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<OutgoingMessage>();
+    let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<OutgoingMessage>(DEFAULT_CHANNEL_CAPACITY);
 
     // Task: read from stdin, push to `incoming_tx`.
     let stdin_reader_handle =
@@ -55,12 +56,14 @@ pub async fn run_main(savfox_linux_sandbox_exe: Option<PathBuf>) -> IoResult<()>
             })?;
 
     // Task: process incoming messages.
+    let outgoing_message_sender = Arc::new(OutgoingMessageSender::new(outgoing_tx));
+    // The writer must not keep its own input channel open.
+    let pending = Arc::downgrade(&outgoing_message_sender);
     let processor_handle = tokio::spawn({
-        let outgoing_message_sender = OutgoingMessageSender::new(outgoing_tx);
         let mut processor = MessageProcessor::new(
             outgoing_message_sender,
             savfox_linux_sandbox_exe,
-            std::sync::Arc::new(config),
+            Arc::new(config),
         );
         async move {
             while let Some(msg) = incoming_rx.recv().await {
@@ -80,6 +83,9 @@ pub async fn run_main(savfox_linux_sandbox_exe: Option<PathBuf>) -> IoResult<()>
     let stdout_writer_handle = tokio::spawn(async move {
         let mut stdout = io::stdout();
         while let Some(outgoing_message) = outgoing_rx.recv().await {
+            if !outgoing_message.is_live(&pending) {
+                continue;
+            }
             let msg: OutgoingJsonRpcMessage = outgoing_message.into();
             match serde_json::to_string(&msg) {
                 Ok(json) => {

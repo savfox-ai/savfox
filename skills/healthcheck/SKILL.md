@@ -1,4 +1,4 @@
-﻿---
+---
 name: healthcheck
 description: "Check the health and availability of HTTP endpoints and services"
 version: "1.0.0"

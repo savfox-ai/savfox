@@ -1,4 +1,4 @@
-﻿---
+---
 name: things
 description: Manage tasks in Things 3 (macOS) using AppleScript and URL schemes.
 version: "1.0.0"

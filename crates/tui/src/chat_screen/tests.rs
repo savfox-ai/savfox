@@ -2337,6 +2337,22 @@ async fn unified_exec_wait_before_streamed_agent_message_snapshot() {
     assert_snapshot!("unified_exec_wait_before_streamed_agent_message", combined);
 }
 
+#[test]
+fn unified_exec_output_preserves_utf8_crlf_and_partial_lines_at_every_split() {
+    let bytes = "discard\n中文\r\ne\u{301}\n\n末尾".as_bytes();
+    for split in 0..=bytes.len() {
+        let mut output = super::RecentOutput::default();
+        output.push(&bytes[..split]);
+        assert!(!output.preview().join("").contains('\u{fffd}'));
+        output.push(&bytes[split..]);
+        assert_eq!(output.preview(), ["中文", "e\u{301}", "末尾"]);
+    }
+    let mut output = super::RecentOutput::default();
+    output.push("文".repeat(8192).as_bytes());
+    assert!(output.partial.len() <= super::RecentOutput::MAX_LINE_BYTES);
+    assert!(std::str::from_utf8(&output.partial).is_ok());
+}
+
 #[tokio::test]
 async fn unified_exec_wait_status_header_updates_on_late_command_display() {
     let (mut chat, _rx, _op_rx) = make_chat_screen_manual(None).await;
@@ -2345,7 +2361,7 @@ async fn unified_exec_wait_status_header_updates_on_late_command_display() {
         key: "proc-1".to_owned(),
         call_id: "call-1".to_owned(),
         command_display: "sleep 5".to_owned(),
-        recent_chunks: Vec::new(),
+        output: Default::default(),
     });
 
     chat.on_terminal_interaction(TerminalInteractionEvent {

@@ -14,12 +14,12 @@ echo ""
 
 # Use cargo-watch for auto-reload if available
 if command -v cargo-watch &>/dev/null; then
-    cargo watch -x "run --bin savfox -- gateway --port $PORT --token $TOKEN"
+    cargo watch -x "run --bin savfox -- server --port $PORT --token $TOKEN"
 elif command -v watchexec &>/dev/null; then
-    watchexec -r -w crates/ -- cargo run --bin savfox -- gateway --port "$PORT" --token "$TOKEN"
+    watchexec -r -w crates/ -- cargo run --bin savfox -- server --port "$PORT" --token "$TOKEN"
 else
     echo "Note: Install cargo-watch or watchexec for auto-reload"
     echo "  cargo install cargo-watch"
     echo ""
-    cargo run --bin savfox -- gateway --port "$PORT" --token "$TOKEN"
+    cargo run --bin savfox -- server --port "$PORT" --token "$TOKEN"
 fi

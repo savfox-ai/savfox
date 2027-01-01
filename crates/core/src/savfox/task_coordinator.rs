@@ -81,10 +81,10 @@ pub(super) async fn submission_loop(
                     .await;
             }
             Op::ExecApproval { id, decision } => {
-                handlers::exec_approval(&sess, id, decision).await;
+                handlers::resolve_approval(&sess, id, decision, false).await;
             }
             Op::PatchApproval { id, decision } => {
-                handlers::patch_approval(&sess, id, decision).await;
+                handlers::resolve_approval(&sess, id, decision, true).await;
             }
             Op::UserInputAnswer { id, response } => {
                 handlers::request_user_input_response(&sess, id, response).await;
@@ -440,45 +440,55 @@ pub(super) mod handlers {
 
     /// Propagate a user's exec approval decision to the session.
     /// Also optionally applies an execpolicy amendment.
-    pub async fn exec_approval(sess: &Arc<Session>, id: String, decision: ReviewDecision) {
+    pub async fn resolve_approval(
+        sess: &Arc<Session>,
+        id: String,
+        decision: ReviewDecision,
+        patch: bool,
+    ) {
+        let pending = {
+            let active = sess.active_turn.lock().await;
+            let Some(turn) = active.as_ref() else { return };
+            let mut state = turn.turn_state.lock().await;
+            state.claim_approval(&id, patch)
+        };
+        let Some(pending) = pending else { return };
         if let ReviewDecision::ApprovedExecpolicyAmendment {
             proposed_execpolicy_amendment,
         } = &decision
         {
+            if pending.amendment.as_ref() != Some(proposed_execpolicy_amendment) {
+                let _ = pending.sender.send(ReviewDecision::Denied);
+                return;
+            }
+            let turn_id = &pending.turn_id;
             match sess
                 .persist_execpolicy_amendment(proposed_execpolicy_amendment)
                 .await
             {
                 Ok(()) => {
-                    sess.record_execpolicy_amendment_message(&id, proposed_execpolicy_amendment)
-                        .await;
+                    sess.record_execpolicy_amendment_message(
+                        turn_id,
+                        proposed_execpolicy_amendment,
+                    )
+                    .await;
                 }
                 Err(err) => {
                     let message = format!("Failed to apply execpolicy amendment: {err}");
                     tracing::warn!("{message}");
                     let warning = EventMsg::Warning(WarningEvent { message });
                     sess.send_event_raw(Event {
-                        id: id.clone(),
+                        id: turn_id.clone(),
                         msg: warning,
                     })
                     .await;
                 }
             }
         }
-        match decision {
-            ReviewDecision::Abort => {
-                sess.interrupt_task().await;
-            }
-            other => sess.notify_approval(&id, other).await,
-        }
-    }
-
-    pub async fn patch_approval(sess: &Arc<Session>, id: String, decision: ReviewDecision) {
-        match decision {
-            ReviewDecision::Abort => {
-                sess.interrupt_task().await;
-            }
-            other => sess.notify_approval(&id, other).await,
+        if matches!(decision, ReviewDecision::Abort) {
+            sess.interrupt_turn(&pending.turn_id).await;
+        } else {
+            let _ = pending.sender.send(decision);
         }
     }
 

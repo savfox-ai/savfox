@@ -26,9 +26,9 @@ use crate::unified_exec::head_tail_buffer::HeadTailBuffer;
 use crate::unified_exec::process::{OutputBuffer, OutputHandles, UnifiedExecProcess};
 use crate::unified_exec::{
     ExecCommandRequest, MAX_UNIFIED_EXEC_PROCESSES, MAX_YIELD_TIME_MS, MIN_EMPTY_YIELD_TIME_MS,
-    ProcessEntry, ProcessStore, UnifiedExecContext, UnifiedExecError, UnifiedExecProcessManager,
-    UnifiedExecResponse, WARNING_UNIFIED_EXEC_PROCESSES, WriteStdinRequest, clamp_yield_time,
-    generate_chunk_id, resolve_max_tokens,
+    ProcessEntry, ProcessReservation, ProcessStore, UnifiedExecContext, UnifiedExecError,
+    UnifiedExecProcessManager, UnifiedExecResponse, WARNING_UNIFIED_EXEC_PROCESSES,
+    WriteStdinRequest, clamp_yield_time, generate_chunk_id, resolve_max_tokens,
 };
 
 const UNIFIED_EXEC_ENV: [(&str, &str); 10] = [
@@ -52,6 +52,7 @@ fn apply_unified_exec_env(mut env: HashMap<String, String>) -> HashMap<String, S
 }
 
 struct PreparedProcessHandles {
+    shutdown: CancellationToken,
     writer_tx: mpsc::Sender<Vec<u8>>,
     output_buffer: OutputBuffer,
     output_notify: Arc<Notify>,
@@ -63,17 +64,16 @@ struct PreparedProcessHandles {
 }
 
 impl UnifiedExecProcessManager {
-    pub(crate) async fn allocate_process_id(&self) -> String {
+    async fn reserve_process(&self) -> ProcessReservation {
+        let shutdown = self.process_store.lock().await.shutdown.clone();
+        let mut ids = self.reserved_ids.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            let mut store = self.process_store.lock().await;
-
             let process_id = if !cfg!(test) && !cfg!(feature = "deterministic_process_ids") {
                 // production mode → random
                 rand::rng().random_range(1_000..100_000).to_string()
             } else {
                 // test or deterministic mode
-                let next = store
-                    .reserved_process_ids
+                let next = ids
                     .iter()
                     .filter_map(|s| s.parse::<i32>().ok())
                     .max()
@@ -83,18 +83,14 @@ impl UnifiedExecProcessManager {
                 next.to_string()
             };
 
-            if store.reserved_process_ids.contains(&process_id) {
-                continue;
+            if ids.insert(process_id.clone()) {
+                return ProcessReservation {
+                    id: process_id,
+                    ids: Arc::clone(&self.reserved_ids),
+                    shutdown,
+                };
             }
-
-            store.reserved_process_ids.insert(process_id.clone());
-            return process_id;
         }
-    }
-
-    pub(crate) async fn release_process_id(&self, process_id: &str) {
-        let mut store = self.process_store.lock().await;
-        store.remove(process_id);
     }
 
     pub(crate) async fn exec_command(
@@ -102,22 +98,31 @@ impl UnifiedExecProcessManager {
         request: ExecCommandRequest,
         context: &UnifiedExecContext,
     ) -> Result<UnifiedExecResponse, UnifiedExecError> {
+        let reservation = self.reserve_process().await;
+        let shutdown = reservation.shutdown.clone();
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => Err(UnifiedExecError::create_process("turn ended during startup".to_owned())),
+            result = self.start_reserved(request, context, reservation) => result,
+        }
+    }
+
+    async fn start_reserved(
+        &self,
+        request: ExecCommandRequest,
+        context: &UnifiedExecContext,
+        reservation: ProcessReservation,
+    ) -> Result<UnifiedExecResponse, UnifiedExecError> {
+        let process_id = reservation.id.clone();
         let cwd = request
             .workdir
             .clone()
             .unwrap_or_else(|| context.turn.cwd.clone());
 
-        let process = self
-            .open_session_with_sandbox(&request, cwd.clone(), context)
-            .await;
-
-        let process = match process {
-            Ok(process) => Arc::new(process),
-            Err(err) => {
-                self.release_process_id(&request.process_id).await;
-                return Err(err);
-            }
-        };
+        let process = Arc::new(
+            self.open_session_with_sandbox(&request, cwd.clone(), context)
+                .await?,
+        );
 
         let transcript = Arc::clone(&process.transcript);
         let event_ctx = ToolEventCtx::new(
@@ -130,7 +135,7 @@ impl UnifiedExecProcessManager {
             &request.command,
             cwd.clone(),
             ExecCommandSource::UnifiedExecStartup,
-            Some(request.process_id.clone()),
+            Some(process_id.clone()),
         );
         emitter.emit(event_ctx, ToolEventStage::Begin).await;
 
@@ -164,7 +169,6 @@ impl UnifiedExecProcessManager {
         let output = formatted_truncate_text(&text, TruncationPolicy::Tokens(max_tokens));
         let exit_code = process.exit_code().filter(|_| drained);
         let chunk_id = generate_chunk_id();
-        let process_id = request.process_id.clone();
         if let Some(exit) = exit_code {
             // Short‑lived command: emit ExecCommandEnd immediately using the
             // same helper as the background watcher, so all end events share
@@ -176,7 +180,7 @@ impl UnifiedExecProcessManager {
                 context.call_id.clone(),
                 request.command.clone(),
                 cwd,
-                Some(process_id),
+                Some(process_id.clone()),
                 Arc::clone(&transcript),
                 output.clone(),
                 exit,
@@ -184,7 +188,6 @@ impl UnifiedExecProcessManager {
             )
             .await;
 
-            self.release_process_id(&request.process_id).await;
             process.check_for_sandbox_denial_with_text(&text).await?;
         } else {
             // Long‑lived command: persist the process so write_stdin can reuse
@@ -197,11 +200,11 @@ impl UnifiedExecProcessManager {
                 &request.command,
                 cwd.clone(),
                 start,
-                process_id,
+                reservation,
                 request.tty,
                 Arc::clone(&transcript),
             )
-            .await;
+            .await?;
         };
 
         let original_token_count = approx_token_count(&text);
@@ -214,7 +217,7 @@ impl UnifiedExecProcessManager {
             process_id: if exit_code.is_some() {
                 None
             } else {
-                Some(request.process_id.clone())
+                Some(process_id.clone())
             },
             exit_code,
             original_token_count: Some(original_token_count),
@@ -231,6 +234,7 @@ impl UnifiedExecProcessManager {
         let process_id = request.process_id.to_owned();
 
         let PreparedProcessHandles {
+            shutdown,
             writer_tx,
             output_buffer,
             output_notify,
@@ -245,7 +249,13 @@ impl UnifiedExecProcessManager {
             if !tty {
                 return Err(UnifiedExecError::StdinClosed);
             }
-            Self::send_input(&writer_tx, request.input.as_bytes()).await?;
+            Self::send_input(
+                &writer_tx,
+                request.input.as_bytes(),
+                &shutdown,
+                &cancellation_token,
+            )
+            .await?;
             // Give the remote process a brief window to react so that we are
             // more likely to capture its output in the poll below.
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -361,6 +371,7 @@ impl UnifiedExecProcessManager {
         } = entry.process.output_handles();
 
         Ok(PreparedProcessHandles {
+            shutdown: entry.reservation.shutdown.clone(),
             writer_tx: entry.process.writer_sender(),
             output_buffer,
             output_notify,
@@ -375,11 +386,20 @@ impl UnifiedExecProcessManager {
     async fn send_input(
         writer_tx: &mpsc::Sender<Vec<u8>>,
         data: &[u8],
+        shutdown: &CancellationToken,
+        exited: &CancellationToken,
     ) -> Result<(), UnifiedExecError> {
-        writer_tx
-            .send(data.to_vec())
-            .await
-            .map_err(|_| UnifiedExecError::WriteToStdin)
+        let permit = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return Err(UnifiedExecError::StdinClosed),
+            _ = exited.cancelled() => return Err(UnifiedExecError::StdinClosed),
+            result = writer_tx.reserve() => result.map_err(|_| UnifiedExecError::WriteToStdin)?,
+        };
+        if shutdown.is_cancelled() || exited.is_cancelled() {
+            return Err(UnifiedExecError::StdinClosed);
+        }
+        permit.send(data.to_vec());
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -390,11 +410,14 @@ impl UnifiedExecProcessManager {
         command: &[String],
         cwd: PathBuf,
         started_at: Instant,
-        process_id: String,
+        reservation: ProcessReservation,
         tty: bool,
         transcript: Arc<tokio::sync::Mutex<HeadTailBuffer>>,
-    ) {
+    ) -> Result<(), UnifiedExecError> {
+        let process_id = reservation.id.clone();
+        let shutdown = reservation.shutdown.clone();
         let entry = ProcessEntry {
+            reservation,
             process: Arc::clone(&process),
             call_id: context.call_id.clone(),
             process_id: process_id.clone(),
@@ -404,6 +427,11 @@ impl UnifiedExecProcessManager {
         };
         let number_processes = {
             let mut store = self.process_store.lock().await;
+            if shutdown.is_cancelled() {
+                return Err(UnifiedExecError::create_process(
+                    "turn ended before registration".to_owned(),
+                ));
+            }
             Self::prune_processes_if_needed(&mut store);
             store.processes.insert(process_id.clone(), entry);
             store.processes.len()
@@ -430,6 +458,7 @@ impl UnifiedExecProcessManager {
             transcript,
             started_at,
         );
+        Ok(())
     }
 
     pub(crate) async fn open_session_with_exec_env(
@@ -604,7 +633,7 @@ impl UnifiedExecProcessManager {
                 .drain()
                 .map(|(_, entry)| entry)
                 .collect();
-            processes.reserved_process_ids.clear();
+            std::mem::take(&mut processes.shutdown).cancel();
             entries
         };
 
@@ -632,6 +661,35 @@ mod tests {
     use tokio::time::{Duration, Instant};
 
     use super::*;
+
+    #[tokio::test]
+    async fn cancelled_startup_releases_its_own_id() {
+        let manager = UnifiedExecProcessManager::default();
+        let pending = manager.reserve_process().await;
+        manager.terminate_all_processes().await;
+        assert!(pending.shutdown.is_cancelled());
+        let next = manager.reserve_process().await;
+        assert!(!next.shutdown.is_cancelled());
+        assert_ne!(pending.id, next.id);
+        drop(pending);
+        drop(next);
+        assert!(manager.reserved_ids.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelled_writer_drops_queued_input() {
+        let (writer, mut reader) = mpsc::channel(1);
+        writer.send(vec![1]).await.unwrap();
+        let shutdown = CancellationToken::new();
+        let exited = CancellationToken::new();
+        let send = UnifiedExecProcessManager::send_input(&writer, &[2], &shutdown, &exited);
+        tokio::pin!(send);
+        assert!(futures::poll!(&mut send).is_pending());
+        shutdown.cancel();
+        assert_eq!(reader.recv().await, Some(vec![1]));
+        assert!(matches!(send.await, Err(UnifiedExecError::StdinClosed)));
+        assert!(reader.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn collector_keeps_tail_until_output_eof_and_exit() {

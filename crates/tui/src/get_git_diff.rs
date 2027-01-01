@@ -169,6 +169,15 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn git_path_preserves_non_utf8_bytes_without_filesystem_conversion() {
+        use std::os::unix::ffi::OsStrExt;
+        let raw = b"line\nraw-\xff";
+        let path = git_path(raw).expect("Unix paths are byte sequences");
+        assert_eq!(path.as_bytes(), raw);
+    }
+
     #[tokio::test]
     async fn session_subdirectory_sees_root_changes_and_quoted_names() -> io::Result<()> {
         let repo = tempfile::tempdir()?;
@@ -182,10 +191,15 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStringExt;
-            std::fs::write(
-                root.join(OsString::from_vec(b"line\nraw-\xff".to_vec())),
-                "raw-name-marker",
-            )?;
+            let raw = root.join(OsString::from_vec(b"line\nraw-\xff".to_vec()));
+            // Filesystems such as APFS reject invalid UTF-8 at creation.
+            // Still exercise Git's newline quoting and lookup from the subdirectory.
+            if let Err(err) = std::fs::write(raw, "raw-name-marker") {
+                if err.raw_os_error() != Some(libc::EILSEQ) {
+                    return Err(err);
+                }
+                std::fs::write(root.join("line\nraw-中文"), "raw-name-marker")?;
+            }
         }
         let (inside, diff) = get_git_diff(&root.join("sub")).await?;
         assert!(inside);

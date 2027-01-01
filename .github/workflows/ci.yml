@@ -43,6 +43,8 @@ jobs:
           filters: |
             rust:
               - 'scripts/check-crate-boundaries.cjs'
+              - 'scripts/prepare-arkret.sh'
+              - 'scripts/arkret-sources.txt'
               - 'crates/**'
               - '.config/nextest.toml'
               - '.github/workflows/ci.yml'
@@ -50,6 +52,8 @@ jobs:
               - 'Cargo.lock'
             workspace:
               - 'scripts/check-crate-boundaries.cjs'
+              - 'scripts/prepare-arkret.sh'
+              - 'scripts/arkret-sources.txt'
               - '.config/nextest.toml'
               - '.github/workflows/ci.yml'
               - 'Cargo.toml'
@@ -59,7 +63,7 @@ jobs:
               # including newly added crates. Building them as dependencies is
               # not sufficient: Cargo does not run dependency unit tests.
               - 'crates/**'
-              - '!crates/{core,config,model-catalog,http-client,llm-client,common,protocol,app-server,app-server-protocol,mcp-server,tui,gateway-server,gateway-shared,channels,gateway-web}/**'
+              - '!crates/{core,config,model-catalog,http-client,llm-client,common,protocol,app-server,app-server-protocol,mcp-server,tui,server,server-protocol,channels,ui}/**'
             core:
               - 'crates/core/**'
               - 'crates/config/**'
@@ -75,8 +79,10 @@ jobs:
             tui:
               - 'crates/tui/**'
             gateway:
-              - 'crates/gateway-server/**'
-              - 'crates/gateway-shared/**'
+              - 'crates/server/**'
+              - 'crates/server-manager/**'
+              - 'crates/desktop/**'
+              - 'crates/server-protocol/**'
               - 'scripts/build-web.ps1'
               - 'scripts/build-web.cjs'
               - 'scripts/ui-sources.cjs'
@@ -98,8 +104,11 @@ jobs:
               - 'docs/**'
               - '*.md'
             web:
-              - 'crates/gateway-web/**'
-              - 'crates/gateway-shared/**'
+              - 'crates/ui/**'
+              - 'crates/channel-contract/**'
+              - 'crates/common/src/agent_boundary.rs'
+              - 'crates/common/Cargo.toml'
+              - 'crates/server-protocol/**'
 
   native-credentials:
     needs: [changes]
@@ -111,9 +120,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -133,16 +145,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
-      - run: node --test scripts/channel-docs.test.cjs scripts/check-crate-boundaries.test.cjs scripts/ui-sources.test.cjs scripts/install.test.cjs scripts/verify-web-bundle.test.cjs scripts/check-ci-test-matrix.test.cjs scripts/gateway-browser-response.test.cjs scripts/cargo-target.test.cjs scripts/release-packaging.test.cjs
+          toolchain: 1.100.0
+      - run: node --test scripts/channel-docs.test.cjs scripts/check-crate-boundaries.test.cjs scripts/ui-sources.test.cjs scripts/install.test.cjs scripts/npm-wrapper.test.cjs scripts/verify-web-bundle.test.cjs scripts/check-ci-test-matrix.test.cjs scripts/gateway-browser-response.test.cjs scripts/cargo-target.test.cjs scripts/release-packaging.test.cjs
       - run: node scripts/check-ci-test-matrix.cjs
+      - run: node scripts/sync-arkret-sources.cjs --check
 
   fmt:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - id: rustfmt-toolchain
         uses: dtolnay/rust-toolchain@master
@@ -159,10 +178,13 @@ jobs:
     if: needs.changes.outputs.rust == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
@@ -177,23 +199,32 @@ jobs:
     if: needs.changes.outputs.workspace == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - uses: taiki-e/install-action@v2.91.1
+      - uses: taiki-e/install-action@v2.91.12
         with:
           tool: cargo-nextest
       - uses: facebook/install-dotslash@v2
       - uses: actions/download-artifact@v8
         with:
-          name: gateway-web
-          path: crates/gateway-server/static
+          name: ui
+          path: crates/server/static
+      - name: Install isolated Secret Service dependencies
+        run: sudo apt-get update && sudo apt-get install -y dbus-x11 gnome-keyring libsecret-tools
       - name: Run tests (nextest)
-        run: cargo nextest run --no-fail-fast --workspace --profile ci
+        run: bash .ci/with-test-secret-service.sh cargo nextest run --locked --no-fail-fast --workspace --profile ci --features savfox-server/arkret,savfox-channels/arkret
+      - name: Exercise HTTP, WebSocket and lifecycle against a local gateway
+        run: bash scripts/test-e2e.sh
+      - name: Verify embedded gateway assets
+        run: cargo nextest run --locked --run-ignored only -p savfox-server built_frontend_assets_are_served_with_spa_fallback
       - name: Run doctests
         run: cargo test --workspace --doc
       - name: Upload failed snapshots
@@ -217,24 +248,35 @@ jobs:
         os: [windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
+      - name: Verify SavfoxKit package and gateway addresses
+        if: runner.os == 'macOS'
+        working-directory: apps/shared/SavfoxKit
+        run: |
+          swift package dump-package > /dev/null
+          swift test
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
           key: ${{ matrix.os }}
-      - uses: taiki-e/install-action@v2.91.1
+      - uses: taiki-e/install-action@v2.91.12
         with:
           tool: cargo-nextest
       - uses: facebook/install-dotslash@v2
       - uses: actions/download-artifact@v8
         with:
-          name: gateway-web
-          path: crates/gateway-server/static
+          name: ui
+          path: crates/server/static
       - name: Run tests (nextest)
-        run: cargo nextest run --no-fail-fast --workspace --profile ci
+        run: cargo nextest run --locked --no-fail-fast --workspace --profile ci --features savfox-server/arkret,savfox-channels/arkret
+      - name: Verify Desktop supervision and updater compatibility
+        run: cargo test --locked -p savfox-desktop --features desktop
       - name: Run doctests
         run: cargo test --workspace --doc
 
@@ -248,28 +290,38 @@ jobs:
     if: always() && (needs.web.result == 'success' || needs.web.result == 'skipped') && (needs.changes.outputs.rust == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - uses: taiki-e/install-action@v2.91.1
+      - uses: taiki-e/install-action@v2.91.12
         with:
           tool: cargo-nextest
       - uses: actions/download-artifact@v8
         if: needs.web.result == 'success'
         with:
-          name: gateway-web
-          path: crates/gateway-server/static
+          name: ui
+          path: crates/server/static
       - name: Check crate boundaries
         run: node scripts/check-crate-boundaries.cjs
       - name: Check isolated feature combinations
         run: |
           cargo check --locked -p savfox-common --features service
           cargo check --locked -p savfox-channels --no-default-features
-          cargo check --locked -p savfox-gateway-server -p savfox-channels --all-features --all-targets
+          cargo check --locked -p savfox-server --no-default-features
+          cargo check --locked -p savfox-server --no-default-features --features arkret --tests
+          tree=$(cargo tree --locked -p savfox-server --no-default-features --features arkret -e normal,build --prefix none)
+          if grep -E '^(matrix-bot-sdk|serenity|teloxide|dingtalk-sdk|feishu-sdk) ' <<< "$tree"; then
+            echo "External channel SDK present in Arkret-only gateway"
+            exit 1
+          fi
+          cargo check --locked -p savfox-server -p savfox-channels --all-features --all-targets
           cargo check --locked -p savfox-local-models --no-default-features --features lmstudio
           cargo check --locked -p savfox-local-models --no-default-features --features ollama
       - name: Build spawned test binaries
@@ -310,15 +362,18 @@ jobs:
       - name: TUI matrix
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.tui == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         run: cargo nextest run --no-fail-fast --profile ci -p savfox-tui
+      - name: Install isolated Secret Service dependencies
+        if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.gateway == 'true' || needs.changes.outputs.channels == 'true' || needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+        run: sudo apt-get update && sudo apt-get install -y dbus-x11 gnome-keyring libsecret-tools
       - name: Gateway and channel matrix
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.gateway == 'true' || needs.changes.outputs.channels == 'true' || needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-        run: cargo nextest run --no-fail-fast --profile ci -p savfox-gateway-server -p savfox-gateway-shared -p savfox-channels
+        run: bash .ci/with-test-secret-service.sh cargo nextest run --no-fail-fast --profile ci -p savfox-server -p savfox-server-protocol -p savfox-channels -p savfox-channel-contract -p savfox-server-manager
       - name: Gateway and channel optional feature tests
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.gateway == 'true' || needs.changes.outputs.channels == 'true' || needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-        run: cargo nextest run --locked --no-fail-fast --profile ci -p savfox-gateway-server -p savfox-gateway-shared -p savfox-channels --all-features
+        run: bash .ci/with-test-secret-service.sh cargo nextest run --locked --no-fail-fast --profile ci -p savfox-server -p savfox-server-protocol -p savfox-channels -p savfox-channel-contract -p savfox-server-manager --all-features
       - name: Web native unit tests
         if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-        run: cargo nextest run --no-fail-fast --profile ci -p savfox-gateway-web
+        run: cargo nextest run --no-fail-fast --profile ci -p savfox-ui
 
   # ─── Code coverage ─────────────────────────────────────────────────
   coverage:
@@ -327,27 +382,32 @@ jobs:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.extended_checks)
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+      - name: Install isolated Secret Service dependencies
+        run: sudo apt-get update && sudo apt-get install -y dbus-x11 gnome-keyring libsecret-tools
       - name: Install cargo-llvm-cov
         run: cargo install cargo-llvm-cov
       - name: Generate coverage report
-        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
-      - name: Check gateway-server coverage threshold
+        run: bash .ci/with-test-secret-service.sh cargo llvm-cov --workspace --lcov --output-path lcov.info
+      - name: Check server coverage threshold
         run: |
-          SUMMARY=$(cargo llvm-cov -p savfox-gateway-server --summary-only 2>/dev/null || true)
+          SUMMARY=$(bash .ci/with-test-secret-service.sh cargo llvm-cov -p savfox-server --summary-only 2>/dev/null || true)
           echo "$SUMMARY"
           COVERAGE=$(echo "$SUMMARY" | awk '/TOTAL/ {gsub("%","",$NF); print $NF}' | tail -n1)
           if [ -z "$COVERAGE" ]; then
-            echo "::error::Failed to parse coverage for savfox-gateway-server"
+            echo "::error::Failed to parse coverage for savfox-server"
             exit 1
           fi
-          echo "savfox-gateway-server coverage: ${COVERAGE}%"
+          echo "savfox-server coverage: ${COVERAGE}%"
           python - <<PY
           import sys
           coverage = float("${COVERAGE}")
@@ -376,10 +436,13 @@ jobs:
     if: needs.changes.outputs.rust == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
@@ -403,10 +466,13 @@ jobs:
     if: needs.changes.outputs.rust == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
@@ -424,16 +490,19 @@ jobs:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.extended_checks)
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
           targets: x86_64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
           key: release-x86_64-unknown-linux-gnu
-      - run: cargo build --release --bin savfox --target x86_64-unknown-linux-gnu
+      - run: cargo build --locked --release --bin savfox --features savfox-cli/arkret --target x86_64-unknown-linux-gnu
       - uses: actions/upload-artifact@v7
         with:
           name: savfox-x86_64-unknown-linux-gnu
@@ -446,10 +515,13 @@ jobs:
     if: needs.changes.outputs.workspace == 'true' || needs.changes.outputs.gateway == 'true' || needs.changes.outputs.channels == 'true' || needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
@@ -478,6 +550,6 @@ jobs:
         run: node scripts/check-web.cjs
       - uses: actions/upload-artifact@v7
         with:
-          name: gateway-web
-          path: crates/gateway-server/static
+          name: ui
+          path: crates/server/static
           if-no-files-found: error

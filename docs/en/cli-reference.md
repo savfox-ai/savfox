@@ -85,16 +85,18 @@ savfox --oss login # login for local OSS providers
 savfox logout      # remove stored credentials
 ```
 
-### `gateway`
+Device login ends when the server’s code expires or 15 minutes after the request starts, whichever comes first. The time spent opening the browser counts toward this limit.
+
+### `server`
 
 Start or manage the gateway server for remote access.
 
 ```bash
-savfox gateway                          # start the server
-savfox gateway --port 8080 --token abc  # custom port and token
-savfox gateway status                   # check server health
-savfox gateway logs --follow            # stream logs
-savfox gateway models                   # list available models
+savfox server                          # start the server
+savfox server --port 8080 --token abc  # custom port and token
+savfox server status                   # check server health
+savfox server logs --follow            # stream logs
+savfox server models                   # list available models
 ```
 
 See [Gateway](gateway.md) for full details.
@@ -117,11 +119,11 @@ Query the authenticated Gateway status endpoint. The command exits non-zero
 when the Gateway is unreachable, rejects the token, or returns invalid data.
 
 ```bash
-savfox status --token "$SAVFOX_GATEWAY_TOKEN"
+savfox status --token "$SAVFOX_SERVER_TOKEN"
 savfox status --format json
 ```
 
-`--token` defaults to `SAVFOX_GATEWAY_TOKEN` (with legacy `SAVFOX_TOKEN`
+`--token` defaults to `SAVFOX_SERVER_TOKEN` (with legacy `SAVFOX_TOKEN`
 fallback). `--format` accepts `table` or `json`.
 
 ### `mcp-server`
@@ -157,6 +159,13 @@ savfox app-server generate-ts -o ./types       # generate TypeScript bindings
 savfox app-server generate-json-schema -o ./schema  # generate JSON Schema
 ```
 
+`generate-ts` records generated files in `.savfox-typescript.json` in the output directory.
+Keep this manifest when updating the bindings so obsolete exports can be removed.
+When upgrading a pre-manifest CLI export, only bindings with both the generated
+header and the ts-rs banner in the protocol directories are migrated.
+The generator builds its indexes and runs formatting in a staging directory.
+It skips unrelated files and stops if a generated path conflicts with a handwritten file.
+
 ### `sandbox`
 
 Run a command under platform-specific sandboxing.
@@ -183,11 +192,11 @@ savfox features disable <F>  # disable a feature
 
 Manage gateway-side configuration via WS-RPC.
 
-`savfox config get gateway.port` reads a dot-separated path inside the persisted
+`savfox config get server.port` reads a dot-separated path inside the persisted
 configuration. `savfox config validate` validates that configuration document;
 gateway version and connection metadata are excluded from validation.
 
-`savfox config set gateway.port 18882` updates only the selected field using a
+`savfox config set server.port 18882` updates only the selected field using a
 merge patch, preserving other configuration fields. Setting a field to JSON
 `null` removes it. Restart the gateway for persisted changes to take effect.
 

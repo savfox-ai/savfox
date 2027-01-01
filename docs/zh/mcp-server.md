@@ -2,6 +2,10 @@
 
 Savfox 可以作为 [MCP（模型上下文协议）](https://modelcontextprotocol.io/) 服务器运行，将自身能力作为工具暴露给其他 AI 智能体和应用使用。
 
+## HTTP 服务恢复
+
+初始化或工具发现遇到 HTTP 408、429、500、502、503 或 504 时，后续轮次可重试启动。连续失败会逐步延长等待，并遵守更长的 Retry-After 时间。认证或配置错误需先修复。恢复过程不会重放工具调用。
+
 ## 什么是 MCP？
 
 模型上下文协议（Model Context Protocol）是一个开放标准，用于将 AI 模型连接到外部工具和数据源。将 Savfox 作为 MCP 服务器运行后，你可以将其集成到任何兼容 MCP 的客户端中（Claude Desktop、其他 AI IDE、自定义智能体等）。

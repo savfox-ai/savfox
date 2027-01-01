@@ -103,11 +103,7 @@ Health check endpoint.
 
 ### `status`
 
-Get gateway status including connected client count.
-
-- **Scope**: Read
-- **Params**: none
-- **Response**: `{ "connected_clients": 3, "session_ids": ["uuid1", "uuid2"] }`
+Requires Read scope. Returns `version`, `connected_clients`, `session_ids`, `plugin_routes` and a `security_audit` summary by default. Pass `{"include_security_audit":false}` to skip the audit and omit the summary when already requesting the full `security.audit` report.
 
 ---
 
@@ -1252,19 +1248,21 @@ Set heartbeat configuration.
 
 | Method              | Scope   | Description                           |
 |---------------------|---------|---------------------------------------|
-| `node.list`         | Read    | List known nodes                      |
+| `node.list`         | Read    | List known nodes. Set `compact` to true to omit per-node capabilities. |
 | `node.describe`     | Read    | Get node details                      |
 | `node.invoke`       | Write   | Invoke a capability on a node         |
 | `node.invoke.result`| Read    | Get result of a node invocation       |
 | `node.event`        | Write   | Send an event to a node               |
-| `node.rename`       | Write   | Rename a node                         |
+| `node.rename`       | Pairing | Set the most recent pairing record’s display name using `node_id` and `name`. Returns both fields. |
 
 ### Device Pairing
+
+See [device pairing](en/nodes/pairing.md) for request examples. The `node.pair.approve` and `node.pair.reject` methods take `request_id`. Device methods for approval, rejection and token changes take `device_id`. For rotation and revocation, also pass the `request_id` returned by `node.list` to require that the selected pairing is still current and approved. Omitting it preserves the legacy device-only lookup.
 
 | Method                | Scope   | Description                        |
 |-----------------------|---------|------------------------------------|
 | `node.pair.request`   | Pairing | Create a new pairing request       |
-| `node.pair.list`      | Pairing | List pending pairing requests      |
+| `node.pair.list`      | Pairing | List all requests by default. Set `pending_only` to true for pending summaries without tokens or verification codes. |
 | `node.pair.approve`   | Pairing | Approve a pairing request          |
 | `node.pair.reject`    | Pairing | Reject a pairing request           |
 | `node.pair.verify`    | Pairing | Verify a pairing code              |

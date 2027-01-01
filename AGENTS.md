@@ -33,7 +33,9 @@ cargo test -p savfox-tui
 cargo test -p savfox-exec
 cargo test -p savfox-app-server
 cargo test -p savfox-app-server-protocol
-cargo test -p savfox-gateway-server
+cargo test -p savfox-server -p savfox-server-protocol -p savfox-server-manager
+cargo test -p savfox-desktop --features desktop
+cargo test -p savfox-ui
 cargo test -p savfox-llm-client
 cargo test -p savfox-mcp-server
 ```
@@ -51,22 +53,19 @@ just check
 just lint
 just test
 just fmt
-just gateway
-just gateway-release
-just gateway-skip-web
-just gateway-backend
-just gateway-frontend
+just server
+just server-release
+just server-backend
+just ui
 just web-build
 just web-build-release
-just web-serve
 ```
 
 Notes:
 
-- `just gateway` and `just gateway-release` run `scripts/build-web.ps1` before starting the gateway.
-- `just gateway-backend` runs only the gateway server on the fixed dev port `18881` and is meant to pair with `just gateway-frontend`.
-- `just gateway-frontend` runs `scripts/serve-web.cjs`, rebuilding Glory WASM on save and reloading the page. It proxies `/api`, `/health`, and `/ws` to the gateway backend on port `18881`.
-- `just gateway-skip-web` and `just web-serve` remain available as compatibility aliases for the split backend/frontend dev loop.
+- `just server` and `just server-release` run `scripts/build-web.ps1` before starting the gateway.
+- `just server-backend` runs only the gateway server on the fixed dev port `18881` and is meant to pair with `just ui`.
+- `just ui` runs `scripts/serve-web.cjs`, rebuilding Glory WASM on save and reloading the page. It proxies `/api`, `/health`, and `/ws` to the gateway backend on port `18881`.
 
 ## Workspace Architecture
 
@@ -80,14 +79,14 @@ savfox-cli / savfox-exec / savfox-tui
      |         |            |
  protocol   llm-client   app-server / mcp-server
      |                        |
- gateway-server -------- gateway-web
+ server -- server-protocol -- ui (browser and Desktop WebView)
      |
   channels / cron / web / ws-rpc
 ```
 
 ### Main crates
 
-- `crates/savfox-cli`: the `savfox` binary. It dispatches to the interactive TUI when no subcommand is given and exposes commands like `exec`, `review`, `login`, `gateway`, `app-server`, `mcp`, `sessions`, `skills`, `daemon`, `cron`, `doctor`, and `sandbox`.
+- `crates/savfox-cli`: the `savfox` binary. It dispatches to the interactive TUI when no subcommand is given and exposes commands like `exec`, `review`, `login`, `server`, `app-server`, `mcp`, `sessions`, `skills`, `daemon`, `cron`, `doctor`, and `sandbox`.
 - `crates/exec`: powers `savfox exec` and `savfox review`. In normal mode stdout is reserved for final user-facing output; in `--json` mode stdout must remain valid JSONL.
 - `crates/tui`: the interactive Ratatui/Crossterm UI. This crate has extensive snapshot coverage and its style guide lives in `crates/tui/styles.md`.
 - `crates/core`: the main agent engine. It owns config loading, auth, session management, tool orchestration, sandboxing, MCP integration, skills, memory, review flow, rollouts, and shared session behavior used by all frontends.
@@ -95,15 +94,18 @@ savfox-cli / savfox-exec / savfox-tui
 - `crates/llm-client` and `crates/http-client`: typed wire/API layer for model providers and streaming responses. `core` consumes these rather than embedding HTTP protocol details directly.
 - `crates/app-server` and `crates/app-server-protocol`: stdio JSON-RPC server and protocol types for IDE/editor integrations. Current exported protocol types are generated from `src/protocol/common.rs`, `src/protocol/session_history.rs`, and `src/protocol/v1.rs`.
 - `crates/mcp-server` and `crates/mcp-client`: Savfox as an MCP server plus support for external MCP servers/tools.
-- `crates/gateway-server`: the remote HTTP/WebSocket gateway built on Salvo. It owns ws-rpc dispatch, auth, cron jobs, channel routing, webchat, browser/voice helpers, session bridging, and gateway-side state.
-- `crates/gateway-web` and `crates/gateway-shared`: the web frontend and its shared serde types. The built frontend is copied into `crates/gateway-server/static`.
+- `crates/server`: the remote HTTP/WebSocket gateway built on Salvo. It owns ws-rpc dispatch, auth, cron jobs, channel routing, webchat, browser/voice helpers, session bridging, and gateway-side state.
+- `crates/server-protocol` owns HTTP and WS-RPC wire types for the server, CLI and UI. Keep it WASM-compatible. Native domain types belong to `crates/protocol` and IDE contracts to `crates/app-server-protocol`.
+- `crates/ui` provides the shared Glory/Sapid interface for browsers and Desktop. Build it into `crates/server/static`. Keep the deployed JS and WASM basename `savfox_ui`.
+- `crates/server-manager` owns user process supervision, OS service adapters and optional CLI daemon commands. Keep the default build independent of Tokio, core and server.
+- `crates/desktop` owns the native window, offline controls and update transaction. The standalone binary is `savfox-server`. Desktop archives contain `savfox-desktop`, `savfox-server` and `LICENSE-APACHE`.
 - `crates/channels`: channel implementations for external platforms such as Discord, Telegram, Slack, Matrix, Mattermost, Feishu, IRC, Webhook, and others used by the gateway.
 - `crates/memory`, `crates/skill-registry`, `crates/browser-automation`, `crates/network-proxy`, `crates/linux-sandbox`, and `crates/windows-sandbox`: supporting subsystems for long-term memory, skills, browser tooling, network policy, and platform sandboxing.
 - `apps/` and `apps/shared/SavfoxKit`: Apple and Android client surfaces that talk to Savfox services rather than reimplementing the core agent stack.
 
 ## Project Conventions
 
-- Rust edition is `2024`; workspace `rust-version` is `1.99.0`.
+- Rust edition is `2024`; workspace `rust-version` is `1.100.0`.
 - Crate names are consistently prefixed with `savfox-`.
 - Prefer workspace dependency declarations: add shared deps to `[workspace.dependencies]` and reference them with `{ workspace = true }`.
 - Workspace lints matter here:
@@ -126,9 +128,9 @@ savfox-cli / savfox-exec / savfox-tui
 ## Gateway And Frontend Notes
 
 - `scripts/build-web.ps1` is the canonical frontend build/sync script.
-- That script fingerprints frontend and locked crates.io Glory/Sapid inputs, skips unnecessary rebuilds, and syncs the generated bundle from the directory reported by Cargo metadata into `crates/gateway-server/static`.
-- When you change `crates/gateway-web` or `crates/gateway-shared`, verify the web build still succeeds and that the gateway can serve the updated static assets.
-- `crates/gateway-server/src/ws_rpc` carries a large compatibility-heavy JSON-RPC surface. Preserve existing method names and aliases unless the change explicitly intends to break or version the protocol.
+- That script fingerprints frontend and locked crates.io Glory/Sapid inputs, skips unnecessary rebuilds, and syncs the generated bundle from the directory reported by Cargo metadata into `crates/server/static`.
+- When you change `crates/ui` or `crates/server-protocol`, verify the web build still succeeds and that the gateway can serve the updated static assets.
+- `crates/server/src/ws_rpc` carries a large compatibility-heavy JSON-RPC surface. Preserve existing method names and aliases unless the change explicitly intends to break or version the protocol.
 
 - Prefer existing Sapid widgets for controls, disclosure, menus, loading, cards and code display. Shared helpers should only adapt application state, localization or styling; retain a custom implementation only where the published widget cannot meet a concrete requirement.
 
@@ -138,9 +140,9 @@ The Glory frontend uses Sapid's semantic icon widgets and SVG assets. Give icon-
 
 ### Frontend dependencies
 
-- Glory: crates.io version `0.13.0`.
-- Kartis: crates.io version `0.13.0`.
-- Sapid: crates.io version `0.13.0`.
+- Glory: crates.io version `0.15.0`.
+- Kartis: crates.io version `0.15.0`.
+- Sapid: crates.io version `0.15.1`.
 - `Cargo.toml` requires these exact versions; `Cargo.lock` pins their registry sources and checksums. Do not introduce Git dependencies, local path fallbacks or modify shared framework checkouts to make a build pass.
 - `scripts/build-web.cjs` resolves Sapid CSS from Cargo metadata and verifies all three crates.io sources and versions; `.github/actions/ui-sources` reports the locked versions in CI.
 - Build browser artifacts with `scripts/build-web.ps1`; it verifies Cargo's actual target directory and requires a matching wasm-bindgen CLI.

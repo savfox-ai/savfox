@@ -1,4 +1,4 @@
-﻿---
+---
 name: calendar
 description: Query and manage calendar events via CalDAV or platform-specific APIs.
 version: "1.0.0"

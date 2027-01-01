@@ -14,13 +14,13 @@ pub struct DirectoryCommand {
     /// Gateway URL
     #[clap(
         long,
-        env = "SAVFOX_GATEWAY_URL",
+        env = "SAVFOX_SERVER_URL",
         default_value = "http://127.0.0.1:18881"
     )]
     pub gateway_url: String,
 
     /// Authentication token
-    #[clap(long, env = "SAVFOX_GATEWAY_TOKEN", default_value = "")]
+    #[clap(long, env = "SAVFOX_SERVER_TOKEN", default_value = "")]
     pub token: String,
 }
 

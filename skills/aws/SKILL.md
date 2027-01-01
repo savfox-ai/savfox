@@ -1,4 +1,4 @@
-﻿---
+---
 name: aws
 description: Manage AWS resources using the AWS CLI.
 version: "1.0.0"

@@ -1,4 +1,4 @@
-﻿---
+---
 name: mcp-porter
 description: Bridge MCP (Model Context Protocol) servers as Savfox tools.
 version: "1.0.0"

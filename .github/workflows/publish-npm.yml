@@ -20,6 +20,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/build-release-web
 
   build-linux:
@@ -27,6 +30,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
 
       - name: Install Rust
@@ -36,8 +42,8 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: gateway-release-web
-          path: crates/gateway-server/static
+          name: release-ui
+          path: crates/server/static
       - run: node scripts/verify-web-bundle.cjs
 
       - name: Build Linux x64
@@ -65,6 +71,9 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
 
       - name: Install Rust
@@ -74,8 +83,8 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: gateway-release-web
-          path: crates/gateway-server/static
+          name: release-ui
+          path: crates/server/static
       - run: node scripts/verify-web-bundle.cjs
 
       - name: Build macOS x64
@@ -103,6 +112,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
 
       - name: Install Rust
@@ -112,8 +124,8 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: gateway-release-web
-          path: crates/gateway-server/static
+          name: release-ui
+          path: crates/server/static
       - run: node scripts/verify-web-bundle.cjs
 
       - name: Build Windows x64

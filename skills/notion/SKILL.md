@@ -1,4 +1,4 @@
-﻿---
+---
 name: notion
 description: Create, read, update, and query Notion pages and databases.
 version: "1.0.0"

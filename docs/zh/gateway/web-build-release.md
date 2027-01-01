@@ -1,12 +1,12 @@
-# Gateway Web 构建与发布
+# 共享 UI 构建与发布
 
-浏览器应用使用 Glory 语义 UI 与 Sapid 控件，源码位于
-`crates/gateway-web`。前后端共享模型继续位于 `crates/gateway-shared`；
-认证、HTTP 与 WebSocket 协议仍由 gateway 负责。
+浏览器和 Desktop 共用 `crates/ui` 中的 Glory/Sapid 界面。`savfox-ui` 使用 `savfox_ui` 作为 JS 和 WASM 文件名。`crates/server-protocol` 定义 HTTP、WebSocket 和 JSON-RPC 消息，`crates/server` 负责认证和请求处理。构建脚本会跟踪 `channel-contract` 和 `common` 中的共享输入。
+
+网关使用固定地址提供 SPA 入口、JavaScript 和 WASM。反向代理应保留 ETag 和 If-None-Match 请求与响应头，以便内容未变时返回 HTTP 304。
 
 ## 依赖与存储位置
 
-工作区使用 crates.io 发布的 Glory、Kartis 与 Sapid，版本均为 `0.13.0`。
+工作区使用 crates.io 发布的 Glory `0.15.0`、Kartis `0.15.0` 与 Sapid `0.15.1`。
 `Cargo.toml` 要求这三个确切版本，`Cargo.lock` 固定 registry 来源与校验和，
 使本地、CI 和 Docker 使用相同版本。共享兄弟目录不是构建输入，
 这三个包不使用 Git 依赖或本地路径覆盖。
@@ -20,27 +20,28 @@
 
 构建继承调用环境中的 Cargo 和临时目录设置，通过 cargo metadata 获取实际 target 目录。前端产物和指纹写入该目录下的 web-build 子目录。脚本不会启动 Docker。
 
+UI 构建脚本将语言文件编译为有序翻译表，并将会话工具栏的 SVG 编码为数据 URL。修改翻译或图标时，请编辑 `crates/ui/locales` 与 `crates/ui/src/utils/icons.rs` 中的源文件。构建指纹与开发模式的文件监听均覆盖 `crates/ui/build.rs`。
+
 ## 本地流程
 
 ```powershell
 just web-build                 # debug WASM 构建并同步 gateway 静态资源
 just web-build-release         # release 构建并同步
-just gateway                   # 构建前端后启动 gateway
-just gateway-release
+just server                   # 构建前端后启动 gateway
+just server-release
 ```
 
-分离开发时，分别运行 `just gateway-frontend` 与 `just gateway-backend`。
+分离开发时，分别运行 `just ui` 与 `just server-backend`。
 前端开发服务器使用 Node.js，默认端口 18080；监听应用源码、依赖清单与锁文件，
 重建 WASM 后自动刷新页面，并把 `/api`、`/health` 与 WebSocket `/ws` 代理到
 18881。可用 `SAVFOX_DEV_BACKEND` 修改代理目标。
-`just web-serve` 和 `just gateway-skip-web` 兼容入口继续保留。
 
 ## 构建边界
 
 `scripts/build-web.ps1` 转交 Node.js 构建引擎 `scripts/build-web.cjs` 执行
 带 `--locked` 的 Cargo 和 wasm-bindgen，从 `cargo metadata` 实际解析的 crates.io
 依赖中复制对应 Sapid CSS 与应用资源，
-将完整 bundle 同步到 `crates/gateway-server/static`。
+将完整 bundle 同步到 `crates/server/static`。
 中间产物位于 `<cargo-target>/web-build/web/<profile>`。
 `-SkipCopy` 仅构建中间 bundle；`-Force` 强制构建与同步。
 内容指纹覆盖应用、翻译、共享模型、锁文件、Glory、Sapid、样式和构建工具。
@@ -64,7 +65,7 @@ just gateway-release
 `built_frontend_assets_are_served_with_spa_fallback` 测试。
 浏览器验收需覆盖认证、导航、RPC、聊天流式输出与断线重连。
 
-原生测试命令为 `cargo test -p savfox-gateway-web -p savfox-gateway-shared`。
+原生测试命令为 `cargo test -p savfox-ui -p savfox-server-protocol`。
 `node scripts/check-web.cjs` 在 Chromium 中加载真实 bundle，连接确定性的 gateway
 测试数据，验证认证、深链、流式会话、审批与问题事件、登录取消、渠道编辑、
 刷新与移动端。可用 `SAVFOX_PLAYWRIGHT` 指定 Playwright 安装目录；默认使用

@@ -1,5 +1,8 @@
 //! Chat adapter interfaces shared by the gateway, engine and platform implementations.
 
+#[cfg(feature = "arkret")]
+pub mod arkret;
+
 use async_trait::async_trait;
 use serde_json::Value;
 
@@ -37,14 +40,32 @@ pub struct CodeBlock {
 }
 
 impl RichMessage {
-    /// Format as plain text with fenced code blocks appended.
+    /// Write a nonblank title first, followed by the text and fenced code blocks.
     #[must_use]
     pub fn to_plain_text(&self) -> String {
-        let mut text = self.text.clone();
-        for block in &self.code_blocks {
-            text.push_str(&format!("\n```{}\n{}\n```", block.language, block.content));
+        let mut sections = Vec::new();
+        if let Some(title) = self.title.as_ref().filter(|title| !title.trim().is_empty()) {
+            sections.push(title.clone());
         }
-        text
+        if !self.text.trim().is_empty() {
+            sections.push(self.text.clone());
+        }
+        for block in &self.code_blocks {
+            let longest = block
+                .content
+                .split(|ch| ch != '`')
+                .map(str::len)
+                .max()
+                .unwrap_or(0);
+            let fence = "`".repeat(3.max(longest + 1));
+            let language = block
+                .language
+                .split(['\r', '\n', '`'])
+                .next()
+                .unwrap_or_default();
+            sections.push(format!("{fence}{language}\n{}\n{fence}", block.content));
+        }
+        sections.join("\n")
     }
 }
 
@@ -64,7 +85,11 @@ pub trait Channel: Send + Sync {
     /// Default: formats as plain text with code blocks and delegates to `send_message`.
     /// Override for platform-specific rich formatting (embeds, cards, HTML, etc.).
     async fn send_rich_message(&self, channel: &str, msg: RichMessage) -> anyhow::Result<()> {
-        self.send_message(channel, &msg.to_plain_text()).await
+        let text = msg.to_plain_text();
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.send_message(channel, &text).await
     }
 
     /// Handle an incoming webhook payload from the platform.
@@ -76,21 +101,74 @@ pub const CHANNEL_NAMES: &[&str] = &[
     "dingtalk",
     "feishu",
     "googlechat",
-    "imessage",
     "irc",
     "line",
     "arkret",
     "matrix",
     "mattermost",
     "msteams",
-    "nextcloud",
-    "nostr",
     "signal",
     "slack",
     "telegram",
-    "tlon",
-    "twitch",
     "webhook",
     "whatsapp",
     "zalo",
 ];
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::task::{Context, Poll, Waker};
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<String>>);
+
+    #[async_trait]
+    impl Channel for Recorder {
+        async fn start(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn send_message(&self, _: &str, message: &str) -> anyhow::Result<()> {
+            self.0.lock().unwrap().push(message.to_owned());
+            Ok(())
+        }
+        async fn handle_webhook(&self, _: Value) -> anyhow::Result<ChannelAction> {
+            Ok(ChannelAction::Ignore)
+        }
+    }
+
+    #[test]
+    fn fallback_keeps_title_and_code_and_skips_blank_messages() {
+        let channel = Recorder::default();
+        let title = RichMessage {
+            title: Some("Heading".into()),
+            ..Default::default()
+        };
+        let mut body = title.clone();
+        body.text = "Body".into();
+        let code = RichMessage {
+            text: "Example".into(),
+            code_blocks: vec![CodeBlock {
+                language: "md".into(),
+                content: "```".into(),
+            }],
+            ..Default::default()
+        };
+        for msg in [title, body, code, RichMessage::default()] {
+            // The recorder never suspends.
+            let mut future = channel.send_rich_message("test", msg);
+            assert!(matches!(
+                future
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Ok(()))
+            ));
+        }
+        assert_eq!(
+            *channel.0.lock().unwrap(),
+            ["Heading", "Heading\nBody", "Example\n````md\n```\n````"]
+        );
+    }
+}

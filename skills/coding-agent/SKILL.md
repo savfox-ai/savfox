@@ -1,4 +1,4 @@
-﻿---
+---
 name: coding-agent
 description: "Sub-agent for autonomous coding tasks: read, write, refactor, test, and debug code"
 version: "1.0.0"

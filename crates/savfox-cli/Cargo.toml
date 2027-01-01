@@ -16,7 +16,12 @@ path = "src/lib.rs"
 [lints]
 workspace = true
 
+[features]
+arkret = ["savfox-server/arkret"]
+
 [dependencies]
+savfox-server-protocol.workspace = true
+savfox-server-manager = { workspace = true, features = ["commands"] }
 anyhow = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 clap_complete = { workspace = true }
@@ -27,7 +32,7 @@ savfox-common = { workspace = true, features = ["cli"] }
 savfox-core = { workspace = true }
 savfox-exec = { workspace = true }
 savfox-exec-policy = { workspace = true }
-savfox-gateway-server = { workspace = true }
+savfox-server = { workspace = true }
 savfox-http-client = { workspace = true }
 savfox-login-oauth = { workspace = true }
 savfox-mcp-server = { workspace = true }

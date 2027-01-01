@@ -7,7 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::net::TcpStream;
-use tokio::sync::{Mutex, RwLock, oneshot};
+use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tracing::{debug, warn};
@@ -52,17 +52,22 @@ impl Drop for Reader {
     }
 }
 
+type Callback = Arc<dyn Fn(Value) + Send + Sync>;
+type EventHandlers = Arc<RwLock<HashMap<String, Vec<Callback>>>>;
+
 pub struct CdpClient {
     ws_tx: Mutex<futures_util::stream::SplitSink<WsStream, WsMessage>>,
     next_id: AtomicU64,
     pending: Arc<PendingRequests>,
     reader: tokio::task::JoinHandle<()>,
-    event_handlers: Arc<RwLock<HashMap<String, Vec<Box<dyn Fn(Value) + Send + Sync>>>>>,
+    event_handlers: EventHandlers,
+    dispatcher: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for CdpClient {
     fn drop(&mut self) {
         self.reader.abort();
+        self.dispatcher.abort();
     }
 }
 
@@ -72,8 +77,23 @@ impl CdpClient {
         let (ws_tx, mut ws_rx) = ws_stream.split();
 
         let pending = Arc::new(PendingRequests(std::sync::Mutex::new(Some(HashMap::new()))));
-        let event_handlers: Arc<RwLock<HashMap<String, Vec<Box<dyn Fn(Value) + Send + Sync>>>>> =
-            Arc::new(RwLock::new(HashMap::new()));
+        let event_handlers: EventHandlers = Arc::default();
+        // Keep callback work off the socket reader, including on a single-thread runtime.
+        // Process one event at a time to preserve registration and wire order.
+        let (events, mut incoming) = mpsc::channel::<(Vec<Callback>, Value)>(128);
+        let dispatcher = tokio::spawn(async move {
+            while let Some((callbacks, params)) = incoming.recv().await {
+                let result = tokio::task::spawn_blocking(move || {
+                    for callback in callbacks {
+                        callback(params.clone());
+                    }
+                })
+                .await;
+                if let Err(error) = result {
+                    warn!(%error, "CDP event callback failed");
+                }
+            }
+        });
 
         let guard = Reader(pending.clone());
         let handlers_clone = event_handlers.clone();
@@ -95,11 +115,11 @@ impl CdpClient {
                                 }
                             } else if let Some(method) = response.method {
                                 debug!(method = %method, "CDP event received");
-                                let handlers = handlers_clone.read().await;
-                                if let Some(callbacks) = handlers.get(&method) {
+                                let callbacks = handlers_clone.read().await.get(&method).cloned();
+                                if let Some(callbacks) = callbacks {
                                     let params = response.params.unwrap_or(Value::Null);
-                                    for callback in callbacks {
-                                        callback(params.clone());
+                                    if events.try_send((callbacks, params)).is_err() {
+                                        warn!(%method, "CDP callback queue unavailable, dropping newest event");
                                     }
                                 }
                             }
@@ -120,6 +140,7 @@ impl CdpClient {
             next_id: AtomicU64::new(1),
             pending,
             reader,
+            dispatcher,
             event_handlers,
         })
     }
@@ -183,6 +204,8 @@ impl CdpClient {
         .map_err(|_| anyhow!("CDP request {method} timed out"))?
     }
 
+    /// Callbacks run in order outside the reader. If 128 events are waiting,
+    /// newer events are dropped so responses can still be received.
     pub async fn on_event<F>(&self, event_name: &str, handler: F)
     where
         F: Fn(Value) + Send + Sync + 'static,
@@ -191,7 +214,7 @@ impl CdpClient {
         handlers
             .entry(event_name.to_owned())
             .or_insert_with(Vec::new)
-            .push(Box::new(handler));
+            .push(Arc::new(handler));
     }
 }
 
@@ -360,6 +383,71 @@ mod tests {
         assert_eq!(response["ok"], json!(true));
 
         server.await.expect("server joined");
+    }
+
+    #[tokio::test]
+    async fn blocked_callback_does_not_delay_responses_or_reorder_events() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (started, mut wait) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(socket).await.unwrap();
+            let frame = ws.next().await.unwrap().unwrap().into_text().unwrap();
+            let request: serde_json::Value = serde_json::from_str(&frame).unwrap();
+            for number in [1, 2] {
+                ws.send(WsMessage::Text(
+                    json!({"method":"slow", "params":number}).to_string().into(),
+                ))
+                .await
+                .unwrap();
+            }
+            wait.recv().await.unwrap();
+            ws.send(WsMessage::Text(
+                json!({"id":request["id"],"result":true}).to_string().into(),
+            ))
+            .await
+            .unwrap();
+        });
+        let client = CdpClient::connect(&format!("ws://{addr}")).await.unwrap();
+        let (release, gate) = std::sync::mpsc::channel();
+        let gate = StdMutex::new(gate);
+        let (done, mut received) = tokio::sync::mpsc::unbounded_channel();
+        client
+            .on_event("slow", move |number| {
+                if number == 1 {
+                    started.send(()).unwrap();
+                    gate.lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                }
+                done.send(number).unwrap();
+            })
+            .await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.send_request("test", json!({})),
+        )
+        .await;
+        release.send(()).unwrap();
+        assert_eq!(result.unwrap().unwrap(), json!(true));
+        for expected in [1, 2] {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), received.recv())
+                    .await
+                    .unwrap(),
+                Some(json!(expected))
+            );
+        }
+        server.await.unwrap();
+        assert!(
+            client
+                .pending
+                .lock()
+                .as_ref()
+                .is_none_or(|pending| pending.is_empty())
+        );
     }
 
     #[tokio::test]

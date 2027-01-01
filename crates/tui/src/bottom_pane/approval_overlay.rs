@@ -105,8 +105,8 @@ impl ApprovalOverlay {
                 exec_options(proposed_execpolicy_amendment.clone(), features),
                 "Would you like to run the following command?".to_owned(),
             ),
-            ApprovalVariant::ApplyPatch { .. } => (
-                patch_options(),
+            ApprovalVariant::ApplyPatch { id } => (
+                patch_options(!id.starts_with("retry-")),
                 "Would you like to make the following edits?".to_owned(),
             ),
             ApprovalVariant::McpElicitation { server_name, .. } => (
@@ -512,9 +512,9 @@ fn exec_options(
     .collect()
 }
 
-fn patch_options() -> Vec<ApprovalOption> {
+fn patch_options(allow_session: bool) -> Vec<ApprovalOption> {
     // See `exec_options` for why labels do not embed the shortcut hint.
-    vec![
+    let mut options = vec![
         ApprovalOption {
             label: "Yes, proceed".to_owned(),
             decision: ApprovalDecision::Review(ReviewDecision::Approved),
@@ -533,7 +533,16 @@ fn patch_options() -> Vec<ApprovalOption> {
             display_shortcut: Some(key_hint::plain(KeyCode::Esc)),
             additional_shortcuts: vec![key_hint::plain(KeyCode::Char('n'))],
         },
-    ]
+    ];
+    if !allow_session {
+        options.retain(|option| {
+            !matches!(
+                option.decision,
+                ApprovalDecision::Review(ReviewDecision::ApprovedForSession)
+            )
+        });
+    }
+    options
 }
 
 fn elicitation_options() -> Vec<ApprovalOption> {
@@ -765,6 +774,25 @@ mod tests {
             !view.is_complete() || view.queue.is_empty(),
             "queue should advance after first approval"
         );
+    }
+
+    #[test]
+    fn retry_patch_approval_only_offers_a_single_use_grant() {
+        let (tx, mut rx) = unbounded_channel::<AppEvent>();
+        let request = ApprovalRequest::ApplyPatch {
+            id: "retry-patch".to_owned(),
+            reason: Some("retry outside sandbox".to_owned()),
+            cwd: std::path::PathBuf::from("/tmp"),
+            changes: HashMap::new(),
+        };
+        let mut view =
+            ApprovalOverlay::new(request, AppEventSender::new(tx), Features::with_defaults());
+        view.handle_key_event(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        assert!(!view.is_complete());
+        view.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(view.is_complete());
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(event,
+            AppEvent::SavfoxOp(Op::PatchApproval { id, decision: ReviewDecision::Approved }) if id == "retry-patch")));
     }
 
     #[test]

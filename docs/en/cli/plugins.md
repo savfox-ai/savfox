@@ -21,6 +21,11 @@ Install from a local directory:
 savfox plugins install ./my-plugin/
 ```
 
+Use `--force` to replace an installation from a separate directory. The source
+and destination must be disjoint, and local trees must contain only regular files
+and directories. Savfox stages and checks each plugin before replacing it. If
+saving the lock file fails, Savfox attempts to restore the previous installation.
+
 Install from a registry id:
 
 ```bash

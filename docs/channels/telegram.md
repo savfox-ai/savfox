@@ -20,7 +20,7 @@ bot.
 Add the Telegram channel to `config.toml`:
 
 ```toml
-[gateway.channels.telegram]
+[server.channels.telegram]
 enabled = true
 bot_token = "123456789:ABCdefGhIjKlMnOpQrStUvWxYz"
 # webhook_secret_token = "optional-secret-for-verification"

@@ -66,9 +66,22 @@ macro_rules! model_info {
 pub fn find_model_info_for_slug(slug: &str) -> ModelInfo {
     model_info!(
         slug,
-        supports_parallel_tool_calls: true,
-        supports_reasoning_summaries: true,
         truncation_policy: TruncationPolicyConfig::bytes(10_000),
         used_fallback_model_metadata: true,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_does_not_assume_optional_capabilities() {
+        for slug in ["unknown", "provider/gpt-4", "local:gpt-5"] {
+            let model = find_model_info_for_slug(slug);
+            assert!(model.used_fallback_model_metadata);
+            assert!(!model.supports_parallel_tool_calls);
+            assert!(!model.supports_reasoning_summaries);
+        }
+    }
 }

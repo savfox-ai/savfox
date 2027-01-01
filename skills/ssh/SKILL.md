@@ -1,4 +1,4 @@
-﻿---
+---
 name: ssh
 description: Manage SSH connections, keys, and remote operations.
 version: "1.0.0"

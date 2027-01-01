@@ -121,7 +121,6 @@ pub(crate) fn enum_to_string<T: Serialize>(value: &T) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use arkret_canonical::Timestamp;
     use pretty_assertions::assert_eq;
     use savfox_protocol::SessionId;
     use savfox_protocol::models::{ContentItem, ResponseItem};

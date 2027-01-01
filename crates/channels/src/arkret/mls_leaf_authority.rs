@@ -1,47 +1,22 @@
 //! Bind a recipient Welcome to its checked KeyPackage claim and accepted Commit.
 
 use arkret::{
-    ActorId, CommittedEventFullView, DidCoreId, EventId, KeyPackageClaimRecord,
-    KeyPackagesClaimResponseBody, MlsEndpointIdentity, MlsWelcomeDelivery,
+    CommittedEventFullView, DidCoreId, EventId, KeyPackagesClaimResponseBody, MlsEndpointIdentity,
+    MlsWelcomeDelivery,
 };
-
-use super::crypto_state::mls_key_package_record_from_claim;
-
-#[derive(Clone, Debug)]
-pub struct VerifiedMlsLeafAuthority {
-    pub actor_id: ActorId,
-    pub endpoint: MlsEndpointIdentity,
-    pub authorization_event_id: EventId,
-}
-
-impl VerifiedMlsLeafAuthority {
-    /// Call only after the claim outcome and its Station receipt are verified.
-    pub fn from_verified_claim(claim: &KeyPackageClaimRecord) -> anyhow::Result<Self> {
-        let record = mls_key_package_record_from_claim(claim)?;
-        Ok(Self::from_checked_endpoint(claim, record.endpoint))
-    }
-
-    fn from_checked_endpoint(claim: &KeyPackageClaimRecord, endpoint: MlsEndpointIdentity) -> Self {
-        Self {
-            actor_id: claim.actor_id.clone(),
-            endpoint,
-            authorization_event_id: claim.authorization_event_id.clone(),
-        }
-    }
-}
 
 /// Derive this endpoint's Add authority only after the caller has verified the
 /// claim outcome's Station signature and the delivery's producer proof. The
 /// accepted full Commit view, rather than a bare Event, supplies the stream
 /// coordinate that the MLS join will subsequently check.
-pub fn verified_welcome_leaf_authority(
+pub(super) fn verify_welcome_leaf_authority(
     delivery: &MlsWelcomeDelivery,
     accepted_commit: &CommittedEventFullView,
     local_endpoint: &MlsEndpointIdentity,
     claim_outcome: &KeyPackagesClaimResponseBody,
     local_station: &DidCoreId,
     endpoint_authorization: &EventId,
-) -> anyhow::Result<VerifiedMlsLeafAuthority> {
+) -> anyhow::Result<()> {
     accepted_commit.validate_shape()?;
     anyhow::ensure!(
         delivery.effective_scope == accepted_commit.event.scope_ref
@@ -83,9 +58,6 @@ pub fn verified_welcome_leaf_authority(
         local_station,
         endpoint_authorization,
     )?;
-    let record = arkret::mls_key_package_record_for_accepted_add(&claim, accepted_commit)?;
-    Ok(VerifiedMlsLeafAuthority::from_checked_endpoint(
-        &claim,
-        record.endpoint,
-    ))
+    arkret::mls_key_package_record_for_accepted_add(&claim, accepted_commit)?;
+    Ok(())
 }

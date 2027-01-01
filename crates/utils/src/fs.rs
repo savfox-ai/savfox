@@ -16,8 +16,7 @@ use std::path::Path;
 use tempfile::NamedTempFile;
 
 /// Synchronously write `contents` to `path` via a sibling temp file + rename.
-/// `mode` is applied with `O_CREAT | O_TRUNC` so any leftover temp file with
-/// looser permissions is replaced rather than re-used.
+/// Always use a fresh, exclusively created file. Dropping it cleans up failures.
 pub fn write_atomically(path: &Path, contents: &[u8], mode: Option<u32>) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(
@@ -27,87 +26,36 @@ pub fn write_atomically(path: &Path, contents: &[u8], mode: Option<u32>) -> io::
     })?;
     std::fs::create_dir_all(parent)?;
 
-    let tmp = NamedTempFile::new_in(parent)?;
+    let mut tmp = NamedTempFile::new_in(parent)?;
 
     #[cfg(unix)]
     if let Some(mode) = mode {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(mode))?;
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(mode))?;
     }
     #[cfg(not(unix))]
     let _ = mode;
 
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .open(tmp.path())?;
-    file.write_all(contents)?;
-    file.sync_all()?;
-    drop(file);
+    tmp.write_all(contents)?;
+    tmp.as_file().sync_all()?;
     tmp.persist(path).map_err(io::Error::from)?;
     Ok(())
 }
 
 /// Async variant of `write_atomically`. Honors `mode` on Unix.
 ///
-/// On Unix with `Some(mode)` the create+chmod is performed atomically (mode
-/// is applied via `OpenOptionsExt::mode` so the file is never visible with
-/// the default umask permissions).
+/// After dispatch, cancellation of the caller does not interrupt the blocking
+/// transaction. It either completes the rename or drops the staged file.
 pub async fn write_atomically_async(
     path: &Path,
     contents: Vec<u8>,
     mode: Option<u32>,
 ) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("path {} has no parent directory", path.display()),
-            )
-        })?
-        .to_owned();
-    tokio::fs::create_dir_all(&parent).await?;
-
-    let pid = std::process::id();
-    let suffix: u32 = rand_u32();
-    let tmp_name = format!(".tmp-{pid}-{suffix:08x}");
-    let tmp_path = match path.file_name() {
-        Some(name) => parent.join(format!("{}{}", name.to_string_lossy(), tmp_name)),
-        None => parent.join(tmp_name),
-    };
-
-    let tmp_for_write = tmp_path.clone();
-    tokio::task::spawn_blocking(move || -> io::Result<()> {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.create(true).write(true).truncate(true);
-        #[cfg(unix)]
-        if let Some(mode) = mode {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(mode);
-        }
-        #[cfg(not(unix))]
-        let _ = mode;
-        let mut file = opts.open(&tmp_for_write)?;
-        file.write_all(&contents)?;
-        file.sync_all()?;
-        Ok(())
-    })
-    .await
-    .map_err(io::Error::other)??;
-
-    tokio::fs::rename(&tmp_path, path).await
-}
-
-fn rand_u32() -> u32 {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
-    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    counter.wrapping_mul(0x9E37_79B9).wrapping_add(nanos)
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || write_atomically(&path, &contents, mode))
+        .await
+        .map_err(io::Error::other)?
 }
 
 #[cfg(test)]
@@ -135,6 +83,18 @@ mod tests {
         write_atomically(&target, b"sk-secret", Some(0o600)).unwrap();
         let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[tokio::test]
+    async fn failed_rename_leaves_no_staged_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("directory");
+        std::fs::create_dir(&target).unwrap();
+        write_atomically_async(&target, b"secret".to_vec(), Some(0o600))
+            .await
+            .unwrap_err();
+        assert!(target.is_dir());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[tokio::test]

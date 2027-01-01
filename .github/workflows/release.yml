@@ -15,6 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/build-release-web
 
   # ─── Generate changelog from conventional commits ─────────────────
@@ -90,6 +93,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+      - name: Prepare pinned Arkret sources
+        shell: bash
+        run: bash scripts/prepare-arkret.sh
       - uses: ./.github/actions/ui-sources
 
       - name: Install Rust toolchain
@@ -113,14 +119,79 @@ jobs:
       - name: Build
         uses: actions/download-artifact@v8
         with:
-          name: gateway-release-web
-          path: crates/gateway-server/static
+          name: release-ui
+          path: crates/server/static
 
       - name: Verify embedded Web assets
         run: node scripts/verify-web-bundle.cjs
 
       - name: Build binary with Web assets
-        run: cargo build --locked --release --target ${{ matrix.target }} --bin savfox
+        run: cargo build --locked --release --target ${{ matrix.target }} --bin savfox --features savfox-cli/arkret
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Package standalone Savfox Server with default channels
+        shell: bash
+        run: |
+          cargo build --locked --release --target ${{ matrix.target }} -p savfox-server --bin savfox-server
+          python scripts/package-server.py ${{ matrix.target }} "savfox-server-$GITHUB_REF_NAME-${{ matrix.platform }}.${{ matrix.ext }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-${{ matrix.platform }}
+          path: savfox-server-*
+          if-no-files-found: error
+
+      - name: Install desktop system libraries
+        if: matrix.platform == 'linux-x86_64-gnu'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev
+
+      - name: Build portable Desktop with Savfox Server
+        if: matrix.target != 'aarch64-unknown-linux-gnu'
+        shell: bash
+        run: |
+          cargo build --locked --release --target ${{ matrix.target }} -p savfox-desktop --features desktop
+          cargo build --locked --release --target ${{ matrix.target }} -p savfox-server --bin savfox-server --no-default-features --features arkret
+          if [[ "${{ runner.os }}" == Windows ]]; then
+            cargo test --locked --release --target ${{ matrix.target }} -p savfox-desktop --features desktop
+          fi
+          archive="savfox-desktop-$GITHUB_REF_NAME-${{ matrix.platform }}.${{ matrix.ext }}"
+          python scripts/package-server.py ${{ matrix.target }} "$archive" --desktop
+
+      - name: Prepare Windows installer compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bootstrap = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          $url = 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe'
+          Invoke-WebRequest -Uri $url -OutFile $bootstrap
+          $expected = 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c'
+          if ((Get-FileHash -LiteralPath $bootstrap -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Inno Setup download did not match its pinned SHA-256.'
+          }
+          $compiler = Join-Path $env:RUNNER_TEMP 'inno-6.7.4'
+          $arguments = @('/PORTABLE=1', '/CURRENTUSER', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="{0}"' -f $compiler))
+          $process = Start-Process -FilePath $bootstrap -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $compiler 'ISCC.exe'))) {
+            throw "Inno Setup compiler installation failed ($($process.ExitCode))."
+          }
+          $compiler >> $env:GITHUB_PATH
+      - name: Package and smoke test Windows Desktop
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          SAVFOX_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          ./scripts/package-desktop.ps1 -Tag $env:GITHUB_REF_NAME -Commit $env:GITHUB_SHA
+          ./scripts/test-desktop-installer.ps1 -Tag $env:GITHUB_REF_NAME -Scope CurrentUser
+          ./scripts/test-desktop-installer.ps1 -Tag $env:GITHUB_REF_NAME -Scope AllUsers
+
+      - uses: actions/upload-artifact@v7
+        if: matrix.target != 'aarch64-unknown-linux-gnu'
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: savfox-desktop-*
+          if-no-files-found: error
 
       # ── Package: tar.gz for Linux/macOS ──
       - name: Package (tar.gz)

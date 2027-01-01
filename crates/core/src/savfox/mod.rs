@@ -115,7 +115,7 @@ use crate::truncate::TruncationPolicy;
 use crate::turn_diff_tracker::TurnDiffTracker;
 use crate::unified_exec::UnifiedExecProcessManager;
 use crate::user_notification::{UserNotification, UserNotifier};
-use crate::util::{backoff, error_or_panic};
+use crate::util::{error_or_panic, stream_retry_delay};
 use crate::windows_sandbox::WindowsSandboxLevelExt;
 use crate::{
     AuthManager, ModelProviderInfo, SandboxState, SavfoxAuth, compact, connectors, feedback_tags,
@@ -245,23 +245,21 @@ impl SessionHandle {
             match active.as_ref() {
                 Some(at) => {
                     let ts = at.turn_state.lock().await;
-                    match reply.target_id.as_deref() {
-                        Some(id) if ts.has_pending_approval(id) => Some(id.to_owned()),
-                        Some(_) => None,
-                        None => ts.pending_approval_key_if_unambiguous(),
-                    }
+                    ts.textual_approval(reply.target_id.as_deref())
                 }
                 None => None,
             }
         };
 
-        let Some(id) = pending_id else {
+        let Some((id, patch)) = pending_id else {
             return Ok(false);
         };
 
-        self.submit(Op::ExecApproval {
-            id,
-            decision: reply.decision,
+        let decision = reply.decision;
+        self.submit(if patch {
+            Op::PatchApproval { id, decision }
+        } else {
+            Op::ExecApproval { id, decision }
         })
         .await?;
         Ok(true)
@@ -701,11 +699,31 @@ impl Session {
         }
     }
 
-    /// Emit an exec approval request event and await the user's decision.
-    ///
-    /// The request is keyed by `sub_id`/`call_id` so matching responses are delivered
-    /// to the correct in-flight turn. If the task is aborted, this returns the
-    /// default `ReviewDecision` (`Denied`).
+    async fn register_approval(
+        &self,
+        turn: &TurnContext,
+        patch: bool,
+        amendment: Option<ExecPolicyAmendment>,
+        escalation: bool,
+    ) -> Option<(String, oneshot::Receiver<ReviewDecision>)> {
+        let (sender, receiver) = oneshot::channel();
+        let active = self.active_turn.lock().await;
+        let current = active.as_ref()?;
+        current.tasks.get(&turn.sub_id)?;
+        let pending = crate::state::PendingApproval {
+            turn_id: turn.sub_id.clone(),
+            patch,
+            amendment,
+            sender,
+        };
+        let id = current
+            .turn_state
+            .lock()
+            .await
+            .insert_pending_approval(pending, escalation);
+        Some((id, receiver))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn request_command_approval(
         &self,
@@ -715,25 +733,19 @@ impl Session {
         cwd: PathBuf,
         reason: Option<String>,
         proposed_execpolicy_amendment: Option<ExecPolicyAmendment>,
+        escalation: bool,
     ) -> ReviewDecision {
-        let sub_id = turn_context.sub_id.clone();
-        // Add the tx_approve callback to the map before sending the request.
-        let (tx_approve, rx_approve) = oneshot::channel();
-        let event_id = sub_id.clone();
-        let prev_entry = {
-            let mut active = self.active_turn.lock().await;
-            match active.as_mut() {
-                Some(at) => {
-                    let mut ts = at.turn_state.lock().await;
-                    ts.insert_pending_approval(sub_id, tx_approve)
-                }
-                None => None,
-            }
+        let Some((id, rx_approve)) = self
+            .register_approval(
+                turn_context,
+                false,
+                proposed_execpolicy_amendment.clone(),
+                escalation,
+            )
+            .await
+        else {
+            return ReviewDecision::Denied;
         };
-        if prev_entry.is_some() {
-            warn!("Overwriting existing pending approval for sub_id: {event_id}");
-        }
-
         let parsed_cmd = parse_command(&command);
         let event = EventMsg::ExecApprovalRequest(ExecApprovalRequestEvent {
             call_id,
@@ -744,7 +756,7 @@ impl Session {
             proposed_execpolicy_amendment,
             parsed_cmd,
         });
-        self.send_event(turn_context, event).await;
+        self.send_event_raw(Event { id, msg: event }).await;
         rx_approve.await.unwrap_or_default()
     }
 
@@ -755,25 +767,14 @@ impl Session {
         changes: HashMap<PathBuf, FileChange>,
         reason: Option<String>,
         grant_root: Option<PathBuf>,
-    ) -> oneshot::Receiver<ReviewDecision> {
-        let sub_id = turn_context.sub_id.clone();
-        // Add the tx_approve callback to the map before sending the request.
-        let (tx_approve, rx_approve) = oneshot::channel();
-        let event_id = sub_id.clone();
-        let prev_entry = {
-            let mut active = self.active_turn.lock().await;
-            match active.as_mut() {
-                Some(at) => {
-                    let mut ts = at.turn_state.lock().await;
-                    ts.insert_pending_approval(sub_id, tx_approve)
-                }
-                None => None,
-            }
+        escalation: bool,
+    ) -> ReviewDecision {
+        let Some((id, rx_approve)) = self
+            .register_approval(turn_context, true, None, escalation)
+            .await
+        else {
+            return ReviewDecision::Denied;
         };
-        if prev_entry.is_some() {
-            warn!("Overwriting existing pending approval for sub_id: {event_id}");
-        }
-
         let event = EventMsg::ApplyPatchApprovalRequest(ApplyPatchApprovalRequestEvent {
             call_id,
             turn_id: turn_context.sub_id.clone(),
@@ -781,8 +782,8 @@ impl Session {
             reason,
             grant_root,
         });
-        self.send_event(turn_context, event).await;
-        rx_approve
+        self.send_event_raw(Event { id, msg: event }).await;
+        rx_approve.await.unwrap_or_default()
     }
 
     pub async fn request_user_input(
@@ -791,29 +792,20 @@ impl Session {
         call_id: String,
         args: RequestUserInputArgs,
     ) -> Option<RequestUserInputResponse> {
-        let sub_id = turn_context.sub_id.clone();
         let (tx_response, rx_response) = oneshot::channel();
-        let event_id = sub_id.clone();
-        let prev_entry = {
-            let mut active = self.active_turn.lock().await;
-            match active.as_mut() {
-                Some(at) => {
-                    let mut ts = at.turn_state.lock().await;
-                    ts.insert_pending_user_input(sub_id, tx_response)
-                }
-                None => None,
-            }
+        let id = {
+            let active = self.active_turn.lock().await;
+            let current = active.as_ref()?;
+            current.tasks.get(&turn_context.sub_id)?;
+            let mut ts = current.turn_state.lock().await;
+            ts.insert_pending_user_input(turn_context.sub_id.clone(), tx_response)
         };
-        if prev_entry.is_some() {
-            warn!("Overwriting existing pending user input for sub_id: {event_id}");
-        }
-
         let event = EventMsg::RequestUserInput(RequestUserInputEvent {
             call_id,
             turn_id: turn_context.sub_id.clone(),
             questions: args.questions,
         });
-        self.send_event(turn_context, event).await;
+        self.send_event_raw(Event { id, msg: event }).await;
         rx_response.await.ok()
     }
 
@@ -863,27 +855,6 @@ impl Session {
         }
     }
 
-    pub async fn notify_approval(&self, sub_id: &str, decision: ReviewDecision) {
-        let entry = {
-            let mut active = self.active_turn.lock().await;
-            match active.as_mut() {
-                Some(at) => {
-                    let mut ts = at.turn_state.lock().await;
-                    ts.remove_pending_approval(sub_id)
-                }
-                None => None,
-            }
-        };
-        match entry {
-            Some(tx_approve) => {
-                tx_approve.send(decision).ok();
-            }
-            None => {
-                warn!("No pending approval found for sub_id: {sub_id}");
-            }
-        }
-    }
-
     pub async fn interrupt_task(self: &Arc<Self>) {
         info!("interrupt received: abort current task, if any");
         let has_active_turn = { self.active_turn.lock().await.is_some() };
@@ -912,7 +883,7 @@ impl Session {
         match active.as_mut() {
             Some(at) => {
                 let mut ts = at.turn_state.lock().await;
-                ts.push_pending_input(crate::input::prepare_user_input(input));
+                ts.push_accepted_input(crate::input::prepare_user_input(input));
                 Ok(())
             }
             None => Err(input),
@@ -929,22 +900,11 @@ impl Session {
             Some(at) => {
                 let mut ts = at.turn_state.lock().await;
                 for item in input {
-                    ts.push_pending_input(item);
+                    ts.push_tool_context(item);
                 }
                 Ok(())
             }
             None => Err(input),
-        }
-    }
-
-    pub async fn get_pending_input(&self) -> Vec<ResponseInputItem> {
-        let mut active = self.active_turn.lock().await;
-        match active.as_mut() {
-            Some(at) => {
-                let mut ts = at.turn_state.lock().await;
-                ts.take_pending_input()
-            }
-            None => Vec::with_capacity(0),
         }
     }
 
@@ -2174,6 +2134,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn expired_approval_cannot_abort_or_amend_a_live_turn() {
+        use task_coordinator::handlers::resolve_approval;
+
+        let (sess, tc, _rx) = make_session_and_context_with_rx().await;
+        sess.spawn_task(
+            Arc::clone(&tc),
+            Vec::new(),
+            NeverEndingTask {
+                kind: TaskKind::Regular,
+                listen_to_cancellation_token: true,
+            },
+        )
+        .await;
+        let (first, original) = sess
+            .register_approval(&tc, false, None, false)
+            .await
+            .unwrap();
+        resolve_approval(
+            &sess,
+            first.clone(),
+            ReviewDecision::ApprovedForSession,
+            false,
+        )
+        .await;
+        assert_eq!(original.await.unwrap(), ReviewDecision::ApprovedForSession);
+
+        let (retry, mut result) = sess
+            .register_approval(&tc, false, None, true)
+            .await
+            .unwrap();
+        resolve_approval(&sess, first.clone(), ReviewDecision::Abort, false).await;
+        resolve_approval(&sess, first, ReviewDecision::Approved, false).await;
+        assert!(matches!(
+            result.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        let unexpected = ReviewDecision::ApprovedExecpolicyAmendment {
+            proposed_execpolicy_amendment: ExecPolicyAmendment::new(vec!["unexpected".to_owned()]),
+        };
+        resolve_approval(&sess, retry, unexpected, false).await;
+        assert_eq!(result.await.unwrap(), ReviewDecision::Denied);
+        assert!(sess.interrupt_turn(&tc.sub_id).await);
+    }
+
+    #[tokio::test]
     async fn targeted_interrupt_rejects_idle_and_stale_turns_and_acknowledges_cleanup() {
         let (sess, tc, rx_event) = make_session_and_context_with_rx().await;
         let (tx_sub, rx_sub) = async_channel::bounded(SUBMISSION_CHANNEL_CAPACITY);
@@ -2313,6 +2318,81 @@ mod tests {
         }
         // No extra events should be emitted after an abort.
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn interruption_finishes_an_input_write_abandoned_after_dequeue() {
+        let (session, tc, _rx) = make_session_and_context_with_rx().await;
+        session
+            .spawn_task(
+                tc.clone(),
+                vec![UserInput::Text {
+                    text: "claimed-marker".into(),
+                    text_elements: vec![],
+                }],
+                NeverEndingTask {
+                    kind: TaskKind::Regular,
+                    listen_to_cancellation_token: true,
+                },
+            )
+            .await;
+        let state = session.state.lock().await;
+        {
+            let mut write = Box::pin(session.record_turn_input(&tc, true));
+            assert!(futures::poll!(&mut write).is_pending());
+            assert!(
+                session.active_turn.lock().await.as_ref().unwrap().tasks[&tc.sub_id]
+                    .input_write
+                    .is_some()
+            );
+        }
+        drop(state);
+        assert!(session.interrupt_turn(&tc.sub_id).await);
+        let history = session.clone_history().await;
+        let body = serde_json::to_string(history.raw_items()).unwrap();
+        assert_eq!(body.matches("claimed-marker").count(), 1);
+        assert!(body.find("claimed-marker") < body.find("turn_aborted"));
+    }
+
+    #[tokio::test]
+    async fn restore_queued_messages_once_without_transient_tool_context() {
+        let (session, tc, rx) = make_session_and_context_with_rx().await;
+        let text = |s: &str| {
+            vec![UserInput::Text {
+                text: s.into(),
+                text_elements: vec![],
+            }]
+        };
+        session
+            .spawn_task(
+                tc.clone(),
+                text("opening-marker"),
+                NeverEndingTask {
+                    kind: TaskKind::Regular,
+                    listen_to_cancellation_token: true,
+                },
+            )
+            .await;
+        session.inject_input(text("accepted-marker")).await.unwrap();
+        session
+            .inject_response_items(vec![crate::input::prepare_user_input(text(
+                "transient-marker",
+            ))])
+            .await
+            .unwrap();
+        assert!(session.interrupt_turn(&tc.sub_id).await);
+        assert!(matches!(
+            rx.recv().await.unwrap().msg,
+            EventMsg::TurnAborted(_)
+        ));
+        assert!(!session.interrupt_turn(&tc.sub_id).await);
+        let history = session.clone_history().await;
+        let body = serde_json::to_string(history.raw_items()).unwrap();
+        assert_eq!(body.matches("opening-marker").count(), 1);
+        assert_eq!(body.matches("accepted-marker").count(), 1);
+        assert!(!body.contains("transient-marker"));
+        assert!(body.find("opening-marker") < body.find("accepted-marker"));
+        assert!(body.find("accepted-marker") < body.find("turn_aborted"));
     }
 
     #[tokio::test]

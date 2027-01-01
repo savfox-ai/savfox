@@ -14,6 +14,10 @@ HTTP 模型流的每次尝试中，上传请求、等待响应头和读取错误
 
 Windows 上：`%USERPROFILE%\.savfox\config.toml`
 
+## MCP 工具输出
+
+设置 `features.mcp_mixed_output = true` 后，Savfox 会先发送 MCP 返回的结构化 JSON，再按顺序发送补充内容。成功时会跳过重复的纯 JSON 文本。仅支持文本的模型不会收到附带的图片块。该选项默认关闭，补充内容会占用上下文。
+
 ## 配置区块
 
 ### 认证
@@ -30,7 +34,7 @@ api_key = "sk-..."         # API 密钥（使用密钥认证时）
 
 多个供应商账号提供同名模型时，Savfox 按当前选中的账号选择默认模型并读取能力声明。刷新一个供应商的模型目录会保留其他账号已导入的目录。
 
-模型接口返回 HTTP 429 时，传输层在本地退避时间和有效的 `Retry-After` 等待时间均结束后重试。服务端要求等待超过 60 秒时，传输层直接返回限流错误。
+模型接口返回 HTTP 429 时，传输层在本地退避时间和有效的 `Retry-After` 等待时间均结束后重试。每轮 HTTP 重试累计最多等待 60 秒，包括本地退避。流式响应和上下文压缩各自的重连循环也有独立的 60 秒等待上限。若下次等待会超出剩余额度，当前循环立即返回原始错误。请求执行时间不计入等待额度。已建立的 WebSocket 流返回的等待提示同样适用于下一次转用 HTTP 的请求。取消回合会中断流式响应或压缩的重试等待。
 
 ```toml
 [model]
@@ -42,7 +46,7 @@ model = "gpt-4o"
 
 在同一根会话中，子代理工具可以向已创建的子代理发送输入，也可以中断、等待和关闭它们。其他根会话创建的子代理会显示为不可用。
 
-设置 `agents.max_reported_tokens` 可以限制一个运行中父会话内的子代理工作。例如，设为 `50000` 后，所有子代理的 provider 累计上报 50,000 个 token 时，系统会阻止创建新子代理以及现有子代理发起新的模型请求。父会话仍可继续，已完成的结果仍然可用。设为零会禁止创建子代理，默认不限额。
+设置 `agents.max_reported_tokens` 可以限制一个运行中父会话内的子代理工作。例如，设为 `50000` 后，所有子代理的 provider 累计上报 50,000 个 token 时，系统会阻止创建新子代理、发起新的子代理模型请求以及启动排队中的子代理工具。已启动的工具可以完成，子代理仍可等待结果或关闭代理。父会话仍可继续，已完成的结果仍然可用。设为零会禁止创建子代理，默认不限额。
 
 已发出的并发请求可能使总量超过阈值。计数只包含已完成响应中 provider 上报的总 token，估算值、缺少用量的响应以及父会话的请求均不计入。新建或恢复父会话时重新计数。
 
@@ -56,7 +60,7 @@ mode = "workspace-write"   # "read-only"、"workspace-write"、"full-access"
 ### 网关服务器
 
 ```toml
-[gateway]
+[server]
 port = 18881
 host = "127.0.0.1"
 token = "my-secret-token"  # 省略则自动生成
@@ -65,15 +69,15 @@ token = "my-secret-token"  # 省略则自动生成
 ### 聊天桥接
 
 ```toml
-[gateway.bridges.discord]
+[server.bridges.discord]
 enabled = true
 bot_token = "..."
 
-[gateway.bridges.telegram]
+[server.bridges.telegram]
 enabled = true
 bot_token = "..."
 
-[gateway.bridges.slack]
+[server.bridges.slack]
 enabled = true
 bot_token = "..."
 signing_secret = "..."
@@ -111,6 +115,10 @@ enabled = true
 # Git 相关设置
 ```
 
+## 发现时限
+
+项目指令发现和读取共用十秒。超时会停止会话初始化并提示工作目录。可选技能每个根目录最多等待六十秒，含排队时间。超时的目录本次跳过，下一次查询会重试。无法及时确定技能策略时，本次不加载技能。
+
 ## 命令行覆盖
 
 使用 `-c` 从命令行覆盖任意配置值：
@@ -118,7 +126,7 @@ enabled = true
 ```bash
 savfox -c model.model=gpt-4o exec "你好"
 savfox -c sandbox.mode=read-only exec "读取这个文件"
-savfox -c gateway.port=9090 gateway
+savfox -c server.port=9090 server
 ```
 
 可以叠加多个覆盖：
@@ -165,6 +173,10 @@ savfox --disable some-feature exec "不使用该特性"
 4. **配置档案** — 命名档案覆盖
 5. **命令行覆盖** — `-c key=value` 选项
 6. **云端要求** — 企业/托管设置（如适用）
+
+## WebSocket 恢复
+
+WebSocket 故障后，本次采样继续使用 HTTP。等待五分钟或服务端 Retry-After 指定的更长时间后，允许一个后续请求试连。收到 HTTP 426 后，本会话停止试连。
 
 ## JSON Schema
 

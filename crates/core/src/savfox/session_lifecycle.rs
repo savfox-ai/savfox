@@ -18,7 +18,7 @@ impl SessionHandle {
         let (tx_sub, rx_sub) = async_channel::bounded(SUBMISSION_CHANNEL_CAPACITY);
         let (tx_event, rx_event) = crate::event_queue::channel();
 
-        let loaded_skills = skills_manager.skills_for_config(&config);
+        let loaded_skills = skills_manager.skills_for_session(&config).await;
 
         for err in &loaded_skills.errors {
             error!(
@@ -35,7 +35,11 @@ impl SessionHandle {
         }
 
         let enabled_skills = loaded_skills.enabled_skills();
-        let user_instructions = get_user_instructions(&config, Some(&enabled_skills)).await;
+        let user_instructions = get_user_instructions(&config, Some(&enabled_skills))
+            .await
+            .map_err(|err| {
+                SavfoxError::Fatal(format!("Failed to load project instructions: {err}"))
+            })?;
 
         let exec_policy = ExecPolicyManager::load(&config.features, &config.config_layer_stack)
             .await

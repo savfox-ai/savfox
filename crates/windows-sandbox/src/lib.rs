@@ -1,3 +1,6 @@
+#[cfg(any(windows, test))]
+mod capture_pipe;
+
 macro_rules! windows_modules {
     ($($name:ident),+ $(,)?) => {
         $(#[cfg(target_os = "windows")] mod $name;)+
@@ -360,59 +363,24 @@ mod windows_impl {
             CloseHandle(err_w);
         }
 
-        // SAFETY: Windows HANDLEs are process-wide and safe to use from any thread.
-        // We cast to isize so the closure satisfies Send.
-        let out_r_raw = out_r as isize;
-        let err_r_raw = err_r as isize;
-        let (tx_out, rx_out) = std::sync::mpsc::channel::<Vec<u8>>();
-        let (tx_err, rx_err) = std::sync::mpsc::channel::<Vec<u8>>();
-        let t_out = std::thread::spawn(move || {
-            let h = out_r_raw as HANDLE;
-            let mut buf = Vec::new();
-            let mut tmp = [0u8; 8192];
-            loop {
-                let mut read_bytes: u32 = 0;
-                let ok = unsafe {
-                    windows_sys::Win32::Storage::FileSystem::ReadFile(
-                        h,
-                        tmp.as_mut_ptr(),
-                        tmp.len() as u32,
-                        &mut read_bytes,
-                        std::ptr::null_mut(),
-                    )
-                };
-                if ok == 0 || read_bytes == 0 {
-                    break;
-                }
-                buf.extend_from_slice(&tmp[..read_bytes as usize]);
-            }
-            let _ = tx_out.send(buf);
-        });
-        let t_err = std::thread::spawn(move || {
-            let h = err_r_raw as HANDLE;
-            let mut buf = Vec::new();
-            let mut tmp = [0u8; 8192];
-            loop {
-                let mut read_bytes: u32 = 0;
-                let ok = unsafe {
-                    windows_sys::Win32::Storage::FileSystem::ReadFile(
-                        h,
-                        tmp.as_mut_ptr(),
-                        tmp.len() as u32,
-                        &mut read_bytes,
-                        std::ptr::null_mut(),
-                    )
-                };
-                if ok == 0 || read_bytes == 0 {
-                    break;
-                }
-                buf.extend_from_slice(&tmp[..read_bytes as usize]);
-            }
-            let _ = tx_err.send(buf);
-        });
+        use std::os::windows::io::FromRawHandle;
+        use std::time::{Duration, Instant};
+
+        // SAFETY: Each read handle from setup_stdio_pipes is transferred once
+        // and closed by its owning File when the reader finishes.
+        let (out, err) = unsafe {
+            (
+                std::fs::File::from_raw_handle(out_r),
+                std::fs::File::from_raw_handle(err_r),
+            )
+        };
+        let deadline = std::sync::Arc::new(std::sync::OnceLock::new());
+        let t_out = super::capture_pipe::spawn(out, deadline.clone());
+        let t_err = super::capture_pipe::spawn(err, deadline.clone());
 
         let (timed_out, cancelled, cleanup_error) =
             crate::wait_for_capture(pi.hProcess, pi.dwProcessId, timeout_ms, cancellation);
+        let _ = deadline.set(Instant::now() + Duration::from_secs(2));
         let mut exit_code_u32: u32 = 1;
         unsafe {
             GetExitCodeProcess(pi.hProcess, &mut exit_code_u32);
@@ -427,16 +395,13 @@ mod windows_impl {
             }
             CloseHandle(h_token);
         }
-        let stdout_result = rx_out.recv_timeout(std::time::Duration::from_secs(2));
-        let stderr_result = rx_err.recv_timeout(std::time::Duration::from_secs(2));
-        if stdout_result.is_ok() {
-            let _ = t_out.join();
-        }
-        if stderr_result.is_ok() {
-            let _ = t_err.join();
-        }
-        let stdout = stdout_result.unwrap_or_default();
-        let stderr = stderr_result.unwrap_or_default();
+        let join = |worker: std::thread::JoinHandle<Vec<u8>>| {
+            worker
+                .join()
+                .unwrap_or_else(|_| b"[output truncated: reader failed]\n".to_vec())
+        };
+        let stdout = join(t_out);
+        let stderr = join(t_err);
         let exit_code = if cancelled {
             137
         } else if timed_out {

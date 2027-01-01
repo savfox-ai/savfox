@@ -96,11 +96,10 @@ impl SkillInstaller {
 
         info!(name = %name, version = %version, "installing skill");
 
-        self.send_progress(
+        Self::send_progress(
             &progress_tx,
             InstallProgress::Installing { name: name.clone() },
-        )
-        .await;
+        );
 
         match package.source.source_type {
             SkillSourceType::Registry | SkillSourceType::Http => {
@@ -182,14 +181,13 @@ impl SkillInstaller {
             bytes.extend_from_slice(&chunk);
             downloaded += chunk.len() as u64;
 
-            self.send_progress(
+            Self::send_progress(
                 &progress_tx,
                 InstallProgress::Downloading {
                     bytes_downloaded: downloaded,
                     total_bytes,
                 },
-            )
-            .await;
+            );
         }
 
         if let Some(expected) = &package.source.checksum {
@@ -251,7 +249,7 @@ impl SkillInstaller {
         let result = tokio::task::spawn_blocking(move || {
             let outcome = publish_skill(&skills_dir, &install_path, false, |stage| {
                 prepare(stage)?;
-                anyhow::ensure!(contains_skill(stage)?, "missing SKILL.md in skill package");
+                validate_skills(stage)?;
                 // Never follow a manifest link supplied by the source.
                 let path = stage.join(".savfox-manifest.json");
                 match fs::remove_file(&path) {
@@ -273,13 +271,12 @@ impl SkillInstaller {
         .await?;
 
         if result.success {
-            self.send_progress(
+            Self::send_progress(
                 &progress_tx,
                 InstallProgress::Completed {
                     path: result.install_path.clone(),
                 },
-            )
-            .await;
+            );
         }
 
         Ok(result)
@@ -336,7 +333,7 @@ impl SkillInstaller {
             }
 
             let _lock = crate::archive::lock_and_recover(&skills_dir)?;
-            let mut dirs = vec![(skills_dir.clone(), String::new(), false)];
+            let mut dirs = vec![(skills_dir, String::new(), false)];
             while let Some((dir, prefix, bundled)) = dirs.pop() {
                 for entry in fs::read_dir(dir)? {
                     let entry = entry?;
@@ -395,13 +392,13 @@ impl SkillInstaller {
         .await?
     }
 
-    async fn send_progress(
-        &self,
+    // Progress is advisory. A slow UI must not delay the actual result.
+    fn send_progress(
         tx: &Option<tokio::sync::mpsc::Sender<InstallProgress>>,
         progress: InstallProgress,
     ) {
         if let Some(tx) = tx {
-            let _ = tx.send(progress).await;
+            let _ = tx.try_send(progress);
         }
     }
 }
@@ -456,21 +453,28 @@ fn is_installation(root: &Path, path: &Path) -> bool {
 // ── Git clone helpers ────────────────────────────────────────────────────────
 
 /// A repository may contain several skills below the checkout root.
-fn contains_skill(root: &Path) -> std::io::Result<bool> {
+fn validate_skills(root: &Path) -> anyhow::Result<()> {
+    let mut found = false;
     let mut dirs = vec![root.to_owned()];
     while let Some(dir) = dirs.pop() {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let kind = entry.file_type()?;
             if kind.is_file() && entry.file_name() == "SKILL.md" {
-                return Ok(true);
+                let manifest = crate::manifest::load_skill_manifest(&entry.path())?;
+                anyhow::ensure!(
+                    !manifest.name.trim().is_empty() && !manifest.description.trim().is_empty(),
+                    "skill name and description are required"
+                );
+                found = true;
             }
             if kind.is_dir() && entry.file_name() != ".git" {
                 dirs.push(entry.path());
             }
         }
     }
-    Ok(false)
+    anyhow::ensure!(found, "missing SKILL.md in skill package");
+    Ok(())
 }
 
 /// Validate a skill name (from an untrusted registry manifest) used to build
@@ -637,7 +641,8 @@ mod validation_tests {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         zip.start_file("SKILL.md", zip::write::SimpleFileOptions::default())
             .unwrap();
-        zip.write_all(b"complete").unwrap();
+        zip.write_all(b"---\nname: demo\ndescription: example\n---\ncomplete")
+            .unwrap();
         let bytes = zip.finish().unwrap().into_inner();
         assert!(
             installer
@@ -649,7 +654,7 @@ mod validation_tests {
         assert!(!target.join("old").exists());
         assert_eq!(
             std::fs::read_to_string(target.join("SKILL.md")).unwrap(),
-            "complete"
+            "---\nname: demo\ndescription: example\n---\ncomplete"
         );
         let manifest: serde_json::Value =
             serde_json::from_slice(&std::fs::read(target.join(".savfox-manifest.json")).unwrap())
@@ -663,6 +668,29 @@ mod validation_tests {
             "source": source, "installed": false
         }))
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_full_progress_queue_does_not_block_publication() {
+        let home = tempfile::tempdir().unwrap();
+        let installer = super::SkillInstaller::new(home.path().join("skills"));
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let embedded = package(serde_json::json!({"type":"embedded"}));
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            installer.install(&embedded, Some(tx)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(result.success);
+        let invalid = home.path().join("invalid-header");
+        std::fs::create_dir(&invalid).unwrap();
+        std::fs::write(invalid.join("SKILL.md"), "missing frontmatter").unwrap();
+        let candidate = package(serde_json::json!({"type":"local","path":invalid}));
+        let failed = installer.install(&candidate, None).await.unwrap();
+        assert!(!failed.success);
+        assert!(crate::load_skill_manifest(&result.install_path.join("SKILL.md")).is_ok());
     }
 
     #[tokio::test]
@@ -694,7 +722,11 @@ mod validation_tests {
             assert_eq!(std::fs::read(&manifest).unwrap(), old.1);
         }
 
-        std::fs::write(invalid.join("SKILL.md"), "candidate").unwrap();
+        std::fs::write(
+            invalid.join("SKILL.md"),
+            "---\nname: demo\ndescription: candidate\n---",
+        )
+        .unwrap();
         std::fs::create_dir(invalid.join(".savfox-manifest.json")).unwrap();
         let result = installer
             .install(
@@ -714,7 +746,11 @@ mod validation_tests {
         let installer = super::SkillInstaller::new(home.path().join("skills"));
         let local = home.path().join("source");
         std::fs::create_dir_all(local.join("nested")).unwrap();
-        std::fs::write(local.join("nested/SKILL.md"), "nested skill").unwrap();
+        std::fs::write(
+            local.join("nested/SKILL.md"),
+            "---\nname: nested\ndescription: example\n---\nnested skill",
+        )
+        .unwrap();
         std::fs::write(local.join(".savfox-manifest.json"), "stale manifest").unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
         let result = installer
@@ -728,7 +764,7 @@ mod validation_tests {
         let target = result.install_path;
         assert_eq!(
             std::fs::read_to_string(target.join("nested/SKILL.md")).unwrap(),
-            "nested skill"
+            "---\nname: nested\ndescription: example\n---\nnested skill"
         );
         assert!(matches!(
             rx.recv().await,

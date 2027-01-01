@@ -24,13 +24,13 @@ behalf of connected clients.
 
 ## Salvo HTTP framework
 
-The gateway uses Salvo v2.0.0-rc.2 for HTTP routing, WebSocket upgrade, and static
+The gateway uses Salvo v2.0.0-rc.5 for HTTP routing, WebSocket upgrade, and static
 file serving. TLS is supported via PEM certificate and key paths in
 `config.toml`.
 
 ## GatewayChannel
 
-`GatewayChannel` is the central message router (`crates/gateway-server/src/channel.rs`).
+`GatewayChannel` is the central message router (`crates/server/src/channel.rs`).
 It owns:
 
 - **ThreadManager** -- creates, resumes, and controls agent threads.
@@ -109,17 +109,28 @@ The gateway embeds a Glory + Sapid WASM single-page application via `rust-embed`
 Assets are served from `web/dist/`, with SPA fallback routing for unmatched GET
 requests.
 
+The overview calls `sessions.list` with `summary_only: true` to receive only
+`total_persistent` and `total_tokens` for sessions the caller can access.
+Omitting this option returns the full list. Scheduler state and job counts
+come from `cron.status`. A dash indicates unavailable data.
+
+Usage Analytics uses one `usage.cost` request per selected period. The list
+includes sessions with nonzero token counts last updated in the past 24 hours,
+7 days, 30 days, or at any time. Token totals include the full lifetime of
+each matching session. The 24 positions in `hourly_distribution` count
+sessions by the UTC hour of their last update. Missing costs appear as a dash.
+
 ## Deployment options
 
 ```bash
 # Foreground
-savfox gateway --port 18881 --token <token>
+savfox server --port 18881 --token <token>
 
 # Daemon
-savfox gateway start --port 18881
-savfox gateway stop
-savfox gateway restart
+savfox server start --port 18881
+savfox server stop
+savfox server restart
 
 # System service (systemd or launchd)
-savfox gateway install --name savfox-gateway
+savfox server install --name savfox-server
 ```

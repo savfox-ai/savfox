@@ -141,8 +141,9 @@ async fn capture_snapshot(shell: &Shell) -> Result<String> {
         ShellType::Zsh => run_shell_script(shell, &zsh_snapshot_script()).await,
         ShellType::Bash => run_shell_script(shell, &bash_snapshot_script()).await,
         ShellType::Sh => run_shell_script(shell, &sh_snapshot_script()).await,
-        ShellType::PowerShell => run_shell_script(shell, powershell_snapshot_script()).await,
-        ShellType::Cmd => bail!("Shell snapshotting is not yet supported for {shell_type:?}"),
+        ShellType::PowerShell | ShellType::Cmd => {
+            bail!("Shell snapshot not supported yet for {shell_type:?}")
+        }
     }
 }
 
@@ -357,31 +358,6 @@ fi
     script.replace("EXCLUDED_EXPORTS", &excluded)
 }
 
-fn powershell_snapshot_script() -> &'static str {
-    r##"$ErrorActionPreference = 'Stop'
-Write-Output '# Snapshot file'
-Write-Output '# Unset all aliases to avoid conflicts with functions'
-Write-Output 'Remove-Item Alias:* -ErrorAction SilentlyContinue'
-Write-Output '# Functions'
-Get-ChildItem Function: | ForEach-Object {
-    "function {0} {{`n{1}`n}}" -f $_.Name, $_.Definition
-}
-Write-Output ''
-$aliases = Get-Alias
-Write-Output ("# aliases " + $aliases.Count)
-$aliases | ForEach-Object {
-    "Set-Alias -Name {0} -Value {1}" -f $_.Name, $_.Definition
-}
-Write-Output ''
-$envVars = Get-ChildItem Env:
-Write-Output ("# exports " + $envVars.Count)
-$envVars | ForEach-Object {
-    $escaped = $_.Value -replace "'", "''"
-    "`$env:{0}='{1}'" -f $_.Name, $escaped
-}
-"##
-}
-
 /// Removes shell snapshots that either lack a matching session rollout file or
 /// whose rollouts have not been updated within the retention window.
 /// The active session id is exempt from cleanup.
@@ -537,6 +513,7 @@ mod tests {
         assert!(snapshot.contains("setopts "));
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     async fn get_snapshot(shell_type: ShellType) -> Result<String> {
         let dir = tempdir()?;
         let path = dir.path().join("snapshot.sh");
@@ -712,14 +689,15 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "windows")]
-    #[ignore]
     #[tokio::test]
-    async fn windows_powershell_snapshot_includes_sections() -> Result<()> {
-        let snapshot = get_snapshot(ShellType::PowerShell).await?;
-        assert!(snapshot.contains("# Snapshot file"));
-        assert!(snapshot.contains("aliases "));
-        assert!(snapshot.contains("exports "));
+    async fn unsupported_windows_shells_do_not_write_snapshots() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("snapshot.ps1");
+        for shell in [ShellType::PowerShell, ShellType::Cmd] {
+            let error = write_shell_snapshot(shell, &path).await.unwrap_err();
+            assert!(error.to_string().contains("Shell snapshot not supported"));
+            assert!(!path.exists());
+        }
         Ok(())
     }
 

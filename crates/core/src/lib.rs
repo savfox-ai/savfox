@@ -50,6 +50,7 @@ pub mod exec;
 pub mod exec_env;
 mod exec_policy;
 pub use exec_policy::{ExecPolicySimulation, simulate_exec_policy};
+mod discovery;
 pub mod external_content;
 pub mod features;
 mod flags;

@@ -21,8 +21,12 @@
 - `savfox-tui`
 - `savfox-app-server`
 - `savfox-mcp-server`
-- `savfox-gateway-server`
-- `savfox-gateway-web`
+- `savfox-server`
+- `savfox-ui`
+- `savfox-desktop`
+- `savfox-server-manager`
+
+Desktop 通过进程和 HTTP/WebSocket 与 Server 交互。服务管理器默认提供同步监督和系统服务适配，CLI 按需启用 `commands`。权限预设位于 `savfox-common` 的 `agent-boundary` 功能，Arkret 范围校验位于 `savfox-channel-contract` 的 `arkret` 功能。
 
 它们可以处理 transport、生命周期和 UX，但不应复制核心策略逻辑。
 
@@ -30,7 +34,7 @@
 
 - `savfox-protocol`：native 表面共享协议与数据模型
 - `savfox-app-server-protocol`：app-server 专有 wire contract 与导出面
-- `savfox-gateway-shared`：gateway browser/backend 共享 serde 类型
+- `savfox-server-protocol`：gateway browser/backend 共享 serde 类型
 
 协议 crate 应该只承载数据契约，不承载运行时业务逻辑。
 
@@ -47,7 +51,7 @@ core -> protocol / lower-level support crates
 避免：
 - `savfox-core` 依赖 gateway、TUI、app-server 或 Glory
 - 协议 crate 依赖 surface crate
-- `savfox-gateway-web` 依赖 native-only runtime crate
+- `savfox-ui` 依赖 native-only runtime crate
 - `savfox-channels` 依赖 TUI 或 app-server
 
 ## 独立构建

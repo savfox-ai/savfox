@@ -628,7 +628,7 @@ pub async fn run_main(
     };
 
     let file_layer = tracing_subscriber::fmt::layer()
-        .with_writer(non_blocking)
+        .with_writer(non_blocking.clone())
         // `with_target(true)` is the default, but we previously disabled it for file output.
         // Keep it enabled so we can selectively enable targets via `RUST_LOG=...` and then
         // grep for a specific module/target while troubleshooting.
@@ -684,7 +684,9 @@ pub async fn run_main(
 
     let log_db_layer = savfox_core::state_db::get_state_db(&config, None)
         .await
-        .map(|db| log_db::start(db).with_filter(env_filter()));
+        .map(log_db::start);
+    let losses = log_db_layer.as_ref().map(log_db::LogDbLayer::losses);
+    let log_db_layer = log_db_layer.map(|layer| layer.with_filter(env_filter()));
 
     let _ = tracing_subscriber::registry()
         .with(file_layer)
@@ -695,9 +697,43 @@ pub async fn run_main(
         .with(otel_tracing_layer)
         .try_init();
 
-    run_ratatui_app(cli, config, overrides, cloud_requirements, feedback)
-        .await
-        .map_err(|err| std::io::Error::other(err.to_string()))
+    let app = run_ratatui_app(cli, config, overrides, cloud_requirements, feedback);
+    let result = if let Some(losses) = losses {
+        // The file writer is independent of the database layer. Emitting a
+        // tracing warning here would enqueue work in the failing writer.
+        let mut writer = non_blocking;
+        let mut last = log_db::LogLossSnapshot::default();
+        tokio::pin!(app);
+        loop {
+            let result = tokio::select! {
+                result = &mut app => Some(result),
+                () = tokio::time::sleep(std::time::Duration::from_secs(30)) => None,
+            };
+            report_log_losses(&mut writer, &mut last, losses.snapshot());
+            if let Some(result) = result {
+                break result;
+            }
+        }
+    } else {
+        app.await
+    };
+    result.map_err(|err| std::io::Error::other(err.to_string()))
+}
+
+fn report_log_losses(
+    writer: &mut impl std::io::Write,
+    last: &mut log_db::LogLossSnapshot,
+    current: log_db::LogLossSnapshot,
+) {
+    if *last != current {
+        let message = format!(
+            "WARN SQLite log entries lost since startup: queue_full={} writer_closed={} insert_failed={}\n",
+            current.queue_full, current.writer_closed, current.insert_failed
+        );
+        if writer.write_all(message.as_bytes()).is_ok() {
+            *last = current;
+        }
+    }
 }
 
 async fn run_ratatui_app(
@@ -1218,6 +1254,22 @@ mod tests {
             .savfox_home(temp_dir.path().to_path_buf())
             .build()
             .await
+    }
+
+    #[test]
+    fn sqlite_log_losses_only_report_changes_to_the_file_writer() {
+        let mut bytes = Vec::new();
+        let mut last = log_db::LogLossSnapshot::default();
+        report_log_losses(&mut bytes, &mut last, log_db::LogLossSnapshot::default());
+        assert!(bytes.is_empty());
+        let current = log_db::LogLossSnapshot {
+            queue_full: 5,
+            writer_closed: 1,
+            insert_failed: 2,
+        };
+        report_log_losses(&mut bytes, &mut last, current);
+        report_log_losses(&mut bytes, &mut last, current);
+        assert_eq!(bytes, b"WARN SQLite log entries lost since startup: queue_full=5 writer_closed=1 insert_failed=2\n");
     }
 
     #[test]

@@ -19,8 +19,23 @@ if [[ -n "$(git status --porcelain)" ]]; then
     echo "Error: release preparation requires a clean working tree"
     exit 1
 fi
-command -v python3 >/dev/null
-NEW_VERSION=$(python3 scripts/prepare-release.py "$BUMP_TYPE")
+# macOS may provide an older system Python alongside a compatible version.
+if [[ -z "${PYTHON:-}" ]]; then
+    for candidate in python3 python3.14 python3.13 python3.12 python3.11 python; do
+        if "$candidate" -I -c 'import tomllib' 2>/dev/null; then
+            PYTHON="$candidate"
+            break
+        fi
+    done
+fi
+if [[ -z "${PYTHON:-}" ]] || ! "$PYTHON" -I -c 'import tomllib' 2>/dev/null; then
+    echo "Release preparation requires Python 3.11 or later. Set PYTHON to its executable." >&2
+    exit 1
+fi
+
+# Verify the same sibling inputs used by CI before modifying Cargo files.
+bash scripts/prepare-arkret.sh
+NEW_VERSION=$("$PYTHON" scripts/prepare-release.py "$BUMP_TYPE")
 git check-ref-format "refs/tags/v${NEW_VERSION}"
 if git rev-parse --verify "refs/tags/v${NEW_VERSION}" >/dev/null 2>&1; then
     echo "Error: release tag already exists: v${NEW_VERSION}"

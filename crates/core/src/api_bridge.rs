@@ -1,4 +1,3 @@
-use arkret_canonical::Timestamp;
 use savfox_llm_client::error::ApiError;
 use savfox_llm_client::rate_limits::{parse_promo_message, parse_rate_limit};
 use savfox_llm_client::{AuthProvider as ApiAuthProvider, TransportError};

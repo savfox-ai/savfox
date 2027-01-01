@@ -133,6 +133,48 @@ pub struct InteractiveClient {
     pub elicitation_requests: Arc<Mutex<Vec<ElicitRequestParams>>>,
 }
 
+// Match the execution form independently of its human-readable prompt.
+// The only supported content is an optional string reason.
+fn execution_prompt(request: &ElicitRequestParams) -> Option<&str> {
+    let ElicitRequestParams::FormElicitationParams {
+        message,
+        requested_schema,
+        ..
+    } = request
+    else {
+        return None;
+    };
+    if requested_schema.title.as_deref() != Some("Execution Permission Request")
+        || requested_schema.properties.len() != 1
+        || requested_schema
+            .required
+            .as_ref()
+            .is_some_and(|fields| !fields.is_empty())
+    {
+        return None;
+    }
+    let reason = serde_json::to_value(requested_schema.properties.get("reason")?).ok()?;
+    (reason["type"] == "string").then_some(message)
+}
+
+impl InteractiveClient {
+    fn record_and_answer(&self, request: ElicitRequestParams) -> ElicitResult {
+        let mut history = self.elicitation_requests.lock().unwrap();
+        let accept = execution_prompt(&request).is_some_and(|message| {
+            self.elicitations_to_accept.contains(message)
+                && !history
+                    .iter()
+                    .any(|old| execution_prompt(old) == Some(message))
+        });
+        history.push(request);
+        if accept {
+            ElicitResult::new(ElicitationAction::Accept).with_content(json!({}))
+        } else {
+            ElicitResult::new(ElicitationAction::Decline)
+        }
+    }
+}
+
 impl ClientHandler for InteractiveClient {
     fn get_info(&self) -> ClientConfig {
         let capabilities = ClientCapabilities::builder().enable_elicitation().build();
@@ -144,25 +186,47 @@ impl ClientHandler for InteractiveClient {
         request: ElicitRequestParams,
         _context: rmcp::service::RequestContext<RoleClient>,
     ) -> impl std::future::Future<Output = Result<ElicitResult, McpError>> + Send + '_ {
-        self.elicitation_requests
-            .lock()
-            .unwrap()
-            .push(request.clone());
-
-        let accept = match &request {
-            ElicitRequestParams::FormElicitationParams { message, .. }
-            | ElicitRequestParams::UrlElicitationParams { message, .. } => {
-                self.elicitations_to_accept.contains(message)
-            }
-            _ => false,
-        };
-        async move {
-            if accept {
-                Ok(ElicitResult::new(ElicitationAction::Accept)
-                    .with_content(json!({ "approve": true })))
-            } else {
-                Ok(ElicitResult::new(ElicitationAction::Decline))
-            }
-        }
+        let answer = self.record_and_answer(request);
+        async move { Ok(answer) }
     }
+}
+
+#[test]
+fn only_the_first_matching_execution_form_is_accepted() -> anyhow::Result<()> {
+    let client = InteractiveClient {
+        elicitations_to_accept: HashSet::from(["run?".to_owned()]),
+        elicitation_requests: Default::default(),
+    };
+    let url = ElicitRequestParams::UrlElicitationParams {
+        meta: None,
+        message: "run?".to_owned(),
+        url: "https://example.org/".to_owned(),
+        elicitation_id: "id".to_owned(),
+    };
+    let form = |name| -> anyhow::Result<_> {
+        Ok(ElicitRequestParams::FormElicitationParams {
+            meta: None,
+            message: "run?".to_owned(),
+            requested_schema: rmcp::model::ElicitationSchema::builder()
+                .title("Execution Permission Request")
+                .optional_string(name)
+                .build()
+                .map_err(anyhow::Error::msg)?,
+        })
+    };
+    for request in [url, form("wrong")?] {
+        assert_eq!(
+            client.record_and_answer(request).action,
+            ElicitationAction::Decline
+        );
+    }
+    let reply = client.record_and_answer(form("reason")?);
+    assert_eq!(reply.action, ElicitationAction::Accept);
+    assert_eq!(reply.content, Some(json!({})));
+    assert_eq!(
+        client.record_and_answer(form("reason")?).action,
+        ElicitationAction::Decline
+    );
+    assert_eq!(client.elicitation_requests.lock().unwrap().len(), 4);
+    Ok(())
 }

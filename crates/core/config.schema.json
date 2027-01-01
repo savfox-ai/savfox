@@ -1056,7 +1056,7 @@
         },
         "max_conversation_width": {
           "default": null,
-          "description": "Maximum width of the conversation and prompt in terminal columns. Unset uses the available width.",
+          "description": "Maximum width of the conversation and prompt in terminal columns. Unset uses the available\nwidth.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 20,
@@ -1270,6 +1270,9 @@
           "type": "boolean"
         },
         "experimental_windows_sandbox": {
+          "type": "boolean"
+        },
+        "mcp_mixed_output": {
           "type": "boolean"
         },
         "personality": {

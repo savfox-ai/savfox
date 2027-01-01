@@ -6,11 +6,18 @@ core:
 
 gateway:
   - changed-files:
-      - any-glob-to-any-file: "crates/gateway-server/**"
+      - any-glob-to-any-file:
+          - "crates/server/**"
+          - "crates/server-manager/**"
+          - "crates/server-protocol/**"
+
+desktop:
+  - changed-files:
+      - any-glob-to-any-file: "crates/desktop/**"
 
 web-ui:
   - changed-files:
-      - any-glob-to-any-file: "crates/gateway-web/**"
+      - any-glob-to-any-file: "crates/ui/**"
 
 cli:
   - changed-files:
@@ -22,7 +29,7 @@ api:
 
 bridges:
   - changed-files:
-      - any-glob-to-any-file: "crates/gateway-server/src/bridges/**"
+      - any-glob-to-any-file: "crates/server/src/bridges/**"
 
 memory:
   - changed-files:

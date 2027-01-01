@@ -107,6 +107,8 @@ pub enum Feature {
     Collab,
     /// Enable apps.
     Apps,
+    /// Preserve complementary content blocks alongside structured MCP results.
+    McpMixedOutput,
     /// Allow prompting and installing missing MCP dependencies.
     SkillMcpDependencyInstall,
     /// Prompt for missing skill env var dependencies.
@@ -509,6 +511,12 @@ pub const FEATURES: &[FeatureSpec] = &[
             menu_description: "Use a connected ChatGPT App using \"$\". Install Apps via /apps command. Restart Savfox after enabling.",
             announcement: "NEW: Use ChatGPT Apps (Connectors) in Savfox via $ mentions. Enable in /experimental and restart Savfox!",
         },
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::McpMixedOutput,
+        key: "mcp_mixed_output",
+        stage: Stage::UnderDevelopment,
         default_enabled: false,
     },
     FeatureSpec {

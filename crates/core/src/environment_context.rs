@@ -101,7 +101,7 @@ mod tests {
     }
 
     #[test]
-    fn serialize_workspace_write_environment_context() {
+    fn serialize_context_with_working_directory() {
         let cwd = test_path_buf("/repo");
         let context = EnvironmentContext::new(Some(cwd.clone()), fake_shell());
 
@@ -117,7 +117,7 @@ mod tests {
     }
 
     #[test]
-    fn serialize_read_only_environment_context() {
+    fn serialize_context_without_working_directory() {
         let context = EnvironmentContext::new(None, fake_shell());
 
         let expected = r#"<environment_context>
@@ -127,51 +127,26 @@ mod tests {
         assert_eq!(context.serialize_to_xml(), expected);
     }
 
-    #[test]
-    fn serialize_external_sandbox_environment_context() {
-        let context = EnvironmentContext::new(None, fake_shell());
-
-        let expected = r#"<environment_context>
-  <shell>bash</shell>
-</environment_context>"#;
-
-        assert_eq!(context.serialize_to_xml(), expected);
-    }
-
-    #[test]
-    fn serialize_external_sandbox_with_restricted_network_environment_context() {
-        let context = EnvironmentContext::new(None, fake_shell());
-
-        let expected = r#"<environment_context>
-  <shell>bash</shell>
-</environment_context>"#;
-
-        assert_eq!(context.serialize_to_xml(), expected);
-    }
-
-    #[test]
-    fn serialize_full_access_environment_context() {
-        let context = EnvironmentContext::new(None, fake_shell());
-
-        let expected = r#"<environment_context>
-  <shell>bash</shell>
-</environment_context>"#;
-
-        assert_eq!(context.serialize_to_xml(), expected);
+    #[tokio::test]
+    async fn diff_includes_only_a_changed_working_directory() {
+        let (_, before) = crate::savfox::make_session_and_context().await;
+        let (_, mut after) = crate::savfox::make_session_and_context().await;
+        after.cwd = before.cwd.clone();
+        assert_eq!(
+            EnvironmentContext::diff(&before, &after, &fake_shell()).cwd,
+            None
+        );
+        after.cwd.push("changed");
+        assert_eq!(
+            EnvironmentContext::diff(&before, &after, &fake_shell()).cwd,
+            Some(after.cwd)
+        );
     }
 
     #[test]
     fn equals_except_shell_compares_cwd() {
         let context1 = EnvironmentContext::new(Some(PathBuf::from("/repo")), fake_shell());
         let context2 = EnvironmentContext::new(Some(PathBuf::from("/repo")), fake_shell());
-        assert!(context1.equals_except_shell(&context2));
-    }
-
-    #[test]
-    fn equals_except_shell_ignores_sandbox_policy() {
-        let context1 = EnvironmentContext::new(Some(PathBuf::from("/repo")), fake_shell());
-        let context2 = EnvironmentContext::new(Some(PathBuf::from("/repo")), fake_shell());
-
         assert!(context1.equals_except_shell(&context2));
     }
 

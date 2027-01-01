@@ -20,42 +20,52 @@ public class GatewayDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDe
     public weak var delegate: GatewayDiscoveryDelegate?
 
     /// Net service browser.
-    private let browser = NetServiceBrowser()
+    private var browser: NetServiceBrowser?
 
     /// Services being resolved.
     private var services: [NetService] = []
-
-    // MARK: - Initialization
-
-    public override init() {
-        super.init()
-        browser.delegate = self
-    }
 
     // MARK: - Discovery
 
     /// Start searching for gateways on the local network.
     public func startDiscovery() {
+        startDiscovery(using: NetServiceBrowser())
+    }
+
+    func startDiscovery(using browser: NetServiceBrowser) {
+        stopDiscovery()
         gateways.removeAll()
+        self.browser = browser
+        browser.delegate = self
         browser.searchForServices(ofType: GatewayDiscovery.serviceType, inDomain: "local.")
     }
 
     /// Stop searching.
     public func stopDiscovery() {
-        browser.stop()
+        browser?.delegate = nil
+        browser?.stop()
+        browser = nil
+        for service in services {
+            service.delegate = nil
+            service.stop()
+        }
         services.removeAll()
     }
 
     // MARK: - NetServiceBrowserDelegate
 
     public func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        guard browser === self.browser, !services.contains(service) else { return }
         services.append(service)
         service.delegate = self
         service.resolve(withTimeout: 5.0)
     }
 
     public func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
-        services.removeAll { $0 == service }
+        guard browser === self.browser, let index = services.firstIndex(of: service) else { return }
+        let removed = services.remove(at: index)
+        removed.delegate = nil
+        removed.stop()
         gateways.removeAll { $0.name == service.name }
         delegate?.gatewayDiscovery(self, didUpdateGateways: gateways)
     }
@@ -63,7 +73,8 @@ public class GatewayDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDe
     // MARK: - NetServiceDelegate
 
     public func netServiceDidResolveAddress(_ sender: NetService) {
-        guard let host = sender.hostName else { return }
+        guard services.contains(where: { $0 === sender }),
+              let host = sender.hostName else { return }
 
         let gateway = DiscoveredGateway(
             name: sender.name,
@@ -72,8 +83,12 @@ public class GatewayDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDe
             version: nil
         )
 
-        gateways.append(gateway)
-        delegate?.gatewayDiscovery(self, didDiscover: gateway)
+        if let index = gateways.firstIndex(where: { $0.name == sender.name }) {
+            gateways[index] = gateway
+        } else {
+            gateways.append(gateway)
+            delegate?.gatewayDiscovery(self, didDiscover: gateway)
+        }
         delegate?.gatewayDiscovery(self, didUpdateGateways: gateways)
     }
 }
