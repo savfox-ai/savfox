@@ -4,9 +4,13 @@ use serde_json::{Value, json};
 use super::common::*;
 use crate::ui::{self, AppContext};
 
+fn critical_count(report: &Value) -> Option<u64> {
+    report.pointer("/summary/critical").and_then(Value::as_u64)
+}
+
 pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
     let locale = ctx.locale;
-    let gateway = query(ctx, "status", None);
+    let gateway = query(ctx, "status", Some(json!({"include_security_audit":false})));
     let channels = query(ctx, "channels.status", Some(json!({"probe":false})));
     let usage = query(ctx, "usage.status", None);
     let models = query(ctx, "models.list", None);
@@ -87,10 +91,7 @@ pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
                 locale,
                 "Security",
                 ctx.scope.bond(move || {
-                    let value = report.value.get();
-                    value
-                        .pointer("/summary/critical")
-                        .and_then(Value::as_u64)
+                    report.value.with(critical_count)
                         .map(|n| {
                             if n == 0 {
                                 ui::translate(locale.get(), "No critical issues")
@@ -135,12 +136,12 @@ pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
         stat(
             locale,
             "Sessions",
-            session_data.map(|v| array(v, &["entries"]).len().to_string()),
+            session_data.map(|v| v["entries"].as_array().map_or(0, Vec::len).to_string()),
         ),
         stat(
             locale,
             "Models",
-            model_data.map(|v| array(v, &["models"]).len().to_string()),
+            model_data.map(|v| v["models"].as_array().map_or(0, Vec::len).to_string()),
         ),
         stat(
             locale,
@@ -166,21 +167,14 @@ pub fn render(ctx: &AppContext) -> Box<dyn Widget> {
                 text().class("status-ok").content(connection),
                 text()
                     .class("ov-security-summary")
-                    .content(ctx.scope.bond(move || {
-                        let value = security_summary.get();
-                        if value.is_null() {
-                            String::new()
-                        } else if value
-                            .pointer("/summary/critical")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0)
-                            == 0
-                        {
-                            ui::translate(locale.get(), "No critical issues")
-                        } else {
-                            ui::translate(locale.get(), "Review security findings")
-                        }
-                    })),
+                    .content(
+                        ctx.scope
+                            .bond(move || match security_summary.with(critical_count) {
+                                None => String::new(),
+                                Some(0) => ui::translate(locale.get(), "No critical issues"),
+                                Some(_) => ui::translate(locale.get(), "Review security findings"),
+                            }),
+                    ),
             )),
         )],
     );

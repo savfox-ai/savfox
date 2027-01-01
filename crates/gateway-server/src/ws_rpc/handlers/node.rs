@@ -77,14 +77,18 @@ pub(crate) async fn handle_node_capabilities_list() -> RpcResult {
     }))
 }
 
-pub(crate) async fn handle_node_list() -> RpcResult {
+pub(crate) async fn handle_node_list(params: &Value) -> RpcResult {
     let records = pairing_store::list_requests()
         .await
         .map_err(|err| (INTERNAL_ERROR, err))?;
+    Ok(node_list(&records, params["compact"] == true))
+}
+
+fn node_list(records: &[pairing_store::PairingRecord], compact: bool) -> Value {
     let mut by_node: HashMap<String, &pairing_store::PairingRecord> = HashMap::new();
-    for record in &records {
+    for record in records {
         match by_node.get(&record.node_id) {
-            Some(existing) if existing.updated_at >= record.updated_at => {}
+            Some(existing) if existing.updated_at > record.updated_at => {}
             _ => {
                 by_node.insert(record.node_id.clone(), record);
             }
@@ -93,27 +97,36 @@ pub(crate) async fn handle_node_list() -> RpcResult {
 
     let mut nodes = Vec::new();
     for (node_id, record) in by_node {
-        let status = serde_json::to_value(&record.status)
-            .ok()
-            .and_then(|v| v.as_str().map(ToOwned::to_owned))
-            .unwrap_or_else(|| "unknown".to_owned());
-        nodes.push(json!({
+        let mut node = json!({
             "node_id": node_id,
             "name": record.device_name.clone().unwrap_or_else(|| record.node_id.clone()),
-            "capabilities": node_capability_catalog(),
             "paired": true,
             "approved": matches!(record.status, crate::pairing_store::PairingStatus::Approved),
-            "status": status,
+            "status": record.status,
             "device_id": record.device_id,
+            "request_id": record.request_id,
             "updated_at": record.updated_at,
-        }));
+        });
+        if !compact {
+            node["capabilities"] = json!(node_capability_catalog());
+        }
+        nodes.push(node);
     }
     nodes.sort_by(|a, b| {
         let a_id = a.get("node_id").and_then(|v| v.as_str()).unwrap_or("");
         let b_id = b.get("node_id").and_then(|v| v.as_str()).unwrap_or("");
         a_id.cmp(b_id)
     });
-    Ok(json!({ "nodes": nodes }))
+    json!({ "nodes": nodes })
+}
+
+pub(crate) async fn handle_node_rename(params: &Value) -> RpcResult {
+    let node_id = require_str(params, "node_id")?;
+    let name = require_str(params, "name")?;
+    pairing_store::rename_node(node_id, name)
+        .await
+        .map_err(|err| (INVALID_REQUEST, err))?;
+    Ok(json!({"node_id": node_id, "name": name}))
 }
 
 pub(crate) async fn handle_node_describe(params: &Value) -> RpcResult {
@@ -318,12 +331,33 @@ pub(crate) async fn handle_node_pair_request(params: &Value) -> RpcResult {
     Ok(json!({ "request": value }))
 }
 
-pub(crate) async fn handle_node_pair_list() -> RpcResult {
+pub(crate) async fn handle_node_pair_list(params: &Value) -> RpcResult {
     let records = pairing_store::list_requests()
         .await
         .map_err(|err| (INTERNAL_ERROR, err))?;
+    if params["pending_only"] == true {
+        return Ok(pending_requests(&records));
+    }
     let value = serde_json::to_value(records).unwrap_or(json!([]));
     Ok(json!({ "requests": value }))
+}
+
+fn pending_requests(records: &[pairing_store::PairingRecord]) -> Value {
+    let pending: Vec<_> = records
+        .iter()
+        .filter(|record| matches!(record.status, pairing_store::PairingStatus::Pending))
+        .map(|record| {
+            json!({
+                "requestId": record.request_id,
+                "nodeId": record.node_id,
+                "deviceId": record.device_id,
+                "deviceName": record.device_name,
+                "status": record.status,
+                "createdAt": record.created_at,
+            })
+        })
+        .collect();
+    json!({"requests": pending})
 }
 
 pub(crate) async fn handle_node_pair_approve(params: &Value) -> RpcResult {
@@ -385,7 +419,11 @@ pub(crate) async fn handle_device_pair_reject(params: &Value) -> RpcResult {
 
 pub(crate) async fn handle_device_token_rotate(params: &Value) -> RpcResult {
     let device_id = require_str(params, "device_id")?;
-    let record = pairing_store::rotate_device_token(device_id)
+    let request_id = params
+        .get("request_id")
+        .map(|_| require_str(params, "request_id"))
+        .transpose()?;
+    let record = pairing_store::rotate_device_token(device_id, request_id)
         .await
         .map_err(|err| (INVALID_REQUEST, err))?;
     let value = serde_json::to_value(record).unwrap_or(Value::Null);
@@ -394,9 +432,68 @@ pub(crate) async fn handle_device_token_rotate(params: &Value) -> RpcResult {
 
 pub(crate) async fn handle_device_token_revoke(params: &Value) -> RpcResult {
     let device_id = require_str(params, "device_id")?;
-    let record = pairing_store::revoke_device_token(device_id)
+    let request_id = params
+        .get("request_id")
+        .map(|_| require_str(params, "request_id"))
+        .transpose()?;
+    let record = pairing_store::revoke_device_token(device_id, request_id)
         .await
         .map_err(|err| (INVALID_REQUEST, err))?;
     let value = serde_json::to_value(record).unwrap_or(Value::Null);
     Ok(json!({ "device": value }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_nodes_only_omit_the_capability_catalog() {
+        let records = [serde_json::from_value(json!({
+            "requestId":"r", "nodeId":"n", "deviceId":"d", "deviceName":"phone",
+            "verificationCode":"private", "status":"approved", "createdAt":42, "updatedAt":43
+        }))
+        .unwrap()];
+        let mut full = node_list(&records, false);
+        let compact = node_list(&records, true);
+        assert_eq!(compact["nodes"][0]["device_id"], "d");
+        assert_eq!(compact["nodes"][0]["request_id"], "r");
+        assert_eq!(compact["nodes"][0]["status"], "approved");
+        let capabilities = full["nodes"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("capabilities")
+            .unwrap();
+        assert!(capabilities.is_array());
+        assert_eq!(full, compact);
+    }
+
+    #[test]
+    fn pending_list_excludes_credentials_and_resolved_requests() {
+        let pending: pairing_store::PairingRecord = serde_json::from_value(json!({
+            "requestId":"r", "nodeId":"n", "deviceId":"d", "deviceName":"phone",
+            "verificationCode":"private", "status":"pending", "createdAt":42, "updatedAt":43
+        }))
+        .unwrap();
+        let mut approved = pending.clone();
+        approved.status = pairing_store::PairingStatus::Approved;
+        approved.token = Some("secret".to_owned());
+        assert_eq!(
+            pending_requests(&[approved, pending]),
+            json!({"requests":[{
+                "requestId":"r", "nodeId":"n", "deviceId":"d", "deviceName":"phone",
+                "status":"pending", "createdAt":42
+            }]})
+        );
+    }
+
+    #[tokio::test]
+    async fn rename_rejects_blank_parameters_before_accessing_the_store() {
+        for params in [json!({"name":"phone"}), json!({"node_id":"n","name":" "})] {
+            assert_eq!(
+                handle_node_rename(&params).await.unwrap_err().0,
+                INVALID_REQUEST
+            );
+        }
+    }
 }

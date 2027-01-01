@@ -6,7 +6,7 @@
 > **核心体检结论速览**
 > 1. **静态资源与产物体积**。评估 Release WASM 体积、文件指纹及预压缩。
 > 2. **细粒度响应式被多处“全量 Key 重挂载”与无节制同步 `flush()` 击穿**：顶层路由以完整 URL（含 `?session_id=`）为 `each` Key，点击切换会话即销毁重建整棵工作台并重发 4 个全局 RPC；流式对话中每 32ms 因 `each(vec![body.get()]).key(Clone::clone)` 销毁重建整条消息 DOM 并从头重解析全量 Markdown；多字段表单（Channels / Config）每次按键触发数十次完整 `HashMap`/`Value` 深拷贝。
-> 3. **前后端协议存在多处硬性失配与双轨分裂**：原生对话走 HTTP SSE (`/api/chat/completions`) **静默丢弃所有图片附件**、绕过 Agent 权限与审批策略、丢失工具调用卡片事件；设备与节点页存在 **5 处方法名/参数名/驼峰字段硬错误**（`pairing.generate`、`device.pair.accept`、`node.rename` 等调用必返 `-32601`/`-32600`）。
+> 3. **前后端协议存在多处硬性失配与双轨分裂**：原生对话走 HTTP SSE (`/api/chat/completions`) **静默丢弃所有图片附件**、绕过 Agent 权限与审批策略、丢失工具调用卡片事件。
 
 ---
 
@@ -90,7 +90,7 @@ flowchart LR
     ```
     这意味着流式回复期间每 32ms（每秒 ~31 次）：整段正在增长的回复文本被克隆两次，因为 `key` 等于全文字符串，Glory 判定旧项删除、新项插入——**整条消息已渲染的所有前序段落、表格、代码块、复制按钮 DOM 被全部销毁并从第 0 字节重跑 `pulldown_cmark` 与代码分词**！回复越长，单帧耗时呈线性增长，总工作量呈 `O(L²)` 二次方劣化。
   - **配置搜索框按键卡顿**：`config/editor.rs:376` 在 `search` 每变化一个字符时，`Bond` 都会深拷贝 `schema_value.get()`（整份 `config.schema`）与 `models.get()`，并在 `key` 函数里执行 `schema.to_string().hash(&mut hash); models.to_string().hash(&mut hash);`！
-  - **`record_key` 破坏列表行状态保留**：`format!("{i}-{}", record_key(&value))` 对整条记录调 `value.to_string()` 计算 Hash。任何一行某个状态字段更新（如某个 Skill 切换开关、某个渠道状态数值跳动）或列表顶部插入一行，该行（及后续行）Key 全部失效，导致行内 `sapid::collapsible`（“More” 展开态）、正在输入的密码框草稿（如 `skills.rs:159` 的 `primary_env` 输入框）瞬间被卸载清零。
+  - **`record_key` 破坏列表行状态保留**：`format!("{i}-{}", record_key(&value))` 仍依赖行号和整条记录的哈希值。任何一行某个状态字段更新（如某个 Skill 切换开关、某个渠道状态数值跳动）或列表顶部插入一行，该行（及后续行）Key 全部失效，导致行内 `sapid::collapsible`（“More” 展开态）、正在输入的密码框草稿（如 `skills.rs:159` 的 `primary_env` 输入框）瞬间被卸载清零。
 - **解决方案**：
   1. **流式 Markdown 块级增量渲染**：在 `semantic_markdown.rs` 中将 `parse(content)` 产出的 `Vec<Block>` 按块切分：前 `N - 1` 个已闭合块（段落、已闭合 ` ``` ` 代码块、表格、分割线）内容不再变化，作为稳定前缀块；仅最后 1 个正在生长的块随 32ms tick 更新。消息视图用 `each(blocks_bond).key(|(idx, block_hash)| (*idx, *block_hash))` 渲染——前序已闭合代码块和表格在整个流式生成过程中 **0 次 DOM 重建、0 次重复分词**。
   2. **以 `Cage::try_version()` 替代大对象 `Clone` + `to_string()` Hash**：在 `config/editor.rs` 与 `catalog_picker` 中，利用 Glory `0.14.2` 原生提供的 O(1) 版本戳 `schema_value.try_version().unwrap_or(0)` 和 `models.try_version().unwrap_or(0)` 作为 `each` Key 组成部分，子闭包内通过 `schema_value.with_untracked(|payload| ...)` 借用读取，消除每次搜索按键对整棵 Schema 树的深拷贝与 JSON 序列化。
@@ -159,37 +159,12 @@ sequenceDiagram
 
 ---
 
-### 2.2 设备与节点模块（`/devices`、`/devices/pair`）存在 5 处硬性 RPC 契约错误
+### 2.3 共享协议字段与界面展示
 
-- **代码定位与逐项核对表**：
-
-| 序号 | 前端调用位置 | 前端发送/读取内容 | 服务端真实实现位置 | 服务端真实契约 | 当前运行后果 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| 1 | [device_pair.rs](crates/gateway-web/src/pages/device_pair.rs#L38-L41) | 调用 `"pairing.generate"`，读取 `value["code"]` | [ws_rpc/mod.rs](crates/gateway-server/src/ws_rpc/mod.rs#L531)、[system.rs](crates/gateway-server/src/ws_rpc/handlers/system.rs#L64-L106) | 无 `"pairing.generate"`；仅有 `"device.pair.qr"`（返回 `url`, `token`, `expires_at`） | 点击生成配对码 **100% 报错 `-32601 method not found`** |
-| 2 | [nodes.rs](crates/gateway-web/src/pages/nodes.rs#L131) | 点击 Accept 调用 `"device.pair.accept"` | [ws_rpc/mod.rs](crates/gateway-server/src/ws_rpc/mod.rs#L319) | 方法名为 `"device.pair.approve"` | 点击接受配对 **100% 报错 `-32601 method not found`** |
-| 3 | [nodes.rs](crates/gateway-web/src/pages/nodes.rs#L108-L111) | 点击 Rename 调用 `"node.rename"` | [ws_rpc/mod.rs](crates/gateway-server/src/ws_rpc/mod.rs#L299-L324) | 未注册 `"node.rename"` | 点击重命名节点 **100% 报错 `-32601 method not found`** |
-| 4 | [nodes.rs](crates/gateway-web/src/pages/nodes.rs#L75-L86) | `"device.token.rotate"` / `"revoke"` 传参 `{"node_id": id}` | [node.rs](crates/gateway-server/src/ws_rpc/handlers/node.rs#L386-L401) | `require_str(params, "device_id")?` | 轮换/吊销令牌 **100% 报错 `-32600 missing 'device_id'`** |
-| 5 | [nodes.rs](crates/gateway-web/src/pages/nodes.rs#L95-L147) | 读取设备 `id`/`device_id`、`name`、`requested_at` 及节点 `platform`/`version`/`last_seen` | [pairing_store.rs](crates/gateway-server/src/pairing_store.rs#L16-L31)、[node.rs](crates/gateway-server/src/ws_rpc/handlers/node.rs#L98-L108) | `PairingRecord` 为 `camelCase`（`deviceId`, `deviceName`, `createdAt`）；节点仅返回 `node_id`, `name`, `status`, `device_id`, `updated_at` | 配对卡片标题/时间全空，`device_id` 取到 `""` 导致 Reject 同样失败；节点元数据 3 项恒空 |
-
-- **解决方案**：
-  1. 修正 [gateway-shared/src/nodes.rs](crates/gateway-shared/src/nodes.rs) 中的 `NodeEntry`、`NodeDetail`、`DevicePairEntry`（当前该文件里的共享结构体字段与服务端完全脱节且前后端均未使用），令服务端 `handlers/node.rs` 直接序列化共享结构体，前端 `nodes.rs` 直接反序列化该结构体。
-  2. 前端将 `"device.pair.accept"` 改为 `"device.pair.approve"`；将 `"pairing.generate"` 对齐至 `"device.pair.qr"`（展示配对 `token` 与 `url`）；令牌轮换/吊销传入节点的 `device_id`（当 `device_id` 为空时禁用按钮或按 `node_id` 回退）。
-  3. 服务端 `ws_rpc/mod.rs` 与 `pairing_store.rs` 补齐 `"node.rename"` handler（持久化更新 `device_name`）。
-
----
-
-### 2.3 服务端 WebSocket 帧探测与共享协议字段对齐
-
-- **代码定位**：
-  - 服务端双重解析：[ws.rs](crates/gateway-server/src/ws.rs#L157-L166) & [ws.rs](crates/gateway-server/src/ws.rs#L391-L418) & [ws_rpc/mod.rs](crates/gateway-server/src/ws_rpc/mod.rs#L50)
-  - 概览/用量/审批协议漂移：[overview.rs](crates/gateway-web/src/pages/overview.rs#L9-L16) & [overview.rs](crates/gateway-web/src/pages/overview.rs#L155-L245) vs [system.rs](crates/gateway-server/src/ws_rpc/handlers/system.rs#L41-L60)；[usage.rs](crates/gateway-web/src/pages/usage.rs#L195-L210) vs [config_core.rs](crates/gateway-server/src/ws_rpc/handlers/config_core.rs#L25-L53)；[approvals.rs](crates/gateway-web/src/pages/approvals.rs#L28) vs [skill.rs](crates/gateway-server/src/ws_rpc/handlers/skill.rs#L377)
-- **问题复核**：
-  1. **服务端入站双重解析**：`ws.rs:157` 的 `looks_like_jsonrpc(text)` 将整帧文本完整解析为 `serde_json::Value` 仅为了判断顶层是否含 `"jsonrpc"` 键，随后 `dispatch_rpc` 再从 `raw_text` 重新 `from_str::<JsonRpcRequest>`。
-  2. **Overview 双重磁盘安全审计 + 状态字段缺失**：`handle_status` (`system.rs:46`) 每次被调用都会扫描磁盘执行 `security_audit::run_audit`，而 `overview.rs` 挂载时同时请求 `status` 与 `security.audit`，导致同一次打开执行 **2 遍**完整磁盘安全审计；且 `handle_status` 未返回前端 `overview.rs` 读取的 `version`、`uptime_ms`、`tick_interval_ms`、`cron_enabled`，导致 `Uptime` 与 `Tick interval` 恒显示 `"—"`。
-  3. **Usage / Approvals / `EVENT_TYPES` 漂移**：`handle_usage_status` 从不返回 `daily_distribution`（致 `usage.rs:196` “Daily usage” 卡片恒空），且 `usage.rs` 同时请求 `usage.status` 与 `usage.cost` 触发两次 `session_store.list()`；`pages/approvals.rs:28` 读 `"reason"` 而服务端存 `"ask"`；服务端 `EVENT_TYPES` (`session.rs:2649`) 写 `"approval.requested"` 而真实广播为 `"exec.approval.requested"`；`GatewayMessage` 未放入 `gateway-shared`，前端也未发送 `GatewayMessage::Ping` 保活心跳。
-- **解决方案**：
-  1. **服务端 `looks_like_jsonrpc` 轻量化**：使用只反序列化顶层鉴别字段、用 `serde::de::IgnoredAny` 跳过 `params` 大对象的零分配探针结构体替代 `serde_json::from_str::<Value>(text)`。
-  2. **下沉 `GatewayMessage` 与类型化 RPC 契约至 `savfox-gateway-shared`**：在 `pages/common.rs` 提供 `query_typed<T: DeserializeOwned + 'static>(...) -> TypedQuery<Rc<T>>`，在 RPC 返回时仅反序列化 1 次并以 `Rc<T>` 共享给所有 `Bond`；修复 `handle_status`（移除默认同步 `run_audit`，补齐 `version` / `uptime_ms` / `tick_interval_ms` / `cron_enabled`）、`handle_usage_status`（补齐 `daily_distribution` 或合并至单一 `usage.summary`）、`approvals.rs`（兼容 `"ask"` / `"reason"`）与客户端 30s 空闲 `Ping/Pong` 保活。
+- [概览页](crates/gateway-web/src/pages/overview.rs) 的 `uptime_ms`、`tick_interval_ms` 和 `cron_enabled` 仍需核对数据来源。区分无法获取的值与服务未启用的状态。
+- 核对 [用量页](crates/gateway-web/src/pages/usage.rs) 的 `daily_distribution` 数据来源，评估合并 `usage.status` 和 `usage.cost` 的重复会话查询。
+- 核对审批记录的 `ask` 与 `reason`、审批通知的事件名，以及客户端空闲连接的保活需要。
+- 评估将网关消息和查询结果统一为共享类型，包括 [节点和配对模型](crates/gateway-shared/src/nodes.rs)，并在通用查询接口中减少重复反序列化。
 
 ---
 
@@ -266,8 +241,7 @@ sequenceDiagram
 | :--- | :--- | :--- | :--- |
 | **P0** | 评估内容指纹、Brotli 预压缩与 CSS 合并 | `static_assets.rs`、`build-web.cjs`、`index.html` | 对比冷启动传输量与请求数 |
 | **P0** | 评估 WASM 发布构建参数 | `Cargo.toml`、`build-web.cjs` | 对比发布产物大小、启动与构建耗时 |
-| **P0** | 修复 `/devices` 与 `/devices/pair` 5 处硬性 RPC 方法名/参数/驼峰字段失配；移除 `handle_status` 默认同步磁盘安全审计 | `device_pair.rs`、`nodes.rs`、`handlers/node.rs`、`handlers/system.rs`、`gateway-shared/src/nodes.rs` | 修复设备配对、节点重命名、令牌轮换 100% 报错 Bug；`/overview` 打开时服务端磁盘审计开销立减 **50%** 并补齐运行时间指标 |
 | **P1** | `ui::set` 增加 `PartialEq` 短路与微任务合并 `flush`；顶层 `route-outlet` 改为按一级路由段 Key 复用工作台 | `ui.rs`、`lib.rs`、`route.rs`、`shell.rs`、`chat/view.rs` | 同页切换会话消除 **4 个重复全局 RPC** 与整棵 DOM 树重建，保留搜索/筛选与列表滚动位置；多信号更新合并为单次 DOM 提交 |
-| **P1** | 优化服务端 WebSocket 帧探测，评估统一聊天传输与合并流式帧 | `gateway-server/src/ws.rs`、`chat/view.rs`、`handlers/session.rs` | 验证附件、权限、审批和流式事件，测量帧数及解析耗时 |
+| **P1** | 评估统一聊天传输与合并流式帧 | `chat/view.rs`、`handlers/session.rs` | 验证附件、权限、审批和流式事件，测量帧数及解析耗时 |
 | **P1** | 评估流式 Markdown 增量渲染、定稿消息缓存与高亮 | `chat/view/workspace.rs`、`semantic_markdown.rs` | 测量长回复重绘、滚动和内存开销 |
 | **P2** | `channels` / `config` 大表单细粒度字段投影（`.with_partial_eq()` + 懒算 Diff）；下沉类型化 `query_typed<T>`；打通 `logs.subscribe` / `terminal` / `account.login.completed` 服务端推送与 `/logs` 虚拟滚动 | `channels/view.rs`、`config/editor.rs`、`pages/common.rs`、`pages/logs.rs`、`models/login.rs` | 大表单按键消除 ~70x `HashMap` 克隆与隐藏全树 Diff；彻底用事件推送替代终端 1s 轮询、OAuth 2s 刷盘轮询与日志手动刷新 |

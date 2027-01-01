@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::json_store;
 
+// Serialize changes to the same JSON file so a concurrent rename cannot
+// undo an approval or revocation.
+static PAIRING_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PairingStatus {
@@ -109,6 +113,7 @@ pub(crate) async fn create_request_for_home(
     device_id: Option<&str>,
     device_name: Option<&str>,
 ) -> Result<PairingRecord, String> {
+    let _guard = PAIRING_WRITE.lock().await;
     let now = json_store::now_ms();
     let record = PairingRecord {
         request_id: uuid::Uuid::now_v7().to_string(),
@@ -134,7 +139,26 @@ pub(crate) async fn list_requests() -> Result<Vec<PairingRecord>, String> {
     Ok(records)
 }
 
+pub(crate) async fn rename_node(node_id: &str, name: &str) -> Result<(), String> {
+    rename_node_for_home(&savfox_home(), node_id, name).await
+}
+
+async fn rename_node_for_home(home: &PathBuf, node_id: &str, name: &str) -> Result<(), String> {
+    let _guard = PAIRING_WRITE.lock().await;
+    let mut records = load_records_for_home(home).await?;
+    let record = records
+        .iter_mut()
+        .filter(|r| r.node_id == node_id)
+        .max_by_key(|r| r.updated_at)
+        .ok_or_else(|| format!("node '{node_id}' not found"))?;
+    // The timestamp determines which pairing grants access. Renaming
+    // must never promote an older authorization record.
+    record.device_name = Some(name.to_owned());
+    save_records_for_home(home, &records).await
+}
+
 pub(crate) async fn approve_request(request_id: &str) -> Result<PairingRecord, String> {
+    let _guard = PAIRING_WRITE.lock().await;
     let home = savfox_home();
     let mut records = load_records_for_home(&home).await?;
     let now = json_store::now_ms();
@@ -150,6 +174,7 @@ pub(crate) async fn approve_request(request_id: &str) -> Result<PairingRecord, S
 }
 
 pub(crate) async fn reject_request(request_id: &str) -> Result<PairingRecord, String> {
+    let _guard = PAIRING_WRITE.lock().await;
     let home = savfox_home();
     let mut records = load_records_for_home(&home).await?;
     let now = json_store::now_ms();
@@ -194,6 +219,7 @@ pub(crate) async fn list_devices() -> Result<Vec<PairingRecord>, String> {
 }
 
 pub(crate) async fn approve_device(device_id: &str) -> Result<PairingRecord, String> {
+    let _guard = PAIRING_WRITE.lock().await;
     let home = savfox_home();
     let mut records = load_records_for_home(&home).await?;
     let now = json_store::now_ms();
@@ -214,6 +240,7 @@ pub(crate) async fn approve_device(device_id: &str) -> Result<PairingRecord, Str
 }
 
 pub(crate) async fn reject_device(device_id: &str) -> Result<PairingRecord, String> {
+    let _guard = PAIRING_WRITE.lock().await;
     let home = savfox_home();
     let mut records = load_records_for_home(&home).await?;
     let now = json_store::now_ms();
@@ -230,16 +257,43 @@ pub(crate) async fn reject_device(device_id: &str) -> Result<PairingRecord, Stri
     Ok(cloned)
 }
 
-pub(crate) async fn rotate_device_token(device_id: &str) -> Result<PairingRecord, String> {
+fn token_record<'a>(
+    records: &'a mut [PairingRecord],
+    device_id: &str,
+    request_id: Option<&str>,
+) -> Result<&'a mut PairingRecord, String> {
+    let Some(request_id) = request_id else {
+        // Keep the original device-only contract for existing clients.
+        return records
+            .iter_mut()
+            .find(|r| r.device_id.as_deref() == Some(device_id))
+            .ok_or_else(|| format!("device '{device_id}' not found"));
+    };
+    let index = records
+        .iter()
+        .position(|r| r.request_id == request_id && r.device_id.as_deref() == Some(device_id))
+        .ok_or_else(|| "device pairing not found".to_owned())?;
+    let current = records
+        .iter()
+        .filter(|r| r.node_id == records[index].node_id)
+        .max_by_key(|r| r.updated_at);
+    if !current
+        .is_some_and(|r| r.request_id == request_id && matches!(r.status, PairingStatus::Approved))
+    {
+        return Err("device pairing changed; refresh before changing the token".to_owned());
+    }
+    Ok(&mut records[index])
+}
+
+pub(crate) async fn rotate_device_token(
+    device_id: &str,
+    request_id: Option<&str>,
+) -> Result<PairingRecord, String> {
+    let _guard = PAIRING_WRITE.lock().await;
     let home = savfox_home();
     let mut records = load_records_for_home(&home).await?;
     let now = json_store::now_ms();
-    let Some(record) = records
-        .iter_mut()
-        .find(|r| r.device_id.as_deref() == Some(device_id))
-    else {
-        return Err(format!("device '{device_id}' not found"));
-    };
+    let record = token_record(&mut records, device_id, request_id)?;
     record.token = Some(uuid::Uuid::now_v7().to_string());
     record.updated_at = now;
     let cloned = record.clone();
@@ -247,16 +301,15 @@ pub(crate) async fn rotate_device_token(device_id: &str) -> Result<PairingRecord
     Ok(cloned)
 }
 
-pub(crate) async fn revoke_device_token(device_id: &str) -> Result<PairingRecord, String> {
+pub(crate) async fn revoke_device_token(
+    device_id: &str,
+    request_id: Option<&str>,
+) -> Result<PairingRecord, String> {
+    let _guard = PAIRING_WRITE.lock().await;
     let home = savfox_home();
     let mut records = load_records_for_home(&home).await?;
     let now = json_store::now_ms();
-    let Some(record) = records
-        .iter_mut()
-        .find(|r| r.device_id.as_deref() == Some(device_id))
-    else {
-        return Err(format!("device '{device_id}' not found"));
-    };
+    let record = token_record(&mut records, device_id, request_id)?;
     record.status = PairingStatus::Revoked;
     record.token = None;
     record.updated_at = now;
@@ -268,6 +321,48 @@ pub(crate) async fn revoke_device_token(device_id: &str) -> Result<PairingRecord
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn token_changes_target_the_current_approved_request_for_a_repaired_device() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().to_owned();
+        let mut old = create_request_for_home(&path, "n", Some("d"), None)
+            .await
+            .unwrap();
+        old.status = PairingStatus::Approved;
+        let mut latest = old.clone();
+        latest.request_id = "latest".into();
+        let old_id = old.request_id.clone();
+        let mut records = [old, latest];
+        assert!(token_record(&mut records, "d", Some(&old_id)).is_err());
+        assert!(token_record(&mut records, "other", Some("latest")).is_err());
+        let current = token_record(&mut records, "d", Some("latest")).unwrap();
+        current.status = PairingStatus::Revoked;
+        assert!(matches!(records[0].status, PairingStatus::Approved));
+        assert!(token_record(&mut records, "d", Some("latest")).is_err());
+    }
+
+    #[tokio::test]
+    async fn rename_preserves_pairing_identity_and_authorization_order() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().to_owned();
+        let mut older = create_request_for_home(&path, "a", Some("d"), Some("old"))
+            .await
+            .unwrap();
+        let mut newer = older.clone();
+        older.updated_at = 1;
+        newer.updated_at = 2;
+        newer.status = PairingStatus::Revoked;
+        save_records_for_home(&path, &[older, newer]).await.unwrap();
+        rename_node_for_home(&path, "a", "new").await.unwrap();
+        assert!(rename_node_for_home(&path, "missing", "new").await.is_err());
+        let records = load_records_for_home(&path).await.unwrap();
+        assert_eq!(records[0].device_name.as_deref(), Some("old"));
+        assert_eq!(records[1].device_name.as_deref(), Some("new"));
+        assert_eq!(records[1].device_id.as_deref(), Some("d"));
+        assert_eq!(records[1].updated_at, 2);
+        assert!(matches!(records[1].status, PairingStatus::Revoked));
+    }
 
     #[tokio::test]
     async fn pairing_roundtrip_for_home() {

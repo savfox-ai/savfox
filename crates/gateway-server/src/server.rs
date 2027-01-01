@@ -1022,7 +1022,7 @@ async fn devices_revoke_handler(req: &mut Request, res: &mut Response) {
         ));
         return;
     }
-    match pairing_store::revoke_device_token(&device_id).await {
+    match pairing_store::revoke_device_token(&device_id, None).await {
         Ok(record) => {
             res.render(Text::Json(json!({ "device": record }).to_string()));
         }

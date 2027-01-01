@@ -114,7 +114,7 @@ pub(crate) async fn dispatch_rpc(
         // ── Core ────────────────────────────────────────────────────────
         "connect" => Box::pin(handle_connect(&params)),
         "health" => Box::pin(handle_health()),
-        "status" => Box::pin(handle_status(session_mgr, channel)),
+        "status" => Box::pin(handle_status(&params, session_mgr, channel)),
         "account/login/start" => Box::pin(handle_account_login_start(&params, channel)),
         "account/login/cancel" => Box::pin(handle_account_login_cancel(&params)),
         "account/read" => Box::pin(handle_account_read(&params, channel)),
@@ -294,7 +294,8 @@ pub(crate) async fn dispatch_rpc(
         "cron.runs" => Box::pin(handle_cron_runs(&params, cron_service)),
 
         // ── Nodes ───────────────────────────────────────────────────────
-        "node.list" => Box::pin(handle_node_list()),
+        "node.list" => Box::pin(handle_node_list(&params)),
+        "node.rename" => Box::pin(handle_node_rename(&params)),
         "node.describe" => Box::pin(handle_node_describe(&params)),
         "node.capabilities.list" => Box::pin(handle_node_capabilities_list()),
         "node.invoke" => Box::pin(handle_node_invoke(&params, channel)),
@@ -308,7 +309,7 @@ pub(crate) async fn dispatch_rpc(
 
         // ── Device pairing ──────────────────────────────────────────────
         "node.pair.request" => Box::pin(handle_node_pair_request(&params)),
-        "node.pair.list" => Box::pin(handle_node_pair_list()),
+        "node.pair.list" => Box::pin(handle_node_pair_list(&params)),
         "node.pair.approve" => Box::pin(handle_node_pair_approve(&params)),
         "node.pair.reject" => Box::pin(handle_node_pair_reject(&params)),
         "node.pair.verify" => Box::pin(handle_node_pair_verify(&params)),

@@ -159,14 +159,14 @@ const MAX_WS_FRAME_SIZE: usize = 1 << 20;
 /// non-ASCII params value; nested keys and quoted text cannot select the route.
 /// Inbound size remains bounded by MAX_WS_FRAME_SIZE before this inspection.
 fn looks_like_jsonrpc(text: &str) -> bool {
-    serde_json::from_str::<Value>(text)
-        .ok()
-        .and_then(|value| {
-            value
-                .as_object()
-                .map(|object| object.contains_key("jsonrpc"))
-        })
-        .unwrap_or(false)
+    // Ignore the values, including large params, until the typed dispatch.
+    // Serde structs also accept positional arrays, which are not RPC objects.
+    #[derive(serde::Deserialize)]
+    struct Probe {
+        #[serde(rename = "jsonrpc")]
+        _version: serde::de::IgnoredAny,
+    }
+    text.trim_start().starts_with('{') && serde_json::from_str::<Probe>(text).is_ok()
 }
 
 /// RAII guard that releases the per-IP connection slot reserved by
@@ -481,6 +481,14 @@ mod discriminator_tests {
     use super::looks_like_jsonrpc;
 
     #[test]
+    fn probe_requires_an_object_and_leaves_version_validation_to_dispatch() {
+        assert!(!looks_like_jsonrpc(r#"["2.0"]"#));
+        assert!(!looks_like_jsonrpc(r#"{"jsonrpc":"2.0","params":"#));
+        assert!(looks_like_jsonrpc(r#"{"jsonrpc":null}"#));
+        assert!(looks_like_jsonrpc(r#"{"json\u0072pc":"1.0"}"#));
+    }
+
+    #[test]
     fn detects_jsonrpc_at_start() {
         assert!(looks_like_jsonrpc(
             r#"{"jsonrpc":"2.0","id":1,"method":"status"}"#
@@ -731,7 +739,26 @@ mod terminal_ws_tests {
             let status = receive(&mut ws).await;
             assert_eq!(status["jsonrpc"], "2.0");
             assert_eq!(status["id"], 1);
-            assert!(status.get("result").is_some(), "{status}");
+            assert!(status["result"]["security_audit"].is_object(), "{status}");
+            send(
+                &mut ws,
+                10,
+                "status",
+                json!({"include_security_audit":false}),
+            )
+            .await;
+            let lightweight = receive(&mut ws).await;
+            assert_eq!(lightweight["id"], 10);
+            assert_eq!(lightweight["result"]["version"], env!("CARGO_PKG_VERSION"));
+            assert!(lightweight["result"].get("security_audit").is_none());
+            assert_eq!(
+                lightweight["result"]["session_ids"],
+                status["result"]["session_ids"]
+            );
+            if token == "viewer" {
+                send(&mut ws, 11, "node.rename", json!({})).await;
+                assert_eq!(receive(&mut ws).await["error"]["code"], -32001);
+            }
             for version in [json!("1.0"), Value::Null] {
                 let frame = json!({"jsonrpc":version,"id":2,"method":"config.patch","params":{"patch":{"model_context_window":64000}}});
                 ws.send(Message::text(frame.to_string()))

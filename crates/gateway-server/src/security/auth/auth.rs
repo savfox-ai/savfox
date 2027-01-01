@@ -324,7 +324,7 @@ impl std::fmt::Display for Scope {
 /// - `chat.*`, `send` -> `Chat`
 /// - credential-bearing `channels.config.*` -> `Admin`; other `channels.*` -> `Write`
 /// - `directory.*` -> `Read`
-/// - `node.pair.*`, `device.*` -> `Pairing`
+/// - `node.rename`, `node.pair.*`, `device.*` -> `Pairing`
 /// - `security.audit`, `security.analyze` -> `Read`; `security.rotate` -> `Write`
 /// - Everything else -> `Read`
 #[must_use]
@@ -471,7 +471,8 @@ pub fn required_scope(method: &str) -> Scope {
     }
 
     // ── Pairing (must be checked before generic node.*) ──────────────
-    if method.starts_with("node.pair.") || method.starts_with("device.") {
+    if method == "node.rename" || method.starts_with("node.pair.") || method.starts_with("device.")
+    {
         return Scope::Pairing;
     }
 
@@ -884,6 +885,7 @@ mod tests {
 
     #[test]
     fn pairing_methods_require_pairing_scope() {
+        assert_eq!(required_scope("node.rename"), Scope::Pairing);
         assert_eq!(required_scope("node.pair.start"), Scope::Pairing);
         assert_eq!(required_scope("device.create"), Scope::Pairing);
         assert_eq!(required_scope("device.list"), Scope::Pairing);

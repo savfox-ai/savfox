@@ -39,24 +39,31 @@ pub(crate) async fn handle_health() -> RpcResult {
 }
 
 pub(crate) async fn handle_status(
+    params: &Value,
     session_mgr: &Arc<GatewaySessionManager>,
     channel: &Arc<GatewayChannel>,
 ) -> RpcResult {
-    let count = session_mgr.session_count().await;
     let ids = session_mgr.session_ids().await;
-    let audit_summary = crate::security_audit::run_audit(&channel.config().savfox_home)
-        .await
-        .summary;
     let plugins = plugin::discover_snapshot(&channel.config().savfox_home)
         .await
         .unwrap_or_default();
     let plugin_routes = plugin::describe_http_routes(&plugins, PLUGIN_ROUTE_RATE_LIMIT_PER_MINUTE);
-    Ok(json!({
-        "connected_clients": count,
+    let mut status = json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "connected_clients": ids.len(),
         "session_ids": ids,
-        "security_audit": audit_summary,
         "plugin_routes": plugin_routes,
-    }))
+    });
+    // Existing clients receive the summary by default. The overview already
+    // requests the full security.audit report, including its summary.
+    if params["include_security_audit"] != false {
+        status["security_audit"] = json!(
+            crate::security_audit::run_audit(&channel.config().savfox_home)
+                .await
+                .summary
+        );
+    }
+    Ok(status)
 }
 
 // ── QR Code Pairing (#62) ───────────────────────────────────────────────────

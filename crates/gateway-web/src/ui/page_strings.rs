@@ -403,6 +403,18 @@ pub fn translate(locale: Locale, source: &str) -> String {
         "Device pairing" => "设备配对".to_owned(),
         "Device pairing requests" => "设备配对请求".to_owned(),
         "Node details" => "节点详情".to_owned(),
+        "Node ID" => "节点 ID".to_owned(),
+        "Device ID" => "设备 ID".to_owned(),
+        "Accept" => "接受".to_owned(),
+        "Reject" => "拒绝".to_owned(),
+        "Updated (UTC)" => "更新时间（UTC）".to_owned(),
+        "Requested (UTC)" => "申请时间（UTC）".to_owned(),
+        "Rotate token" => "轮换令牌".to_owned(),
+        "Revoke token" => "撤销令牌".to_owned(),
+        "Generate pairing code" => "生成配对码".to_owned(),
+        "Enter the node and device IDs to request a pairing code. Approve the request under Nodes." => {
+            "输入节点 ID 和设备 ID 申请配对码，然后在节点页审批请求。".to_owned()
+        }
         "Node name" => "节点名称".to_owned(),
         "Rename" => "重命名".to_owned(),
         "RPC method" => "RPC 方法".to_owned(),

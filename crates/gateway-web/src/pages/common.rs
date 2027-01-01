@@ -17,11 +17,21 @@ impl Query {
     }
 }
 pub fn query(ctx: &AppContext, method: &str, params: Option<Value>) -> Query {
+    query_with_revision(ctx, method, params, ctx.scope.cage(0))
+}
+
+/// Queries sharing a revision refresh together after a successful mutation.
+pub(super) fn query_with_revision(
+    ctx: &AppContext,
+    method: &str,
+    params: Option<Value>,
+    revision: Cage<u64>,
+) -> Query {
     let result = Query {
         value: ctx.scope.cage(Value::Null),
         error: ctx.scope.cage(String::new()),
         busy: ctx.scope.cage(false),
-        revision: ctx.scope.cage(0),
+        revision,
     };
     let context = ctx.clone();
     let method = method.to_owned();
@@ -312,7 +322,8 @@ pub fn records(
     let items = ctx.scope.bond({
         let value = query.value;
         move || {
-            array(&value.get(), keys)
+            value
+                .with(|data| array(data, keys))
                 .into_iter()
                 .enumerate()
                 .map(|(i, value)| (format!("{i}-{}", record_key(&value)), value))
@@ -324,12 +335,15 @@ pub fn records(
     let empty_locale = ctx.locale;
     Box::new(
         col().class("record-list").fill((
-            when(ctx.scope.bond(move || items.get().is_empty()), move || {
-                sapid::empty_state()
-                    .unstyled()
-                    .class("empty-state")
-                    .title(ui::label_for(empty_locale, "No entries"))
-            }),
+            when(
+                ctx.scope.bond(move || items.with(Vec::is_empty)),
+                move || {
+                    sapid::empty_state()
+                        .unstyled()
+                        .class("empty-state")
+                        .title(ui::label_for(empty_locale, "No entries"))
+                },
+            ),
             each(items)
                 .key(|(key, _)| key.clone())
                 .children(move |each_row| {
@@ -399,7 +413,7 @@ pub fn nav(ctx: &AppContext, label: &str, path: impl Into<String>) -> Box<dyn Wi
 pub fn record_key(value: &Value) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    value.to_string().hash(&mut hasher);
+    value.hash(&mut hasher);
     format!("{}-{:x}", item_id(value), hasher.finish())
 }
 
