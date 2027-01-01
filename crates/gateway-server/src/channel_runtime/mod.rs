@@ -364,7 +364,9 @@ pub(crate) async fn initialize_and_start_channels(
 ) -> anyhow::Result<()> {
     info!("Initializing channel instances");
 
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home).await?;
+    let mut all_configs =
+        savfox_core::config::channel_store::list_channel_configs(savfox_home).await?;
+    all_configs.retain(|config| platform_enabled(&config.kind));
     #[cfg(feature = "arkret")]
     let all_configs = {
         let mut retained = Vec::with_capacity(all_configs.len());
@@ -457,6 +459,8 @@ pub(crate) async fn start_saved_channel(
     let kind = config.kind.to_ascii_lowercase();
     info!("Starting channel '{}' of type '{}'", channel_id, kind);
 
+    #[cfg(not(any(feature = "arkret", feature = "external-channels")))]
+    let _ = (registry, channel, session_store);
     let result = match kind.as_str() {
         #[cfg(feature = "external-channels")]
         "matrix" => start_matrix_channel(config, registry, channel, session_store).await,
@@ -502,9 +506,9 @@ pub(crate) async fn start_saved_channel(
         }
         #[cfg(feature = "external-channels")]
         "feishu" | "lark" => start_feishu_channel(config, registry, channel, session_store).await,
-        _ => {
-            anyhow::bail!("channel type '{kind}' has no supported gateway runtime");
-        }
+        _ => Err(anyhow::anyhow!(
+            "channel type '{kind}' has no supported gateway runtime"
+        )),
     };
 
     match &result {
@@ -1039,7 +1043,9 @@ async fn start_feishu_channel(
 pub(crate) async fn log_all_configured_channels(savfox_home: &PathBuf) -> anyhow::Result<()> {
     info!("Loading channel configurations from {:?}", savfox_home);
 
-    let all_configs = savfox_core::config::channel_store::list_channel_configs(savfox_home).await?;
+    let mut all_configs =
+        savfox_core::config::channel_store::list_channel_configs(savfox_home).await?;
+    all_configs.retain(|config| platform_enabled(&config.kind));
 
     info!("Found {} total channel configuration(s)", all_configs.len());
 

@@ -364,23 +364,23 @@ async fn bearer_auth_hoop(
     // Unix-socket clients (or anything we cannot classify by IP) skip only
     // rate limiting. They still pass through authentication below.
     let authenticated = authenticate_with_info(req, depot, res).await;
-    if let Ok(audit) = depot.get_typed::<crate::audit::AuditStore>() {
-        let event = match &authenticated {
-            Some(info) => crate::audit::AuditEvent::auth_success(&info.label, "bearer"),
-            None => {
-                crate::audit::AuditEvent::auth_failure(None, "bearer", "missing or invalid token")
-            }
-        };
-        if let Err(error) = audit.log(event).await {
-            tracing::error!(%error, "could not record gateway authentication");
-            if authenticated.is_some() {
-                res.status_code(StatusCode::SERVICE_UNAVAILABLE);
-                res.render(Text::Json(
-                    json!({"error": "audit unavailable"}).to_string(),
-                ));
-                ctrl.skip_rest();
-                return;
-            }
+    let event = match &authenticated {
+        Some(info) => crate::audit::AuditEvent::auth_success(&info.label, "bearer"),
+        None => crate::audit::AuditEvent::auth_failure(None, "bearer", "missing or invalid token"),
+    };
+    let result = match depot.get_typed::<crate::audit::AuditStore>() {
+        Ok(audit) => audit.log(event).await,
+        Err(_) => Err(std::io::Error::other("gateway audit writer missing")),
+    };
+    if let Err(error) = result {
+        tracing::error!(%error, "could not record gateway authentication");
+        if authenticated.is_some() {
+            res.status_code(StatusCode::SERVICE_UNAVAILABLE);
+            res.render(Text::Json(
+                json!({"error": "audit unavailable"}).to_string(),
+            ));
+            ctrl.skip_rest();
+            return;
         }
     }
     match authenticated {
@@ -1332,6 +1332,7 @@ mod tests {
     }
 
     async fn call_authorization_probe(
+        audit: crate::audit::AuditStore,
         auth: Arc<GatewayAuth>,
         method: Method,
         path: &str,
@@ -1339,6 +1340,7 @@ mod tests {
     ) -> Response {
         let router = Router::new()
             .hoop(salvo::affix_state::inject(auth))
+            .hoop(salvo::affix_state::inject(audit))
             .hoop(bearer_auth_hoop)
             .push(Router::with_path("api/status").get(authorization_probe))
             .push(Router::with_path("api/sessions").get(authorization_probe))
@@ -1396,6 +1398,8 @@ mod tests {
             ),
         ])));
 
+        let home = tempfile::tempdir().unwrap();
+        let audit = crate::audit::AuditStore::new(home.path());
         for (method, path, token, expected) in [
             (Method::GET, "/api/status", None, StatusCode::UNAUTHORIZED),
             (
@@ -1429,8 +1433,32 @@ mod tests {
                 StatusCode::NO_CONTENT,
             ),
         ] {
-            let response = call_authorization_probe(auth.clone(), method, path, token).await;
+            let response =
+                call_authorization_probe(audit.clone(), auth.clone(), method, path, token).await;
             assert_eq!(response.status_code, Some(expected), "{path}");
+        }
+        let data = std::fs::read_to_string(
+            home.path()
+                .join(savfox_utils::home_dir::LOGS_SUBDIR)
+                .join("audit.log"),
+        )
+        .unwrap();
+        assert_eq!(data.lines().count(), 6);
+        assert!(!data.contains("admin-token"));
+        audit.shutdown().await.unwrap();
+        for (token, expected) in [
+            (Some("admin-token"), StatusCode::SERVICE_UNAVAILABLE),
+            (None, StatusCode::UNAUTHORIZED),
+        ] {
+            let response = call_authorization_probe(
+                audit.clone(),
+                auth.clone(),
+                Method::POST,
+                "/api/config/patch",
+                token,
+            )
+            .await;
+            assert_eq!(response.status_code, Some(expected));
         }
     }
 

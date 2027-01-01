@@ -2414,6 +2414,9 @@ pub(crate) async fn handle_channels_account_update(
     }))
 }
 
+#[cfg(not(feature = "external-channels"))]
+const DIRECTORY_SUPPORTED_CHANNELS: [&str; 0] = [];
+#[cfg(feature = "external-channels")]
 const DIRECTORY_SUPPORTED_CHANNELS: [&str; 6] =
     ["discord", "slack", "telegram", "whatsapp", "qq", "wechat"];
 

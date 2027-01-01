@@ -142,6 +142,17 @@ async fn ws_read_json(ws: &mut WsStream) -> Value {
 }
 
 async fn ws_rpc_call(ws: &mut WsStream, id: u64, method: &str, params: Value) -> Value {
+    let frame = ws_rpc_response(ws, id, method, params).await;
+    if let Some(err) = frame.get("error") {
+        panic!("rpc {method} failed: {err}");
+    }
+    frame
+        .get("result")
+        .cloned()
+        .expect("rpc response missing result")
+}
+
+async fn ws_rpc_response(ws: &mut WsStream, id: u64, method: &str, params: Value) -> Value {
     use futures_util::SinkExt;
     use tokio_tungstenite::tungstenite::Message;
 
@@ -164,13 +175,7 @@ async fn ws_rpc_call(ws: &mut WsStream, id: u64, method: &str, params: Value) ->
         if frame.get("id").and_then(|v| v.as_u64()) != Some(id) {
             continue;
         }
-        if let Some(err) = frame.get("error") {
-            panic!("rpc {method} failed: {err}");
-        }
-        return frame
-            .get("result")
-            .cloned()
-            .expect("rpc response missing result");
+        return frame;
     }
 }
 
@@ -693,12 +698,13 @@ async fn session_lifecycle_create_and_reset() {
     ws.close(None).await.ok();
 }
 
-/// Chat send -> agent response -> channel delivery e2e.
+/// Chat replies arrive over the authenticated socket. An unconfigured
+/// webhook must never report a successful outbound delivery.
 ///
 /// Uses `mock_response` to avoid external model dependencies in CI.
 #[tokio::test]
 #[ignore]
-async fn chat_send_agent_response_message_delivery_e2e() {
+async fn chat_reply_does_not_claim_delivery_to_an_unavailable_webhook() {
     let (url, token) = require_gateway!();
     let mut ws = ws_connect_with_query_token(&url, &token).await;
 
@@ -724,19 +730,34 @@ async fn chat_send_agent_response_message_delivery_e2e() {
         "chat.send should return mocked agent response"
     );
 
-    let delivery = ws_rpc_call(
+    let catalog = ws_rpc_call(&mut ws, 1202, "channels.list", json!({})).await;
+    let platforms = catalog["channels"].as_array().unwrap();
+    #[cfg(feature = "external-channels")]
+    {
+        let webhook = platforms
+            .iter()
+            .find(|entry| entry["platform"] == "webhook")
+            .unwrap();
+        assert_eq!(webhook["receive"], true);
+        assert_eq!(webhook["send"], false);
+    }
+    #[cfg(not(feature = "external-channels"))]
+    assert!(platforms.iter().all(|entry| entry["platform"] == "arkret"));
+
+    let delivery = ws_rpc_response(
         &mut ws,
-        1202,
+        1203,
         "send",
-        json!({
-            "channel": "webhook:e2e-channel",
-            "text": response,
-        }),
+        json!({"channel": "webhook:e2e-channel", "text": response}),
     )
     .await;
-    assert_eq!(
-        delivery.get("status").and_then(|v| v.as_str()),
-        Some("sent")
+    assert!(delivery.get("result").is_none());
+    assert_eq!(delivery["error"]["code"], -32603);
+    assert!(
+        delivery["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("channel platform unavailable")
     );
 
     ws.close(None).await.ok();

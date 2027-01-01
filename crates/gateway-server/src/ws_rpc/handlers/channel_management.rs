@@ -242,6 +242,12 @@ pub(in crate::ws_rpc) async fn handle_web_login_start(
         .or_else(|| parameters.get("channel"))
         .and_then(|v| v.as_str())
         .unwrap_or("whatsapp");
+    if !crate::channel_runtime::platform_enabled(platform) {
+        return Err((
+            INVALID_REQUEST,
+            "channel platform unavailable in this build".into(),
+        ));
+    }
     if platform == "whatsapp" {
         return Ok(json!({
             "platform": "whatsapp",
@@ -579,6 +585,12 @@ pub(in crate::ws_rpc) async fn handle_channels_config_delete(
         return Ok(json!({ "deleted": false, "channel": id.as_str(), "stopped": 0 }));
     };
 
+    if !crate::channel_runtime::platform_enabled(&config.kind) {
+        return Err((
+            INVALID_REQUEST,
+            "channel platform unavailable in this build".into(),
+        ));
+    }
     // Runtime instances are keyed by the persisted config ID. Stop that exact
     // instance before removing its credentials so deletion cannot leave an
     // orphaned listener running until the gateway is restarted.

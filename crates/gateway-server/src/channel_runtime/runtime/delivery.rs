@@ -209,6 +209,8 @@ fn classify_attempt(
 ) -> Attempt {
     #[cfg(feature = "external-channels")]
     use savfox_channels::telegram::client::DeliveryUnknown;
+    #[cfg(not(any(feature = "arkret", feature = "external-channels")))]
+    let _ = channel;
     match result {
         Ok(Ok(())) => Attempt::Delivered,
         #[cfg(feature = "external-channels")]
