@@ -117,7 +117,7 @@ for (const relative of ['crates/gateway-web/src', 'crates/gateway-web/assets', '
   const directory = path.resolve(root, relative);
   if (fs.existsSync(directory)) watchers.push(fs.watch(directory, { recursive: true }, schedule));
 }
-for (const relative of ['Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'crates/gateway-web/Cargo.toml', 'crates/gateway-web/index.html', 'crates/gateway-shared/Cargo.toml', 'crates/utils/Cargo.toml', 'scripts/build-web.cjs', 'scripts/ui-sources.cjs', 'scripts/build-web.ps1']) {
+for (const relative of ['Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'crates/gateway-web/Cargo.toml', 'crates/gateway-web/build.rs', 'crates/gateway-web/index.html', 'crates/gateway-shared/Cargo.toml', 'crates/utils/Cargo.toml', 'scripts/build-web.cjs', 'scripts/ui-sources.cjs', 'scripts/build-web.ps1']) {
   watchers.push(fs.watch(path.resolve(root, relative), schedule));
 }
 server.listen(port, '127.0.0.1', () => {

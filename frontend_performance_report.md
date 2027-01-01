@@ -4,9 +4,9 @@
 
 > [!IMPORTANT]
 > **核心体检结论速览**
-> 1. **静态资源与产物体积**。评估 Release WASM 体积、依赖裁剪、文件指纹及预压缩。
+> 1. **静态资源与产物体积**。评估 Release WASM 体积、文件指纹及预压缩。
 > 2. **细粒度响应式被多处“全量 Key 重挂载”与无节制同步 `flush()` 击穿**：顶层路由以完整 URL（含 `?session_id=`）为 `each` Key，点击切换会话即销毁重建整棵工作台并重发 4 个全局 RPC；流式对话中每 32ms 因 `each(vec![body.get()]).key(Clone::clone)` 销毁重建整条消息 DOM 并从头重解析全量 Markdown；多字段表单（Channels / Config）每次按键触发数十次完整 `HashMap`/`Value` 深拷贝。
-> 3. **前后端协议存在多处硬性失配与双轨分裂**：原生对话走 HTTP SSE (`/api/chat/completions`) **静默丢弃所有图片附件**、绕过 Agent 权限与审批策略、丢失工具调用卡片事件；设备与节点页存在 **5 处方法名/参数名/驼峰字段硬错误**（`pairing.generate`、`device.pair.accept`、`node.rename` 等调用必返 `-32601`/`-32600`）；WebSocket 收发双向均存在 **2~3 次重复全量 JSON 反序列化**。
+> 3. **前后端协议存在多处硬性失配与双轨分裂**：原生对话走 HTTP SSE (`/api/chat/completions`) **静默丢弃所有图片附件**、绕过 Agent 权限与审批策略、丢失工具调用卡片事件；设备与节点页存在 **5 处方法名/参数名/驼峰字段硬错误**（`pairing.generate`、`device.pair.accept`、`node.rename` 等调用必返 `-32601`/`-32600`）。
 
 ---
 
@@ -178,23 +178,18 @@ sequenceDiagram
 
 ---
 
-### 2.3 WebSocket JSON 帧在客户端与服务端存在 2~3 次重复全量反序列化，且 `gateway-shared` 类型体系未被消费
+### 2.3 服务端 WebSocket 帧探测与共享协议字段对齐
 
 - **代码定位**：
-  - 客户端三重解析：[api/ws.rs](crates/gateway-web/src/api/ws.rs#L270-L390) & [api/ws.rs](crates/gateway-web/src/api/ws.rs#L517)
   - 服务端双重解析：[ws.rs](crates/gateway-server/src/ws.rs#L157-L166) & [ws.rs](crates/gateway-server/src/ws.rs#L391-L418) & [ws_rpc/mod.rs](crates/gateway-server/src/ws_rpc/mod.rs#L50)
   - 概览/用量/审批协议漂移：[overview.rs](crates/gateway-web/src/pages/overview.rs#L9-L16) & [overview.rs](crates/gateway-web/src/pages/overview.rs#L155-L245) vs [system.rs](crates/gateway-server/src/ws_rpc/handlers/system.rs#L41-L60)；[usage.rs](crates/gateway-web/src/pages/usage.rs#L195-L210) vs [config_core.rs](crates/gateway-server/src/ws_rpc/handlers/config_core.rs#L25-L53)；[approvals.rs](crates/gateway-web/src/pages/approvals.rs#L28) vs [skill.rs](crates/gateway-server/src/ws_rpc/handlers/skill.rs#L377)
 - **问题复核**：
-  1. **前端 `WsRpc::on_message` 热路径重复解析**：
-     - 收到服务端事件帧（如高频 `{"type":"event","event":"agent.stream","payload":{...}}`）时：① 第 271 行执行第 1 次 `serde_json::from_str::<Value>(&text)`，`match "event"` 落入 `_ => {}`；② 第 359 行尝试第 2 次 `serde_json::from_str::<JsonRpcResponse>(&text)`（因无 `id` 失败）；③ 第 378 行**再次执行第 3 次 `serde_json::from_str::<Value>(&text)`**！
-     - 收到大体积 JSON-RPC 响应（如 `chat.history`、`config.schema`、`models.list`）时：① 第 271 行先做第 1 次完整 `from_str::<Value>(&text)`；② 第 359 行再做第 2 次完整 `from_str::<JsonRpcResponse>(&text)`；③ 第 517 行 `from_value::<T>(result)`（而因 95% 页面调用 `call::<Value>`，后续页面又在多个 `Bond` 中反复 `serde_json::from_value::<SessionsResponse>(source.get())` —— 如 `chat/view.rs:152` 与 `workspace.rs:99, 117` 对同一份 `sessions.list` 重复反序列化 **3 次**）。
-  2. **服务端入站双重解析**：`ws.rs:157` 的 `looks_like_jsonrpc(text)` 将整帧文本完整解析为 `serde_json::Value` 仅为了判断顶层是否含 `"jsonrpc"` 键，随后 `dispatch_rpc` 再从 `raw_text` 重新 `from_str::<JsonRpcRequest>`。
-  3. **Overview 双重磁盘安全审计 + 状态字段缺失**：`handle_status` (`system.rs:46`) 每次被调用都会扫描磁盘执行 `security_audit::run_audit`，而 `overview.rs` 挂载时同时请求 `status` 与 `security.audit`，导致同一次打开执行 **2 遍**完整磁盘安全审计；且 `handle_status` 未返回前端 `overview.rs` 读取的 `version`、`uptime_ms`、`tick_interval_ms`、`cron_enabled`，导致 `Uptime` 与 `Tick interval` 恒显示 `"—"`。
-  4. **Usage / Approvals / `EVENT_TYPES` 漂移**：`handle_usage_status` 从不返回 `daily_distribution`（致 `usage.rs:196` “Daily usage” 卡片恒空），且 `usage.rs` 同时请求 `usage.status` 与 `usage.cost` 触发两次 `session_store.list()`；`pages/approvals.rs:28` 读 `"reason"` 而服务端存 `"ask"`；服务端 `EVENT_TYPES` (`session.rs:2649`) 写 `"approval.requested"` 而真实广播为 `"exec.approval.requested"`；`GatewayMessage` 未放入 `gateway-shared`，前端也未发送 `GatewayMessage::Ping` 保活心跳。
+  1. **服务端入站双重解析**：`ws.rs:157` 的 `looks_like_jsonrpc(text)` 将整帧文本完整解析为 `serde_json::Value` 仅为了判断顶层是否含 `"jsonrpc"` 键，随后 `dispatch_rpc` 再从 `raw_text` 重新 `from_str::<JsonRpcRequest>`。
+  2. **Overview 双重磁盘安全审计 + 状态字段缺失**：`handle_status` (`system.rs:46`) 每次被调用都会扫描磁盘执行 `security_audit::run_audit`，而 `overview.rs` 挂载时同时请求 `status` 与 `security.audit`，导致同一次打开执行 **2 遍**完整磁盘安全审计；且 `handle_status` 未返回前端 `overview.rs` 读取的 `version`、`uptime_ms`、`tick_interval_ms`、`cron_enabled`，导致 `Uptime` 与 `Tick interval` 恒显示 `"—"`。
+  3. **Usage / Approvals / `EVENT_TYPES` 漂移**：`handle_usage_status` 从不返回 `daily_distribution`（致 `usage.rs:196` “Daily usage” 卡片恒空），且 `usage.rs` 同时请求 `usage.status` 与 `usage.cost` 触发两次 `session_store.list()`；`pages/approvals.rs:28` 读 `"reason"` 而服务端存 `"ask"`；服务端 `EVENT_TYPES` (`session.rs:2649`) 写 `"approval.requested"` 而真实广播为 `"exec.approval.requested"`；`GatewayMessage` 未放入 `gateway-shared`，前端也未发送 `GatewayMessage::Ping` 保活心跳。
 - **解决方案**：
-  1. **前端 WebSocket 单次零冗余解析**：在 `api/ws.rs` 中仅调用 **1 次** `serde_json::from_str::<Value>(&text)`（或基于 `&serde_json::value::RawValue` 的借用信封结构体 `InboundFrame<'a>`），直接在已解析的 `frame` 上按 `frame.get("type")`、`frame.get("id")`、`notification(&frame)` 分发，将所有入站帧的 JSON 解析次数严格降为 **1 次**。
-  2. **服务端 `looks_like_jsonrpc` 轻量化**：使用只反序列化顶层鉴别字段、用 `serde::de::IgnoredAny` 跳过 `params` 大对象的零分配探针结构体替代 `serde_json::from_str::<Value>(text)`。
-  3. **下沉 `GatewayMessage` 与类型化 RPC 契约至 `savfox-gateway-shared`**：在 `pages/common.rs` 提供 `query_typed<T: DeserializeOwned + 'static>(...) -> TypedQuery<Rc<T>>`，在 RPC 返回时仅反序列化 1 次并以 `Rc<T>` 共享给所有 `Bond`；修复 `handle_status`（移除默认同步 `run_audit`，补齐 `version` / `uptime_ms` / `tick_interval_ms` / `cron_enabled`）、`handle_usage_status`（补齐 `daily_distribution` 或合并至单一 `usage.summary`）、`approvals.rs`（兼容 `"ask"` / `"reason"`）与客户端 30s 空闲 `Ping/Pong` 保活。
+  1. **服务端 `looks_like_jsonrpc` 轻量化**：使用只反序列化顶层鉴别字段、用 `serde::de::IgnoredAny` 跳过 `params` 大对象的零分配探针结构体替代 `serde_json::from_str::<Value>(text)`。
+  2. **下沉 `GatewayMessage` 与类型化 RPC 契约至 `savfox-gateway-shared`**：在 `pages/common.rs` 提供 `query_typed<T: DeserializeOwned + 'static>(...) -> TypedQuery<Rc<T>>`，在 RPC 返回时仅反序列化 1 次并以 `Rc<T>` 共享给所有 `Bond`；修复 `handle_status`（移除默认同步 `run_audit`，补齐 `version` / `uptime_ms` / `tick_interval_ms` / `cron_enabled`）、`handle_usage_status`（补齐 `daily_distribution` 或合并至单一 `usage.summary`）、`approvals.rs`（兼容 `"ask"` / `"reason"`）与客户端 30s 空闲 `Ping/Pong` 保活。
 
 ---
 
@@ -227,37 +222,24 @@ sequenceDiagram
 
 ## 四、 渲染管线与运行时 CPU / 内存性能优化 (Runtime & Rendering)
 
-### 4.1 Markdown LRU 缓存沦为死代码 + 代码块双重分词 + 全文多余字符遍历与拷贝
+### 4.1 已完成消息的 Markdown 缓存和代码高亮
 
-- **代码定位**：
-  - [markdown_renderer.rs](crates/gateway-web/src/components/markdown_renderer.rs#L1-L100)
-  - [semantic_markdown.rs](crates/gateway-web/src/components/semantic_markdown.rs#L417-L465)
-- **问题复核**：
-  1. `markdown_renderer.rs` 标注了 `#![allow(dead_code)]`：其中的 `MARKDOWN_CACHE`（200 条 LRU）、`render_markdown_cached`、`SCRIPT_RE`、`EVENT_HANDLER_RE`、`MARKDOWN_STYLES` **完全没有被调用**！实际入口 `pub fn markdown(content: &str)` 直接穿透调用 `semantic_markdown::render(&truncate_markdown_input(content))`，无任何缓存。当用户在长对话虚拟列表（`glory::ui::list`）上下滚动时，滚出又滚入视口的历史消息每次都要重新执行完整的 `pulldown_cmark` 解析。
-  2. `truncate_markdown_input` 对每条短消息都先跑一遍 `content.chars().count()` 全文 UTF-8 解码计数，再无条件执行 `content.to_string()` 堆分配。
-  3. `semantic_markdown.rs:447` 对每个代码块先调用 `sapid::tokenize_code(&source, sapid::CodeLanguage::Plain).is_ok()` 做一次完整词法分析，通过后又创建 `sapid::code_block().source(source)` 在构建期**对同一段代码做第 2 次完整词法分析**；并且未将围栏语言 `language` 映射到 `sapid::CodeLanguage`，导致所有代码块均以 `Plain` 无高亮模式分词。
-- **解决方案**：
-  1. 清理 `markdown_renderer.rs` 中废弃的 HTML 字符串渲染与正则死代码，将 LRU 缓存迁移到 `semantic_markdown.rs` 缓存解析结果 `Rc<[Block]>`（对非流式已定稿消息命中缓存直接构建轻量语义节点）。
-  2. `truncate_markdown_input` 返回 `std::borrow::Cow<'_, str>`：当 `content.len() <= MAX_MARKDOWN_INPUT_CHARS` 时直接 `Cow::Borrowed(content)`（O(1) 字节长度判断，零遍历、零分配）。
-  3. 编写 `map_code_language(&language) -> sapid::CodeLanguage` 启用真实语法高亮；用轻量预算前置检查（`source.len() <= sapid::MAX_CODE_BYTES`）或在 `tokenize_code` 失败时捕获构建回退，消除正常代码块的双重 `tokenize_code` 调用。
+- 评估在当前会话内缓存 [Markdown 解析结果](crates/gateway-web/src/components/semantic_markdown.rs)。只缓存定稿消息，限制总字节数与条目数，退出会话时释放。先测量滚动时的重复解析成本和内存开销。
+- 评估对 Rust 和 JSON 围栏启用 Sapid 语法高亮。需验证分词数量、注释嵌套和原始字符串等限制，确保超限时仍能展示与复制完整代码。
 
 ---
 
-### 4.2 列表渲染热路径中的运行时 SVG Base64 编码、JSON `to_string()` 搜索与重复结构体反序列化
+### 4.2 列表搜索的 JSON 序列化开销与导航节点数量
 
 - **代码定位**：
-  - 运行时 Base64 图标编码：[workspace.rs](crates/gateway-web/src/chat/view/workspace.rs#L22-L28) & [workspace.rs](crates/gateway-web/src/chat/view/workspace.rs#L299)
   - 搜索框按键对每个元素执行 `Value::to_string().to_lowercase()`：[logs.rs](crates/gateway-web/src/pages/logs.rs#L22)、[models/mod.rs](crates/gateway-web/src/pages/models/mod.rs#L28)、[agents.rs](crates/gateway-web/src/pages/agents.rs#L1285)
-  - 同一份 `sessions.value` 在 3 个 `Bond`/`Effect` 中重复 `serde_json::from_value::<SessionsResponse>`：[chat/view.rs](crates/gateway-web/src/chat/view.rs#L152)、[workspace.rs](crates/gateway-web/src/chat/view/workspace.rs#L99)、[workspace.rs](crates/gateway-web/src/chat/view/workspace.rs#L117)
   - 壳层 43 个导航锚点（窄轨 + 宽栏 + 移动端 `KeepMounted` 抽屉）三重常驻：[shell.rs](crates/gateway-web/src/components/shell.rs#L211-L470)
 - **问题复核**：
-  - `workspace::icon` 每次调用都在运行时执行 `base64::engine::general_purpose::STANDARD.encode(source)` 拼接 Data URI，会话列表每渲染一行都会对删除图标 `ICON_X` 重新做一次 Base64 编码和字符串分配。
   - 在 `/logs`、`/models`、`/agents` 搜索框每输入一个字符，过滤闭包都会把数组中每条 `serde_json::Value` 完整序列化为 JSON 字符串再转小写匹配，几百条日志或模型时单次按键产生上千次临时字符串分配。
   - `/logs` 与左侧会话列表未使用 `glory::ui::list` 虚拟滚动，记录数增长后全量挂载 DOM。
 - **解决方案**：
-  1. 对 `utils::icons` 改用编译期常量 Data URI（或直接使用 `shell-icons.css` / `sapid::Icon`），彻底消除运行时 Base64 编码。
-  2. 数据加载完成时一次性反序列化为强类型结构体并预计算小写检索索引串 `search_index: String`，搜索 `Bond` 仅做 `entry.search_index.contains(&query)` 子串匹配，零 JSON 序列化、零分配。
-  3. `/logs` 列表与会话侧边栏列表接入 `glory::ui::list` 虚拟列表；`shell.rs` 的 `mobile-navigation` 抽屉去掉 `ContentPolicy::KeepMounted`（使用默认 `Unmount`），减少桌面端约 40% 的常驻导航节点与路由监听 `Bond`。
+  1. 数据加载完成时一次性反序列化为强类型结构体并预计算小写检索索引串 `search_index: String`，搜索 `Bond` 仅做 `entry.search_index.contains(&query)` 子串匹配，零 JSON 序列化、零分配。
+  2. `/logs` 列表与会话侧边栏列表接入 `glory::ui::list` 虚拟列表；`shell.rs` 的 `mobile-navigation` 抽屉去掉 `ContentPolicy::KeepMounted`（使用默认 `Unmount`），减少桌面端约 40% 的常驻导航节点与路由监听 `Bond`。
 
 ---
 
@@ -269,35 +251,9 @@ sequenceDiagram
 - 仅对含内容指纹的 URL 设置长期 immutable 缓存。按 Accept-Encoding 协商压缩版本，设置 Vary 和 Content-Encoding，确保不同编码的强验证器不同。
 
 ---
-### 5.2 WASM 编译配置缺失与无关依赖膨胀（实测未压缩 WASM 达 29.01 MB）
+### 5.2 评估 WASM 发布构建参数
 
-- **代码定位**：
-  - [Cargo.toml](Cargo.toml#L401-L439)
-  - [crates/gateway-web/Cargo.toml](crates/gateway-web/Cargo.toml#L15-L89)
-  - [i18n.rs](crates/gateway-web/src/i18n.rs#L45-L77)
-  - [Justfile](Justfile#L18-L21)
-- **问题复核**：
-  1. 当前静态目录中的 `savfox_gateway_glory_bg.wasm` 实测为 **29,013,353 字节（27.67 MiB）**：`just gateway` 默认调用不带 `-Release` 的 `scripts/build-web.ps1` 构建 Debug WASM；而即便加了 `-Release`，根 `Cargo.toml` 也**完全没有定义 `[profile.release]`**（默认 `codegen-units = 16`、无 LTO、无符号裁剪、无 `opt-level = "s"`/`"z"`），`build-web.cjs` 也未集成 `wasm-opt`。
-  2. **浏览器 WASM 混入大量无关 Feature 与重依赖**：
-     - 根 `Cargo.toml:402` 配置了 `glory = { version = "=0.14.2", default-features = false, features = ["web", "ssr"] }`——服务端渲染器 `glory-ssr` 仅在 native `#[cfg(test)]` 单测中使用，却被无条件编译进了浏览器 `wasm32` 二进制；
-     - 根 `Cargo.toml:404` 配置了 `sapid = { version = "=0.14.0", features = ["code", "json", "dates", "files"] }`——经全仓检索，`gateway-web` 对 `"dates"`（全套日历/日期时间选择器 18+ 模块）和 `"json"`（JSON 树视图）的调用次数为 **0**；
-     - `gateway-web` 引入了完整的 `toml = "1.1.8"` 解析器 crate，仅仅为了在浏览器启动时 `parse()` 两个编译期已知的静态文件 `locales/en.toml` 与 `locales/zh-CN.toml`。
-- **解决方案**：
-  1. **依赖特性精准裁剪**（严格保持 Glory `0.14.2` / Kartis `0.14.1` / Sapid `0.14.0` 锁定版本不变）：
-     - 将根 `Cargo.toml` 中 `glory` 默认特性改为 `features = ["web"]`，在 `crates/gateway-web/Cargo.toml` 的 `[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]` 中单独声明 `glory = { workspace = true, features = ["ssr"] }`；
-     - 将 `sapid` 特性精简为实际使用的 `features = ["code", "files"]`；
-     - 在 `crates/gateway-web/build.rs` 中编译期解析 `locales/*.toml` 生成静态 Rust `match` 函数（返回 `&'static str`），将 `toml` 从 `[dependencies]` 移至 `[build-dependencies]`（同时消除首屏启动时的 TOML 解析与 `HashMap` 扁平化开销）。
-  2. **新增 WASM 专属编译 Profile 与 `wasm-opt` 流水线**：
-     在根 `Cargo.toml` 增加：
-     ```toml
-     [profile.wasm-release]
-     inherits = "release"
-     opt-level = "s"
-     lto = true
-     codegen-units = 1
-     strip = "symbols"
-     ```
-     在 `scripts/build-web.cjs` 的 `--release` 构建中使用 `--profile wasm-release`，并在系统存在 `wasm-opt` 时自动执行 `wasm-opt -Os`；同时让 `just gateway` 默认对前端采用 `-Release` 构建（开发热重载仍走 `just gateway-frontend` debug 快速增量编译）。结合 5.1 的 Brotli 预压缩，最终浏览器网络传输的 WASM 体积可从 ~29 MB 降至 **~1 MB 以内**。
+在相同工具链和依赖下，对比 [现有发布构建](scripts/build-web.cjs) 与单独的 WASM profile。分别评估 LTO、较少的 codegen units、体积优化等级及可选 wasm-opt 的影响。记录未压缩字节数、传输字节数、启动时间和构建耗时，再决定是否采用。保留开发环境的快速增量构建。
 
 ---
 
@@ -309,9 +265,9 @@ sequenceDiagram
 | 优先级 | 改进项 | 涉及核心文件 | 预期性能 / 稳定性收益 |
 | :--- | :--- | :--- | :--- |
 | **P0** | 评估内容指纹、Brotli 预压缩与 CSS 合并 | `static_assets.rs`、`build-web.cjs`、`index.html` | 对比冷启动传输量与请求数 |
-| **P0** | WASM 依赖裁剪（剥离 `glory/ssr`、`sapid/dates,json`、运行时 `toml`）+ `wasm-release` LTO Profile | `Cargo.toml`、`gateway-web/Cargo.toml`、`i18n.rs`、`Justfile` | 显著缩减 `.wasm` 原始体积与浏览器编译/实例化耗时，消除启动期 TOML 动态解析 |
+| **P0** | 评估 WASM 发布构建参数 | `Cargo.toml`、`build-web.cjs` | 对比发布产物大小、启动与构建耗时 |
 | **P0** | 修复 `/devices` 与 `/devices/pair` 5 处硬性 RPC 方法名/参数/驼峰字段失配；移除 `handle_status` 默认同步磁盘安全审计 | `device_pair.rs`、`nodes.rs`、`handlers/node.rs`、`handlers/system.rs`、`gateway-shared/src/nodes.rs` | 修复设备配对、节点重命名、令牌轮换 100% 报错 Bug；`/overview` 打开时服务端磁盘审计开销立减 **50%** 并补齐运行时间指标 |
 | **P1** | `ui::set` 增加 `PartialEq` 短路与微任务合并 `flush`；顶层 `route-outlet` 改为按一级路由段 Key 复用工作台 | `ui.rs`、`lib.rs`、`route.rs`、`shell.rs`、`chat/view.rs` | 同页切换会话消除 **4 个重复全局 RPC** 与整棵 DOM 树重建，保留搜索/筛选与列表滚动位置；多信号更新合并为单次 DOM 提交 |
-| **P1** | WebSocket 收发改为单次 JSON 解析；聊天主链路统一收敛至 WS `chat.send` 并合并 3 倍流式帧 | `api/ws.rs`、`chat/view.rs`、`gateway-server/src/ws.rs`、`handlers/session.rs`、`openai.rs` | 修复原生对话 **图片附件 100% 丢失** 与 Agent 权限旁路 Bug；WS 入站 JSON 解析 CPU 下降 **50%~66%**；流式 WS 帧数下降 **66%** |
-| **P1** | 流式 Markdown 改为块级增量渲染 + 已定稿消息 `Rc<[Block]>` LRU 缓存 + 消除代码块双重 `tokenize_code` | `chat/view/workspace.rs`、`semantic_markdown.rs`、`markdown_renderer.rs` | 长回复流式输出从每 32ms 全文重解析/`O(L²)` DOM 重建降为 **仅尾部活跃块 `O(Δ)` 增量更新**；代码块分词耗时减半并恢复语法高亮 |
+| **P1** | 优化服务端 WebSocket 帧探测，评估统一聊天传输与合并流式帧 | `gateway-server/src/ws.rs`、`chat/view.rs`、`handlers/session.rs` | 验证附件、权限、审批和流式事件，测量帧数及解析耗时 |
+| **P1** | 评估流式 Markdown 增量渲染、定稿消息缓存与高亮 | `chat/view/workspace.rs`、`semantic_markdown.rs` | 测量长回复重绘、滚动和内存开销 |
 | **P2** | `channels` / `config` 大表单细粒度字段投影（`.with_partial_eq()` + 懒算 Diff）；下沉类型化 `query_typed<T>`；打通 `logs.subscribe` / `terminal` / `account.login.completed` 服务端推送与 `/logs` 虚拟滚动 | `channels/view.rs`、`config/editor.rs`、`pages/common.rs`、`pages/logs.rs`、`models/login.rs` | 大表单按键消除 ~70x `HashMap` 克隆与隐藏全树 Diff；彻底用事件推送替代终端 1s 轮询、OAuth 2s 刷盘轮询与日志手动刷新 |

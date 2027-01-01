@@ -11,7 +11,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::{MessageEvent, WebSocket};
 
-use super::types::JsonRpcResponse;
+use super::types::JsonRpcError;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -295,9 +295,10 @@ impl WsRpc {
         let on_message = Closure::wrap(Box::new(move |e: MessageEvent| {
             let data = e.data();
             if let Some(text) = data.as_string() {
-                if let Ok(frame) = serde_json::from_str::<Value>(&text)
-                    && let Some(frame_type) = frame.get("type").and_then(Value::as_str)
-                {
+                let Ok(frame) = serde_json::from_str::<Value>(&text) else {
+                    return;
+                };
+                if let Some(frame_type) = frame.get("type").and_then(Value::as_str) {
                     match frame_type {
                         "connectChallenge" => {
                             let Some(nonce) = frame.get("nonce").and_then(Value::as_str) else {
@@ -374,18 +375,10 @@ impl WsRpc {
                     }
                 }
 
-                // Try as JSON-RPC response (has `id` field) first.
-                if let Ok(resp) = serde_json::from_str::<JsonRpcResponse>(&text) {
-                    // We always allocate numeric ids on the client; ignore
-                    // any non-numeric server replies.
-                    if let Some(numeric_id) = resp.id.as_u64()
+                if frame.get("id").is_some() {
+                    if let Some((numeric_id, result)) = response(frame)
                         && let Some(tx) = inner.pending.borrow_mut().remove(&numeric_id)
                     {
-                        let result = if let Some(err) = resp.error {
-                            Err(err.message)
-                        } else {
-                            Ok(resp.result.unwrap_or(Value::Null))
-                        };
                         if tx.send(result).is_err() {
                             web_sys::console::warn_1(
                                 &format!(
@@ -395,9 +388,7 @@ impl WsRpc {
                             );
                         }
                     }
-                } else if let Ok(frame) = serde_json::from_str::<Value>(&text)
-                    && let Some((method, params)) = notification(&frame)
-                {
+                } else if let Some((method, params)) = notification(frame) {
                     // Server-push notification (has `method` but no `id`).
                     if matches!(method.as_str(), "system.disconnected" | "system.kicked") {
                         inner.manual_disconnect.set(true);
@@ -572,19 +563,32 @@ fn challenge_signature(token: &str, nonce: &str) -> Result<String, String> {
     Ok(hex::encode(mac.finalize().into_bytes()))
 }
 
-fn notification(frame: &Value) -> Option<(String, Value)> {
-    if frame.get("id").is_some() {
+// Move large results and stream payloads out of the parsed envelope.
+fn response(frame: Value) -> Option<(u64, Result<Value, String>)> {
+    let Value::Object(mut fields) = frame else {
+        return None;
+    };
+    let id = fields.get("id")?.as_u64()?;
+    let result = match fields.remove("error") {
+        None | Some(Value::Null) => Ok(fields.remove("result").unwrap_or(Value::Null)),
+        Some(error) => Err(serde_json::from_value::<JsonRpcError>(error).ok()?.message),
+    };
+    Some((id, result))
+}
+
+fn notification(frame: Value) -> Option<(String, Value)> {
+    let Value::Object(mut fields) = frame else {
+        return None;
+    };
+    if fields.contains_key("id") {
         return None;
     }
-    let method = frame
-        .get("method")
-        .or_else(|| frame.get("event"))?
-        .as_str()?
-        .to_owned();
-    let params = frame
-        .get("params")
-        .or_else(|| frame.get("payload"))
-        .cloned()
+    let Value::String(method) = fields.remove("method").or_else(|| fields.remove("event"))? else {
+        return None;
+    };
+    let params = fields
+        .remove("params")
+        .or_else(|| fields.remove("payload"))
         .unwrap_or(Value::Null);
     Some((method, params))
 }
@@ -597,15 +601,35 @@ mod tests {
     fn gateway_events_and_jsonrpc_notifications_share_dispatch() {
         assert_eq!(
             super::notification(
-                &json!({"type":"event","event":"agent.stream","payload":{"delta":"hello"}})
+                json!({"type":"event","event":"agent.stream","payload":{"delta":"hello"}})
             ),
             Some(("agent.stream".into(), json!({"delta":"hello"})))
         );
         assert_eq!(
-            super::notification(&json!({"method":"agent.stream","params":{"delta":"hello"}})),
+            super::notification(json!({"method":"agent.stream","params":{"delta":"hello"}})),
             Some(("agent.stream".into(), json!({"delta":"hello"})))
         );
-        assert!(super::notification(&json!({"id":1,"method":"request"})).is_none());
+        assert!(super::notification(json!({"id":1,"method":"request"})).is_none());
+    }
+
+    #[test]
+    fn rpc_responses_preserve_results_errors_and_numeric_id_rules() {
+        use super::response;
+        assert_eq!(
+            response(json!({"id": 4, "result": [1,2]})),
+            Some((4, Ok(json!([1, 2]))))
+        );
+        assert_eq!(
+            response(json!({"id": 0, "error": null})),
+            Some((0, Ok(json!(null))))
+        );
+        assert_eq!(
+            response(json!({"id": 7, "error":{"code":-1, "message":"failed"}})),
+            Some((7, Err("failed".into())))
+        );
+        assert!(response(json!({"id":"1","result":true})).is_none());
+        assert!(response(json!({"id":2,"error":{}})).is_none());
+        assert!(super::notification(json!({"id": null,"event":"ignored"})).is_none());
     }
 
     #[test]

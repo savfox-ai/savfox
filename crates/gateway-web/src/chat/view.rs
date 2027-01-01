@@ -8,6 +8,7 @@ mod workspace;
 
 use base64::Engine;
 use glory::prelude::*;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::helpers::{
@@ -15,7 +16,7 @@ use super::helpers::{
 };
 use super::stream_updates::StreamUpdates;
 use crate::api::client::stream_chat;
-use crate::api::types::{AgentEntry, ChatAttachment, ChatMessage, SessionsResponse};
+use crate::api::types::{AgentEntry, ChatAttachment, ChatMessage, SessionEntry, SessionsResponse};
 use crate::components::markdown_renderer::markdown;
 use crate::pages::common::{self, Query};
 use crate::ui::{AppContext, error_text, set};
@@ -147,24 +148,25 @@ pub fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
     let selected = state.session;
     let agent = state.agent;
     let model = state.model;
-    let catalog = sessions.value;
+    let catalog = sessions.value.map(session_catalog);
     ctx.scope.effect(move || {
         let selected = selected.get();
-        if let Ok(sessions) = serde_json::from_value::<SessionsResponse>(catalog.get())
-            && let Some(entry) = sessions
-                .entries
-                .into_iter()
+        let entry = catalog.with(|entries| {
+            entries
+                .iter()
                 .find(|entry| entry.session_id == selected)
-        {
-            if let Some(next) = entry.agent_id
-                && agent.get_untracked() != next
+                .cloned()
+        });
+        if let Some(entry) = entry {
+            if let Some(next) = &entry.agent_id
+                && agent.get_untracked() != *next
             {
-                set(agent, next);
+                set(agent, next.clone());
             }
-            if let Some(next) = entry.model
-                && model.get_untracked() != next
+            if let Some(next) = &entry.model
+                && model.get_untracked() != *next
             {
-                set(model, next);
+                set(model, next.clone());
             }
         }
     });
@@ -183,7 +185,19 @@ pub fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
         }
     });
 
-    workspace::render(ctx, &state, &sessions, &agents, &models)
+    workspace::render(ctx, &state, &sessions, catalog, &agents, &models)
+}
+
+// Decode and sort once per sessions.list update. Selection and filtering share
+// the same entries without copying the raw JSON or the full session records.
+fn session_catalog(value: &Value) -> Vec<Rc<SessionEntry>> {
+    let Ok(mut response) = SessionsResponse::deserialize(value) else {
+        return Vec::new();
+    };
+    response
+        .entries
+        .sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+    response.entries.into_iter().map(Rc::new).collect()
 }
 
 fn history_effect(ctx: &AppContext, state: &Conversation) {
@@ -740,6 +754,24 @@ mod tests {
         state.apply_history(failed, "", Ok(json!({"messages":[],"error":"unavailable"})));
         assert_eq!(state.messages.get()[0].content, "current");
         assert_eq!(state.error.get(), "unavailable");
+    }
+
+    #[test]
+    fn session_catalog_sorts_newest_first_and_handles_unloaded_data() {
+        let entries = super::session_catalog(&serde_json::json!({"entries":[
+            {"session_id":"no-date"},
+            {"session_id":"old","last_activity":"2025-01-01"},
+            {"session_id":"new","last_activity":"2026-01-01","label":"Recent"}
+        ]}));
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["new", "old", "no-date"]
+        );
+        assert_eq!(entries[0].display_label(), "Recent");
+        assert!(super::session_catalog(&serde_json::Value::Null).is_empty());
     }
 
     #[test]

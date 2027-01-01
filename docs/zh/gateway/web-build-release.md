@@ -22,6 +22,8 @@
 
 构建继承调用环境中的 Cargo 和临时目录设置，通过 cargo metadata 获取实际 target 目录。前端产物和指纹写入该目录下的 web-build 子目录。脚本不会启动 Docker。
 
+gateway-web 构建脚本将语言文件编译为有序翻译表，并将会话工具栏的 SVG 编码为数据 URL。修改翻译或图标时，请编辑 `crates/gateway-web/locales` 与 `crates/gateway-web/src/utils/icons.rs` 中的源文件。构建指纹与开发模式的文件监听均覆盖 `crates/gateway-web/build.rs`。
+
 ## 本地流程
 
 ```powershell

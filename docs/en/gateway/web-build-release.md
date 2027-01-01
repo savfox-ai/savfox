@@ -24,6 +24,8 @@ matching the `wasm-bindgen` entry in `Cargo.lock`. Set `WASM_BINDGEN` or pass
 
 Builds inherit Cargo and temporary-file settings. The script asks cargo metadata for the actual target directory before compilation. Generated bundles and stamps stay under its web-build subdirectory. It does not start Docker.
 
+The gateway-web build script compiles locale TOML files into sorted translation tables and encodes the session toolbar SVGs as data URLs. Edit the source files under `crates/gateway-web/locales` and `crates/gateway-web/src/utils/icons.rs`. Both the build fingerprint and the development watcher include `crates/gateway-web/build.rs`.
+
 ## Local workflows
 
 ```powershell

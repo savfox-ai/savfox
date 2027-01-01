@@ -392,6 +392,16 @@ fn table_widgets(header: Vec<Vec<Run>>, rows: Vec<Vec<Vec<Run>>>) -> Vec<Box<dyn
     output
 }
 
+fn fits_plain_code(source: &str) -> bool {
+    source.len() <= sapid::MAX_CODE_BYTES
+        && (source.len() < sapid::MAX_CODE_LINES
+            || source
+                .bytes()
+                .filter(|&byte| byte == b'\n')
+                .nth(sapid::MAX_CODE_LINES - 1)
+                .is_none())
+}
+
 pub fn render(content: &str) -> Box<dyn Widget> {
     let mut children = Vec::<Box<dyn Widget>>::new();
     for block in parse(content) {
@@ -447,7 +457,9 @@ pub fn render(content: &str) -> Box<dyn Widget> {
                         )
                     };
                 let code: Box<dyn Widget> =
-                    if sapid::tokenize_code(&source, sapid::CodeLanguage::Plain).is_ok() {
+                    // Plain code consumes at most one token. Check only byte and
+                    // line budgets here and let the widget tokenize once.
+                    if fits_plain_code(&source) {
                         Box::new(
                             sapid::code_block()
                                 .unstyled()
@@ -482,6 +494,21 @@ pub fn render(content: &str) -> Box<dyn Widget> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plain_code_budget_matches_sapid_at_the_boundaries() {
+        for source in [
+            "x".repeat(sapid::MAX_CODE_BYTES),
+            "x".repeat(sapid::MAX_CODE_BYTES + 1),
+            "\n".repeat(sapid::MAX_CODE_LINES - 1),
+            "\n".repeat(sapid::MAX_CODE_LINES),
+        ] {
+            assert_eq!(
+                super::fits_plain_code(&source),
+                sapid::tokenize_code(&source, sapid::CodeLanguage::Plain).is_ok()
+            );
+        }
+    }
+
     #[test]
     fn inline_marks_links_and_code_keep_their_semantic_styles() {
         let html=glory::ssr::render_with(|_|super::render("**bold** *italic* ~~removed~~ `code` [web](https://example.com) [bad](javascript:alert(1))")).unwrap();

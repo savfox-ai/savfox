@@ -58,7 +58,7 @@ try {
   const bindgen = (bindgenIndex >= 0 ? args[bindgenIndex + 1] : undefined) || env.WASM_BINDGEN || (fs.existsSync(localTool) ? localTool : 'wasm-bindgen');
   const version = run(bindgen, ['--version'], true).trim();
   const inputs = [__filename, path.join(__dirname, 'publish-bundle.cjs'), path.join(__dirname, 'cargo-target.cjs'), path.join(__dirname, 'ui-sources.cjs'), path.join(__dirname, 'build-web.ps1'), path.join(root, 'Cargo.toml'), path.join(root, '.cargo/config.toml'),
-    path.join(web, 'Cargo.toml'), path.join(web, 'src'), path.join(web, 'assets'), path.join(web, 'locales'), path.join(web, 'index.html'),
+    path.join(web, 'Cargo.toml'), path.join(web, 'build.rs'), path.join(web, 'src'), path.join(web, 'assets'), path.join(web, 'locales'), path.join(web, 'index.html'),
     path.join(root, 'crates/gateway-shared'), path.join(root, 'crates/utils/src'), path.join(root, 'crates/utils/Cargo.toml'),
     path.join(glory, 'Cargo.toml'), path.join(glory, 'src'), path.join(sapid, 'Cargo.toml'), path.join(sapid, 'README.md'), path.join(sapid, 'src'), path.join(sapid, 'styles')];
   const output = path.join(buildRoot, 'web', profile);

@@ -17,11 +17,11 @@ pub(super) fn label(ctx: &AppContext, en: &'static str, zh: &'static str) -> Bon
     ctx.scope.bond(move || words(locale.get(), en, zh))
 }
 
-fn icon(source: &'static str) -> impl Widget {
-    let uri = format!(
-        "data:image/svg+xml;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(source)
-    );
+mod session_icons {
+    include!(concat!(env!("OUT_DIR"), "/session_icons.rs"));
+}
+
+fn icon(uri: &'static str) -> impl Widget {
     image().source(uri).alt("").class("session-icon")
 }
 
@@ -46,6 +46,7 @@ pub(super) fn render(
     ctx: &AppContext,
     state: &Conversation,
     sessions: &Query,
+    catalog: Bond<Vec<Rc<SessionEntry>>>,
     agents: &Query,
     models: &Query,
 ) -> Box<dyn Widget> {
@@ -55,7 +56,6 @@ pub(super) fn render(
     let list_open = scope.cage(wide_workspace());
     install_viewport(ctx, list_open);
     let inspector = scope.cage(false);
-    let source = sessions.value;
     let configuration = common::query(ctx, "config.get", None).value;
     let model_catalog = scope.cage(Value::Null);
     let model_source = models.value;
@@ -98,30 +98,28 @@ pub(super) fn render(
     let entries = scope.bond(move || {
         let query = search.get().to_lowercase();
         let filter = agent_filter.get();
-        let mut entries = serde_json::from_value::<SessionsResponse>(source.get())
-            .map(|value| value.entries)
-            .unwrap_or_default();
-        entries.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
-        entries
-            .into_iter()
-            .filter(|entry| {
-                (filter.is_empty() || entry.agent_id.as_deref() == Some(filter.as_str()))
-                    && (query.is_empty()
-                        || entry.display_label().to_lowercase().contains(&query)
-                        || entry.session_id.to_lowercase().contains(&query))
-            })
-            .collect::<Vec<_>>()
+        catalog.with(|entries| {
+            entries
+                .iter()
+                .filter(|entry| {
+                    (filter.is_empty() || entry.agent_id.as_deref() == Some(filter.as_str()))
+                        && (query.is_empty()
+                            || entry.display_label().to_lowercase().contains(&query)
+                            || entry.session_id.to_lowercase().contains(&query))
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        })
     });
     let header_title = scope.bond(move || {
         let id = selected.get();
-        serde_json::from_value::<SessionsResponse>(source.get())
-            .ok()
-            .and_then(|data| {
-                data.entries
-                    .into_iter()
+        catalog
+            .with(|entries| {
+                entries
+                    .iter()
                     .find(|entry| entry.session_id == id)
+                    .map(|entry| entry.display_label())
             })
-            .map(|entry| entry.display_label())
             .unwrap_or_else(|| words(locale.get(), "Draft session", "新会话"))
     });
     let message_source = state.messages;
@@ -177,7 +175,7 @@ pub(super) fn render(
                     .class("session-list-new-btn")
                     .name(label(ctx, "New session", "新建会话"))
                     .fill((
-                        icon(crate::utils::icons::ICON_PLUS),
+                        icon(session_icons::PLUS),
                         text().content(label(ctx, "New session", "新建会话")),
                     ))
                     .on_press(new_session),
@@ -198,13 +196,13 @@ pub(super) fn render(
                         .unstyled()
                         .class("session-list-refresh")
                         .name(label(ctx, "Refresh sessions", "刷新会话"))
-                        .fill(icon(crate::utils::icons::ICON_REFRESH_CW))
+                        .fill(icon(session_icons::REFRESH_CW))
                         .on_press(move || refresh.refresh())
                 },
             )),
             row().class("session-list-search").fill(
                 row().class("session-search-field").fill((
-                    icon(crate::utils::icons::ICON_SEARCH),
+                    icon(session_icons::SEARCH),
                     sapid::text_field()
                         .unstyled()
                         .class("session-search-input")
@@ -219,7 +217,7 @@ pub(super) fn render(
             error_text(ctx, sessions.error),
             col().class("session-list-scroll").fill((
                 {
-                    let empty = scope.bond(move || entries.get().is_empty());
+                    let empty = scope.bond(move || entries.with(Vec::is_empty));
                     let busy = sessions.busy;
                     when(empty, move || {
                         text().class("session-list-empty").content(scope_text(
@@ -297,7 +295,7 @@ pub(super) fn render(
                                 .unstyled()
                                 .class("session-list-item__delete")
                                 .name(label(&ctx, "Delete session", "删除会话"))
-                                .fill(icon(crate::utils::icons::ICON_X))
+                                .fill(icon(session_icons::X))
                                 .on_press(move || {
                                     let context = delete_ctx.clone();
                                     let query = query.clone();
@@ -349,7 +347,7 @@ pub(super) fn render(
                 sapid::empty_state()
                     .unstyled()
                     .class("chat-empty")
-                    .illustration(icon(crate::utils::icons::ICON_MESSAGE_SQUARE))
+                    .illustration(icon(session_icons::MESSAGE_SQUARE))
                     .title(scope_text(
                         locale,
                         busy,
@@ -492,7 +490,7 @@ pub(super) fn render(
                     .unstyled()
                     .class("session-mobile-list-toggle")
                     .name(label(ctx, "Show sessions", "显示会话列表"))
-                    .fill(icon(crate::utils::icons::ICON_MENU))
+                    .fill(icon(session_icons::MENU))
                     .on_press(move || set(list_open, !list_open.get())),
             ) as Box<dyn Widget>,
             Box::new(
@@ -541,7 +539,7 @@ pub(super) fn render(
                 ctx,
                 "Options",
                 "选项",
-                crate::utils::icons::ICON_SETTINGS,
+                session_icons::SETTINGS,
                 move || set(inspector, !inspector.get()),
             ),
         )),

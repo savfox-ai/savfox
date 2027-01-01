@@ -1,6 +1,3 @@
-use std::collections::HashMap;
-use std::sync::LazyLock;
-
 /// Supported locales.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Locale {
@@ -42,54 +39,18 @@ impl Locale {
 
 // ── Translation storage ─────────────────────────────────────────────────
 
-type TranslationMap = HashMap<String, String>;
+include!(concat!(env!("OUT_DIR"), "/translations.rs"));
 
-static EN: LazyLock<TranslationMap> =
-    LazyLock::new(|| parse_flat_toml(include_str!("../locales/en.toml")));
-
-static ZH_CN: LazyLock<TranslationMap> =
-    LazyLock::new(|| parse_flat_toml(include_str!("../locales/zh-CN.toml")));
-
-fn parse_flat_toml(content: &str) -> TranslationMap {
-    let table: toml::Table = content.parse().expect("invalid translations TOML");
-    let mut map = HashMap::new();
-    flatten("", &table, &mut map);
-    map
-}
-
-fn flatten(prefix: &str, table: &toml::Table, out: &mut TranslationMap) {
-    for (key, value) in table {
-        let full = if prefix.is_empty() {
-            key.clone()
-        } else {
-            format!("{prefix}.{key}")
-        };
-        match value {
-            toml::Value::String(s) => {
-                out.insert(full, s.clone());
-            }
-            toml::Value::Table(t) => {
-                flatten(&full, t, out);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn translations(locale: Locale) -> &'static TranslationMap {
-    match locale {
-        Locale::En => &EN,
-        Locale::ZhCn => &ZH_CN,
-    }
-}
-
-/// Look up a translation key for the given locale.
-/// Returns the key itself if no translation is found.
+/// The build script emits tables sorted by the flattened translation key.
 pub fn t(locale: Locale, key: &str) -> String {
-    translations(locale)
-        .get(key)
-        .cloned()
-        .unwrap_or_else(|| key.to_string())
+    let entries = match locale {
+        Locale::En => EN,
+        Locale::ZhCn => ZH_CN,
+    };
+    match entries.binary_search_by_key(&key, |&(name, _)| name) {
+        Ok(index) => entries[index].1.to_owned(),
+        Err(_) => key.to_owned(),
+    }
 }
 
 /// Look up a translation key and replace `{name}` placeholders.
@@ -156,5 +117,24 @@ fn browser_language() -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_translations_preserve_labels_placeholders_and_missing_keys() {
+        assert_eq!(t(Locale::En, "auth.connect"), "Connect");
+        assert_eq!(t(Locale::ZhCn, "auth.connect"), "连接");
+        assert_eq!(
+            t_args(Locale::ZhCn, "time.minutes_ago", &[("count", "5")]),
+            "5 分钟前"
+        );
+        assert_eq!(t(Locale::En, "missing.key"), "missing.key");
+        for entries in [EN, ZH_CN] {
+            assert!(entries.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        }
     }
 }
