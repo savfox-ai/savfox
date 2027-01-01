@@ -4,7 +4,28 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
+// The pinned revisions only describe a build if Cargo actually resolves the
+// workspace dependencies to those checkouts.
+function verifyDependencyPaths(root) {
+  const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1'], {
+    cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
+  }));
+  for (const { name, path: source } of metadata.packages.flatMap(pkg => pkg.dependencies)) {
+    const repo = name === 'garth' ? 'garth'
+      : name.startsWith('arkret-bridge-') ? 'bridges'
+      : name === 'arkret' || name.startsWith('arkret-') ? 'arkret-rust-sdk'
+      : undefined;
+    if (!repo) continue;
+    const expected = path.resolve(root, '../../arkret-org', repo);
+    const relative = source && path.relative(expected, source);
+    if (!source || path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) {
+      throw new Error(name + ' must resolve inside ' + expected);
+    }
+  }
+}
+
 function sources(root) {
+  verifyDependencyPaths(root);
   return ['arkret-rust-sdk', 'garth', 'bridges'].map(name => {
     const cwd = path.resolve(root, '../../arkret-org', name);
     const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
