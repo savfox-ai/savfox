@@ -119,7 +119,11 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025, macos-15]
     runs-on: >-
-      ${{ matrix.os == 'macos-15' &&
+      ${{ matrix.os == 'windows-2025' &&
+          github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          vars.WINDOWS_AMD64_RUNNER ||
+          matrix.os == 'macos-15' &&
           github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
           vars.MACOS_ARM64_RUNNER || matrix.os }}
@@ -232,7 +236,11 @@ jobs:
   # on demand or on the weekly scheduled sweep.
   test-cross-platform:
     runs-on: >-
-      ${{ matrix.os == 'macos-latest' &&
+      ${{ matrix.os == 'windows-latest' &&
+          github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          vars.WINDOWS_AMD64_RUNNER ||
+          matrix.os == 'macos-latest' &&
           github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
           vars.MACOS_ARM64_RUNNER || matrix.os }}

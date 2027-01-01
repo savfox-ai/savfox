@@ -103,7 +103,11 @@ jobs:
 
   build-windows:
     needs: [web]
-    runs-on: windows-latest
+    runs-on: >-
+      ${{ github.ref == 'refs/heads/main' &&
+          github.event_name == 'workflow_dispatch' &&
+          vars.WINDOWS_AMD64_RUNNER ||
+          'windows-latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/ui-sources
