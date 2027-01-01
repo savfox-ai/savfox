@@ -1131,24 +1131,16 @@ async fn process_durable_account_work(
     catchup: Option<&WelcomeCatchup>,
 ) {
     let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
-    let heads = match account_store.ready_inbox_heads(now_ms, &BTreeSet::new(), 2) {
-        Ok(heads) => heads,
+    let (heads, outbound_active) = match account_store
+        .preflight_work(now_ms, BTreeSet::new(), 2)
+        .await
+    {
+        Ok(work) => work,
         Err(error) => {
             warn!(
                 channel_id = %channel.id,
                 account_id = %account.id,
-                "arkret: failed to preflight durable account inbox: {error}"
-            );
-            return;
-        }
-    };
-    let outbound_active = match account_store.has_active_outbound() {
-        Ok(active) => active,
-        Err(error) => {
-            warn!(
-                channel_id = %channel.id,
-                account_id = %account.id,
-                "arkret: failed to preflight durable account outbound queue: {error}"
+                "arkret: failed to preflight durable account work: {error}"
             );
             return;
         }
@@ -1701,12 +1693,15 @@ async fn process_durable_account_inbox(
 ) {
     let mut blocked_scopes = BTreeSet::new();
     loop {
-        let deliveries = match account_store.ready_inbox_heads(
-            arkret_canonical::Timestamp::now().as_millisecond(),
-            &blocked_scopes,
-            32,
-        ) {
-            Ok(deliveries) => deliveries,
+        let deliveries = match account_store
+            .preflight_work(
+                arkret_canonical::Timestamp::now().as_millisecond(),
+                blocked_scopes.clone(),
+                32,
+            )
+            .await
+        {
+            Ok((deliveries, _)) => deliveries,
             Err(error) => {
                 warn!(
                     channel_id = %channel.id,

@@ -60,11 +60,12 @@ pub(super) async fn seed_welcome_checkpoint(
     } else {
         None
     };
-    if let Some(saved) = account_store.load(scope.clone()).await? {
+    let (checkpoints, pending) = account_store.scan_checkpoints().await?;
+    if let Some(saved) = checkpoints.get(&scope) {
         let Some(head) = &private_head else {
             return Ok(true);
         };
-        let previous: StreamCheckpoint = serde_json::from_str(&saved)?;
+        let previous: StreamCheckpoint = serde_json::from_str(saved)?;
         if resume_welcome_checkpoint(&previous, &stream_ref, floor, &accepted.commit.commit_id)? {
             // The ordinary receive pass persists the tail and its inbox in
             // one write. A cursor advance alone cannot acknowledge decryption.
@@ -72,7 +73,7 @@ pub(super) async fn seed_welcome_checkpoint(
                 &previous,
                 head,
                 floor,
-                account_store.pending_cursor_scopes()?.contains(&scope),
+                pending.contains(&scope),
             ));
         }
     }
@@ -93,9 +94,17 @@ pub(super) async fn seed_welcome_checkpoint(
         baseline_through: accepted.commit.stream_position,
     };
     http.own_station()?.check_session()?;
-    account_store
-        .save(scope.clone(), serde_json::to_string(&checkpoint)?)
-        .await?;
+    if !account_store
+        .save_if_cursor(
+            scope.clone(),
+            checkpoints.get(&scope).cloned(),
+            serde_json::to_string(&checkpoint)?,
+        )
+        .await?
+    {
+        // Another receiver moved the cut during admission verification.
+        return Ok(false);
+    }
     let Some(head) = &private_head else {
         return Ok(true);
     };
@@ -103,7 +112,7 @@ pub(super) async fn seed_welcome_checkpoint(
         &checkpoint,
         head,
         floor,
-        account_store.pending_cursor_scopes()?.contains(&scope),
+        account_store.scan_checkpoints().await?.1.contains(&scope),
     ))
 }
 
@@ -211,7 +220,7 @@ pub(super) async fn drive(
     presence_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_auth_warning = None;
     let mut recovery_due = tokio::time::Instant::now();
-    let mut recovery_progress = std::collections::BTreeMap::new();
+    let mut recovery_progress = RecoveryQueue::default();
     let mut inventory_discovery = InventoryDiscovery::new();
     let mut recovery_retries = ScopeMaintenanceRetries::default();
     let mut scan_retries = ScopeMaintenanceRetries::default();
@@ -547,6 +556,56 @@ impl ScopeReadBudget {
 // pages are released after continuous verification, regardless of prefix length.
 const MAX_RECOVERY_BYTES: usize = 8 * 1024 * 1024;
 
+// Keep the full per-group allowance for long prefixes. At most four groups
+// can own retained pages, so one account holds at most 32 MiB of encoded data.
+const MAX_RECOVERY_GROUPS: usize = 4;
+const RECOVERY_PAGES_PER_PASS: usize = 8;
+
+#[derive(Default)]
+struct RecoveryQueue {
+    active: std::collections::BTreeMap<String, RecoveryProgress>,
+    last_started: Option<String>,
+}
+
+fn recovery_order<'a>(
+    eligible: impl Iterator<Item = &'a String>,
+    active: impl Fn(&str) -> bool,
+    last_started: &mut Option<String>,
+) -> Vec<&'a String> {
+    let (mut running, mut waiting): (Vec<_>, Vec<_>) = eligible.partition(|id| active(id));
+    if let Some(last) = last_started.as_ref() {
+        let pivot = waiting.partition_point(|id| *id <= last);
+        waiting.rotate_left(pivot);
+    }
+    for id in waiting
+        .into_iter()
+        .take(MAX_RECOVERY_GROUPS.saturating_sub(running.len()))
+    {
+        *last_started = Some(id.clone());
+        running.push(id);
+    }
+    running
+}
+
+struct RecoverySize(usize);
+
+impl std::io::Write for RecoverySize {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_add(bytes.len())
+            .filter(|size| *size <= MAX_RECOVERY_BYTES)
+            .ok_or_else(|| {
+                std::io::Error::other("recovery candidates exceed bounded in-memory capacity")
+            })?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 struct RecoveryProgress {
     session: arkret::http_client::own_station_results::OwnStationSessionSnapshot,
     expected_head: arkret::CommitStreamHead,
@@ -612,16 +671,10 @@ impl RecoveryProgress {
             // Keep the actual private HTTP carrier for each candidate. Pages
             // without candidates may be released once the closed replica has
             // checked their continuity; total history length is not a limit.
-            let candidate_bytes = serde_json::to_vec(&self.events[previous_candidates..])?.len();
-            self.retained_bytes = self
-                .retained_bytes
-                .checked_add(serde_json::to_vec(rows)?.len())
-                .and_then(|bytes| bytes.checked_add(candidate_bytes))
-                .context("recovery proof size overflow")?;
-            anyhow::ensure!(
-                self.retained_bytes <= MAX_RECOVERY_BYTES,
-                "recovery candidates exceed bounded in-memory capacity"
-            );
+            let mut size = RecoverySize(self.retained_bytes);
+            serde_json::to_writer(&mut size, &self.events[previous_candidates..])?;
+            serde_json::to_writer(&mut size, rows)?;
+            self.retained_bytes = size.0;
             self.pages.push(page);
         }
         Ok(())
@@ -664,80 +717,108 @@ async fn recover_pending_content(
     account: &ArkretAccountConfig,
     account_store: &garth::FileStore,
     crypto_store: &FileArkretCryptoStore,
-    progress: &mut std::collections::BTreeMap<String, RecoveryProgress>,
+    queue: &mut RecoveryQueue,
     retries: &mut ScopeMaintenanceRetries,
     read_budget: &mut ScopeReadBudget,
 ) -> anyhow::Result<()> {
-    let pending_scopes = account_store.pending_cursor_scopes()?;
+    let (checkpoints, pending_scopes) = account_store
+        .scan_checkpoints()
+        .await
+        .map_err(receive_storage_error)?;
     // This runtime produces per-CommitStream batches. An unsupported aggregate
     // cannot be treated as independent private work or bypass its whole-frame ACK.
-    if pending_scopes
-        .iter()
-        .any(|scope| !matches!(scope, garth::CursorScope::CommitStream { .. }))
-    {
+    let Some(barrier) = RecoveryBarrier::new(&pending_scopes) else {
         return Ok(());
-    }
+    };
     let state = crypto_store.load().map_err(receive_crypto_error)?;
     if state.unable_to_decrypt.is_empty() {
-        progress.clear();
+        *queue = RecoveryQueue::default();
         return Ok(());
     }
-    progress.retain(|group_id, _| {
-        state
-            .unable_to_decrypt
-            .values()
-            .any(|item| item.encrypted_content.group_id.as_str() == group_id)
-    });
     let actor = arkret::ActorId::account(account.actor_account_id.clone());
+    let service_id = account_subscription_service_id(channel, account)?;
     let installed = installed_scan_scopes(
         &state,
-        account_store.cursor_scopes()?,
+        checkpoints.keys().cloned().collect(),
         &actor,
-        account_subscription_service_id(channel, account)?.as_ref(),
+        service_id.as_ref(),
         &account_mls_endpoint(account)?,
     )?;
-    for (group_id, epochs) in &state.mls_station_currents {
-        if !state
-            .mls_group_states
-            .get(group_id)
-            .is_some_and(|group| group.actor_id == actor)
+    // Derive the eligible groups from the already authorized stream set,
+    // so malformed or stale currents of unrelated groups are never traversed.
+    let mut eligible = std::collections::BTreeMap::new();
+    for stream_ref in installed {
+        let scope_ref = arkret::ScopeRef::Realm {
+            realm_id: stream_ref.require_realm_id()?.clone(),
+        };
+        let group = scope_ref.canonical_mls_group_id()?;
+        let Some((group_id, epochs)) = state.mls_station_currents.get_key_value(group.as_str())
+        else {
+            continue;
+        };
+        if !epochs
+            .values()
+            .next_back()
+            .is_some_and(|current| current.effective_scope == scope_ref)
         {
             continue;
         }
-        let Some(current) = epochs.values().last() else {
-            continue;
-        };
-        let mut targets = state
-            .unable_to_decrypt
-            .values()
-            .filter(|item| item.encrypted_content.group_id.as_str() == group_id)
-            .map(|item| item.event_id.clone())
-            .collect::<std::collections::BTreeSet<_>>();
-        if targets.is_empty() {
-            continue;
-        }
-        let stream_ref = arkret::StreamRef::from_scope(&current.effective_scope, None)?;
-        if !installed.contains(&stream_ref) {
-            continue;
-        }
         let scope = garth::CursorScope::CommitStream {
-            service_id: account_subscription_service_id(channel, account)?,
+            service_id: service_id.clone(),
             stream_ref: stream_ref.clone(),
         };
-        if !recovery_scope_available(&pending_scopes, &scope) {
-            continue;
+        eligible.insert(
+            group_id.as_str(),
+            (
+                group_id,
+                stream_ref,
+                scope,
+                std::collections::BTreeSet::new(),
+            ),
+        );
+    }
+    for item in state.unable_to_decrypt.values() {
+        if let Some((_, _, _, targets)) = eligible.get_mut(item.encrypted_content.group_id.as_str())
+        {
+            targets.insert(item.event_id.clone());
         }
+    }
+    eligible.retain(|_, (_, _, _, targets)| !targets.is_empty());
+    let progress = &mut queue.active;
+    progress.retain(|group_id, _| eligible.contains_key(group_id.as_str()));
+    eligible.retain(|_, (_, _, scope, _)| barrier.available(scope));
+    // A temporary ACK barrier should not discard a long verified prefix.
+    // Release suspended slots only when a runnable group needs the capacity.
+    let mut spare = MAX_RECOVERY_GROUPS.saturating_sub(eligible.len());
+    progress.retain(|id, _| {
+        if eligible.contains_key(id.as_str()) {
+            return true;
+        }
+        if spare == 0 {
+            return false;
+        }
+        spare -= 1;
+        true
+    });
+    let groups = recovery_order(
+        eligible.values().map(|(id, ..)| *id),
+        |id| progress.contains_key(id),
+        &mut queue.last_started,
+    );
+    let waiting = eligible.len() > groups.len();
+    let page_budget = RECOVERY_PAGES_PER_PASS / groups.len().max(1);
+    for group_id in groups {
+        let Some((_, stream_ref, scope, mut targets)) = eligible.remove(group_id.as_str()) else {
+            continue;
+        };
+        let prior = progress.get(group_id).map(|pass| pass.after);
         let error = retries
             .run(scope.clone(), tokio::time::Instant::now(), async {
-                let Some(bytes) = account_store
-                    .load(scope.clone())
-                    .await
-                    .map_err(receive_storage_error)?
-                else {
+                let Some(bytes) = checkpoints.get(&scope) else {
                     return Ok(());
                 };
                 let checkpoint: StreamCheckpoint =
-                    serde_json::from_str(&bytes).map_err(receive_storage_error)?;
+                    serde_json::from_str(bytes).map_err(receive_storage_error)?;
                 anyhow::ensure!(
                     checkpoint.head.stream_ref == stream_ref,
                     "recovery checkpoint belongs to another stream"
@@ -807,10 +888,10 @@ async fn recover_pending_content(
                         retained_bytes: 0,
                     }
                 };
-                // The per-pass network budget remains eight pages of at most 200 rows.
+                // Share eight pages of at most 200 rows across this account.
                 // Finding ciphertext alone is insufficient: its chain must reach the
                 // durable head captured when this recovery started.
-                for _ in 0..8 {
+                for _ in 0..page_budget {
                     if recovery.complete() {
                         break;
                     }
@@ -886,9 +967,7 @@ async fn recover_pending_content(
                         .await
                         .map_err(receive_storage_error)?
                         .context("recovery durable checkpoint disappeared")?;
-                    let latest: StreamCheckpoint =
-                        serde_json::from_str(&latest).map_err(receive_storage_error)?;
-                    publish_recovery(recovery, own, &latest, account_store, scope).await?;
+                    publish_recovery(recovery, own, latest, account_store, scope).await?;
                 } else {
                     recovery.check_publish_session(own)?;
                     progress.insert(group_id.clone(), recovery);
@@ -896,6 +975,11 @@ async fn recover_pending_content(
                 Ok(())
             })
             .await?;
+        // Do not let stalled or suspended groups monopolize all slots. A
+        // progressing prefix keeps its slot regardless of its total length.
+        if waiting && prior.is_some() && progress.get(group_id).map(|pass| pass.after) == prior {
+            progress.remove(group_id);
+        }
         if let Some(error) = error {
             warn!(
                 "arkret: independent stream recovery failed; exact scope retained for retry: {error:#}"
@@ -908,29 +992,37 @@ async fn recover_pending_content(
 async fn publish_recovery(
     recovery: RecoveryProgress,
     own: &arkret::http_client::own_station_results::OwnStationStateClient,
-    checkpoint: &StreamCheckpoint,
+    expected: String,
     store: &garth::FileStore,
     scope: garth::CursorScope,
 ) -> anyhow::Result<()> {
-    recovery.check_publish(own, checkpoint)?;
+    let checkpoint = serde_json::from_str(&expected).map_err(receive_storage_error)?;
+    recovery.check_publish(own, &checkpoint)?;
     if !recovery.events.is_empty() {
-        // Do not replace the live cursor with this older recovery checkpoint.
-        store
-            .commit(scope, None, recovery.events)
+        // A concurrent advance or new ACK barrier invalidates this attempt.
+        // The target remains in durable recovery for the next pass.
+        let _ = store
+            .commit_if_cursor(scope, expected, None, recovery.events)
             .await
             .map_err(receive_storage_error)?;
     }
     Ok(())
 }
 
-fn recovery_scope_available(
-    pending_scopes: &std::collections::BTreeSet<garth::CursorScope>,
-    scope: &garth::CursorScope,
-) -> bool {
-    // Aggregate Account delivery has no independently acknowledged stream cut.
-    pending_scopes.iter().all(|pending| {
-        matches!(pending, garth::CursorScope::CommitStream { .. }) && pending != scope
-    })
+struct RecoveryBarrier<'a>(&'a std::collections::BTreeSet<garth::CursorScope>);
+
+impl<'a> RecoveryBarrier<'a> {
+    fn new(pending: &'a std::collections::BTreeSet<garth::CursorScope>) -> Option<Self> {
+        // Aggregate Account delivery has no independently acknowledged stream cut.
+        pending
+            .iter()
+            .all(|item| matches!(item, garth::CursorScope::CommitStream { .. }))
+            .then_some(Self(pending))
+    }
+
+    fn available(&self, scope: &garth::CursorScope) -> bool {
+        !self.0.contains(scope)
+    }
 }
 
 fn account_mls_endpoint(
@@ -1603,12 +1695,11 @@ mod installed_scope_tests {
             },
         };
         let pending = std::collections::BTreeSet::from([shared.clone()]);
-        assert!(!recovery_scope_available(&pending, &shared));
-        assert!(recovery_scope_available(&pending, &private));
-        assert!(!recovery_scope_available(
-            &std::collections::BTreeSet::from([shared, private.clone()]),
-            &private
-        ));
+        let barrier = RecoveryBarrier::new(&pending).unwrap();
+        assert!(!barrier.available(&shared));
+        assert!(barrier.available(&private));
+        let both = std::collections::BTreeSet::from([shared, private.clone()]);
+        assert!(!RecoveryBarrier::new(&both).unwrap().available(&private));
         let aggregate = garth::CursorScope::Account {
             service_id: None,
             actor_id: arkret::ActorId::account(arkret::AccountId::new(
@@ -1618,10 +1709,7 @@ mod installed_scope_tests {
             device_id: arkret::DeviceId::new("ak:device:01964139-0000-7000-8000-000000000001")
                 .unwrap(),
         };
-        assert!(!recovery_scope_available(
-            &std::collections::BTreeSet::from([aggregate]),
-            &private
-        ));
+        assert!(RecoveryBarrier::new(&std::collections::BTreeSet::from([aggregate])).is_none());
     }
 
     #[test]
@@ -2039,8 +2127,17 @@ async fn scan_installed_scopes(
     // the current cache can legitimately be empty at the first receive tick.
     let service_id = account_subscription_service_id(channel, account)?;
     let endpoint = account_mls_endpoint(account)?;
-    let cursors = account_store.cursor_scopes()?;
-    let scopes = installed_scan_scopes(&state, cursors, &actor, service_id.as_ref(), &endpoint)?;
+    let (checkpoints, _) = account_store
+        .scan_checkpoints()
+        .await
+        .map_err(receive_storage_error)?;
+    let scopes = installed_scan_scopes(
+        &state,
+        checkpoints.keys().cloned().collect(),
+        &actor,
+        service_id.as_ref(),
+        &endpoint,
+    )?;
     for stream_ref in scopes {
         let scope = garth::CursorScope::CommitStream {
             service_id: service_id.clone(),
@@ -2048,20 +2145,17 @@ async fn scan_installed_scopes(
         };
         let error = retries
             .run(scope.clone(), tokio::time::Instant::now(), async {
-                let checkpoint: Option<StreamCheckpoint> = account_store
-                    .load(scope.clone())
-                    .await
-                    .map_err(receive_storage_error)?
-                    .map(|bytes| serde_json::from_str(&bytes))
-                    .transpose()
-                    .map_err(receive_storage_error)?;
+                let mut expected = checkpoints
+                    .get(&scope)
+                    .cloned()
+                    .context("installed Agent scope has no durable checkpoint")?;
+                let checkpoint: StreamCheckpoint =
+                    serde_json::from_str(&expected).map_err(receive_storage_error)?;
                 let content = client.for_stream(&stream_ref).await?;
                 let client = &content;
                 let own = client.own_station()?;
                 let mut replica = receive_replica(&stream_ref, client.content_project()?)?;
-                let previous = checkpoint
-                    .as_ref()
-                    .context("installed Agent scope has no durable checkpoint")?;
+                let previous = &checkpoint;
                 let cut = receive_cut(
                     own,
                     &stream_ref,
@@ -2092,18 +2186,15 @@ async fn scan_installed_scopes(
                     .map_err(receive_crypto_error)?;
                     own.check_session()?;
                 }
-                let baseline_through = checkpoint
-                    .as_ref()
-                    .context("installed Agent scope has no durable accepted Welcome checkpoint")?
-                    .baseline_through;
+                let baseline_through = checkpoint.baseline_through;
                 if limit == 0 {
                     return Ok(());
                 }
                 let request = arkret::StreamScanRequestBody {
                     stream_ref: stream_ref.clone(),
-                    direction: arkret::StreamScanDirection::After(
-                        checkpoint.as_ref().map(|c| c.head.stream_position),
-                    ),
+                    direction: arkret::StreamScanDirection::After(Some(
+                        checkpoint.head.stream_position,
+                    )),
                     limit,
                 };
                 let response = read_budget
@@ -2136,17 +2227,15 @@ async fn scan_installed_scopes(
                     return Ok(());
                 }
                 page.validate_for_request(&request)?;
-                if let Some(previous) = &checkpoint {
-                    anyhow::ensure!(
-                        previous.head.stream_ref == stream_ref
-                            && page.committed_events[0]
-                                .commit()
-                                .previous_commit_ref
-                                .as_ref()
-                                == Some(&previous.head.commit_id),
-                        "Agent scan does not extend the durable verified Commit head"
-                    );
-                }
+                anyhow::ensure!(
+                    previous.head.stream_ref == stream_ref
+                        && page.committed_events[0]
+                            .commit()
+                            .previous_commit_ref
+                            .as_ref()
+                            == Some(&previous.head.commit_id),
+                    "Agent scan does not extend the durable verified Commit head"
+                );
                 let (first_heads, first_generation) = cut.coverage()?;
                 for item in &page.committed_events {
                     require_own_station_scan_cut(item, first_heads, first_generation)?;
@@ -2213,14 +2302,18 @@ async fn scan_installed_scopes(
                         baseline_through,
                     };
                     own.check_session()?;
-                    account_store
-                        .commit(
-                            scope.clone(),
-                            Some(serde_json::to_string(&new_checkpoint)?),
-                            events,
-                        )
+                    let next = serde_json::to_string(&new_checkpoint)?;
+                    if account_store
+                        .commit_if_cursor(scope.clone(), expected, Some(next.clone()), events)
                         .await
-                        .map_err(receive_storage_error)?;
+                        .map_err(receive_storage_error)?
+                        .is_none()
+                    {
+                        // Another handle advanced or reset this scope while the
+                        // network was in flight. A fresh pass will re-authorize.
+                        return Ok(());
+                    }
+                    expected = next;
                 }
                 Ok(())
             })
@@ -2243,6 +2336,36 @@ mod recovery_tests {
     };
 
     use super::*;
+
+    #[test]
+    fn recovery_slots_keep_an_active_prefix_and_rotate_new_groups() {
+        for count in [1_usize, 8, 32] {
+            let groups = (0..count)
+                .map(|n| format!("group-{n:02}"))
+                .collect::<Vec<_>>();
+            let mut last = None;
+            let mut seen = std::collections::BTreeSet::new();
+            // One group has a long prefix. The others finish on their first pass.
+            let rounds = (count - 1).div_ceil(MAX_RECOVERY_GROUPS - 1).max(1);
+            for _ in 0..rounds {
+                let order = recovery_order(groups.iter(), |id| id == groups[0], &mut last);
+                assert_eq!(order[0], &groups[0]);
+                assert!(order.len() <= MAX_RECOVERY_GROUPS);
+                seen.extend(order);
+            }
+            assert_eq!(seen.len(), count);
+        }
+    }
+
+    #[test]
+    fn recovery_size_counts_encoded_bytes_and_refuses_overflow() {
+        let rows = ["quoted \"x\"", "É"];
+        let encoded = serde_json::to_vec(&rows).unwrap();
+        let mut size = RecoverySize(MAX_RECOVERY_BYTES - encoded.len());
+        serde_json::to_writer(&mut size, &rows).unwrap();
+        assert_eq!(size.0, MAX_RECOVERY_BYTES);
+        assert!(serde_json::to_writer(&mut size, &rows).is_err());
+    }
 
     struct Source(StdMutex<OwnStationSessionSnapshot>);
     impl OwnStationSessionSource for Source {
@@ -3173,7 +3296,7 @@ mod recovery_tests {
         // older, now complete recovery unit.
         let cursor = serde_json::to_string(&advanced).unwrap();
         store.save(scope.clone(), cursor.clone()).await.unwrap();
-        publish_recovery(recovery, &own, &advanced, &store, scope.clone())
+        publish_recovery(recovery, &own, cursor.clone(), &store, scope.clone())
             .await
             .unwrap();
         assert_eq!(
@@ -3213,9 +3336,15 @@ mod recovery_tests {
             stream_ref: checkpoint.head.stream_ref.clone(),
         };
         assert!(
-            publish_recovery(recovery, &own, &checkpoint, &store, scope)
-                .await
-                .is_err()
+            publish_recovery(
+                recovery,
+                &own,
+                serde_json::to_string(&checkpoint).unwrap(),
+                &store,
+                scope
+            )
+            .await
+            .is_err()
         );
         assert!(store.pending(10).await.unwrap().is_empty());
         server.join().unwrap();
@@ -3261,9 +3390,15 @@ mod recovery_tests {
             stream_ref: checkpoint.head.stream_ref.clone(),
         };
         assert!(
-            publish_recovery(recovery, &own, &checkpoint, &store, scope)
-                .await
-                .is_err()
+            publish_recovery(
+                recovery,
+                &own,
+                serde_json::to_string(&checkpoint).unwrap(),
+                &store,
+                scope
+            )
+            .await
+            .is_err()
         );
         assert!(store.pending(10).await.unwrap().is_empty());
         server.join().unwrap();
@@ -3286,7 +3421,7 @@ pub(super) async fn drive_native(
     let mut presence = tokio::time::interval(ACCOUNT_PRESENCE_REFRESH);
     presence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut recovery_due = tokio::time::Instant::now();
-    let mut progress = std::collections::BTreeMap::new();
+    let mut progress = RecoveryQueue::default();
     let mut inventory_discovery = InventoryDiscovery::new();
     let mut recovery_retries = ScopeMaintenanceRetries::default();
     let mut scan_retries = ScopeMaintenanceRetries::default();

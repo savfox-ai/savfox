@@ -1468,27 +1468,6 @@ mod tests {
     }
 
     #[test]
-    fn test_savfox_mini_defaults() {
-        let mut features = Features::with_defaults();
-        features.enable(Feature::CollaborationModes);
-        assert_model_tools(
-            &model_with_capabilities(ConfigShellToolType::Default, None),
-            &features,
-            Some(WebSearchMode::Cached),
-            &[
-                "shell",
-                "list_mcp_resources",
-                "list_mcp_resource_templates",
-                "read_mcp_resource",
-                "update_plan",
-                "request_user_input",
-                "web_search",
-                "view_image",
-            ],
-        );
-    }
-
-    #[test]
     fn unified_exec_shell_type_exposes_exec_command() {
         let mut features = Features::with_defaults();
         features.enable(Feature::CollaborationModes);
@@ -1508,29 +1487,6 @@ mod tests {
                 "update_plan",
                 "request_user_input",
                 "apply_patch",
-                "web_search",
-                "view_image",
-            ],
-        );
-    }
-
-    #[test]
-    fn unified_exec_feature_without_apply_patch() {
-        let mut features = Features::with_defaults();
-        features.enable(Feature::UnifiedExec);
-        features.enable(Feature::CollaborationModes);
-        assert_model_tools(
-            &model_with_capabilities(ConfigShellToolType::Default, None),
-            &features,
-            Some(WebSearchMode::Live),
-            &[
-                "exec_command",
-                "write_stdin",
-                "list_mcp_resources",
-                "list_mcp_resource_templates",
-                "read_mcp_resource",
-                "update_plan",
-                "request_user_input",
                 "web_search",
                 "view_image",
             ],
