@@ -82,7 +82,7 @@ Idle --> Thinking --> Executing --> Idle
 
 ## External Agent Runtime
 
-设置页区分 **Native Agent**（Savfox 内置引擎）和 **External Agent**（Codex 或 Claude）。
+设置页区分 **Native Agent**（Savfox 内置引擎）和 **External Agent**（Codex、Antigravity CLI 或 Claude）。
 为保持协议兼容，外部 Agent 仍使用 `kind = "terminal"` 和 `terminal` 配置分支。
 选择 Codex App Server 后，页面隐藏通用 I/O 协议、stdin 模板、终端执行、审批桥接
 和交互终端启动控件。Savfox 自动管理 app-server 命令和 stdio 连接；额外 CLI 参数
@@ -92,7 +92,7 @@ stdin/协议配置，并保持审批桥接关闭。页面说明认证、模型�
 
 Gateway agent 可以通过顶层 `terminal` 分支作为 Terminal Agent 运行。
 Terminal Agent 必须声明 `kind = "terminal"`，并且
-`terminal.runtime = "codex"` 或 `"claude"`。这是一等运行时路径，适合接入
+`terminal.runtime = "codex"`、`"agy"` 或 `"claude"`。这是一等运行时路径，适合接入
 由 vendor CLI 自己承载登录态、配额提示、上下文管理、插件和交互式行为的工具。
 
 当前 terminal runtime 保留 one-shot 流程：Savfox 启动配置中的命令，把 prompt
@@ -156,9 +156,9 @@ terminal 的权限边界。
 
 | 字段 | 说明 |
 |------|------|
-| `runtime` | Terminal runtime，当前支持 `codex` 或 `claude` |
+| `runtime` | Terminal runtime，当前支持 `codex`、`agy` 或 `claude` |
 | `enabled` | Terminal Agent 必须为 `true` |
-| `mode` | 运行模式：`app_server`（Codex）、`one_shot`、`managed_pty`、`interactive_launch` |
+| `mode` | 运行模式：`app_server`（Codex）、`agy_stream`、`claude_stream`、`one_shot`、`managed_pty`、`interactive_launch` |
 | `session_scope` | 终端状态按 turn、session、agent 或 manual 作用域隔离 |
 | `io_protocol` | 输出解释方式，例如 plain text、JSONL、profile parser、sentinel |
 | `terminal_execution` | 命令权限边界声明，例如 `native_terminal`、`managed_workspace`、`disabled` |
@@ -236,14 +236,14 @@ Sessions UI 会使用实时 stdout delta 更新当前 terminal-agent 回复，�
 `io_protocol = "profile"` 当前会回落到 plain text parser，直到具体 profile
 提供更细的 parser。
 
-运维或用户可以调用 `agent.terminal.health` 检查配置的 CLI 是否可用、版本命令是否
+管理员可以调用 `agent.terminal.health` 检查配置的 CLI 是否可用、版本命令是否
 能运行，以及当前 cwd 和 terminal runtime 根目录是否可用。agent 配置可以通过
 `health_check_command` 和 `health_check_args` 覆盖 health probe；显式 RPC 参数仍
 优先。`agent.terminal.metrics` 会返回 spawn count、duration、timeout count、
 exit reason 总数等运行指标。`agent.terminal.cleanup` 可以清理
 `{savfox_home}/terminal-agents` 下的 terminal session 目录，并支持 `dry_run`
 预览。Agents UI 在交互式启动按钮旁提供了 Health Check 入口。创建/编辑 UI 先选择
-agent 类型，然后显示 native provider/model 字段或 Codex/Claude terminal runtime
+agent 类型，然后显示 native provider/model 字段或 Codex/Antigravity/Claude terminal runtime
 设置。
 
 Managed PTY 已通过公开 WS-RPC 提供长驻终端进程能力：`agent.terminal.pty.start`、
@@ -265,6 +265,18 @@ manual complete；read 可以按 sequence 增量读取 transcript，也可以带
 查询各自显示结果。只有绑定 Arkret 任务投递的会话可发布检查点：填写公开摘要、
 查看渲染预览并审核，然后确认发布。修改摘要后预览失效，成功发布后再次发布也需要
 重新预览。
+
+### Antigravity CLI 与协议会话
+
+安装并登录 Google Antigravity CLI（已验证 1.6.7），在终端智能体的 Runtime 选择 Antigravity CLI。可指定 agy 的绝对路径。管理员可用“Check executable”检查网关环境中的程序路径、版本与工作目录。配置示例：
+
+```json
+{"kind":"terminal","terminal":{"enabled":true,"runtime":"agy","mode":"agy_stream","command":"agy","session_scope":"per_session","workspace":{"mode":"shared","cleanup_policy":"per_session"}}}
+```
+
+网关每轮启动独立进程，通过标准输入发送提示并读取 stream-json。适配器管理参数、标准输入与会话 ID，请勿设置 args 或 stdin。禁用斜杠命令展开，权限由 CLI 配置决定，不自动批准工具。工具受阻时请检查 CLI 权限，认证失败时在网关账号下执行 `agy login`。
+
+Codex app_server 和 agy_stream 支持 per_turn 与 per_session。后者按智能体、会话保存绑定，禁止逐轮清理。恢复失败时不会自动切换线程。管理员可在会话选项中重开 CLI 对话，或调用 `agent.terminal.cleanup` 并同时传入 `agent`、`session_id`、`reset_binding`（codex 或 agy）。这只清除本地绑定，保留外部线程和 Savfox 历史。下一轮会带入 Savfox 的近期上下文。需要空白上下文时请新建 Savfox 会话。
 
 Codex 预设使用 `app_server` 模式，启动 `codex app-server --listen stdio://`。
 使用前请安装 Codex 并完成登录。Gateway 执行初始化握手、创建 thread、转发回复流，

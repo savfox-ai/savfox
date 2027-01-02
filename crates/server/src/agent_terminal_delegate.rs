@@ -578,6 +578,97 @@ fn configured_mode(delegate: &ResolvedTerminalDelegate) -> &str {
         .unwrap_or("one_shot")
 }
 
+pub(crate) fn validate_terminal_adapter(
+    config: &AgentTerminalDelegateConfig,
+) -> anyhow::Result<()> {
+    if let (Some(runtime), Some(profile)) = (&config.runtime, &config.profile) {
+        anyhow::ensure!(
+            runtime == profile,
+            "terminal runtime and profile must match"
+        );
+    }
+    let runtime = config
+        .runtime
+        .as_deref()
+        .or(config.profile.as_deref())
+        .unwrap_or("codex");
+    let mode = config.mode.as_deref().unwrap_or("one_shot");
+    if runtime == "agy" || mode == "agy_stream" {
+        anyhow::ensure!(
+            runtime == "agy" && mode == "agy_stream",
+            "agy requires agy_stream mode"
+        );
+        anyhow::ensure!(
+            config.args.is_empty() && config.stdin.is_none(),
+            "agy_stream owns arguments and stdin"
+        );
+        anyhow::ensure!(
+            config
+                .savfox_approval_bridge
+                .as_deref()
+                .unwrap_or("disabled")
+                == "disabled",
+            "agy does not support an approval bridge"
+        );
+    }
+    if matches!(mode, "agy_stream" | "app_server") {
+        let scope = config.session_scope.as_deref().unwrap_or("per_session");
+        anyhow::ensure!(
+            matches!(scope, "per_session" | "per_turn"),
+            "protocol adapters require per_session or per_turn"
+        );
+        if scope == "per_session" {
+            for policy in [
+                config.cleanup_policy.as_deref(),
+                config.workspace.cleanup_policy.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                anyhow::ensure!(
+                    !matches!(policy, "per_turn" | "delete_on_success" | "delete_always"),
+                    "resume requires retained workspace and session directories"
+                );
+            }
+        }
+    }
+    if mode == "app_server" {
+        anyhow::ensure!(runtime == "codex", "app_server requires the codex runtime");
+        anyhow::ensure!(config.stdin.is_none(), "app_server owns stdin");
+        validate_codex_args(&config.args)?;
+    }
+    Ok(())
+}
+
+fn validate_codex_args(args: &[String]) -> anyhow::Result<()> {
+    if args.is_empty() {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        args[0] == "app-server",
+        "expected app-server instead of legacy exec arguments"
+    );
+    let mut listen = false;
+    let mut iter = args[1..].iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--listen" || arg.starts_with("--listen=") {
+            let value = arg
+                .strip_prefix("--listen=")
+                .or_else(|| iter.next().map(String::as_str));
+            anyhow::ensure!(
+                !listen && value == Some("stdio://"),
+                "app_server requires a single stdio:// listener"
+            );
+            listen = true;
+        }
+        anyhow::ensure!(
+            arg != "exec" && arg != "app-server",
+            "unexpected Codex subcommand"
+        );
+    }
+    Ok(())
+}
+
 fn configured_profile(delegate: &ResolvedTerminalDelegate) -> &str {
     delegate
         .config
@@ -755,7 +846,7 @@ async fn write_terminal_session_metadata(
     write_atomic(&context.metadata_path, metadata_json).await
 }
 
-async fn write_atomic(path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
+pub(crate) async fn write_atomic(path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -1339,22 +1430,10 @@ async fn run_command(
     stream_sink: Option<TerminalEventSink>,
 ) -> anyhow::Result<TerminalRunResult> {
     let app_server = configured_mode(delegate) == "app_server";
-    if app_server && configured_profile(delegate) != "codex" {
-        anyhow::bail!("app_server mode requires the codex runtime");
-    }
-    if app_server {
-        if !delegate.config.args.is_empty()
-            && !delegate.config.args.iter().any(|arg| arg == "app-server")
-        {
-            anyhow::bail!(
-                "app_server mode requires app-server arguments; replace legacy exec arguments"
-            );
-        }
-        if delegate.config.stdin.is_some() {
-            anyhow::bail!("app_server mode owns stdin; remove the stdin template");
-        }
-    }
-    let _app_server_guard = if app_server {
+    validate_terminal_adapter(&delegate.config)?;
+    let agy = configured_mode(delegate) == "agy_stream";
+    let protocol = app_server || agy;
+    let session_guard = if protocol {
         Some(crate::codex_app_server::session_lock(&terminal_context.metadata_path).await)
     } else {
         None
@@ -1431,7 +1510,7 @@ async fn run_command(
             cwd: delegate.config.cwd.clone(),
             env: delegate.config.env.clone(),
             timeout_secs: delegate.config.timeout_secs,
-            default_args_to_prompt: !app_server,
+            default_args_to_prompt: !protocol,
             default_timeout_secs: DEFAULT_TIMEOUT_SECS,
             min_timeout_secs: MIN_TIMEOUT_SECS,
             max_output_bytes: MAX_OUTPUT_BYTES,
@@ -1445,6 +1524,9 @@ async fn run_command(
             "--listen".to_owned(),
             "stdio://".to_owned(),
         ];
+    }
+    if app_server {
+        validate_codex_args(&resolved_command.spec.args)?;
     }
     let mut metadata_state = TerminalSessionMetadataState::new("starting");
     metadata_state.command = Some(resolved_command.command_display.clone());
@@ -1475,6 +1557,15 @@ async fn run_command(
             &terminal_context.root_dir.join("codex-thread-id"),
             &values,
             configured_session_scope(delegate) != "per_turn",
+            stream_sink,
+        )
+        .await
+    } else if agy {
+        crate::agy::run(
+            resolved_command.spec,
+            &terminal_context.root_dir.join("agy-conversation-id"),
+            &values,
+            configured_session_scope(delegate) == "per_session",
             stream_sink,
         )
         .await
@@ -1538,13 +1629,13 @@ async fn run_command(
     }
 
     let parsed_output = parse_terminal_output(
-        if app_server {
+        if protocol {
             "plain_text"
         } else {
             configured_io_protocol(delegate)
         },
         &supervised.stdout,
-        &supervised.stderr,
+        if protocol { "" } else { &supervised.stderr },
         supervised.exit_code,
     );
     let mut events = parsed_output.events;
@@ -1573,7 +1664,7 @@ async fn run_command(
         vendor_usage: None,
         run_id: None,
         replayed: false,
-        _session_guard: None,
+        _session_guard: session_guard.map(Arc::new),
     })
 }
 
@@ -1832,6 +1923,7 @@ impl GatewayChannel {
             let parsed: AgentTerminalDelegateConfig =
                 serde_json::from_value(config["terminal"].clone())
                     .context("invalid terminal configuration; refusing another runtime")?;
+            validate_terminal_adapter(&parsed)?;
             anyhow::ensure!(
                 parsed
                     .command
@@ -1844,6 +1936,7 @@ impl GatewayChannel {
                     mode,
                     "one_shot"
                         | "app_server"
+                        | "agy_stream"
                         | "managed_pty"
                         | "interactive_launch"
                         | "jsonl_adapter"

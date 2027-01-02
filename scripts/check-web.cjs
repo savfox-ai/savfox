@@ -26,6 +26,7 @@ async function waitForCall(predicate) {
   }
   assert.fail("Expected gateway request did not arrive");
 }
+let agyAgent;
 let agentName = 'Browser agent';
 let signInComplete = false;
 let delayNextDiscovery = false;
@@ -50,10 +51,11 @@ const model = { id: 'openai/test-model', name: 'Test model', provider: 'openai',
 function fixture(method, params) {
   switch (method) {
     case 'status': return { version: 'test', uptime_ms: 1000, connected_clients: 1 };
-    case 'agents.list': return { agents: [agent(), terminalAgent] };
-    case 'agents.get': return agent();
-    case 'agents.create': agentName = params.name; return { id: params.id };
-    case 'agents.update': agentName = params.name || agentName; return { ok: true };
+    case 'agents.list': return { agents: [agent(), terminalAgent, agyAgent].filter(Boolean) };
+    case 'agents.get': return params.id === 'agy-test' ? agyAgent : agent();
+    case 'chat.send': return { response: 'Fixture CLI answer' };
+    case 'agents.create': if (params.id === 'agy-test') agyAgent = params; else agentName = params.name; return { id: params.id };
+    case 'agents.update': if (params.agent === 'agy-test') agyAgent = { ...agyAgent, ...params }; else agentName = params.name || agentName; return { ok: true };
     case 'agents.files.list': return { files: [] };
     case 'agents.skills.get': return { skills: [] };
     case 'models.list': return { models: emptyModelCatalog && !params?.provider ? [] : [model] };
@@ -62,7 +64,7 @@ function fixture(method, params) {
     case 'account/login/start': signInComplete = false; return params.type === 'apiKey' ? { type: 'apiKey' } : { loginId: 'fixture-login', authUrl: 'https://example.test/sign-in', verificationUrl: 'https://example.test/device', userCode: 'TEST-CODE' };
     case 'account/read': return { account: signInComplete ? { type: 'chatgpt', email: 'browser@example.test', planType: 'test' } : null };
     case 'account/login/cancel': return { cancelled: true };
-    case 'sessions.list': return { entries: [{ session_id: 'browser-session', label: 'Browser conversation', agent_id: 'browser-agent' }, { session_id: 'terminal-session', label: 'Terminal conversation', agent_id: 'terminal-agent' }, { session_id: 'delivery-session', label: 'Delivery conversation', agent_id: 'browser-agent', arkret_delivery: arkretDelivery }] };
+    case 'sessions.list': return { entries: [...(agyAgent ? [{ session_id: 'agy-session', agent_id: 'agy-test', label: 'CLI fixture' }] : []), { session_id: 'browser-session', label: 'Browser conversation', agent_id: 'browser-agent' }, { session_id: 'terminal-session', label: 'Terminal conversation', agent_id: 'terminal-agent' }, { session_id: 'delivery-session', label: 'Delivery conversation', agent_id: 'browser-agent', arkret_delivery: arkretDelivery }] };
     case 'sessions.patch': return { session_id: params.session_id || 'browser-new-session' };
     case 'chat.history':
       if (params.session_id === 'performance-session') return { messages: Array.from({ length: 2000 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', content: `Performance message ${index}\n\n` + 'Variable height paragraph.\n\n'.repeat(index % 7 + 1) })) };
@@ -242,6 +244,40 @@ const server = http.createServer((request, response) => {
     await page.locator('.top-header__health--ok').waitFor();
     assert.equal(await page.locator('.top-header__lang-group, .top-header__theme-group').count(), 0);
     report.checks.push('invalid token rejected; valid token signed WebSocket challenge');
+    async function checkTerminalAgent() {
+      await page.goto(base + '/agents/new');
+      await page.getByLabel('Agent ID', { exact: true }).fill('agy-test');
+      await page.getByLabel('Agent name', { exact: true }).fill('Antigravity fixture');
+      await page.getByRole('combobox', { name: 'Agent kind', exact: true }).click();
+      await page.getByRole('option', { name: 'Terminal agent', exact: true }).click();
+      await page.getByRole('combobox', { name: 'Runtime', exact: true }).click();
+      await page.getByRole('option', { name: 'Antigravity CLI', exact: true }).click();
+      await page.getByRole('button', { name: 'Create agent', exact: true }).last().click();
+      await waitForCall(call => call.method === 'agents.create' && call.params.id === 'agy-test');
+      assert.equal(agyAgent.terminal.mode, 'agy_stream');
+      assert.equal(agyAgent.terminal.runtime, 'agy');
+      assert.equal(agyAgent.terminal.command, 'agy');
+      await page.goto(base + '/agents/agy-test');
+      await page.getByLabel('Executable', { exact: true }).fill('agy-fixture');
+      await page.getByRole('button', { name: 'Save agent', exact: true }).click();
+      await page.getByText('Saved', { exact: true }).waitFor();
+      await page.reload();
+      await page.waitForFunction(() => document.querySelector('input[aria-label="Executable"]')?.value === 'agy-fixture');
+      assert.equal(agyAgent.terminal.args, undefined);
+      await page.goto(base + '/sessions?session_id=agy-session');
+      await page.getByText('Earlier message', { exact: true }).waitFor();
+      const prompt = page.locator('.chat-composer textarea');
+      await prompt.fill('Test the terminal');
+      await prompt.press('Enter');
+      await page.getByText('Fixture CLI answer', { exact: true }).waitFor();
+      assert(calls.some(call => call.method === 'chat.send' && call.params.agent === 'agy-test'));
+      report.checks.push('Antigravity CLI agent create, edit, reload and send via chat.send');
+    }
+    if (process.argv.includes('--terminal-agent')) {
+      await checkTerminalAgent();
+      assert.equal(errors.length, 0, errors.join('\n'));
+      return;
+    }
     if (process.argv.includes('--chat-performance')) {
       await page.goto(base + '/sessions?session_id=performance-session');
       const viewport = page.locator('.chat-messages > [data-gly-virtual="root"]');
@@ -892,6 +928,7 @@ const server = http.createServer((request, response) => {
     await page.getByRole('button', { name: 'Refresh', exact: true }).click();
     await page.getByText(agentName, { exact: true }).waitFor();
     report.checks.push('same-id record refresh updates rendered content');
+    await checkTerminalAgent();
     await page.goto(base + '/channels');
     await page.getByText('fixture instance error', { exact: true }).waitFor();
     assert.equal(await page.locator('.channels-health__card--errors .channels-health__value').innerText(), '1');

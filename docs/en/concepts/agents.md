@@ -107,7 +107,7 @@ The gateway WS-RPC exposes delegation management methods:
 ## External Agent Runtime
 
 The settings page distinguishes **Native Agent** (Savfox's built-in engine)
-from **External Agent** (Codex or Claude). External agents retain `kind =
+from **External Agent** (Codex, Antigravity CLI or Claude). External agents retain `kind =
 "terminal"` and the `terminal` configuration branch for protocol compatibility.
 For Codex App Server, the page hides the generic I/O protocol, stdin template,
 terminal execution, approval bridge, and interactive-launch controls. Savfox
@@ -119,7 +119,7 @@ come from local Codex configuration, and interactive approvals are unavailable.
 
 Gateway agents can run as terminal agents through the top-level `terminal`
 branch. A terminal agent must declare `kind = "terminal"` and
-`terminal.runtime = "codex"` or `"claude"`. This is a first-class runtime path
+`terminal.runtime = "codex"`, `"agy"` or `"claude"`. This is a first-class runtime path
 for vendor CLIs whose native process carries its own login, quota, context,
 plugins, and interactive behavior.
 
@@ -198,9 +198,9 @@ The `terminal` branch contains the runtime discriminator plus execution fields:
 
 | Field                    | Purpose                                      |
 |--------------------------|----------------------------------------------|
-| `runtime`                | Terminal runtime. Current values: `codex` or `claude` |
+| `runtime`                | Terminal runtime. Current values: `codex`, `agy` or `claude` |
 | `enabled`                | Must be `true` for terminal agents |
-| `mode`                   | Runtime mode: `app_server` (Codex), `one_shot`, `managed_pty`, or `interactive_launch` |
+| `mode`                   | Runtime mode: `app_server` (Codex), `agy_stream`, `claude_stream`, `one_shot`, `managed_pty`, or `interactive_launch` |
 | `session_scope`          | Whether terminal state is scoped per turn, per session, per agent, or manually |
 | `io_protocol`            | How output is interpreted: plain text, JSONL, profile parser, or sentinel |
 | `health_check_command` / `health_check_args` | Optional command/args used only by `agent.terminal.health` |
@@ -261,7 +261,7 @@ system prompt, session identifiers, recent conversation, current user request,
 attachment manifest, and structured JSON. Use `{{user_prompt}}` when a command
 needs only the raw user text. Image attachments sent from the Sessions UI are
 written under `logs/attachments/`, and their local file paths are exposed to
-Codex or Claude through the attachment manifest. Large base64
+Codex, Antigravity CLI or Claude through the attachment manifest. Large base64
 image payloads are not inserted directly into shell arguments.
 
 `metadata.json` records the terminal profile, mode, session scope, I/O protocol,
@@ -289,7 +289,7 @@ stderr as logs. `io_protocol = "jsonl"` accepts line-delimited events with
 `io_protocol = "profile"` currently falls back to the plain-text parser unless
 a later profile implementation supplies a more specific parser.
 
-Operators can run `agent.terminal.health` to check whether the configured CLI is
+Administrators can run `agent.terminal.health` to check whether the configured CLI is
 available, whether its version command works, and whether the current cwd and
 terminal runtime root are usable. Agent configs can override the health probe
 with `health_check_command` and `health_check_args`; explicit RPC parameters
@@ -299,7 +299,7 @@ spawn count, duration, timeout count, and exit-reason totals.
 `{savfox_home}/terminal-agents` and supports `dry_run` for inspection. The
 Agents UI exposes health checks next to the interactive launch action. The
 create/edit UI exposes the agent type first, then either native provider/model
-fields or Codex/Claude terminal runtime settings.
+fields or Codex/Antigravity/Claude terminal runtime settings.
 
 Managed PTY sessions are available through WS-RPC for clients that need a
 long-lived terminal process: `agent.terminal.pty.start`, `write`, `read`,
@@ -326,6 +326,18 @@ Arkret checkpoint publishing is available only on task-delivery-bound sessions:
 write a public summary, inspect the rendered preview, then confirm publication.
 Editing the summary invalidates its preview, and publishing requires a fresh
 preview before another publication.
+
+### Antigravity CLI and protocol sessions
+
+Install Google Antigravity CLI (tested with 1.6.7), sign in, and select Antigravity CLI as the terminal runtime. An absolute executable path is supported. Administrators can use Check executable to inspect the gateway executable, version and working directory.
+
+```json
+{"kind":"terminal","terminal":{"enabled":true,"runtime":"agy","mode":"agy_stream","command":"agy","session_scope":"per_session","workspace":{"mode":"shared","cleanup_policy":"per_session"}}}
+```
+
+Each turn starts a separate process, sends the prompt on stdin and reads stream-json. Leave args and stdin unset. The adapter owns the conversation ID and disables slash command expansion. CLI permission settings apply. Savfox never automatically grants a tool request. For authentication errors run `agy login` under the gateway account.
+
+Codex app_server and agy_stream support per_turn and per_session. The latter retains bindings by agent and session and requires retained directories. Failed resumes never silently switch threads. Administrators can restart a CLI conversation in session options or call `agent.terminal.cleanup` with `agent`, `session_id` and `reset_binding` (codex or agy). This clears only the local binding. Vendor threads and Savfox history remain intact. The next turn includes recent Savfox context. Create a new Savfox session for a blank context.
 
 The Codex preset uses `app_server` mode and runs `codex app-server --listen
 stdio://`. Install Codex and authenticate it before using this runtime. The

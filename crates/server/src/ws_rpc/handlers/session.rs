@@ -231,7 +231,7 @@ fn terminal_event_stream_payload(
                 "request_id": request_id,
                 "session_id": session_id,
                 "thread_id": thread_id,
-                "kind": "log",
+                "kind": if stream == "progress" {"thinking"} else {"log"},
                 "stream": stream,
                 "terminal_event": "delta",
                 "delta": text,
