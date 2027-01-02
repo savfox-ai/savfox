@@ -507,8 +507,8 @@ pub(crate) async fn handle_chat_send(
         .await
         .map_err(|error| (INVALID_REQUEST, error.to_string()))?
     {
-        if delegate.is_claude_stream() {
-            return handle_claude_send(
+        if delegate.is_protocol() {
+            return handle_protocol_send(
                 channel,
                 &session_mgr.manager,
                 session_store,
@@ -1363,7 +1363,7 @@ pub(crate) async fn handle_chat_send(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn handle_claude_send(
+async fn handle_protocol_send(
     channel: &Arc<GatewayChannel>,
     sessions: &Arc<GatewaySessionManager>,
     store: &Arc<SessionStore>,
@@ -1381,7 +1381,7 @@ async fn handle_claude_send(
     let owner = principal
         .ok_or((
             INVALID_REQUEST,
-            "claude_stream requires an authenticated connection".to_owned(),
+            "terminal protocol requires an authenticated connection".to_owned(),
         ))?
         .to_owned();
     if !sessions
@@ -1390,7 +1390,7 @@ async fn handle_claude_send(
     {
         return Err((
             INVALID_REQUEST,
-            "Claude native execution requires operator.write".to_owned(),
+            "Terminal execution requires operator.write".to_owned(),
         ));
     }
     let session_id = session_id
@@ -1457,16 +1457,21 @@ async fn handle_claude_send(
             .await
     })
     .await
-    .map_err(|error| (INTERNAL_ERROR, format!("Claude owner task failed: {error}")))?;
+    .map_err(|error| {
+        (
+            INTERNAL_ERROR,
+            format!("Terminal owner task failed: {error}"),
+        )
+    })?;
     let _ = consumer.await;
     let invocation = match invocation {
         Ok(Some(invocation)) => invocation,
         outcome => {
             let error = match outcome {
                 Err(error) => error.to_string(),
-                _ => "Claude terminal delegate unavailable".to_owned(),
+                _ => "Terminal delegate unavailable".to_owned(),
             };
-            sessions.send_to_owner(&owner, TokenScope::OperatorWrite, "agent.error", json!({"request_id":request_id,"session_id":session_id,"error":error,"execution_target":"claude"})).await;
+            sessions.send_to_owner(&owner, TokenScope::OperatorWrite, "agent.error", json!({"request_id":request_id,"session_id":session_id,"error":error,"execution_target":"terminal"})).await;
             return Err((INTERNAL_ERROR, error));
         }
     };
@@ -1486,7 +1491,7 @@ async fn handle_claude_send(
         )
         .await;
     }
-    let payload = json!({"request_id":request_id,"session_id":session_id,"thread_id":session_id,"response":result.reply,"raw_response":result.reply,"model":invocation.model,"provider":invocation.provider,"terminal_event":"completed","terminal":{"mode":"claude_stream","profile":"claude","run_id":invocation.terminal.run_id,"exit_code":invocation.terminal.exit_code,"vendor_usage":invocation.terminal.vendor_usage},"usage":result.last_token_usage,"stream_dropped":dropped.load(Ordering::Relaxed),"aborted":false});
+    let payload = json!({"request_id":request_id,"session_id":session_id,"thread_id":session_id,"response":result.reply,"raw_response":result.reply,"model":invocation.model,"provider":invocation.provider,"terminal_event":"completed","terminal":{"mode":invocation.terminal.mode,"profile":invocation.terminal.profile,"events":invocation.terminal.events,"run_id":invocation.terminal.run_id,"exit_code":invocation.terminal.exit_code,"vendor_usage":invocation.terminal.vendor_usage},"usage":result.last_token_usage,"stream_dropped":dropped.load(Ordering::Relaxed),"aborted":false});
     sessions
         .send_to_owner(
             &owner,
@@ -1567,7 +1572,9 @@ pub(crate) async fn handle_chat_abort(
         && let Some(owner) = principal
         && channel.claude_runtime.cancel(owner, target).await
     {
-        return Ok(json!({"status":"stop_requested","target":target,"execution_target":"claude"}));
+        return Ok(
+            json!({"status":"stop_requested","target":target,"execution_target":"terminal"}),
+        );
     }
     if parameters.get("run_id").is_some() {
         return Err((

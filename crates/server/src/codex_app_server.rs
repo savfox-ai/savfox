@@ -17,6 +17,7 @@ use crate::agent_terminal_delegate::TerminalEventSink;
 use crate::terminal_agent::{
     TerminalAgentEvent, TerminalCommandSpec, TerminalExitReason, TerminalSupervisorResult,
 };
+use crate::terminal_protocol::{Telemetry, TurnControl, cancelled};
 
 // Serialize turns (and workspace cleanup) for the same Savfox session, while
 // allowing independent sessions to run concurrently.
@@ -45,6 +46,10 @@ struct Client<R, W> {
     next_id: u64,
     limit: usize,
     sink: Option<TerminalEventSink>,
+    control: Option<TurnControl>,
+    cwd: std::path::PathBuf,
+    telemetry: Telemetry,
+    decisions: std::collections::BTreeSet<String>,
     messages: BTreeMap<String, String>,
     order: Vec<String>,
     phases: BTreeMap<String, String>,
@@ -99,7 +104,24 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
             // Never silently grant permissions on behalf of a gateway user.
             let result = match method {
                 "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-                    json!({"decision": "decline"})
+                    let p = &message["params"];
+                    let decision = if let Some(control) = &self.control
+                        && self.turn_id.is_some()
+                        && p["threadId"].as_str() == self.thread_id.as_deref()
+                        && p["turnId"].as_str() == self.turn_id.as_deref()
+                        && p["itemId"].as_str().is_some_and(|v| !v.is_empty())
+                        && p["additionalPermissions"].is_null()
+                        && p["networkApprovalContext"].is_null()
+                        && p["availableDecisions"]
+                            .as_array()
+                            .is_none_or(|list| list.iter().any(|v| v == "accept"))
+                        && self.decisions.insert(id.to_string())
+                    {
+                        control.decision(id, method, p, &self.cwd).await
+                    } else {
+                        "decline"
+                    };
+                    json!({"decision":decision})
                 }
                 "item/permissions/requestApproval" => json!({"permissions": {}, "scope": "turn"}),
                 "mcpServer/elicitation/request" => json!({"action": "decline", "content": null}),
@@ -111,7 +133,10 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
             self.send(json!({"id": id, "result": result})).await?;
             self.emit(TerminalAgentEvent::Log {
                 stream: "stderr".to_owned(),
-                text: format!("Declined Codex request: {method}"),
+                text: format!(
+                    "Codex request {method} · {}",
+                    result["decision"].as_str().unwrap_or("decline")
+                ),
             });
             return Ok(());
         }
@@ -194,6 +219,14 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
                 self.phases.insert(id.to_owned(), phase.to_owned());
                 self.messages.insert(id.to_owned(), text.to_owned());
             }
+            "item/started" | "item/completed" => self.telemetry.codex_item(
+                &params["item"],
+                method == "item/completed",
+                self.sink.as_ref(),
+            ),
+            "thread/tokenUsage/updated" => self
+                .telemetry
+                .set_usage(&params["tokenUsage"]["last"], true),
             "turn/completed" => self.completed = Some(params["turn"].clone()),
             "error" => self.emit(TerminalAgentEvent::Log {
                 stream: "stderr".to_owned(),
@@ -273,7 +306,8 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
                 && matches!(
                     message["method"].as_str(),
                     Some(
-                        "item/started"
+                        "thread/tokenUsage/updated"
+                            | "item/started"
                             | "item/agentMessage/delta"
                             | "item/completed"
                             | "turn/completed"
@@ -294,6 +328,14 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
                 self.handle(message).await?;
             }
         }
+    }
+
+    async fn interrupt(&mut self) -> anyhow::Result<()> {
+        if let (Some(thread), Some(turn)) = (&self.thread_id, &self.turn_id) {
+            let params = json!({"threadId":thread,"turnId":turn});
+            self.request("turn/interrupt", params).await?;
+        }
+        Ok(())
     }
 
     async fn turn(
@@ -360,12 +402,34 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn run(
     spec: TerminalCommandSpec,
     thread_path: &Path,
     values: &crate::terminal_agent::TerminalTemplateValues,
     resume: bool,
     sink: Option<TerminalEventSink>,
+) -> TerminalSupervisorResult {
+    run_controlled(
+        spec,
+        thread_path,
+        values,
+        resume,
+        sink,
+        None,
+        &mut Telemetry::default(),
+    )
+    .await
+}
+
+pub(crate) async fn run_controlled(
+    spec: TerminalCommandSpec,
+    thread_path: &Path,
+    values: &crate::terminal_agent::TerminalTemplateValues,
+    resume: bool,
+    sink: Option<TerminalEventSink>,
+    control: Option<&TurnControl>,
+    telemetry: &mut Telemetry,
 ) -> TerminalSupervisorResult {
     let mut result = TerminalSupervisorResult {
         stdout: String::new(),
@@ -422,6 +486,10 @@ pub(crate) async fn run(
         next_id: 1,
         limit,
         sink,
+        control: control.cloned(),
+        cwd: spec.cwd.clone(),
+        telemetry: Telemetry::default(),
+        decisions: Default::default(),
         messages: BTreeMap::new(),
         order: Vec::new(),
         phases: BTreeMap::new(),
@@ -430,32 +498,42 @@ pub(crate) async fn run(
         completed: None,
     };
     let resumed_prompt = format!("{}\n\n{}", values.prompt, values.attachment_manifest);
-    match tokio::time::timeout(
-        spec.timeout,
-        client.turn(
-            thread_path,
-            &spec.cwd,
-            &values.full_prompt,
-            &resumed_prompt,
-            resume,
-        ),
-    )
-    .await
-    {
-        Ok(Ok(reply)) => {
+    let outcome = tokio::select! {
+        biased;
+        _=cancelled(control)=>None,
+        result=tokio::time::timeout(spec.timeout,client.turn(thread_path,&spec.cwd,&values.full_prompt,&resumed_prompt,resume))=>Some(result)
+    };
+    match outcome {
+        Some(Ok(Ok(reply))) => {
             result.stdout = reply;
             result.exit_reason = TerminalExitReason::Completed;
             result.exit_code = Some(0);
         }
-        Ok(Err(err)) => {
+        Some(Ok(Err(err))) => {
             result.exit_reason = TerminalExitReason::IoError;
             result.error = Some(err.to_string());
         }
-        Err(_) => {
-            result.exit_reason = TerminalExitReason::Timeout;
-            result.error = Some("Codex app-server turn timed out".to_owned());
+        interrupted => {
+            let timeout = interrupted.is_some();
+            result.exit_reason = if timeout {
+                TerminalExitReason::Timeout
+            } else {
+                TerminalExitReason::IoError
+            };
+            result.error = Some(
+                if timeout {
+                    "Codex app-server turn timed out"
+                } else {
+                    "Codex turn cancelled"
+                }
+                .to_owned(),
+            );
+            client.control = None;
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(2), client.interrupt()).await;
         }
     }
+    *telemetry = std::mem::take(&mut client.telemetry);
     // Closing stdin lets app-server flush its durable thread history before
     // exiting. Failed or timed-out turns still require immediate termination.
     drop(client);
@@ -495,6 +573,10 @@ mod tests {
             next_id: 1,
             limit: 4096,
             sink: None,
+            control: None,
+            cwd: Default::default(),
+            telemetry: Telemetry::default(),
+            decisions: Default::default(),
             messages: BTreeMap::new(),
             order: Vec::new(),
             phases: BTreeMap::new(),
@@ -694,6 +776,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn interrupt_targets_the_accepted_turn() {
+        let (local, remote) = tokio::io::duplex(4096);
+        let mut client = client(local);
+        client.thread_id = Some("thread".into());
+        client.turn_id = Some("turn".into());
+        let (reader, mut writer) = tokio::io::split(remote);
+        let mut reader = BufReader::new(reader);
+        let fake = async {
+            let request = read(&mut reader).await;
+            assert_eq!(request["method"], "turn/interrupt");
+            assert_eq!(
+                request["params"],
+                json!({"threadId":"thread","turnId":"turn"})
+            );
+            write(&mut writer, json!({"id":request["id"],"result":{}})).await;
+        };
+        let (result, ()) = tokio::join!(client.interrupt(), fake);
+        result.expect("interrupt accepted");
+    }
+
+    #[tokio::test]
     async fn only_answers_reach_history_even_with_late_phases() {
         let (local, _remote) = tokio::io::duplex(8192);
         let mut client = client(local);
@@ -807,10 +910,24 @@ mod tests {
                 prompt: prompt.into(),
                 ..Default::default()
             };
-            let output = run(spec.clone(), &binding, &values, true, None).await;
+            let mut telemetry = Telemetry::default();
+            let output = run_controlled(
+                spec.clone(),
+                &binding,
+                &values,
+                true,
+                None,
+                None,
+                &mut telemetry,
+            )
+            .await;
             assert!(output.exit_reason.is_success(), "{:?}", output.error);
             assert!(output.stdout.contains("APPLE342"), "unexpected reply");
             assert!(binding.exists());
+            assert!(
+                telemetry.usage.is_some_and(|usage| usage.total_tokens > 0),
+                "no usage snapshot"
+            );
         }
     }
 

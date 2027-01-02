@@ -12,9 +12,11 @@ use crate::terminal_agent::{
     TerminalAgentEvent, TerminalCommandSpec, TerminalExitReason, TerminalSupervisorResult,
     TerminalTemplateValues,
 };
+use crate::terminal_protocol::{Telemetry, TurnControl, cancelled};
 
 #[derive(Default)]
 struct Stream {
+    telemetry: Telemetry,
     id: Option<String>,
     reply: Option<String>,
 }
@@ -43,6 +45,25 @@ impl Stream {
             Some("step_update") => {
                 let step = &frame["step_update"];
                 self.check_id(step)?;
+                if step["step_type"] == "tool" {
+                    let name = match step["tool_name"].as_str() {
+                        Some("run_command") => "Command",
+                        Some(
+                            "write_file"
+                            | "write_to_file"
+                            | "replace_file_content"
+                            | "multi_replace_file_content",
+                        ) => "File change",
+                        Some("view_file") => "File read",
+                        _ => "Tool",
+                    };
+                    let state = match step["state"].as_str() {
+                        Some("ACTIVE") => "started",
+                        Some("DONE") => "finished",
+                        _ => "updated",
+                    };
+                    self.telemetry.status(format!("{name} · {state}"), sink);
+                }
                 if step["step_type"] == "agent_response"
                     && let Some(delta) = step["text_delta"].as_str()
                     && let Some(sink) = sink
@@ -61,6 +82,7 @@ impl Stream {
                     result["error"].as_str().unwrap_or("unsuccessful result")
                 );
                 self.check_id(result)?;
+                self.telemetry.set_usage(&result["usage"], false);
                 self.reply = Some(
                     result["response"]
                         .as_str()
@@ -89,6 +111,8 @@ async fn drive(
     resume: bool,
     sink: Option<&TerminalEventSink>,
     output: &mut TerminalSupervisorResult,
+    control: Option<&TurnControl>,
+    telemetry: &mut Telemetry,
 ) -> anyhow::Result<()> {
     let saved = if resume {
         match tokio::fs::read_to_string(binding).await {
@@ -179,7 +203,12 @@ async fn drive(
             child.wait().await.map_err(anyhow::Error::from)
         })
     };
-    let (_, stream, errors, status) = match tokio::time::timeout(spec.timeout, io).await {
+    let outcome = tokio::select! {
+        biased;
+        _=cancelled(control)=>Ok(Err(anyhow::anyhow!("agy turn cancelled"))),
+        result=tokio::time::timeout(spec.timeout,io)=>result,
+    };
+    let (_, stream, errors, status) = match outcome {
         Ok(Ok(value)) => value,
         err => {
             let _ = child.kill().await;
@@ -190,6 +219,7 @@ async fn drive(
             anyhow::bail!("agy timed out");
         }
     };
+    *telemetry = stream.telemetry;
     output.exit_code = status.code();
     output.stderr = errors;
     ensure!(
@@ -221,12 +251,34 @@ async fn drive(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) async fn run(
     spec: TerminalCommandSpec,
     binding: &Path,
     values: &TerminalTemplateValues,
     resume: bool,
     sink: Option<TerminalEventSink>,
+) -> TerminalSupervisorResult {
+    run_controlled(
+        spec,
+        binding,
+        values,
+        resume,
+        sink,
+        None,
+        &mut Telemetry::default(),
+    )
+    .await
+}
+
+pub(crate) async fn run_controlled(
+    spec: TerminalCommandSpec,
+    binding: &Path,
+    values: &TerminalTemplateValues,
+    resume: bool,
+    sink: Option<TerminalEventSink>,
+    control: Option<&TurnControl>,
+    telemetry: &mut Telemetry,
 ) -> TerminalSupervisorResult {
     let mut result = TerminalSupervisorResult {
         stdout: String::new(),
@@ -238,7 +290,18 @@ pub(crate) async fn run(
         exit_reason: TerminalExitReason::IoError,
         error: None,
     };
-    if let Err(err) = drive(&spec, binding, values, resume, sink.as_ref(), &mut result).await {
+    if let Err(err) = drive(
+        &spec,
+        binding,
+        values,
+        resume,
+        sink.as_ref(),
+        &mut result,
+        control,
+        telemetry,
+    )
+    .await
+    {
         result.error = Some(format!("{err:#}"));
     }
     result
@@ -398,10 +461,24 @@ mod tests {
                 prompt: prompt.into(),
                 ..Default::default()
             };
-            let output = run(spec.clone(), &binding, &values, true, None).await;
+            let mut telemetry = Telemetry::default();
+            let output = run_controlled(
+                spec.clone(),
+                &binding,
+                &values,
+                true,
+                None,
+                None,
+                &mut telemetry,
+            )
+            .await;
             assert!(output.exit_reason.is_success(), "{:?}", output.error);
             assert!(output.stdout.contains("PEAR749"), "unexpected reply");
             assert!(binding.exists());
+            assert!(
+                telemetry.usage.is_some_and(|usage| usage.total_tokens > 0),
+                "no usage snapshot"
+            );
         }
     }
 }

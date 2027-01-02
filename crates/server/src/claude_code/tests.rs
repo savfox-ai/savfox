@@ -295,6 +295,7 @@ mod process {
                     } else {
                         Duration::from_secs(60)
                     },
+                    "claude",
                 )
                 .await
                 .unwrap();

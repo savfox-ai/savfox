@@ -102,6 +102,13 @@ pub(crate) struct ResolvedTerminalDelegate {
 }
 
 impl ResolvedTerminalDelegate {
+    pub(crate) fn is_protocol(&self) -> bool {
+        matches!(
+            configured_mode(self),
+            "app_server" | "agy_stream" | "claude_stream"
+        )
+    }
+
     pub(crate) fn is_claude_stream(&self) -> bool {
         configured_mode(self) == "claude_stream"
     }
@@ -635,6 +642,16 @@ pub(crate) fn validate_terminal_adapter(
     if mode == "app_server" {
         anyhow::ensure!(runtime == "codex", "app_server requires the codex runtime");
         anyhow::ensure!(config.stdin.is_none(), "app_server owns stdin");
+        anyhow::ensure!(
+            matches!(
+                config
+                    .savfox_approval_bridge
+                    .as_deref()
+                    .unwrap_or("disabled"),
+                "disabled" | "prompt" | "required"
+            ),
+            "unsupported Codex approval bridge"
+        );
         validate_codex_args(&config.args)?;
     }
     Ok(())
@@ -902,7 +919,7 @@ async fn build_terminal_session_context(
         metadata_path,
         created_at: rollout_timestamp(),
     };
-    if !delegate.is_claude_stream() {
+    if !delegate.is_protocol() {
         write_terminal_session_metadata(
             delegate,
             &context,
@@ -1420,7 +1437,30 @@ async fn run_claude_command(
     task
 }
 
+#[cfg(test)]
 async fn run_command(
+    config: &Config,
+    delegate: &ResolvedTerminalDelegate,
+    context: &TerminalSessionContext,
+    prompt: &str,
+    model: &str,
+    attachments: &[ChatAttachment],
+    sink: Option<TerminalEventSink>,
+) -> anyhow::Result<TerminalRunResult> {
+    run_controlled_command(
+        config,
+        delegate,
+        context,
+        prompt,
+        model,
+        attachments,
+        sink,
+        None,
+    )
+    .await
+}
+
+async fn run_controlled_command(
     config: &Config,
     delegate: &ResolvedTerminalDelegate,
     terminal_context: &TerminalSessionContext,
@@ -1428,16 +1468,24 @@ async fn run_command(
     model: &str,
     attachments: &[ChatAttachment],
     stream_sink: Option<TerminalEventSink>,
+    control: Option<&crate::terminal_protocol::TurnControl>,
 ) -> anyhow::Result<TerminalRunResult> {
     let app_server = configured_mode(delegate) == "app_server";
     validate_terminal_adapter(&delegate.config)?;
     let agy = configured_mode(delegate) == "agy_stream";
     let protocol = app_server || agy;
     let session_guard = if protocol {
-        Some(crate::codex_app_server::session_lock(&terminal_context.metadata_path).await)
+        Some(tokio::select! {
+            biased;
+            _=crate::terminal_protocol::cancelled(control)=>anyhow::bail!("terminal turn cancelled while queued"),
+            guard=crate::codex_app_server::session_lock(&terminal_context.metadata_path)=>guard,
+        })
     } else {
         None
     };
+    if let Some(control) = control {
+        control.runtime.running(&control.execution).await?;
+    }
     let managed = configured_mode(delegate) == "managed_pty";
     if managed
         && (configured_session_scope(delegate) == "per_turn"
@@ -1551,22 +1599,27 @@ async fn run_command(
             });
         }) as TerminalOutputCallback
     });
+    let mut telemetry = crate::terminal_protocol::Telemetry::default();
     let supervised = if app_server {
-        crate::codex_app_server::run(
+        crate::codex_app_server::run_controlled(
             resolved_command.spec,
             &terminal_context.root_dir.join("codex-thread-id"),
             &values,
             configured_session_scope(delegate) != "per_turn",
             stream_sink,
+            control,
+            &mut telemetry,
         )
         .await
     } else if agy {
-        crate::agy::run(
+        crate::agy::run_controlled(
             resolved_command.spec,
             &terminal_context.root_dir.join("agy-conversation-id"),
             &values,
             configured_session_scope(delegate) == "per_session",
             stream_sink,
+            control,
+            &mut telemetry,
         )
         .await
     } else if managed {
@@ -1638,7 +1691,21 @@ async fn run_command(
         if protocol { "" } else { &supervised.stderr },
         supervised.exit_code,
     );
+    if let Some(usage) = &telemetry.usage {
+        telemetry.status(
+            format!(
+                "Tokens · {} in · {} out · {} total",
+                usage.input_tokens, usage.output_tokens, usage.total_tokens
+            ),
+            None,
+        );
+    }
+    let vendor_usage = protocol.then(|| telemetry.summary());
     let mut events = parsed_output.events;
+    if protocol {
+        events.retain(|event| !matches!(event, TerminalAgentEvent::Message { .. }));
+        events.splice(0..0, telemetry.events);
+    }
     insert_workspace_events(&mut events, workspace_finalization.events);
     metadata_state.status = "completed".to_owned();
     metadata_state.completed_at = Some(rollout_timestamp());
@@ -1660,9 +1727,9 @@ async fn run_command(
         metadata_state,
         events,
         attachments: persisted_attachments,
-        usage: None,
-        vendor_usage: None,
-        run_id: None,
+        usage: telemetry.usage,
+        vendor_usage,
+        run_id: control.map(|control| control.run_id.clone()),
         replayed: false,
         _session_guard: session_guard.map(Arc::new),
     })
@@ -1984,12 +2051,12 @@ impl GatewayChannel {
         };
 
         let session_id = normalize_terminal_session_id(session_id)?;
-        if delegate.is_claude_stream() {
-            let execution = execution
-                .as_ref()
-                .context("claude_stream requires an authenticated execution context")?;
+        if delegate.is_protocol() {
+            if delegate.is_claude_stream() && execution.is_none() {
+                anyhow::bail!("claude_stream requires an authenticated execution context");
+            }
             self.claude_runtime
-                .authorize_session(Some(&execution.owner), &session_id)
+                .authorize_session(execution.as_ref().map(|e| e.owner.as_str()), &session_id)
                 .await?;
         }
         let lifecycle_generation = self.begin_terminal_generation(&session_id).await?;
@@ -1997,8 +2064,123 @@ impl GatewayChannel {
             build_terminal_session_context(self.config(), &delegate, &session_id).await?;
         let run = if configured_mode(&delegate) == "claude_stream" {
             run_claude_command(self, &delegate, &terminal_context, prompt, model, attachments, stream_sink, execution.context("claude_stream requires an authenticated WebSocket execution context; Channel approval delivery is not configured")?).await?
+        } else if delegate.is_protocol()
+            && let Some(mut execution) = execution
+        {
+            execution.agent_id = delegate.agent_id.clone();
+            execution.session_id = terminal_context.session_id.clone();
+            let bridge = delegate
+                .config
+                .savfox_approval_bridge
+                .as_deref()
+                .unwrap_or("disabled");
+            if bridge == "required" {
+                anyhow::ensure!(
+                    self.claude_runtime.can_approve(&execution).await,
+                    "required approval bridge has no authorized client"
+                );
+            }
+            let digest = crate::claude_code::digest(&serde_json::to_vec(
+                &serde_json::json!({"prompt":prompt,"attachments":attachments,"config":delegate.config,"system":delegate.system_prompt,"model":model}),
+            )?);
+            let (run_id, cancel, existing) =
+                self.claude_runtime.begin(execution.clone(), digest).await?;
+            if let Some(mut existing) = existing {
+                let output = existing
+                    .wait_for(Option::is_some)
+                    .await
+                    .context("execution owner unavailable")?
+                    .clone()
+                    .context("missing terminal result")?;
+                anyhow::ensure!(
+                    output.supervised.exit_reason.is_success(),
+                    "{}",
+                    output
+                        .supervised
+                        .error
+                        .as_deref()
+                        .unwrap_or("previous execution failed")
+                );
+                let events = output
+                    .vendor_usage
+                    .as_ref()
+                    .and_then(|v| serde_json::from_value(v["events"].clone()).ok())
+                    .unwrap_or_default();
+                TerminalRunResult {
+                    reply: output.supervised.stdout.clone(),
+                    stdout: output.supervised.stdout,
+                    stderr: String::new(),
+                    stdout_truncated: false,
+                    stderr_truncated: false,
+                    pid: None,
+                    exit_code: output.supervised.exit_code,
+                    metadata_state: TerminalSessionMetadataState::new("completed"),
+                    events,
+                    attachments: Vec::new(),
+                    usage: output.usage,
+                    vendor_usage: output.vendor_usage,
+                    run_id: Some(run_id),
+                    replayed: true,
+                    _session_guard: None,
+                }
+            } else {
+                let control = crate::terminal_protocol::TurnControl {
+                    runtime: self.claude_runtime.clone(),
+                    execution: execution.clone(),
+                    run_id: run_id.clone(),
+                    cancel,
+                    bridge: bridge != "disabled",
+                };
+                let run = run_controlled_command(
+                    self.config(),
+                    &delegate,
+                    &terminal_context,
+                    prompt,
+                    model,
+                    attachments,
+                    stream_sink,
+                    Some(&control),
+                )
+                .await;
+                match &run {
+                    Ok(result) => {
+                        self.claude_runtime
+                            .finish(
+                                &execution,
+                                crate::claude_code::RunOutput {
+                                    supervised: TerminalSupervisorResult {
+                                        stdout: result.reply.clone(),
+                                        stderr: String::new(),
+                                        stdout_truncated: false,
+                                        stderr_truncated: false,
+                                        pid: result.pid,
+                                        exit_code: result.exit_code,
+                                        exit_reason: TerminalExitReason::Completed,
+                                        error: None,
+                                    },
+                                    usage: result.usage.clone(),
+                                    vendor_usage: result.vendor_usage.clone(),
+                                    run_id,
+                                },
+                                "completed",
+                            )
+                            .await;
+                    }
+                    Err(error) => {
+                        self.claude_runtime
+                            .finish_setup_error(&execution, &run_id, error.to_string())
+                            .await
+                    }
+                }
+                run?
+            }
         } else {
-            run_command(
+            anyhow::ensure!(
+                delegate.config.savfox_approval_bridge.as_deref() != Some("required")
+                    || configured_mode(&delegate) != "app_server",
+                "required Codex approval bridge needs an authenticated connection"
+            );
+            run_controlled_command(
                 self.config(),
                 &delegate,
                 &terminal_context,
@@ -2006,6 +2188,7 @@ impl GatewayChannel {
                 model,
                 attachments,
                 stream_sink,
+                None,
             )
             .await?
         };

@@ -1174,7 +1174,6 @@ fn terminal_delegate_payload(
         payload.as_object_mut()?.remove("stdin");
         payload.as_object_mut()?.remove("io_protocol");
         payload["terminal_execution"] = json!("native_terminal");
-        payload["savfox_approval_bridge"] = json!("disabled");
     }
     Some(payload)
 }
@@ -1741,7 +1740,11 @@ fn agent_form(ctx: &AppContext, detail: Value, creating: bool) -> Box<dyn Widget
                         locale,
                         "Approval bridge",
                         approval,
-                        &[("disabled", "Disabled"), ("required", "Required")],
+                        &[
+                            ("disabled", "Disabled"),
+                            ("prompt", "Prompt"),
+                            ("required", "Required"),
+                        ],
                     ),
                     choice_for(
                         locale,
@@ -2499,7 +2502,7 @@ mod tests {
         );
         assert!(payload.get("stdin").is_none());
         assert!(payload.get("io_protocol").is_none());
-        assert_eq!(payload["savfox_approval_bridge"], json!("disabled"));
+        assert_eq!(payload["savfox_approval_bridge"], json!("required"));
         assert_eq!(payload["command"], json!("C:/tools/codex.exe"));
         assert_eq!(payload["cwd"], json!("D:/repo"));
         assert_eq!(payload["env"]["CODEX_HOME"], json!("D:/codex"));

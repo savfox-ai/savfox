@@ -352,10 +352,21 @@ within the configured limit and ignores notifications tagged with another turn.
 Older notifications without turn IDs remain supported.
 
 Codex uses its own authentication, model, sandbox, and approval configuration.
-Use app-server CLI configuration arguments to override these settings. Approval
-requests are declined because this adapter does not yet bridge interactive
-approvals; unsupported server requests produce an explicit error. `stdin` must
-be unset and `io_protocol` is ignored in this mode. To migrate an existing
+Use app-server CLI configuration arguments to override these settings. The default
+`savfox_approval_bridge = "disabled"` declines requests. Set `prompt` to forward
+eligible command and file requests to an authorized client of the same owner,
+or `required` to also require that client before launching. Only single-use
+approval is supported. Disconnect, expiry (60 seconds) and cancellation deny
+pending requests. Additional permissions and network grants remain disabled.
+Unsupported server requests produce an explicit error.
+
+Codex and agy use owner-scoped `chat.send`, `chat.abort` and `chat.run.get`.
+On reconnect, query the original request ID without resending the prompt.
+Codex attempts `turn/interrupt` before terminating. Terminal events report
+tool status, available change counts and per-turn token totals. The snapshot
+retains the latest usage and summaries without raw tool arguments or diffs.
+
+`stdin` must be unset and `io_protocol` is ignored in this mode. To migrate an existing
 Codex agent, change both `mode` and `args` as shown below. Existing `one_shot`
 agents with `exec` arguments continue using the legacy path.
 

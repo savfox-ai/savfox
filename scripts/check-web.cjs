@@ -53,7 +53,8 @@ function fixture(method, params) {
     case 'status': return { version: 'test', uptime_ms: 1000, connected_clients: 1 };
     case 'agents.list': return { agents: [agent(), terminalAgent, agyAgent].filter(Boolean) };
     case 'agents.get': return params.id === 'agy-test' ? agyAgent : agent();
-    case 'chat.send': return { response: 'Fixture CLI answer' };
+    case 'chat.send': return { response: 'Fixture CLI answer', terminal: { events: [{ event: 'status', status: 'Command · finished' }] } };
+    case 'chat.run.get': return { session_id: 'agy-session', status: 'completed', reply: 'Recovered CLI answer', usage: { events: [{ event: 'status', status: 'Tokens · 12 total' }] } };
     case 'agents.create': if (params.id === 'agy-test') agyAgent = params; else agentName = params.name; return { id: params.id };
     case 'agents.update': if (params.agent === 'agy-test') agyAgent = { ...agyAgent, ...params }; else agentName = params.name || agentName; return { ok: true };
     case 'agents.files.list': return { files: [] };
@@ -226,6 +227,10 @@ const server = http.createServer((request, response) => {
           setTimeout(() => socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: fixture(frame.method, frame.params) })), 300);
           return;
         }
+        if (frame.method === 'chat.send' && frame.params.message === 'Recover this turn') {
+          socket.close({ code: 1012, reason: 'Restart during execution' });
+          return;
+        }
         if (frame.method === 'agent.terminal.pty.write' && terminalFailNextWrite) {
           terminalFailNextWrite = false;
           socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, error: { code: -32603, message: 'Fixture terminal write failed' } }));
@@ -271,7 +276,15 @@ const server = http.createServer((request, response) => {
       await prompt.press('Enter');
       await page.getByText('Fixture CLI answer', { exact: true }).waitFor();
       assert(calls.some(call => call.method === 'chat.send' && call.params.agent === 'agy-test'));
-      report.checks.push('Antigravity CLI agent create, edit, reload and send via chat.send');
+      await page.getByText('Command · finished', { exact: true }).waitFor();
+      await prompt.fill('Recover this turn');
+      await prompt.press('Enter');
+      await page.getByText('Recovered CLI answer', { exact: true }).waitFor();
+      await page.getByText('Tokens · 12 total', { exact: true }).waitFor();
+      const attempts = calls.filter(call => call.method === 'chat.send' && call.params.message === 'Recover this turn');
+      assert.equal(attempts.length, 1);
+      assert(calls.some(call => call.method === 'chat.run.get' && call.params.request_id === attempts[0].params.request_id));
+      report.checks.push('Antigravity CLI create, edit, reload, send and reconnect without replay');
     }
     if (process.argv.includes('--terminal-agent')) {
       await checkTerminalAgent();

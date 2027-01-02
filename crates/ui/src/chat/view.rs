@@ -233,6 +233,20 @@ fn stream_notifications(ctx: &AppContext, state: &Conversation) {
         if !matches_request(&payload, &state) {
             return;
         }
+        if payload["kind"] == "status"
+            && let Some(status) = payload["status"].as_str()
+        {
+            let _ = state.messages.try_revise(|messages| {
+                if let Some(last) = messages.last_mut()
+                    && last.role == "assistant"
+                    && last.terminal_events.len() < 128
+                {
+                    last.terminal_events.extend(parse_terminal_events(Some(
+                        &json!([{"event":"status","status":status}]),
+                    )));
+                }
+            });
+        }
         if let Some(delta) = payload["delta"].as_str() {
             let kind = payload["kind"].as_str().unwrap_or("text");
             if let Some(updates) = state.updates.borrow().as_ref()
@@ -583,7 +597,44 @@ async fn send(
     if terminal {
         let request = uuid::Uuid::new_v4().to_string();
         set(state.request, request.clone());
-        let result=ctx.rpc.call::<Value>("chat.send",Some(json!({"message":prompt,"agent":agent,"session_id":session,"request_id":request,"attachments":attachments}))).await?;
+        let sent=ctx.rpc.call::<Value>("chat.send",Some(json!({"message":prompt,"agent":agent,"session_id":session,"request_id":request,"attachments":attachments}))).await;
+        let result = match sent {
+            Ok(value) => value,
+            Err(error) => {
+                // Query the owner-bound snapshot after a transport failure.
+                // Never replay the prompt or repeat a tool call.
+                let mut recovered = None;
+                for _ in 0..60 {
+                    if state.request.try_get().ok().as_ref() != Some(&request) {
+                        break;
+                    }
+                    if ctx.connected.try_get().unwrap_or(false) {
+                        let Ok(snapshot) = ctx
+                            .rpc
+                            .call::<Value>("chat.run.get", Some(json!({"request_id":request})))
+                            .await
+                        else {
+                            break;
+                        };
+                        if snapshot["session_id"] != session {
+                            break;
+                        }
+                        match snapshot["status"].as_str() {
+                            Some("completed") => {
+                                recovered = Some(
+                                    json!({"response":snapshot["reply"],"terminal":{"events":snapshot["usage"]["events"]}}),
+                                );
+                                break;
+                            }
+                            Some("starting" | "running") => {}
+                            _ => break,
+                        }
+                    }
+                    crate::utils::sleep_ms(1000).await;
+                }
+                recovered.ok_or(error)?
+            }
+        };
         updates.finish();
         let _ = active_message.try_revise(|message| {
             if let Some(content) = result

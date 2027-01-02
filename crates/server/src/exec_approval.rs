@@ -778,7 +778,8 @@ pub(crate) async fn approvals_list_handler(depot: &mut Depot, res: &mut Response
 
     match list_pending_approvals(&channel.config().savfox_home).await {
         Ok(mut approvals) => {
-            approvals.retain(|approval| approval.kind.as_deref() != Some("claude"));
+            approvals
+                .retain(|approval| !matches!(approval.kind.as_deref(), Some("claude" | "codex")));
             let count = approvals.len();
             res.render(Json(json!({
                 "approvals": approvals,

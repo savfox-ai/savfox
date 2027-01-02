@@ -288,8 +288,11 @@ Savfox 的历史消息。
 其他轮次的通知。仍兼容未携带轮次 ID 的旧版通知。
 
 认证、模型、沙箱和审批策略使用 Codex 自身配置，可通过 app-server 的 CLI 配置参数
-覆盖。当前适配器尚未桥接交互审批，因此会拒绝审批请求；不支持的服务端请求会明确
-报错。此模式不能设置 `stdin`，且忽略 `io_protocol`。迁移已有 Codex agent 时，
+覆盖。默认 `savfox_approval_bridge = "disabled"` 会拒绝审批。选择 `prompt` 可将符合条件的命令和文件审批交给同一凭据下有权限的客户端。选择 `required` 还要求启动前已有审批客户端。只允许单次授权，断连、超时（60 秒）或取消时拒绝待处理请求。额外权限与网络授权保持关闭。不支持的服务端请求会明确报错。
+
+Codex 和 agy 按操作者隔离 `chat.send`、`chat.abort` 和 `chat.run.get`。断线后用原请求 ID 查询结果，不重发提示。取消 Codex 时优先发送 `turn/interrupt`。终端事件显示工具状态、可用的文件变更数量和每轮 token 用量。快照保留最新用量及摘要，工具参数和补丁正文不进入摘要。
+
+此模式不能设置 `stdin`，且忽略 `io_protocol`。迁移已有 Codex agent 时，
 请按下例同时修改 `mode` 和 `args`；保留 `one_shot` 和 `exec` 参数的旧配置仍走原路径。
 
 Codex app-server terminal agent 示例：
