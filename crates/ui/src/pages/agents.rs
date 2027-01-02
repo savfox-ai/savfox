@@ -630,8 +630,8 @@ fn json_terminal_delegate_fields(
     let Some(config) = value.and_then(Value::as_object) else {
         return (
             false,
+            "codex".to_string(),
             String::new(),
-            "{{prompt}}".to_string(),
             String::new(),
             String::new(),
             String::new(),
@@ -659,7 +659,13 @@ fn json_terminal_delegate_fields(
                 .collect::<Vec<_>>()
                 .join("\n")
         })
-        .unwrap_or_else(|| "{{prompt}}".to_string());
+        .unwrap_or_else(|| {
+            if config.get("mode").is_some_and(|mode| mode == "app_server") {
+                String::new()
+            } else {
+                "{{prompt}}".to_string()
+            }
+        });
     let args = if config.get("mode").and_then(Value::as_str) == Some("claude_stream") {
         serde_json::to_string_pretty(config.get("claude").unwrap_or(&json!({}))).unwrap_or_default()
     } else {
@@ -712,7 +718,7 @@ fn json_terminal_runtime_fields(value: Option<&Value>) -> (String, String, Strin
     let Some(config) = value.and_then(Value::as_object) else {
         return (
             "codex".to_string(),
-            "one_shot".to_string(),
+            "app_server".to_string(),
             "per_session".to_string(),
             "plain_text".to_string(),
         );
@@ -720,7 +726,8 @@ fn json_terminal_runtime_fields(value: Option<&Value>) -> (String, String, Strin
 
     (
         config
-            .get("profile")
+            .get("runtime")
+            .or_else(|| config.get("profile"))
             .and_then(Value::as_str)
             .unwrap_or("codex")
             .to_string(),
@@ -2339,6 +2346,23 @@ mod tests {
         assert_eq!(edited, serde_json::to_value(&detail.claude).unwrap());
         assert_eq!(edited["expected_version"], settings["expected_version"]);
         assert_eq!(edited["mcp_config"], settings["mcp_config"]);
+    }
+
+    #[test]
+    fn terminal_defaults_distinguish_new_and_legacy_agents() {
+        assert_eq!(super::json_terminal_runtime_fields(None).1, "app_server");
+        assert_eq!(json_terminal_delegate_fields(None).1, "codex");
+        let legacy = json!({"runtime":"claude"});
+        let fields = super::json_terminal_runtime_fields(Some(&legacy));
+        assert_eq!(
+            (fields.0.as_str(), fields.1.as_str()),
+            ("claude", "one_shot")
+        );
+        assert!(
+            json_terminal_delegate_fields(Some(&json!({"mode":"app_server"})))
+                .2
+                .is_empty()
+        );
     }
 
     #[test]
