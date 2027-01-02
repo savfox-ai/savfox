@@ -266,6 +266,8 @@ pub fn translate(locale: Locale, source: &str) -> String {
         "Medium" => "中".to_owned(),
         "High" => "高".to_owned(),
         "Extra high" => "极高".to_owned(),
+        "Check executable" => "检查可执行程序".to_owned(),
+        "Antigravity stream" => "Antigravity 流式模式".to_owned(),
         "Executable" => "可执行程序".to_owned(),
         "Arguments (one per line or Claude JSON settings)" => {
             "运行参数（每行一个，或 Claude JSON 设置）".to_owned()

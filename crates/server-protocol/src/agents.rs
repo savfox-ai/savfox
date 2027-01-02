@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 string_enum!(TerminalProfile {
     Codex => "codex",
     Claude => "claude",
+    Agy => "agy",
 });
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -39,6 +40,7 @@ impl AgentKind {
 pub enum TerminalAgentRuntime {
     Codex,
     Claude,
+    Agy,
 }
 
 impl TerminalAgentRuntime {
@@ -47,11 +49,13 @@ impl TerminalAgentRuntime {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Agy => "agy",
         }
     }
 }
 
 string_enum!(TerminalMode {
+    AgyStream => "agy_stream",
     AppServer => "app_server",
     ClaudeStream => "claude_stream",
     OneShot => "one_shot",
@@ -165,10 +169,10 @@ pub struct TerminalAgentConfig {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct AgentTerminalDelegateConfig {
     pub enabled: Option<bool>,
-    /// Terminal agent profile. Expected values are `codex` and `claude`.
+    /// Terminal agent profile. Expected values are `codex`, `agy` and `claude`.
     pub profile: Option<TerminalProfile>,
     /// Runtime mode. Expected values include `app_server`, `one_shot`, `managed_pty`,
-    /// `interactive_launch`, `jsonl_adapter`, and `claude_stream`.
+    /// `interactive_launch`, `jsonl_adapter`, `agy_stream`, and `claude_stream`.
     pub mode: Option<TerminalMode>,
     /// Session scoping strategy. Expected values include `per_turn`,
     /// `per_session`, `per_agent`, and `manual`.

@@ -342,7 +342,8 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
             );
         }
         if resume {
-            tokio::fs::write(thread_path, &id).await?;
+            crate::agent_terminal_delegate::write_atomic(thread_path, id.as_bytes().to_vec())
+                .await?;
         }
         self.thread_id = Some(id.clone());
         self.request("turn/start", json!({"threadId": id, "input": [{"type": "text", "text": if saved.is_some() { resumed_prompt } else { prompt }}]})).await?;
@@ -772,6 +773,45 @@ mod tests {
 
     async fn client_from_stream_eof(stream: DuplexStream) -> String {
         client(stream).receive().await.unwrap_err().to_string()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires authenticated SAVFOX_TEST_CODEX binary and model access"]
+    async fn codex_real_two_turns() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let spec = TerminalCommandSpec {
+            program: std::env::var("SAVFOX_TEST_CODEX").expect("codex path"),
+            args: [
+                "app-server",
+                "--listen",
+                "stdio://",
+                "-c",
+                "sandbox_mode=\"read-only\"",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            cwd: dir.path().to_owned(),
+            env: Default::default(),
+            stdin: None,
+            timeout: std::time::Duration::from_secs(90),
+            max_output_bytes: 1024 * 1024,
+        };
+        let binding = dir.path().join("thread");
+        for prompt in [
+            "No tools. Remember the token APPLE342. Reply with only that token.",
+            "No tools. Reply only with the token you were asked to remember.",
+        ] {
+            let values = crate::terminal_agent::TerminalTemplateValues {
+                full_prompt: prompt.into(),
+                prompt: prompt.into(),
+                ..Default::default()
+            };
+            let output = run(spec.clone(), &binding, &values, true, None).await;
+            assert!(output.exit_reason.is_success(), "{:?}", output.error);
+            assert!(output.stdout.contains("APPLE342"), "unexpected reply");
+            assert!(binding.exists());
+        }
     }
 
     #[tokio::test]

@@ -592,7 +592,47 @@ pub(crate) fn validate_terminal_adapter(
         .as_deref()
         .or(config.profile.as_deref())
         .unwrap_or("codex");
-    if config.mode.as_deref() == Some("app_server") {
+    let mode = config.mode.as_deref().unwrap_or("one_shot");
+    if runtime == "agy" || mode == "agy_stream" {
+        anyhow::ensure!(
+            runtime == "agy" && mode == "agy_stream",
+            "agy requires agy_stream mode"
+        );
+        anyhow::ensure!(
+            config.args.is_empty() && config.stdin.is_none(),
+            "agy_stream owns arguments and stdin"
+        );
+        anyhow::ensure!(
+            config
+                .savfox_approval_bridge
+                .as_deref()
+                .unwrap_or("disabled")
+                == "disabled",
+            "agy does not support an approval bridge"
+        );
+    }
+    if matches!(mode, "agy_stream" | "app_server") {
+        let scope = config.session_scope.as_deref().unwrap_or("per_session");
+        anyhow::ensure!(
+            matches!(scope, "per_session" | "per_turn"),
+            "protocol adapters require per_session or per_turn"
+        );
+        if scope == "per_session" {
+            for policy in [
+                config.cleanup_policy.as_deref(),
+                config.workspace.cleanup_policy.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                anyhow::ensure!(
+                    !matches!(policy, "per_turn" | "delete_on_success" | "delete_always"),
+                    "resume requires retained workspace and session directories"
+                );
+            }
+        }
+    }
+    if mode == "app_server" {
         anyhow::ensure!(runtime == "codex", "app_server requires the codex runtime");
         anyhow::ensure!(config.stdin.is_none(), "app_server owns stdin");
         validate_codex_args(&config.args)?;
@@ -806,7 +846,7 @@ async fn write_terminal_session_metadata(
     write_atomic(&context.metadata_path, metadata_json).await
 }
 
-async fn write_atomic(path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
+pub(crate) async fn write_atomic(path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -1391,7 +1431,9 @@ async fn run_command(
 ) -> anyhow::Result<TerminalRunResult> {
     let app_server = configured_mode(delegate) == "app_server";
     validate_terminal_adapter(&delegate.config)?;
-    let _app_server_guard = if app_server {
+    let agy = configured_mode(delegate) == "agy_stream";
+    let protocol = app_server || agy;
+    let session_guard = if protocol {
         Some(crate::codex_app_server::session_lock(&terminal_context.metadata_path).await)
     } else {
         None
@@ -1468,7 +1510,7 @@ async fn run_command(
             cwd: delegate.config.cwd.clone(),
             env: delegate.config.env.clone(),
             timeout_secs: delegate.config.timeout_secs,
-            default_args_to_prompt: !app_server,
+            default_args_to_prompt: !protocol,
             default_timeout_secs: DEFAULT_TIMEOUT_SECS,
             min_timeout_secs: MIN_TIMEOUT_SECS,
             max_output_bytes: MAX_OUTPUT_BYTES,
@@ -1515,6 +1557,15 @@ async fn run_command(
             &terminal_context.root_dir.join("codex-thread-id"),
             &values,
             configured_session_scope(delegate) != "per_turn",
+            stream_sink,
+        )
+        .await
+    } else if agy {
+        crate::agy::run(
+            resolved_command.spec,
+            &terminal_context.root_dir.join("agy-conversation-id"),
+            &values,
+            configured_session_scope(delegate) == "per_session",
             stream_sink,
         )
         .await
@@ -1578,13 +1629,13 @@ async fn run_command(
     }
 
     let parsed_output = parse_terminal_output(
-        if app_server {
+        if protocol {
             "plain_text"
         } else {
             configured_io_protocol(delegate)
         },
         &supervised.stdout,
-        if app_server { "" } else { &supervised.stderr },
+        if protocol { "" } else { &supervised.stderr },
         supervised.exit_code,
     );
     let mut events = parsed_output.events;
@@ -1613,7 +1664,7 @@ async fn run_command(
         vendor_usage: None,
         run_id: None,
         replayed: false,
-        _session_guard: None,
+        _session_guard: session_guard.map(Arc::new),
     })
 }
 
@@ -1885,6 +1936,7 @@ impl GatewayChannel {
                     mode,
                     "one_shot"
                         | "app_server"
+                        | "agy_stream"
                         | "managed_pty"
                         | "interactive_launch"
                         | "jsonl_adapter"

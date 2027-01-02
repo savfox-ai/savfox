@@ -660,7 +660,10 @@ fn json_terminal_delegate_fields(
                 .join("\n")
         })
         .unwrap_or_else(|| {
-            if config.get("mode").is_some_and(|mode| mode == "app_server") {
+            if config
+                .get("mode")
+                .is_some_and(|mode| mode == "app_server" || mode == "agy_stream")
+            {
                 String::new()
             } else {
                 "{{prompt}}".to_string()
@@ -1162,6 +1165,10 @@ fn terminal_delegate_payload(
         payload.as_object_mut()?.remove("io_protocol");
     }
 
+    if profile == "agy" && mode == "agy_stream" {
+        payload["io_protocol"] = json!("jsonl");
+        payload["savfox_approval_bridge"] = json!("disabled");
+    }
     if profile == "codex" && mode == "app_server" {
         payload["args"] = json!(codex_app_server_args(args_raw));
         payload.as_object_mut()?.remove("stdin");
@@ -1423,7 +1430,11 @@ pub fn render(ctx: &AppContext, path: &str) -> Box<dyn Widget> {
                 status(ctx, &detail),
                 when(data.map(|value| !value.is_null()), move || {
                     let detail = data.get_untracked();
-                    let detail = detail.get("agent").cloned().unwrap_or(detail);
+                    let detail = detail
+                        .get("agent")
+                        .filter(|value| value.is_object())
+                        .cloned()
+                        .unwrap_or(detail);
                     match tab.as_str() {
                         "files" => files(&context, &agent),
                         "tools" => tools(&context, &agent, detail),
@@ -1538,6 +1549,62 @@ fn agent_form(ctx: &AppContext, detail: Value, creating: bool) -> Box<dyn Widget
             })
             .collect::<Vec<_>>()
     });
+    let health = ctx.scope.cage(String::new());
+    let health_ctx = ctx.clone();
+    let runtime_picker: Box<dyn Widget> = Box::new(
+        col().class("form-group form-field").fill((
+            text()
+                .class("form-label")
+                .content(ui::label_for(locale, "Runtime")),
+            ui::select_control("terminal-runtime")
+                .class("form-select")
+                .label(ui::label_for(locale, "Runtime"))
+                .value(profile.map(|v| Some(v.clone())))
+                .options(
+                    [
+                        ("codex", "Codex"),
+                        ("agy", "Antigravity CLI"),
+                        ("claude", "Claude"),
+                    ]
+                    .into_iter()
+                    .map(|(id, label)| sapid::select_option(id, label).value(id)),
+                )
+                .on_value_change(move |key| {
+                    let Some(next) = key else { return };
+                    if next == profile.get_untracked() {
+                        return;
+                    }
+                    let (preset, arguments) = match next.as_str() {
+                        "agy" => ("agy_stream", ""),
+                        "claude" => ("one_shot", "-p\n{{prompt}}"),
+                        _ => ("app_server", ""),
+                    };
+                    ui::set(command, next.clone());
+                    ui::set(profile, next);
+                    ui::set(mode, preset.to_owned());
+                    ui::set(args, arguments.to_owned());
+                    ui::set(stdin, String::new());
+                    ui::set(approval, "disabled".to_owned());
+                    ui::set(health, String::new());
+                }),
+        )),
+    );
+    let check_executable = ui::action(ui::label_for(locale, "Check executable"), move || {
+        let rpc = health_ctx.rpc.clone();
+        let params = json!({"profile":profile.get(),"command":command.get(),"cwd":cwd.get()});
+        health_ctx.spawn(async move {
+            let result = rpc
+                .call::<Value>("agent.terminal.health", Some(params))
+                .await;
+            ui::set(
+                health,
+                match result {
+                    Ok(v) => terminal_health_message(&v).1,
+                    Err(message) => message,
+                },
+            );
+        });
+    });
     let model_scope = ctx.scope.clone();
     let mut sections = vec![
         ui::field(ui::label_for(locale, "Agent ID"), id, false),
@@ -1602,12 +1669,9 @@ fn agent_form(ctx: &AppContext, detail: Value, creating: bool) -> Box<dyn Widget
             .fill(card(
                 ui::label_for(locale, "Terminal runtime"),
                 vec![
-                    choice_for(
-                        locale,
-                        "Runtime",
-                        profile,
-                        &[("codex", "Codex"), ("claude", "Claude")],
-                    ),
+                    runtime_picker,
+                    check_executable,
+                    Box::new(text().content(health)),
                     ui::field(ui::label_for(locale, "Executable"), command, false),
                     ui::field(
                         ui::label_for(locale, "Arguments (one per line or Claude JSON settings)"),
@@ -1636,6 +1700,7 @@ fn agent_form(ctx: &AppContext, detail: Value, creating: bool) -> Box<dyn Widget
                         mode,
                         &[
                             ("app_server", "Codex app server"),
+                            ("agy_stream", "Antigravity stream"),
                             ("claude_stream", "Claude stream"),
                             ("one_shot", "One shot"),
                             ("managed_pty", "Managed PTY"),
@@ -2346,6 +2411,39 @@ mod tests {
         assert_eq!(edited, serde_json::to_value(&detail.claude).unwrap());
         assert_eq!(edited["expected_version"], settings["expected_version"]);
         assert_eq!(edited["mcp_config"], settings["mcp_config"]);
+    }
+
+    #[test]
+    fn agy_editor_round_trip_preserves_transport() {
+        let mut payload = terminal_delegate_payload(
+            true,
+            "agy",
+            "",
+            "",
+            "",
+            "",
+            "300",
+            true,
+            "",
+            "",
+            "agy",
+            "agy_stream",
+            "per_session",
+            "plain_text",
+            "native_terminal",
+            "disabled",
+            "shared",
+            "",
+            "per_session",
+        )
+        .expect("payload");
+        payload["runtime"] = json!("agy");
+        let fields = super::json_terminal_runtime_fields(Some(&payload));
+        assert_eq!(
+            (fields.0.as_str(), fields.1.as_str(), fields.3.as_str()),
+            ("agy", "agy_stream", "jsonl")
+        );
+        assert!(json_terminal_delegate_fields(Some(&payload)).2.is_empty());
     }
 
     #[test]

@@ -235,6 +235,19 @@ pub(crate) const TERMINAL_PROFILE_PRESETS: &[TerminalProfilePreset] = &[
         version_args: VERSION_ARGS,
     },
     TerminalProfilePreset {
+        id: "agy",
+        label: "Antigravity CLI",
+        command: "agy",
+        args: EMPTY_ARGS,
+        stdin: None,
+        interactive_command: "",
+        interactive_args: EMPTY_ARGS,
+        mode: "agy_stream",
+        session_scope: "per_session",
+        io_protocol: "jsonl",
+        version_args: VERSION_ARGS,
+    },
+    TerminalProfilePreset {
         id: "claude",
         label: "Claude",
         command: "claude",
@@ -285,7 +298,12 @@ pub(crate) fn terminal_profile_preset(profile: &str) -> TerminalProfilePreset {
         .iter()
         .copied()
         .find(|preset| preset.id.eq_ignore_ascii_case(profile))
-        .unwrap_or(TERMINAL_PROFILE_PRESETS[2])
+        .unwrap_or_else(|| {
+            *TERMINAL_PROFILE_PRESETS
+                .iter()
+                .find(|preset| preset.id == "custom")
+                .expect("custom terminal preset")
+        })
 }
 
 fn terminal_runtime_metrics_store() -> &'static Mutex<TerminalRuntimeMetrics> {
@@ -333,6 +351,22 @@ pub(crate) fn terminal_runtime_metrics_snapshot() -> TerminalRuntimeMetrics {
         .clone()
 }
 
+fn resolve_health_command(command: &str) -> PathBuf {
+    let path = Path::new(command);
+    if path.components().count() > 1 {
+        return path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    }
+    let name = if cfg!(windows) && path.extension().is_none() {
+        path.with_extension("exe")
+    } else {
+        path.to_owned()
+    };
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join(&name))
+        .find(|file| file.is_file())
+        .unwrap_or_else(|| path.to_owned())
+}
+
 pub(crate) async fn command_health(
     command: &str,
     version_args: &[&str],
@@ -349,6 +383,8 @@ pub(crate) async fn command_health(
         };
     }
 
+    let resolved = resolve_health_command(command);
+    let command = resolved.to_str().unwrap_or(command);
     let mut cmd = Command::new(command);
     cmd.args(version_args);
     cmd.stdin(Stdio::null());
@@ -1357,6 +1393,7 @@ mod tests {
         assert!(profiles.iter().any(|profile| profile.id == "codex"));
         assert!(profiles.iter().any(|profile| profile.id == "claude"));
         assert_eq!(terminal_profile_preset("codex").command, "codex");
+        assert_eq!(terminal_profile_preset("agy").mode, "agy_stream");
         assert_eq!(
             terminal_profile_preset("claude").args,
             &["-p", "{{prompt}}"]

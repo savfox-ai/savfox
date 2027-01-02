@@ -36,6 +36,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 mod agent_terminal_delegate;
 mod agent_terminal_launcher;
+mod agy;
 #[cfg(feature = "arkret")]
 mod arkret_delivery;
 pub mod audit;

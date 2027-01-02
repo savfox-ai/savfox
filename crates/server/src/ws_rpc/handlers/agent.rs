@@ -643,6 +643,31 @@ pub(crate) async fn handle_agent_terminal_cleanup(
         .await
         .map_err(|message| (INVALID_PARAMS, message))?;
 
+    // Reset only the vendor binding. Never broaden this operation to an agent or all sessions.
+    if let Some(reset) = params.get("reset_binding") {
+        if all || agent.is_none() || session_id.is_none() || dry_run {
+            return Err((
+                INVALID_PARAMS,
+                "reset_binding requires one agent and session".into(),
+            ));
+        }
+        let filename = match reset.as_str() {
+            Some("codex") => "codex-thread-id",
+            Some("agy") => "agy-conversation-id",
+            _ => return Err((INVALID_PARAMS, "unknown reset_binding runtime".into())),
+        };
+        let root = targets
+            .first()
+            .ok_or_else(|| (INVALID_PARAMS, "missing target".to_owned()))?;
+        let _guard = crate::codex_app_server::session_lock(&root.join("metadata.json")).await;
+        match tokio::fs::remove_file(root.join(filename)).await {
+            Ok(()) => return Ok(json!({"reset":true})),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(json!({"reset":false}));
+            }
+            Err(err) => return Err((INVALID_REQUEST, err.to_string())),
+        }
+    }
     let mut cleaned = Vec::new();
     let mut missing = Vec::new();
     let mut errors = Vec::new();
@@ -1282,9 +1307,9 @@ fn validate_agent_shape(config: &Value) -> std::result::Result<(), String> {
                 .ok_or_else(|| "missing `terminal` configuration for terminal agent".to_owned())?;
             let runtime = required_non_empty_string(terminal, "runtime")
                 .map_err(|err| format!("invalid terminal agent: {err}"))?;
-            if !matches!(runtime, "codex" | "claude") {
+            if !matches!(runtime, "codex" | "claude" | "agy") {
                 return Err(
-                    "invalid terminal agent: `terminal.runtime` must be `codex` or `claude`"
+                    "invalid terminal agent: `terminal.runtime` must be `codex`, `claude` or `agy`"
                         .to_owned(),
                 );
             }
@@ -1303,6 +1328,7 @@ fn validate_agent_shape(config: &Value) -> std::result::Result<(), String> {
                     mode,
                     "one_shot"
                         | "app_server"
+                        | "agy_stream"
                         | "managed_pty"
                         | "interactive_launch"
                         | "jsonl_adapter"
@@ -2488,6 +2514,27 @@ mod tests {
             serde_json::from_value(json!({ "agents": [config.clone()] }))
                 .expect("normalized agent should match frontend wire type");
         assert_eq!(response.agents.len(), 1);
+    }
+
+    #[test]
+    fn agy_configuration_owns_transport_and_keeps_resumable_workspaces() {
+        let mut config = json!({"kind":"terminal","terminal":{"runtime":"agy","command":"agy","enabled":true,"mode":"agy_stream"}});
+        assert!(validate_agent_shape(&config).is_ok());
+        for (key, value) in [
+            ("mode", json!("app_server")),
+            ("stdin", json!("x")),
+            ("profile", json!("claude")),
+            ("args", json!(["--continue"])),
+            ("workspace", json!({"cleanup_policy":"per_turn"})),
+        ] {
+            config["terminal"][key] = value;
+            assert!(validate_agent_shape(&config).is_err());
+            config["terminal"]
+                .as_object_mut()
+                .expect("object")
+                .remove(key);
+            config["terminal"]["mode"] = json!("agy_stream");
+        }
     }
 
     #[test]
