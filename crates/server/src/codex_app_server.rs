@@ -47,6 +47,7 @@ struct Client<R, W> {
     sink: Option<TerminalEventSink>,
     messages: BTreeMap<String, String>,
     order: Vec<String>,
+    phases: BTreeMap<String, String>,
     thread_id: Option<String>,
     turn_id: Option<String>,
     completed: Option<Value>,
@@ -131,6 +132,12 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
             return Ok(());
         }
         match method {
+            "item/started" if params["item"]["type"] == "agentMessage" => {
+                let item = &params["item"];
+                if let (Some(id), Some(phase)) = (item["id"].as_str(), item["phase"].as_str()) {
+                    self.phases.insert(id.to_owned(), phase.to_owned());
+                }
+            }
             "item/agentMessage/delta" => {
                 let id = params["itemId"]
                     .as_str()
@@ -149,10 +156,11 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
                     .entry(id.to_owned())
                     .or_default()
                     .push_str(delta);
-                self.emit(TerminalAgentEvent::OutputDelta {
-                    stream: "stdout".to_owned(),
-                    text: delta.to_owned(),
-                });
+                // Some servers only provide the phase on completion. Buffer
+                // those items so commentary never becomes answer text.
+                if let Some(phase) = self.phases.get(id) {
+                    self.emit_message(phase, delta);
+                }
             }
             "item/completed" if params["item"]["type"] == "agentMessage" => {
                 let item = &params["item"];
@@ -171,11 +179,19 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
                 }
                 if !self.messages.contains_key(id) {
                     self.order.push(id.to_owned());
-                    self.emit(TerminalAgentEvent::OutputDelta {
-                        stream: "stdout".to_owned(),
-                        text: text.to_owned(),
-                    });
                 }
+                let previous = self.phases.get(id);
+                let phase = item["phase"]
+                    .as_str()
+                    .or(previous.map(String::as_str))
+                    .unwrap_or("final_answer");
+                let emitted = previous
+                    .and_then(|_| self.messages.get(id))
+                    .map_or("", String::as_str);
+                if let Some(suffix) = text.strip_prefix(emitted) {
+                    self.emit_message(phase, suffix);
+                }
+                self.phases.insert(id.to_owned(), phase.to_owned());
                 self.messages.insert(id.to_owned(), text.to_owned());
             }
             "turn/completed" => self.completed = Some(params["turn"].clone()),
@@ -186,6 +202,35 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
             _ => {}
         }
         Ok(())
+    }
+
+    fn emit_message(&self, phase: &str, text: &str) {
+        if !text.is_empty() {
+            self.emit(TerminalAgentEvent::OutputDelta {
+                stream: if phase == "commentary" {
+                    "progress"
+                } else {
+                    "stdout"
+                }
+                .to_owned(),
+                text: text.to_owned(),
+            });
+        }
+    }
+
+    fn reply(&self) -> String {
+        self.order
+            .iter()
+            .filter(|id| {
+                !self
+                    .phases
+                    .get(*id)
+                    .is_some_and(|phase| phase == "commentary")
+            })
+            .filter_map(|id| self.messages.get(id))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     async fn request(&mut self, method: &str, params: Value) -> anyhow::Result<Value> {
@@ -227,7 +272,13 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
                 && message.get("id").is_none()
                 && matches!(
                     message["method"].as_str(),
-                    Some("item/agentMessage/delta" | "item/completed" | "turn/completed" | "error")
+                    Some(
+                        "item/started"
+                            | "item/agentMessage/delta"
+                            | "item/completed"
+                            | "turn/completed"
+                            | "error"
+                    )
                 )
             {
                 if let Some(thread_id) = message["params"]["threadId"].as_str()
@@ -300,13 +351,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
                 if turn["status"] != "completed" {
                     bail!("Codex turn did not complete successfully: {turn}");
                 }
-                return Ok(self
-                    .order
-                    .iter()
-                    .filter_map(|id| self.messages.get(id))
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("\n\n"));
+                return Ok(self.reply());
             }
             let message = self.receive().await?;
             self.handle(message).await?;
@@ -378,6 +423,7 @@ pub(crate) async fn run(
         sink,
         messages: BTreeMap::new(),
         order: Vec::new(),
+        phases: BTreeMap::new(),
         thread_id: None,
         turn_id: None,
         completed: None,
@@ -450,6 +496,7 @@ mod tests {
             sink: None,
             messages: BTreeMap::new(),
             order: Vec::new(),
+            phases: BTreeMap::new(),
             thread_id: None,
             turn_id: None,
             completed: None,
@@ -601,6 +648,7 @@ mod tests {
                     if resume { "next" } else { "history and first" }
                 );
                 write(&mut writer, json!({"method": "turn/completed", "params": {"threadId": "thread-1", "turn": {"id": "old", "status": "failed"}}})).await;
+                write(&mut writer, json!({"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","item":{"id":"item-1","type":"agentMessage","phase":"final_answer"}}})).await;
                 write(&mut writer, json!({"method": "item/agentMessage/delta", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "item-1", "delta": "hel"}})).await;
                 write(
                     &mut writer,
@@ -642,6 +690,34 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn only_answers_reach_history_even_with_late_phases() {
+        let (local, _remote) = tokio::io::duplex(8192);
+        let mut client = client(local);
+        client.turn_id = Some("t".into());
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let captured = events.clone();
+        client.sink = Some(Arc::new(move |event| {
+            captured.lock().expect("events").push(event)
+        }));
+        client.handle(json!({"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"working"}})).await.expect("delta");
+        for (id, phase, text) in [
+            ("a", Some("commentary"), "working"),
+            ("b", Some("partial_answer"), "first"),
+            ("c", Some("final_answer"), "last"),
+            ("c", Some("final_answer"), "last"),
+            ("d", None, "legacy"),
+        ] {
+            client.handle(json!({"method":"item/completed","params":{"item":{"id":id,"type":"agentMessage","phase":phase,"text":text}}})).await.expect("item");
+        }
+        assert_eq!(client.reply(), "first\n\nlast\n\nlegacy");
+        let events = events.lock().expect("events");
+        assert_eq!(events.len(), 4);
+        assert!(
+            matches!(&events[0], TerminalAgentEvent::OutputDelta{stream,..} if stream == "progress")
+        );
     }
 
     #[tokio::test]

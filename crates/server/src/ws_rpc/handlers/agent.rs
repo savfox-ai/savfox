@@ -1209,7 +1209,11 @@ pub(crate) fn normalize_agent_config(config: &mut Value, fallback_id: &str, buil
         && let Some(terminal) = config.get_mut("terminal").and_then(Value::as_object_mut)
         && !terminal.contains_key("runtime")
     {
-        terminal.insert("runtime".to_owned(), json!("codex"));
+        let runtime = terminal
+            .get("profile")
+            .cloned()
+            .unwrap_or_else(|| json!("codex"));
+        terminal.insert("runtime".to_owned(), runtime);
     }
 
     if builtin
@@ -1292,6 +1296,8 @@ fn validate_agent_shape(config: &Value) -> std::result::Result<(), String> {
             let parsed: crate::agent_terminal_delegate::AgentTerminalDelegateConfig =
                 serde_json::from_value(terminal.clone())
                     .map_err(|error| format!("invalid terminal configuration: {error}"))?;
+            crate::agent_terminal_delegate::validate_terminal_adapter(&parsed)
+                .map_err(|err| err.to_string())?;
             if let Some(mode) = parsed.mode.as_deref() {
                 if !matches!(
                     mode,
@@ -2482,6 +2488,33 @@ mod tests {
             serde_json::from_value(json!({ "agents": [config.clone()] }))
                 .expect("normalized agent should match frontend wire type");
         assert_eq!(response.agents.len(), 1);
+    }
+
+    #[test]
+    fn terminal_adapter_contract_is_checked_before_save() {
+        let mut config = json!({"kind":"terminal","terminal":{"runtime":"codex","command":"codex","enabled":true,"mode":"app_server"}});
+        assert!(validate_agent_shape(&config).is_ok());
+        for patch in [
+            json!({"profile":"claude"}),
+            json!({"runtime":"claude"}),
+            json!({"args":["exec"]}),
+            json!({"args":["app-server","--listen","ws://localhost"]}),
+            json!({"args":["app-server","--listen=stdio://","--listen=stdio://"]}),
+            json!({"stdin":"prompt"}),
+        ] {
+            let mut bad = config.clone();
+            bad["terminal"]
+                .as_object_mut()
+                .expect("config")
+                .extend(patch.as_object().expect("patch").clone());
+            assert!(validate_agent_shape(&bad).is_err(), "{bad}");
+        }
+        config["terminal"]
+            .as_object_mut()
+            .expect("config")
+            .remove("mode");
+        config["terminal"]["args"] = json!(["exec"]);
+        assert!(validate_agent_shape(&config).is_ok());
     }
 
     #[test]

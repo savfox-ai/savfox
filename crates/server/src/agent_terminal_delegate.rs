@@ -578,6 +578,57 @@ fn configured_mode(delegate: &ResolvedTerminalDelegate) -> &str {
         .unwrap_or("one_shot")
 }
 
+pub(crate) fn validate_terminal_adapter(
+    config: &AgentTerminalDelegateConfig,
+) -> anyhow::Result<()> {
+    if let (Some(runtime), Some(profile)) = (&config.runtime, &config.profile) {
+        anyhow::ensure!(
+            runtime == profile,
+            "terminal runtime and profile must match"
+        );
+    }
+    let runtime = config
+        .runtime
+        .as_deref()
+        .or(config.profile.as_deref())
+        .unwrap_or("codex");
+    if config.mode.as_deref() == Some("app_server") {
+        anyhow::ensure!(runtime == "codex", "app_server requires the codex runtime");
+        anyhow::ensure!(config.stdin.is_none(), "app_server owns stdin");
+        validate_codex_args(&config.args)?;
+    }
+    Ok(())
+}
+
+fn validate_codex_args(args: &[String]) -> anyhow::Result<()> {
+    if args.is_empty() {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        args[0] == "app-server",
+        "expected app-server instead of legacy exec arguments"
+    );
+    let mut listen = false;
+    let mut iter = args[1..].iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--listen" || arg.starts_with("--listen=") {
+            let value = arg
+                .strip_prefix("--listen=")
+                .or_else(|| iter.next().map(String::as_str));
+            anyhow::ensure!(
+                !listen && value == Some("stdio://"),
+                "app_server requires a single stdio:// listener"
+            );
+            listen = true;
+        }
+        anyhow::ensure!(
+            arg != "exec" && arg != "app-server",
+            "unexpected Codex subcommand"
+        );
+    }
+    Ok(())
+}
+
 fn configured_profile(delegate: &ResolvedTerminalDelegate) -> &str {
     delegate
         .config
@@ -1339,21 +1390,7 @@ async fn run_command(
     stream_sink: Option<TerminalEventSink>,
 ) -> anyhow::Result<TerminalRunResult> {
     let app_server = configured_mode(delegate) == "app_server";
-    if app_server && configured_profile(delegate) != "codex" {
-        anyhow::bail!("app_server mode requires the codex runtime");
-    }
-    if app_server {
-        if !delegate.config.args.is_empty()
-            && !delegate.config.args.iter().any(|arg| arg == "app-server")
-        {
-            anyhow::bail!(
-                "app_server mode requires app-server arguments; replace legacy exec arguments"
-            );
-        }
-        if delegate.config.stdin.is_some() {
-            anyhow::bail!("app_server mode owns stdin; remove the stdin template");
-        }
-    }
+    validate_terminal_adapter(&delegate.config)?;
     let _app_server_guard = if app_server {
         Some(crate::codex_app_server::session_lock(&terminal_context.metadata_path).await)
     } else {
@@ -1445,6 +1482,9 @@ async fn run_command(
             "--listen".to_owned(),
             "stdio://".to_owned(),
         ];
+    }
+    if app_server {
+        validate_codex_args(&resolved_command.spec.args)?;
     }
     let mut metadata_state = TerminalSessionMetadataState::new("starting");
     metadata_state.command = Some(resolved_command.command_display.clone());
@@ -1544,7 +1584,7 @@ async fn run_command(
             configured_io_protocol(delegate)
         },
         &supervised.stdout,
-        &supervised.stderr,
+        if app_server { "" } else { &supervised.stderr },
         supervised.exit_code,
     );
     let mut events = parsed_output.events;
@@ -1832,6 +1872,7 @@ impl GatewayChannel {
             let parsed: AgentTerminalDelegateConfig =
                 serde_json::from_value(config["terminal"].clone())
                     .context("invalid terminal configuration; refusing another runtime")?;
+            validate_terminal_adapter(&parsed)?;
             anyhow::ensure!(
                 parsed
                     .command
