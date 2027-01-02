@@ -246,9 +246,11 @@ pub(crate) async fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use serde_json::json;
     use std::time::Duration;
+
+    use serde_json::json;
+
+    use super::*;
 
     const ID: &str = "c3b66b04-872b-4fbe-a3a4-058a026ef20a";
 
