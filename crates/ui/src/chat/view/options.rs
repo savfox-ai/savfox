@@ -421,6 +421,45 @@ fn terminal(ctx: &AppContext, state: &Conversation, agents: Cage<Value>) -> Box<
         });
         actions.push(button);
     }
+    let reset_target = ctx.scope.bond(move || {
+        let id = agent.get();
+        let session_id = session.get();
+        if session_id.is_empty() {return None;}
+        let entry = common::array(&agents.get(), &["agents"]).into_iter()
+            .find(|v|common::item_id(v)==id || (id=="default" && v["is_default"]==true))?;
+        let runtime = match entry["terminal"]["mode"].as_str()? {
+            "app_server"=>"codex",
+            "agy_stream"=>"agy",
+            _=>return None,
+        };
+        Some(json!({"agent":common::item_id(&entry),"session_id":session_id,"reset_binding":runtime}))
+    });
+    let reset_ready = ctx
+        .scope
+        .bond(move || connected.get() && reset_target.get().is_some() && !terminal.busy.get());
+    let context = ctx.clone();
+    let reset_status = ctx.scope.cage(String::new());
+    let reset = button(
+        ctx,
+        "Restart CLI conversation",
+        "重开 CLI 对话",
+        reset_ready,
+        move || {
+            let Some(params) = reset_target.get() else {
+                return;
+            };
+            let task = context.clone();
+            context.confirm_action(words(locale.get(),"Start a fresh CLI thread on the next message? Savfox history will be retained.","下一条消息将新建 CLI 会话，保留 Savfox 聊天记录。确认重开？"),move || {
+            let rpc=task.rpc.clone();
+            set(terminal.busy,true);
+            task.spawn(async move {
+                let result=rpc.call::<Value>("agent.terminal.cleanup",Some(params)).await;
+                set(reset_status,match result {Ok(_)=>words(locale.get(),"CLI binding cleared","CLI 绑定已清除"),Err(err)=>err});
+                set(terminal.busy,false);
+            });
+        });
+        },
+    );
     let metadata = terminal.metadata;
     section(
         ctx,
@@ -428,6 +467,18 @@ fn terminal(ctx: &AppContext, state: &Conversation, agents: Cage<Value>) -> Box<
         "交互式终端",
         "session-option-card--terminal",
         vec![
+            Box::new(
+                col()
+                    .style(ctx.scope.bond(move || {
+                        let target = reset_target.get();
+                        Style::new().display(if target.is_some() {
+                            Display::Flex
+                        } else {
+                            Display::None
+                        })
+                    }))
+                    .fill((reset, text().content(reset_status))),
+            ),
             note(
                 ctx,
                 "Input goes directly to the agent's configured interactive process; it is not a general shell command box.",

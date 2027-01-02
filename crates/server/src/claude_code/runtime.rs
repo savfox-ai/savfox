@@ -118,7 +118,7 @@ impl Runtime {
                 let saved: String = serde_json::from_slice(&bytes)?;
                 ensure!(
                     owner == Some(saved.as_str()),
-                    "Claude chat belongs to another credential"
+                    "Terminal chat belongs to another credential"
                 );
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -214,6 +214,18 @@ impl Runtime {
     }
 
     pub(crate) async fn finish(&self, execution: &Execution, output: RunOutput, status: &str) {
+        // A protocol timeout may drop the approval future before its normal cleanup.
+        let stale = self
+            .pending
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, p)| p.run_id == output.run_id && p.owner == execution.owner)
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for id in stale {
+            self.remove_approval(&id, "terminal execution ended").await;
+        }
         let key = Self::key(execution);
         let mut runs = self.runs.lock().await;
         if let Some(entry) = runs.get_mut(&key) {
@@ -290,7 +302,7 @@ impl Runtime {
         }
         let bytes = tokio::fs::read(self.record_path(&key))
             .await
-            .context("Claude execution not found")?;
+            .context("Terminal execution not found")?;
         let mut snapshot: Snapshot = serde_json::from_slice(&bytes)?;
         if snapshot.status == "starting" || snapshot.status == "running" {
             snapshot.status = "unknown_after_restart".to_owned();
@@ -310,7 +322,9 @@ impl Runtime {
         let mut found = false;
         for entry in runs.values() {
             if entry.execution.owner == owner
-                && (entry.snapshot.run_id == target || entry.execution.session_id == target)
+                && (entry.snapshot.run_id == target
+                    || entry.execution.session_id == target
+                    || entry.execution.request_id == target)
             {
                 found = true;
                 if entry.done.borrow().is_none() {
@@ -369,10 +383,11 @@ impl Runtime {
         input: &Value,
         cwd: &std::path::Path,
         ttl: Duration,
+        vendor: &str,
     ) -> anyhow::Result<(String, oneshot::Receiver<Value>)> {
         ensure!(
             self.can_approve(execution).await,
-            "no authorized Claude approval client"
+            "no authorized terminal approval client"
         );
         let request_id = uuid::Uuid::now_v7().to_string();
         let nonce = generate_approval_nonce();
@@ -383,7 +398,11 @@ impl Runtime {
             .await
             .values()
             .find(|entry| {
-                entry.snapshot.run_id == run_id && entry.execution.owner == execution.owner
+                entry.snapshot.run_id == run_id
+                    && entry.execution.owner == execution.owner
+                    && entry.execution.session_id == execution.session_id
+                    && entry.execution.request_id == execution.request_id
+                    && entry.execution.agent_id == execution.agent_id
             })
             .map(|entry| entry.cancel.subscribe())
             .context("Claude approval target is not active")?;
@@ -408,7 +427,7 @@ impl Runtime {
             created_at_ms,
             expires_at_ms: created_at_ms.saturating_add(ttl.as_millis() as u64),
             questions: questions.clone(),
-            kind: Some("claude".to_owned()),
+            kind: Some(vendor.to_owned()),
             peer_id: Some(super::digest(execution.owner.as_bytes())),
             turn_id: Some(run_id.to_owned()),
             available_decisions: vec![
@@ -446,7 +465,7 @@ impl Runtime {
                 },
             );
         }
-        let mut payload = json!({"request_id": request_id, "nonce": nonce, "run_id": run_id, "control_request_id": control_id, "session_id": execution.session_id, "agent_id": execution.agent_id, "tool": tool, "summary": summary, "available_decisions": request.available_decisions, "expires_at_ms": request.expires_at_ms, "execution_target": "claude"});
+        let mut payload = json!({"request_id": request_id, "nonce": nonce, "run_id": run_id, "control_request_id": control_id, "session_id": execution.session_id, "agent_id": execution.agent_id, "tool": tool, "summary": summary, "available_decisions": request.available_decisions, "expires_at_ms": request.expires_at_ms, "execution_target": vendor});
         if let Some(questions) = questions {
             payload["questions"] = questions;
         }
@@ -500,7 +519,7 @@ impl Runtime {
         };
         ensure!(
             target.owner == owner,
-            "Claude approval belongs to another credential"
+            "Terminal approval belongs to another credential"
         );
         ensure!(
             bool::from(target.nonce.as_bytes().ct_eq(nonce.as_bytes())),
@@ -524,7 +543,7 @@ impl Runtime {
             });
         ensure!(
             matches!(decision, "approve-once" | "deny" | "abort"),
-            "Claude supports only approve-once, deny and abort"
+            "Terminal approval supports only approve-once, deny and abort"
         );
         if target.question && decision == "approve-once" {
             super::protocol::approved_input(

@@ -616,7 +616,7 @@ async fn drive(
                             continue;
                         }
                         let ttl = Duration::from_secs(options.config.approval_timeout_secs);
-                        let (approval_id, receiver) = options.runtime.approval(&options.execution, &options.run_id, &id, tool, &input, &options.spec.cwd, ttl).await?;
+                        let (approval_id, receiver) = options.runtime.approval(&options.execution, &options.run_id, &id, tool, &input, &options.spec.cwd, ttl,"claude").await?;
                         pending.insert(id.clone(), approval_id.clone());
                         let question = tool == "AskUserQuestion";
                         waits.push(Box::pin(async move {

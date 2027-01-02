@@ -5,7 +5,7 @@ mod runtime;
 
 use anyhow::{bail, ensure};
 pub(crate) use runner::{RunOptions, run};
-pub(crate) use runtime::{Execution, Runtime};
+pub(crate) use runtime::{Execution, RunOutput, Runtime};
 use savfox_server_protocol::ClaudeCodeConfig;
 
 pub(crate) fn validate(config: &ClaudeCodeConfig, args: &[String]) -> anyhow::Result<()> {

@@ -416,6 +416,7 @@ pub fn required_scope(method: &str) -> Scope {
         method,
         "agent.terminal.launch"
             | "agent.terminal.cleanup"
+            | "agent.terminal.health"
             | "agent.terminal.pty.start"
             | "agent.terminal.pty.write"
             | "agent.terminal.pty.resize"
@@ -873,6 +874,7 @@ mod tests {
         // of the surrounding agent.* namespace.
         assert_eq!(required_scope("agent.terminal.launch"), Scope::Admin);
         assert_eq!(required_scope("agent.terminal.cleanup"), Scope::Admin);
+        assert_eq!(required_scope("agent.terminal.health"), Scope::Admin);
         assert_eq!(required_scope("agent.terminal.pty.start"), Scope::Admin);
         assert_eq!(required_scope("agent.terminal.pty.write"), Scope::Admin);
         assert_eq!(required_scope("agent.terminal.pty.resize"), Scope::Admin);

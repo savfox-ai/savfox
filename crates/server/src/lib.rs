@@ -36,6 +36,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 mod agent_terminal_delegate;
 mod agent_terminal_launcher;
+mod agy;
 #[cfg(feature = "arkret")]
 mod arkret_delivery;
 pub mod audit;
@@ -83,6 +84,7 @@ pub mod skills_api;
 mod skills_store;
 mod static_assets;
 mod terminal_agent;
+mod terminal_protocol;
 mod terminal_pty;
 pub mod utils;
 pub mod voice;

@@ -302,7 +302,7 @@ pub(crate) async fn handle_exec_approvals_get(
         .pending_ids(principal.unwrap_or(""))
         .await;
     approvals.retain(|approval| {
-        approval.kind.as_deref() != Some("claude")
+        !matches!(approval.kind.as_deref(), Some("claude" | "codex"))
             || (owner_digest.is_some()
                 && approval.peer_id == owner_digest
                 && active.contains(&approval.id))

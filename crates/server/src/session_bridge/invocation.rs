@@ -371,10 +371,10 @@ impl GatewayChannel {
         let claude_execution = if self
             .resolve_terminal_delegate(model)
             .await?
-            .is_some_and(|delegate| delegate.is_claude_stream())
+            .is_some_and(|delegate| delegate.is_protocol())
         {
             let scope = approval_scope.as_ref().ok_or_else(|| {
-                anyhow::anyhow!("Claude Channel execution requires an authenticated peer scope")
+                anyhow::anyhow!("Terminal protocol execution requires an authenticated peer scope")
             })?;
             let owner = format!(
                 "channel:{}",

@@ -448,7 +448,11 @@ pub(super) fn render(
                                     .get()
                                     .iter()
                                     .filter_map(|event| {
-                                        event.text.as_deref().or(event.message.as_deref())
+                                        event
+                                            .status
+                                            .as_deref()
+                                            .or(event.text.as_deref())
+                                            .or(event.message.as_deref())
                                     })
                                     .collect::<Vec<_>>()
                                     .join("\n")
